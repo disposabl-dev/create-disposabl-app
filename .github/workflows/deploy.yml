@@ -5,6 +5,11 @@ on:
       CONVEX_DEPLOY_KEY: { required: false }
       CONVEX_DEPLOY_KEY_PREVIEW: { required: false }
       DISPOSABL_PUBLISH_KEY: { required: false }
+  pull_request:
+    paths-ignore: &generator-only ['packages/create-disposabl-app/**', '.github/workflows/create-disposabl-app.yml']
+  push:
+    branches: [main]
+    paths-ignore: *generator-only
 permissions:
   contents: read
 concurrency:
@@ -15,6 +20,7 @@ env:
   CI_SCRIPTS: ${{ github.repository == 'disposabl-dev/create-disposabl-app' && '.github/ci' || '.disposabl-ci/.github/ci' }}
 jobs:
   config:
+    if: github.repository != 'disposabl-dev/create-disposabl-app'
     runs-on: ubuntu-24.04
     outputs:
       web: ${{ steps.platforms.outputs.web }}
@@ -60,7 +66,7 @@ jobs:
           ' >> "$GITHUB_OUTPUT"
   report-start:
     needs: config
-    if: needs.config.outputs.report == 'true' && needs.config.outputs.report-origin != '' && needs.config.outputs.web-platforms != '[]'
+    if: needs.config.result == 'success' && needs.config.outputs.report == 'true' && needs.config.outputs.report-origin != '' && needs.config.outputs.web-platforms != '[]'
     runs-on: ubuntu-24.04
     permissions: { id-token: write }
     steps:
@@ -262,7 +268,7 @@ jobs:
         run: bun --no-env-file "$CI_SCRIPTS/report-publish.mjs" "$PLATFORM" '' "$RELEASE_STATUS" "$RELEASE_MODE"
   report-finish:
     needs: [config, web]
-    if: ${{ always() && needs.config.outputs.report == 'true' && needs.config.outputs.report-origin != '' && needs.config.outputs.web-platforms != '[]' }}
+    if: ${{ always() && needs.config.result == 'success' && needs.config.outputs.report == 'true' && needs.config.outputs.report-origin != '' && needs.config.outputs.web-platforms != '[]' }}
     runs-on: ubuntu-24.04
     permissions: { id-token: write }
     steps:

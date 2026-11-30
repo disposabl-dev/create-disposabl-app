@@ -1,7 +1,7 @@
 name: Exact app generator
 on:
   pull_request:
-    paths: ['apps/apps/**', 'packages/backend/**', 'packages/package.json', 'packages/bun.lock', 'packages/create-disposabl-app/**', 'packages/cli/**', '.github/**', 'packages/disposabl-kit/**', 'packages/skills/**', 'package.json', 'bun.lock', 'scripts/*.mjs', 'README.md']
+    paths: ['apps/apps/**', 'packages/backend/**', 'packages/package.json', 'packages/bun.lock', 'packages/create-disposabl-app/**', '.github/**', 'packages/disposabl-kit/**', 'packages/skills/**', 'package.json', 'bun.lock', 'scripts/*.mjs', 'README.md']
   push:
     branches: [main]
 concurrency:
