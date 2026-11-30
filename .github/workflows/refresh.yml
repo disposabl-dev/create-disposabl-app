@@ -11,6 +11,10 @@ on:
         description: Qualify a single platform (default runs all four)
         type: choice
         options: [all, web, android, ios, macos]
+      r2_only:
+        description: Only rebuild & publish the R2 repack kit/SuperBases from the latest qualified cache
+        type: boolean
+        default: false
 permissions: { contents: read }
 concurrency: { group: 'exact-refresh-${{ github.ref }}', cancel-in-progress: false }
 jobs:
@@ -25,6 +29,7 @@ jobs:
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]] && echo "ref=$ref" >> "$GITHUB_OUTPUT"
   cache:
     needs: resolve
+    if: ${{ !inputs.r2_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +40,7 @@ jobs:
       exact: ${{ needs.resolve.outputs.ref }}
   boat:
     needs: resolve
-    if: github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all')
+    if: ${{ !inputs.r2_only && github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -75,7 +80,7 @@ jobs:
 
   r2-repack-kit:
     needs: [resolve, publish]
-    if: github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all')
+    if: ${{ always() && github.ref == 'refs/heads/main' && (inputs.r2_only || (needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -110,9 +115,12 @@ jobs:
         run: |
           set -euo pipefail
           platform=$([[ "${{ matrix.part }}" == common ]] && echo web || echo "${{ matrix.part }}")
-          tags=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -er 'first.tags | tojson')
+          meta=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -er 'first')
+          tags=$(jq -er '.tags | tojson' <<< "$meta")
+          ref=$(jq -er '.exact' <<< "$meta")
           echo "EXACT_CACHE_TAGS=$tags" >> "$GITHUB_ENV"
-          export EXACT_CACHE_TAGS="$tags"
+          echo "EXACT_REF=$ref" >> "$GITHUB_ENV"
+          export EXACT_CACHE_TAGS="$tags" EXACT_REF="$ref"
           if [[ "$platform" == web ]]; then
             bash .github/ci/setup.sh web
           else
