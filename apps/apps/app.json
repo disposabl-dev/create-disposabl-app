@@ -1,0 +1,70 @@
+{
+  "$schema": ".exact/checkout/scripts/app.schema.json",
+  "name": "Apps",
+  "short_name": "Apps",
+  "id": "com.example.apps-8d662a",
+  "start_url": "/",
+  "display": "standalone",
+  "env": [
+    "CONVEX_ORIGIN",
+    "CONVEX_SITE_ORIGIN"
+  ],
+  "app": {
+    "id": "com.example.apps-8d662a",
+    "name": "Apps"
+  },
+  "variants": {
+    "preview": {
+      "idSuffix": ".preview",
+      "name": "Apps Preview"
+    }
+  },
+  "host": {
+    "web": {
+      "head": [
+        { "script": { "src": "/assets/platform-web.js?v=2", "defer": true } }
+      ]
+    },
+    "android": {
+      "id": "dev.disposabl.exact"
+    },
+    "ios": {
+      "minimumOS": "17.0",
+      "deviceFamily": [
+        "iphone",
+        "ipad"
+      ]
+    },
+    "macos": {
+      "minimumOS": "14.0",
+      "window": {
+        "width": 900,
+        "height": 700
+      }
+    },
+    "linux": {},
+    "windows": {}
+  },
+  "deploy": {
+    "store": {
+      "web": "0",
+      "ios": "0",
+      "macos": "0",
+      "linux": "0",
+      "windows": "0"
+    }
+  },
+  "version": "0.1.0",
+  "icons": [
+    {
+      "src": "assets/icon.png",
+      "type": "image/png",
+      "sizes": "1024x1024",
+      "purpose": "any"
+    }
+  ],
+  "before_build": [
+    "bun",
+    "scripts/locales.mjs"
+  ]
+}

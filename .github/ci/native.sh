@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Run in the app directory after setup.sh supplies EXACT.
+set -euo pipefail
+phase=${1:?expected prepare, build, or publish}; platform=${2:?expected android, ios, or macos}
+: "${RUNNER_TEMP:?}"
+case "$platform" in android|ios|macos) ;; *) exit 2 ;; esac
+out="$RUNNER_TEMP/$platform-artifacts"
+restore=
+if [[ "$phase" == prepare && ${3:-} == restore ]]; then
+  bash "$(dirname "$0")/setup.sh" "$platform" restore & restore=$!
+  unset GH_TOKEN
+  trap 'wait "$restore" || true' EXIT
+fi
+if [[ "$platform" != android && "$phase" != publish ]]; then
+  ci_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  source "$ci_dir/apple-linux.sh"
+  apple_linux "$phase" "$platform" "$ci_dir"
+  apple_root=${EXACT_APPLE_ROOT:-$RUNNER_TEMP/exact-apple}
+  export EXACT_APPLE_SDK="$apple_root/$platform" EXACT_APPLE_LLVM_BIN=/usr/lib/llvm-23/bin
+  export PATH="$apple_root/bin:$apple_root/swift/usr/bin:$EXACT_APPLE_LLVM_BIN:$PATH"
+  if [[ "$phase" == build && -f "$CARGO_TARGET_DIR/GeneratedBatch.swift" && -f "$EXACT/kernel/build/apple-batch.mjs" ]]; then
+    bun "$EXACT/kernel/build/apple-batch.mjs"
+    generated="$EXACT/host/apple/Sources/ExactCore/GeneratedBatch.swift"
+    if cmp -s "$generated" "$CARGO_TARGET_DIR/GeneratedBatch.swift"; then
+      touch -r "$CARGO_TARGET_DIR/GeneratedBatch.swift" "$generated"
+    fi
+  fi
+fi
+case "$phase" in
+  prepare)
+    : "${EXACT:?}"
+    case "$platform" in
+      android)
+        : "${ANDROID_HOME:?}"
+        sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        yes | "$sdk" --licenses >/dev/null || true
+        "$sdk" 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;27.1.12297006'
+        bash "$(dirname "$0")/android-tools.sh" install >/dev/null
+        target=aarch64-linux-android ;;
+      ios) target=aarch64-apple-ios ;;
+      macos) target=aarch64-apple-darwin ;;
+    esac
+    # The SDK installers and cache transfer are independent. Rust uses the restored tree.
+    if [[ -n "$restore" ]]; then wait "$restore"; trap - EXIT; fi
+    cargo_check="$EXACT/scripts/cargo-check.mjs"
+    android_profile="$CARGO_TARGET_DIR/.android-release-per-crate-v1"
+    profile=
+    # Switch Android builds when the refresh has qualified a matching Rust cache.
+    if [[ "$platform" == android && ( ${EXACT_ANDROID_CACHE_SEED:-} == 1 || -f "$android_profile" ) ]]; then
+      profile=android
+    elif [[ $(git hash-object "$cargo_check") == d7768e7b031d561b831ea64c08905887088d2f06 ]]; then
+      profile=legacy
+    fi
+    if [[ -n "$profile" ]]; then
+      python3 - "$cargo_check" "$profile" <<'PYCODE'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+if sys.argv[2] == "android":
+    old = "export function wholeProgram(kind, profile) {\n"
+    new = old + """  if (kind === 'android' && profile === 'release') return ['--config','profile.release.lto="off"','--config','profile.release.codegen-units=16'];\n"""
+else:
+    old = """profile === 'release' ? ['--config','profile.release.lto="fat"']"""
+    new = """['release','balanced'].includes(profile) ? ['--config',`profile.${profile}.lto="off"`,'--config',`profile.${profile}.codegen-units=16`]"""
+if source.count(old) != 1:
+    sys.exit("Exact's Cargo profile hook has changed")
+path.write_text(source.replace(old, new))
+PYCODE
+      if [[ "$profile" == android ]]; then
+        touch "$android_profile"
+        echo 'Android Rust release profile: LTO off, 16 codegen units'
+      fi
+    fi
+    pin=$(bun -e 'console.log(Bun.TOML.parse(await Bun.file(process.env.EXACT + "/rust-toolchain.toml").text()).toolchain.channel)')
+    rustup toolchain install "$pin" --profile minimal --target "$target"
+    host=$(rustc +"$pin" -vV | awk '/^host:/ {print $2}')
+    cargo +"$pin" run --locked --manifest-path "$EXACT/vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml" -- --target "$host" --target "$target"
+    ;;
+  build)
+    mkdir -p "$out"
+    case "$platform" in
+      android)
+        : "${ANDROID_APK_SIGNING:?Missing the Android APK signing key}" "${ANDROID_HOME:?}"
+        signing=$(mktemp -d "$RUNNER_TEMP/android-signing.XXXXXX")
+        trap 'rm -rf "$signing"' EXIT
+        export EXACT_KEYSTORE="$signing/key.p12" EXACT_KEY_ALIAS=android EXACT_UPDATE_TRUST=production
+        EXACT_KEYSTORE_PASSWORD=$(jq -er '.password | select(type == "string" and length > 0)' <<< "$ANDROID_APK_SIGNING")
+        echo "::add-mask::$EXACT_KEYSTORE_PASSWORD"
+        export EXACT_KEYSTORE_PASSWORD EXACT_KEY_PASSWORD="$EXACT_KEYSTORE_PASSWORD"
+        jq -er '.keystore | select(type == "string" and length > 0)' <<< "$ANDROID_APK_SIGNING" | base64 --decode > "$EXACT_KEYSTORE"
+        unset ANDROID_APK_SIGNING
+        for attempt in 1 2; do
+          if { bun exact.mjs android --release --no-install --json > "$out/build.json"; } 2>&1 | tee "$signing/build.log" >&2; then break; fi
+          [[ "$attempt" == 1 ]] && grep -Fq 'Received status code 429 from server' "$signing/build.log" || exit 1
+          echo 'Gradle dependency download was rate-limited. Retrying on this runner in 15 seconds.' >&2
+          sleep 15
+        done
+        cp "$(jq -er '.path' "$out/build.json")" "$out/app.apk"
+        apksigner=$(bash "$(dirname "$0")/android-tools.sh" path)
+        "$apksigner" verify --print-certs "$out/app.apk" > "$signing/cert.txt"
+        expected=$(keytool -exportcert -keystore "$EXACT_KEYSTORE" -storepass:env EXACT_KEYSTORE_PASSWORD -alias android | shasum -a 256 | cut -d ' ' -f 1)
+        actual=$(awk -F 'certificate SHA-256 digest: ' '/certificate SHA-256 digest:/ {print tolower($NF)}' "$signing/cert.txt" | sort -u)
+        [[ "$expected" =~ ^[0-9a-f]{64}$ && "$actual" == "$expected" ]] || {
+          echo "APK signing key mismatch. Expected $expected. Found ${actual:-no certificate}." >&2; exit 1;
+        } ;;
+      ios)
+        bun exact.mjs ios --device --release --unsigned --archive "$out/app.ipa" --json > "$out/build.json"
+        unzip -tq "$out/app.ipa" >/dev/null
+        unpacked=$(mktemp -d "$RUNNER_TEMP/ios-archive.XXXXXX")
+        trap 'rm -rf -- "$unpacked"' EXIT
+        unzip -q "$out/app.ipa" 'Payload/*' -d "$unpacked"
+        bundles=("$unpacked"/Payload/*.app)
+        [[ ${#bundles[@]} == 1 && -d "${bundles[0]}" ]]
+        apple_verify_bundle "${bundles[0]}" ios "$out" ;;
+      macos)
+        EXACT_IDENTITY=- bun exact.mjs mac --release --json > "$out/build.json"
+        bundle=$(jq -er '.path | select(endswith(".app"))' "$out/build.json")
+        apple_verify_bundle "$bundle" macos "$out"
+        rm -f -- "$out/app.zip"
+        (cd "$(dirname "$bundle")" && zip -q -r -y "$out/app.zip" "$(basename "$bundle")")
+        unzip -tq "$out/app.zip" >/dev/null ;;
+    esac ;;
+  publish)
+    case "$platform" in android) file="$out/app.apk" ;; ios) file="$out/app.ipa" ;; macos) file="$out/app.zip" ;; esac
+    [[ -s "$file" ]] || { echo "Missing $file" >&2; exit 1; }
+    [[ ${EXACT_BUILD_NUMBER:-} =~ ^[1-9][0-9]{0,9}$ ]] || { echo '::error::Expected a numeric CI build number'; exit 1; }
+    private=$(mktemp -d "$RUNNER_TEMP/appdrop.XXXXXX"); trap 'rm -rf "$private"' EXIT
+    export APPDROP_HOME="$private/home"; umask 077
+    source "$(dirname "${BASH_SOURCE[0]}")/convex-env.sh"
+    name="APPDROP_$(tr '[:lower:]' '[:upper:]' <<< "$platform")"
+    drop=$(convex_env get "$name")
+    url_filter='.url | select(test("^https://appdrop\\.app/d/[A-Za-z0-9]+$"))'
+    key_filter='.manageKey | select(type == "string" and test("^[!-~]+$"))'
+    installer="$RUNNER_TEMP/installer-$platform.json"
+    appdrop_args=(--origin https://appdrop.app --json)
+    unset APPDROP_MANAGE_KEY
+    if [[ -n "$drop" ]]; then
+      url=$(jq -er "$url_filter" <<< "$drop")
+      key=$(jq -er "$key_filter" <<< "$drop")
+      version=$(curl -fsS --max-time 15 "https://appdrop.app/api/drops/${url##*/}" |
+        jq -er '.version | select(test("^[1-9][0-9]{0,9}$"))')
+      # A rerun can resume after the binary upload without creating another version.
+      if (( version >= EXACT_BUILD_NUMBER )); then
+        [[ "$version" == "$EXACT_BUILD_NUMBER" ]] || { echo '::error::AppDrop already has a newer build'; exit 1; }
+        jq -cn --arg url "$url" '{url: $url}' > "$installer"
+        exit 0
+      fi
+      if [[ "${GITHUB_ACTIONS:-}" == true ]]; then printf '::add-mask::%s\n' "${key//%/%25}"; fi
+      export APPDROP_MANAGE_KEY="$key"
+      appdrop_args+=(--update "$url")
+    fi
+    # AppDrop returns management credentials in JSON, including on updates.
+    if ! env -u GH_TOKEN -u CONVEX_DEPLOY_KEY bunx --bun appdrop@0.12.0 "$file" "${appdrop_args[@]}" > "$private/result.json" 2> "$private/log"; then
+      echo '::error::AppDrop upload failed'; exit 1
+    fi
+    published=$(jq -er "$url_filter" "$private/result.json")
+    if [[ -z "$drop" ]]; then
+      jq -ce "{url: ($url_filter), manageKey: ($key_filter)}" "$private/result.json" | convex_env set "$name"
+    elif [[ "$published" != "$url" ]]; then
+      echo '::error::AppDrop returned an unexpected install link'; exit 1
+    fi
+    jq -cn --arg url "$published" '{url: $url}' > "$installer" ;;
+  *) exit 2 ;;
+esac
