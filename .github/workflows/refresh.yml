@@ -125,6 +125,7 @@ jobs:
             bash .github/ci/setup.sh web
           else
             bash .github/ci/setup.sh "$platform" checkout
+            export EXACT="$HOME/work/_temp/exact-sdk" CARGO_TARGET_DIR="$HOME/.cache/exact-native/cargo"
             (cd apps/apps && mkdir -p .exact && ln -sfn "$EXACT" .exact/checkout && bash "$GITHUB_WORKSPACE/.github/ci/native.sh" prepare "$platform" restore)
           fi
       - if: steps.check-r2.outputs.enabled == 'true'

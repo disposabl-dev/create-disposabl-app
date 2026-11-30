@@ -108,7 +108,7 @@ case "$PART" in
     elif [[ -d "$HOME/.cargo/hermes-lean-sys" ]]; then
       cp -a "$HOME/.cargo/hermes-lean-sys"/* "$STAGE/hermes/"
     fi
-    if [[ -d "${EXACT_APPLE_ROOT:-}/bin" ]]; then
+    if [[ -n "${EXACT_APPLE_ROOT:-}" && -d "$EXACT_APPLE_ROOT/bin" ]]; then
       cp -a "$EXACT_APPLE_ROOT/bin"/* "$STAGE/apple/bin/"
     else
       curl -fsSL https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o "$WORK/rcodesign.tgz"
@@ -175,6 +175,12 @@ CODESIGN
     r2_upload "$WORK/web-tools.tar.zst" "web-tools.tar.zst" ;;
 
   ios)
+    ci_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    source "$ci_dir/apple-linux.sh"
+    apple_linux build ios "$ci_dir"
+    apple_root=${EXACT_APPLE_ROOT:-$RUNNER_TEMP/exact-apple}
+    export EXACT_APPLE_SDK="$apple_root/ios" EXACT_APPLE_LLVM_BIN=/usr/lib/llvm-23/bin
+    export PATH="$apple_root/bin:$apple_root/swift/usr/bin:$EXACT_APPLE_LLVM_BIN:$PATH"
     python3 - "$EXACT/host/apple/native-extras.mjs" <<'PY'
 from pathlib import Path
 import sys
@@ -192,6 +198,12 @@ PY
     r2_upload "$WORK/template-base/base-extensions.json" "bases/ios-base-extensions.json" ;;
 
   macos)
+    ci_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    source "$ci_dir/apple-linux.sh"
+    apple_linux build macos "$ci_dir"
+    apple_root=${EXACT_APPLE_ROOT:-$RUNNER_TEMP/exact-apple}
+    export EXACT_APPLE_SDK="$apple_root/macos" EXACT_APPLE_LLVM_BIN=/usr/lib/llvm-23/bin
+    export PATH="$apple_root/bin:$apple_root/swift/usr/bin:$EXACT_APPLE_LLVM_BIN:$PATH"
     mkdir -p "$WORK/shim-bin"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/shim-bin/codesign"
     chmod +x "$WORK/shim-bin/codesign"
