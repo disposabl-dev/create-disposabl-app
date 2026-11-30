@@ -166,8 +166,8 @@ CODESIGN
     (cd "$STAGE" && tar -cf - . | zstd -T0 -3 -o "$WORK/repack-kit-common.tar.zst")
     r2_upload "$WORK/repack-kit-common.tar.zst" "repack-kit-common.tar.zst"
 
-    # Pack prebuilt web/wasm tools (tools.mjs keep)
-    (cd "$EXACT" && bun scripts/tools.mjs keep)
+    # Pack prebuilt web/wasm tools (already restored by setup.sh web, or build via tools.mjs keep)
+    [[ -d "$HOME/.cache/exact/tools" ]] || (cd "$EXACT" && bun scripts/tools.mjs keep)
     mkdir -p "$WORK/web-tools"
     [[ -d "$HOME/.cache/exact/tools" ]] && cp -a "$HOME/.cache/exact/tools" "$WORK/web-tools/tools"
     [[ -d "$HOME/.cache/exact/binaryen" ]] && cp -a "$HOME/.cache/exact/binaryen" "$WORK/web-tools/binaryen"
@@ -181,7 +181,7 @@ CODESIGN
     apple_root=${EXACT_APPLE_ROOT:-$RUNNER_TEMP/exact-apple}
     export EXACT_APPLE_SDK="$apple_root/ios" EXACT_APPLE_LLVM_BIN=/usr/lib/llvm-23/bin
     export PATH="$apple_root/bin:$apple_root/swift/usr/bin:$EXACT_APPLE_LLVM_BIN:$PATH"
-    python3 - "$EXACT/host/apple/native-extras.mjs" <<'PY'
+    python3 - "$EXACT/host/apple/native-extras.mjs" "$EXACT/host/apple/link.mjs" <<'PY'
 from pathlib import Path
 import sys
 p = Path(sys.argv[1])
@@ -189,11 +189,16 @@ src = p.read_text()
 old = "export const repackBase = ({ ios, tv, device, ipa, developmentArchive, distribution = false }, env = process.env) =>\n  !!(ios && !tv && (device ? ipa && developmentArchive : !ipa) && !distribution && env.EXACT_UPDATE_TRUST !== 'production' && experimental(env));"
 new = "export const repackBase = ({ ios, tv, device, ipa, developmentArchive, distribution = false }, env = process.env) =>\n  env.EXACT_SUPERBASE_BUILD === '1' || !!(ios && !tv && (device ? ipa && developmentArchive : !ipa) && !distribution && env.EXACT_UPDATE_TRUST !== 'production' && experimental(env));"
 if old in src: p.write_text(src.replace(old, new, 1))
+lp = Path(sys.argv[2])
+lsrc = lp.read_text()
+lold = "export function linksByPlan(production, args) {\n  return production ||"
+lnew = "export function linksByPlan(production, args) {\n  if (process.env.EXACT_SUPERBASE_BUILD === '1') return false;\n  return production ||"
+if lold in lsrc: lp.write_text(lsrc.replace(lold, lnew, 1))
 PY
     make_superbase_app "$WORK/template-base" ios
     cd "$WORK/template-base"
     EXACT_SUPERBASE_BUILD=1 EXACT_SUPERBASE_ALL_EXTS=1 EXACT_EXPERIMENTAL=1 EXACT_UPDATE_TRUST=production EXACT_UPDATE_GENESIS=1 \
-      bun exact.mjs ios --device --release --unsigned --link all --archive "$WORK/ios-repack-base.ipa" --json > "$WORK/ios.json"
+      bun exact.mjs ios --device --release --unsigned --archive "$WORK/ios-repack-base.ipa" --json > "$WORK/ios.json"
     r2_upload "$WORK/ios-repack-base.ipa" "bases/ios-repack-base.ipa"
     r2_upload "$WORK/template-base/base-extensions.json" "bases/ios-base-extensions.json" ;;
 
@@ -208,7 +213,7 @@ PY
     printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/shim-bin/codesign"
     chmod +x "$WORK/shim-bin/codesign"
     export PATH="$WORK/shim-bin:$PATH"
-    python3 - "$EXACT/host/apple/native-extras.mjs" <<'PY'
+    python3 - "$EXACT/host/apple/native-extras.mjs" "$EXACT/host/apple/link.mjs" <<'PY'
 from pathlib import Path
 import sys
 p = Path(sys.argv[1])
@@ -216,11 +221,16 @@ src = p.read_text()
 old = "export const repackBase = ({ ios, tv, device, ipa, developmentArchive, distribution = false }, env = process.env) =>\n  !!(ios && !tv && (device ? ipa && developmentArchive : !ipa) && !distribution && env.EXACT_UPDATE_TRUST !== 'production' && experimental(env));"
 new = "export const repackBase = ({ ios, tv, device, ipa, developmentArchive, distribution = false }, env = process.env) =>\n  env.EXACT_SUPERBASE_BUILD === '1' || !!(ios && !tv && (device ? ipa && developmentArchive : !ipa) && !distribution && env.EXACT_UPDATE_TRUST !== 'production' && experimental(env));"
 if old in src: p.write_text(src.replace(old, new, 1))
+lp = Path(sys.argv[2])
+lsrc = lp.read_text()
+lold = "export function linksByPlan(production, args) {\n  return production ||"
+lnew = "export function linksByPlan(production, args) {\n  if (process.env.EXACT_SUPERBASE_BUILD === '1') return false;\n  return production ||"
+if lold in lsrc: lp.write_text(lsrc.replace(lold, lnew, 1))
 PY
     make_superbase_app "$WORK/template-base" macos
     cd "$WORK/template-base"
     EXACT_SUPERBASE_BUILD=1 EXACT_SUPERBASE_ALL_EXTS=1 EXACT_EXPERIMENTAL=1 EXACT_UPDATE_TRUST=production EXACT_UPDATE_GENESIS=1 EXACT_IDENTITY=- \
-      bun exact.mjs mac --release --link all --json > "$WORK/mac.json"
+      bun exact.mjs mac --release --json > "$WORK/mac.json"
     cp -a "$(jq -er '.path' "$WORK/mac.json")" "$WORK/TemplateBase.app"
     (cd "$WORK" && tar -cf - TemplateBase.app | zstd -T0 -3 -o "$WORK/macos-repack-base.tar.zst")
     r2_upload "$WORK/macos-repack-base.tar.zst" "bases/macos-repack-base.tar.zst"
