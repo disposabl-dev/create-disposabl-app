@@ -56,6 +56,19 @@ windows_linux_install_deps() {
 windows_linux_write_fxc_shim() {
   local win_root=$1
   mkdir -p "$win_root/bin"
+  # Ubuntu's clang/lld/llvm packages do not always expose unversioned clang-cl / lld-link / llvm-lib symlinks.
+  if ! command -v clang-cl >/dev/null 2>&1; then
+    local cc_bin; cc_bin=$(command -v clang-cl-18 || command -v clang-18 || command -v clang)
+    ln -sfn "$cc_bin" "$win_root/bin/clang-cl"
+  fi
+  if ! command -v lld-link >/dev/null 2>&1; then
+    local ld_bin; ld_bin=$(command -v lld-link-18 || command -v lld-18 || command -v lld)
+    ln -sfn "$ld_bin" "$win_root/bin/lld-link"
+  fi
+  if ! command -v llvm-lib >/dev/null 2>&1; then
+    local ar_bin; ar_bin=$(command -v llvm-lib-18 || command -v llvm-ar-18 || command -v llvm-ar)
+    ln -sfn "$ar_bin" "$win_root/bin/llvm-lib"
+  fi
   cat > "$win_root/bin/fxc.exe" <<'SHIM'
 #!/usr/bin/env bash
 set -euo pipefail
