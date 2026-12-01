@@ -122,9 +122,9 @@ IS_PR=false;      [[ "$EVENT_NAME" == pull_request ]] && IS_PR=true
 RUN_WEB=false;    [[ "$EVENT_NAME" == push || "$WEB" == true || ( "$IS_PR" == true && "${PREVIEW_BUILD_ONLY:-false}" != true && ${#NATIVE_PLATFORMS[@]} -gt 0 ) ]] && RUN_WEB=true
 RUN_NATIVE=false; [[ "${PREVIEW_BUILD_ONLY:-false}" != true && ${#NATIVE_PLATFORMS[@]} -gt 0 && ( "$EVENT_NAME" == push || "$IS_PR" == true ) ]] && RUN_NATIVE=true
 
-# 1. Pull compact R2 kit + pre-install appdrop CLI + notify web building in parallel (~6s)
-pid_appdrop="" pid_web_start=""
-if [[ "$RUN_NATIVE" == true ]]; then
+# 1. Pull compact R2 kit + pre-install appdrop CLI + notify building in parallel (~5s)
+pid_appdrop="" pid_web_start="" pid_pr_start=""
+if [[ "$RUN_NATIVE" == true ]] && printf '%s\n' "${NATIVE_PLATFORMS[@]}" | grep -Eqx 'android|ios|macos'; then
   (mkdir -p "$RUNNER_TEMP/appdrop-cli" && cd "$RUNNER_TEMP/appdrop-cli" && bun add --silent appdrop@0.12.0) >/dev/null 2>&1 &
   pid_appdrop=$!
 fi
@@ -132,6 +132,9 @@ if [[ "$EVENT_NAME" == push && "$RUN_WEB" == true && "$WEB" == true ]]; then
   echo "build" > "$STATUS_DIR/web.started"
   report_platform web '' building build &
   pid_web_start=$!
+elif [[ "$IS_PR" == true && "${REPORT_PR:-false}" == true && -n "${REPORT_ORIGIN:-}" ]]; then
+  NATIVE_PLATFORMS="$NATIVE_JSON" bash "$ci_dir/report-pr.sh" >/dev/null 2>&1 &
+  pid_pr_start=$!
 fi
 
 KIT_READY=false
@@ -151,6 +154,7 @@ fi
 [[ -n "$pid_appdrop" ]] && wait "$pid_appdrop" && [[ -x "$RUNNER_TEMP/appdrop-cli/node_modules/.bin/appdrop" ]] && \
   export EXACT_APPDROP_BIN="$RUNNER_TEMP/appdrop-cli/node_modules/.bin/appdrop" || true
 [[ -n "$pid_web_start" ]] && wait "$pid_web_start" || true
+[[ -n "$pid_pr_start" ]] && wait "$pid_pr_start" || true
 
 ensure_fallback_cache_meta() {
   [[ -n "${EXACT_CACHE_TAGS:-}" && -n "${FALLBACK_EXACT_REF:-}" ]] && return 0

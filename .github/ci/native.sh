@@ -190,7 +190,7 @@ PYCODE
         } ;;
       ios)
         export EXACT_APPLE_SDK="$EXACT_APPLE_ROOT/ios" EXACT_EXPERIMENTAL=1 EXACT_UPDATE_TRUST="${EXACT_UPDATE_TRUST:-development}"
-        export EXACT_REPACK_ALLOW_PRODUCTION=1 EXACT_REPACK_RECEIPT_HELPER="$ci_dir/repack-receipt.mjs"
+        export EXACT_REPACK_ALLOW_PRODUCTION=1 EXACT_REPACK_FAST_RECEIPT=1 EXACT_REPACK_RECEIPT_HELPER="$ci_dir/repack-receipt.mjs"
         rc=0
         bun "$EXACT/host/apple/repack.mjs" \
           --base "$EXACT_R2_KIT/bases/ios-repack-base.ipa" \
@@ -214,15 +214,29 @@ PYCODE
         unzip -q "$out/app.zip" -d "$unpacked"
         python3 "$ci_dir/verify-apple-macho.py" "$unpacked"/*.app macos "$app_id" ;;
       linux)
-        # Linux embeds plan/bytecode directly in the ELF binary; Contract/TS edits ship via signed OTA
-        # (`updates.mjs plan linux`), and native/first builds fall back cleanly to the warm Cargo cache.
-        echo 'repack refused: linux binary requires warm-cache release build' >&2
-        exit 3 ;;
+        base_bin="$EXACT_R2_KIT/bases/linux-repack-base/TemplateBase-linux"
+        [[ -x "$base_bin" ]] || { echo 'repack refused: linux R2 SuperBase not yet published' >&2; exit 3; }
+        export EXACT_UPDATE_TRUST="${EXACT_UPDATE_TRUST:-production}"
+        rc=0
+        bun "$ci_dir/repack-linux.mjs" \
+          --base "$base_bin" \
+          --bake-bin "$EXACT_BAKE_TOOL" \
+          --out "$out/app-linux-x64.tar.gz" . || rc=$?
+        if (( rc != 0 )); then exit "$rc"; fi
+        test -s "$out/app-linux-x64.tar.gz"
+        tar -tzf "$out/app-linux-x64.tar.gz" >/dev/null ;;
       windows)
-        # Windows embeds plan/bytecode in the PE binary; unchanged commits skip via `windows-deploy.mjs plan`,
-        # and changed commits fall back cleanly to the warm Ubuntu cross-compile cache.
-        echo 'repack refused: windows binary requires warm-cache cross-build' >&2
-        exit 3 ;;
+        base_dir="$EXACT_R2_KIT/bases/windows-repack-base"
+        [[ -s "$base_dir/TemplateBase-windows.exe" ]] || { echo 'repack refused: windows R2 SuperBase not yet published' >&2; exit 3; }
+        export EXACT_UPDATE_TRUST="${EXACT_UPDATE_TRUST:-production}"
+        rc=0
+        bun "$ci_dir/repack-windows.mjs" \
+          --base-dir "$base_dir" \
+          --bake-bin "$EXACT_BAKE_TOOL" \
+          --out "$out/app-windows-x64.zip" . || rc=$?
+        if (( rc != 0 )); then exit "$rc"; fi
+        test -s "$out/app-windows-x64.zip"
+        unzip -tq "$out/app-windows-x64.zip" >/dev/null ;;
     esac ;;
   publish)
     case "$platform" in
@@ -240,20 +254,30 @@ PYCODE
       version="${EXACT_VERSION:-$(jq -er '.version // "0.1.0"' app.json)}"
       asset_name=$(basename "$file")
       label=$([[ "$platform" == linux ]] && echo Linux || echo Windows)
-      tag="exact-${platform}-v${version}-b${EXACT_BUILD_NUMBER}"
-      notes="Automated ${label} x64 release v${version} (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
-      if [[ "$platform" == windows && -n "${EXACT_WINDOWS_FINGERPRINT:-}" ]]; then
-        notes=$(printf '%s\n\nwindows-fingerprint:%s' "$notes" "$EXACT_WINDOWS_FINGERPRINT")
+      release_flags=()
+      if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && -n "${PR_NUMBER:-}" ]]; then
+        tag="exact-${platform}-pr-${PR_NUMBER}"
+        title="${label} PR #${PR_NUMBER} (#${EXACT_BUILD_NUMBER})"
+        notes="Automated ${label} x64 PR #${PR_NUMBER} preview (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
+        release_flags=(--prerelease)
+      else
+        tag="exact-${platform}-v${version}-b${EXACT_BUILD_NUMBER}"
+        title="${label} v${version} (#${EXACT_BUILD_NUMBER})"
+        notes="Automated ${label} x64 release v${version} (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
+        if [[ "$platform" == windows && -n "${EXACT_WINDOWS_FINGERPRINT:-}" ]]; then
+          notes=$(printf '%s\n\nwindows-fingerprint:%s' "$notes" "$EXACT_WINDOWS_FINGERPRINT")
+        fi
       fi
       if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
         gh release upload "$tag" "$file" --clobber -R "$GITHUB_REPOSITORY"
-        gh release edit "$tag" --notes "$notes" -R "$GITHUB_REPOSITORY"
+        gh release edit "$tag" --title "$title" --notes "$notes" "${release_flags[@]}" -R "$GITHUB_REPOSITORY"
       else
         gh release create "$tag" "$file" \
           -R "$GITHUB_REPOSITORY" \
           --target "$GITHUB_SHA" \
-          --title "${label} v${version} (#${EXACT_BUILD_NUMBER})" \
-          --notes "$notes"
+          --title "$title" \
+          --notes "$notes" \
+          "${release_flags[@]}"
       fi
       published=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets \
         --jq --arg name "$asset_name" '.assets[] | select(.name == $name) | .url' | head -n 1)

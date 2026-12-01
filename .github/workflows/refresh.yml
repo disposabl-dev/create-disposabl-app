@@ -88,7 +88,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [common, ios, macos, android]
+        part: ${{ fromJSON(inputs.r2_only && inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform == 'web' && 'common' || inputs.platform) || '["common","ios","macos","android","linux","windows"]') }}
     runs-on: ubuntu-24.04
     env:
       EXACT_REF: ${{ needs.resolve.outputs.ref }}
