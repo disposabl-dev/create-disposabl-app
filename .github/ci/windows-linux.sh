@@ -74,19 +74,26 @@ windows_linux_write_fxc_shim() {
 set -euo pipefail
 win_root="${EXACT_WINDOWS_ROOT:?}"
 export WINEDEBUG=-all
+export WINEDLLOVERRIDES="d3dcompiler_47=n"
 export WINEPREFIX="${EXACT_WINDOWS_WINEPREFIX:-$win_root/wineprefix}"
+mkdir -p "$WINEPREFIX"
 wine_bin=$(command -v wine64 || command -v wine)
+to_win() {
+  local abs
+  abs=$(realpath -m "$1")
+  printf 'Z:%s' "${abs//\//\\}"
+}
 args=()
 convert_next=0
 for arg in "$@"; do
   if (( convert_next )); then
-    args+=("$(winepath -w "$arg")")
+    args+=("$(to_win "$arg")")
     convert_next=0
   elif [[ "$arg" == /Fo || "$arg" == /Fh || "$arg" == /Fc || "$arg" == /Fd || "$arg" == /Fe ]]; then
     args+=("$arg")
     convert_next=1
   elif [[ "$arg" == /*/* ]] || [[ "$arg" != /* && -e "$arg" ]]; then
-    args+=("$(winepath -w "$arg")")
+    args+=("$(to_win "$arg")")
   else
     args+=("$arg")
   fi
@@ -192,15 +199,38 @@ subprocess.run(["msiextract", "-C", str(extract_dir), str(msi_path)], check=True
 
 fxc_out = win_root / "fxc"
 fxc_out.mkdir(parents=True, exist_ok=True)
+def is_pe64(path):
+    data = path.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return False
+    pe = int.from_bytes(data[0x3c:0x40], "little")
+    return pe + 6 <= len(data) and data[pe:pe+4] == b"PE\0\0" and int.from_bytes(data[pe+4:pe+6], "little") == 0x8664
+
 for want in ("fxc.exe", "d3dcompiler_47.dll"):
     matches = [p for p in extract_dir.rglob("*") if p.is_file() and p.name.lower() == want]
+    pe64 = [p for p in matches if is_pe64(p)]
     x64 = [p for p in matches if "x64" in [part.lower() for part in p.parts]]
-    chosen = (x64 or matches)[0]
+    chosen = (pe64 or x64 or matches)[0]
     shutil.copy2(chosen, fxc_out / want)
+# Copy x64 CRT DLLs beside fxc.exe so Wine loads them without needing system32 setup
+for dll in (win_root / "redist").rglob("*.dll"):
+    shutil.copy2(dll, fxc_out / dll.name)
 PY
     )
   fi
 
   windows_linux_write_fxc_shim "$win_root"
   windows_linux_env
+  # Quick 1-second self-test that wine64 + fxc.exe compiles DX11 DXBC shaders cleanly
+  local fxc_test
+  fxc_test=$(mktemp -d "${RUNNER_TEMP:-/tmp}/exact-fxc-test.XXXXXX")
+  printf 'float4 main() : SV_Position { return float4(0,0,0,1); }\n' > "$fxc_test/t.hlsl"
+  if ! "$win_root/bin/fxc.exe" /nologo /T vs_5_0 /E main /Fo "$fxc_test/t.dxbc" "$fxc_test/t.hlsl"; then
+    echo "fxc.exe self-test failed; file info:" >&2
+    file "$win_root/fxc/fxc.exe" "$win_root/fxc/d3dcompiler_47.dll" >&2 || true
+    rm -rf "$fxc_test"
+    exit 1
+  fi
+  test -s "$fxc_test/t.dxbc"
+  rm -rf "$fxc_test"
 }
