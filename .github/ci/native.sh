@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Run in the app directory after setup.sh supplies EXACT.
 set -euo pipefail
-phase=${1:?expected prepare, build, repack, or publish}; platform=${2:?expected android, ios, or macos}
+phase=${1:?expected prepare, build, repack, or publish}; platform=${2:?expected android, ios, macos, or linux}
 : "${RUNNER_TEMP:?}"
-case "$platform" in android|ios|macos) ;; *) exit 2 ;; esac
+case "$platform" in android|ios|macos|linux) ;; *) exit 2 ;; esac
 out="$RUNNER_TEMP/$platform-artifacts"
 ci_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 restore=
@@ -12,7 +12,7 @@ if [[ "$phase" == prepare && ${3:-} == restore ]]; then
   unset GH_TOKEN
   trap 'wait "$restore" || true' EXIT
 fi
-if [[ "$platform" != android && "$phase" != publish && "$phase" != repack ]]; then
+if [[ ( "$platform" == ios || "$platform" == macos ) && "$phase" != publish && "$phase" != repack ]]; then
   source "$ci_dir/apple-linux.sh"
   apple_linux "$phase" "$platform" "$ci_dir"
   apple_root=${EXACT_APPLE_ROOT:-$RUNNER_TEMP/exact-apple}
@@ -39,6 +39,12 @@ case "$phase" in
         target=aarch64-linux-android ;;
       ios) target=aarch64-apple-ios ;;
       macos) target=aarch64-apple-darwin ;;
+      linux)
+        sudo apt-get -qq update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends \
+          pkg-config clang libudev-dev libinput-dev libdrm-dev libgbm-dev \
+          libxkbcommon-dev libfontconfig1-dev libfreetype-dev libwayland-dev >/dev/null
+        target=x86_64-unknown-linux-gnu ;;
     esac
     # The SDK installers and cache transfer are independent. Rust uses the restored tree.
     if [[ -n "$restore" ]]; then wait "$restore"; trap - EXIT; fi
@@ -121,6 +127,12 @@ PYCODE
         rm -f -- "$out/app.zip"
         (cd "$(dirname "$bundle")" && zip -q -r -y "$out/app.zip" "$(basename "$bundle")")
         unzip -tq "$out/app.zip" >/dev/null ;;
+      linux)
+        EXACT_UPDATE_TRUST="${EXACT_UPDATE_TRUST:-production}" \
+          bun --no-env-file "$ci_dir/build-linux-release.mjs" --out "$out" --json > "$out/build.json"
+        archive=$(jq -er '.path | select(endswith(".tar.gz"))' "$out/build.json")
+        test -s "$archive"
+        tar -tzf "$archive" >/dev/null ;;
     esac ;;
   repack)
     # Fast zero-Cargo, zero-Swift, zero-Gradle repack using R2 Universal SuperBases.
@@ -187,11 +199,43 @@ PYCODE
         trap 'rm -rf -- "$unpacked"' EXIT
         unzip -q "$out/app.zip" -d "$unpacked"
         python3 "$ci_dir/verify-apple-macho.py" "$unpacked"/*.app macos "$app_id" ;;
+      linux)
+        # Linux embeds plan/bytecode directly in the ELF binary; Contract/TS edits ship via signed OTA
+        # (`updates.mjs plan linux`), and native/first builds fall back cleanly to the warm Cargo cache.
+        echo 'repack refused: linux binary requires warm-cache release build' >&2
+        exit 3 ;;
     esac ;;
   publish)
-    case "$platform" in android) file="$out/app.apk" ;; ios) file="$out/app.ipa" ;; macos) file="$out/app.zip" ;; esac
+    case "$platform" in
+      android) file="$out/app.apk" ;;
+      ios) file="$out/app.ipa" ;;
+      macos) file="$out/app.zip" ;;
+      linux) file="$out/app-linux-x64.tar.gz" ;;
+    esac
     [[ -s "$file" ]] || { echo "Missing $file" >&2; exit 1; }
     [[ ${EXACT_BUILD_NUMBER:-} =~ ^[1-9][0-9]{0,9}$ ]] || { echo '::error::Expected a numeric CI build number'; exit 1; }
+    installer="$RUNNER_TEMP/installer-$platform.json"
+    if [[ "$platform" == linux ]]; then
+      : "${GH_TOKEN:?Missing GH_TOKEN for Linux GitHub release publish}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
+      version="${EXACT_VERSION:-$(jq -er '.version // "0.1.0"' app.json)}"
+      tag="exact-linux-v${version}-b${EXACT_BUILD_NUMBER}"
+      notes="Automated Linux x64 release v${version} (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
+      if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+        gh release upload "$tag" "$file" --clobber -R "$GITHUB_REPOSITORY"
+        gh release edit "$tag" --notes "$notes" -R "$GITHUB_REPOSITORY"
+      else
+        gh release create "$tag" "$file" \
+          -R "$GITHUB_REPOSITORY" \
+          --target "$GITHUB_SHA" \
+          --title "Linux v${version} (#${EXACT_BUILD_NUMBER})" \
+          --notes "$notes"
+      fi
+      published=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets \
+        --jq '.assets[] | select(.name == "app-linux-x64.tar.gz") | .url' | head -n 1)
+      [[ "$published" =~ ^https:// ]] || { echo '::error::Linux GitHub release upload did not return an asset URL'; exit 1; }
+      jq -cn --arg url "$published" '{url: $url}' > "$installer"
+      exit 0
+    fi
     private=$(mktemp -d "$RUNNER_TEMP/appdrop.XXXXXX"); trap 'rm -rf "$private"' EXIT
     export APPDROP_HOME="$private/home"; umask 077
     source "$(dirname "${BASH_SOURCE[0]}")/convex-env.sh"

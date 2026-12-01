@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Fast Cloudflare R2 repack-kit bootstrapper for GitHub Actions & Boat CI.
 # Downloads the compact common kit (~100 MB) + requested platform base(s) in parallel (~3-5s on GHA).
-# Usage: bash .github/ci/r2-kit.sh <all|web|android|ios|macos> [kit-dir]
+# Usage: bash .github/ci/r2-kit.sh <all|web|android|ios|macos|linux> [kit-dir]
 set -euo pipefail
 
-TARGET=${1:?Expected all|web|android|ios|macos}
+TARGET=${1:?Expected all|web|android|ios|macos|linux}
 KIT_DIR=${2:-${RUNNER_TEMP:-/tmp}/exact-r2-kit}
 R2_BASE=${EXACT_R2_BASE_URL:-https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2}
 

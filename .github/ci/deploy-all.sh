@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Single-runner orchestrator for all enabled Disposabl platforms (web/api/mcp + android/ios/macos).
-# Runs web (Convex deploy + static hosting) and all enabled native platforms concurrently on ONE runner:
+# Single-runner orchestrator for all enabled Disposabl platforms (web/api/mcp + android/ios/macos/linux).
+# Runs web (Convex deploy + static hosting) and all enabled Linux-hosted native platforms concurrently on ONE runner:
 #   1. OTA first (updates.mjs plan): JS/contract-only edits push signed OTAs in ~6-10s (no binary rebuild, no build-number bump).
-#   2. Fast R2 production repack (~30s): native/first builds repack from production store=A SuperBases, publish to AppDrop, and seed OTA seq 0.
-#   3. Automatic full-build fallback (exit 3): custom Rust/Swift/Kotlin/GPU/Widgets compile in full and seed OTA seq 0.
+#   2. Fast R2 production repack (~30s): native/first builds repack from production store=A SuperBases, publish, and seed OTA seq 0.
+#   3. Automatic full-build fallback (exit 3): Linux and custom Rust/Swift/Kotlin/GPU/Widgets compile with warm caches and seed OTA seq 0.
 set -euo pipefail
 
 ci_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -126,10 +126,12 @@ if [[ "$RUN_NATIVE" == true ]]; then
   GITHUB_ENV="$ORIGINS_ENV" bash "$ci_dir/web.sh" origins
   set -a && source "$ORIGINS_ENV" && set +a
   # Patch Apple SDK compatibility & generated Swift batch once upfront so parallel iOS/macOS subshells never race
-  python3 "$ci_dir/apple-linux-compat.py" "$EXACT" ios
-  python3 "$ci_dir/apple-linux-compat.py" "$EXACT" macos
-  [[ -f "$EXACT/kernel/build/apple-batch.mjs" ]] && bun --no-env-file "$EXACT/kernel/build/apple-batch.mjs"
-  export EXACT_APPLE_COMPAT_READY=1
+  if [[ " ${NATIVE_PLATFORMS[*]} " == *" ios "* || " ${NATIVE_PLATFORMS[*]} " == *" macos "* ]]; then
+    python3 "$ci_dir/apple-linux-compat.py" "$EXACT" ios
+    python3 "$ci_dir/apple-linux-compat.py" "$EXACT" macos
+    [[ -f "$EXACT/kernel/build/apple-batch.mjs" ]] && bun --no-env-file "$EXACT/kernel/build/apple-batch.mjs"
+    export EXACT_APPLE_COMPAT_READY=1
+  fi
 fi
 
 # 3. Fan out web AND all enabled native platforms concurrently (each native platform gets an isolated git worktree)
@@ -268,10 +270,11 @@ fi
 
 for f in "$STATUS_DIR"/summary-*.md; do if [[ -f "$f" ]]; then cat "$f" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; fi; done
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  printf 'web_site=%s\nweb_url=%s\nweb_result=%s\n' \
+  printf 'web_site=%s\nweb_url=%s\nweb_result=%s\nexact_ref=%s\n' \
     "$(cat "$STATUS_DIR/web.site" 2>/dev/null || true)" \
     "$(cat "$STATUS_DIR/web.url" 2>/dev/null || true)" \
-    "$(cat "$STATUS_DIR/web.result" 2>/dev/null || echo skipped)" >> "$GITHUB_OUTPUT"
+    "$(cat "$STATUS_DIR/web.result" 2>/dev/null || echo skipped)" \
+    "${EXACT_REF:-${FALLBACK_EXACT_REF:-}}" >> "$GITHUB_OUTPUT"
 fi
 
 exit "$overall_rc"
