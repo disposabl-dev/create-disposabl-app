@@ -39,17 +39,22 @@ windows_linux_env() {
 }
 
 windows_linux_install_deps() {
-  local need=()
+  local need=() need_wine=0
   command -v clang-cl >/dev/null 2>&1 || need+=(clang)
   command -v lld-link >/dev/null 2>&1 || need+=(lld)
   command -v llvm-lib >/dev/null 2>&1 || need+=(llvm)
   command -v msiextract >/dev/null 2>&1 || need+=(msitools)
-  command -v wine64 >/dev/null 2>&1 || command -v wine >/dev/null 2>&1 || need+=(wine64)
+  command -v wine64 >/dev/null 2>&1 || command -v wine >/dev/null 2>&1 || need_wine=1
   command -v unzip >/dev/null 2>&1 || need+=(unzip)
   command -v zip >/dev/null 2>&1 || need+=(zip)
-  if (( ${#need[@]} > 0 )); then
+  if (( ${#need[@]} > 0 || need_wine )); then
     sudo apt-get -qq update
-    sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends "${need[@]}" >/dev/null
+    if (( ${#need[@]} > 0 )); then
+      sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends "${need[@]}" >/dev/null
+    fi
+    if (( need_wine )); then
+      sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y wine64 wine >/dev/null
+    fi
   fi
 }
 
@@ -73,8 +78,9 @@ windows_linux_write_fxc_shim() {
 #!/usr/bin/env bash
 set -euo pipefail
 win_root="${EXACT_WINDOWS_ROOT:?}"
-export WINEDEBUG=-all
-export WINEDLLOVERRIDES="d3dcompiler_47=n"
+export WINEDEBUG="${WINEDEBUG:--all}"
+export WINEARCH=win64
+export WINEDLLOVERRIDES="d3dcompiler_47=n,b"
 export WINEPREFIX="${EXACT_WINDOWS_WINEPREFIX:-$win_root/wineprefix}"
 mkdir -p "$WINEPREFIX"
 wine_bin=$(command -v wine64 || command -v wine)
@@ -226,7 +232,8 @@ PY
   fxc_test=$(mktemp -d "${RUNNER_TEMP:-/tmp}/exact-fxc-test.XXXXXX")
   printf 'float4 main() : SV_Position { return float4(0,0,0,1); }\n' > "$fxc_test/t.hlsl"
   if ! "$win_root/bin/fxc.exe" /nologo /T vs_5_0 /E main /Fo "$fxc_test/t.dxbc" "$fxc_test/t.hlsl"; then
-    echo "fxc.exe self-test failed; file info:" >&2
+    echo "fxc.exe self-test failed; re-running with WINEDEBUG=err+all:" >&2
+    WINEDEBUG=err+all "$win_root/bin/fxc.exe" /nologo /T vs_5_0 /E main /Fo "$fxc_test/t.dxbc" "$fxc_test/t.hlsl" >&2 || true
     file "$win_root/fxc/fxc.exe" "$win_root/fxc/d3dcompiler_47.dll" >&2 || true
     rm -rf "$fxc_test"
     exit 1
