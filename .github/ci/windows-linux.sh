@@ -33,7 +33,7 @@ windows_linux_env() {
   export CC_x86_64_pc_windows_msvc=clang-cl
   export CXX_x86_64_pc_windows_msvc=clang-cl
   export AR_x86_64_pc_windows_msvc=llvm-lib
-  cflags="--target=x86_64-pc-windows-msvc -Wno-unused-command-line-argument /imsvc ${xwin_dir}/crt/include /imsvc ${xwin_dir}/sdk/include/ucrt /imsvc ${xwin_dir}/sdk/include/um /imsvc ${xwin_dir}/sdk/include/shared"
+  cflags="--target=x86_64-pc-windows-msvc -Wno-unused-command-line-argument -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /imsvc ${xwin_dir}/crt/include /imsvc ${xwin_dir}/sdk/include/ucrt /imsvc ${xwin_dir}/sdk/include/um /imsvc ${xwin_dir}/sdk/include/shared"
   export CFLAGS_x86_64_pc_windows_msvc="$cflags"
   export CXXFLAGS_x86_64_pc_windows_msvc="$cflags"
 }
