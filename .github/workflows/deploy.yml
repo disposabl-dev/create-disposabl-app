@@ -25,10 +25,6 @@ jobs:
     if: github.repository != 'disposabl-dev/create-disposabl-app'
     runs-on: ubuntu-24.04
     permissions: { contents: write, id-token: write }
-    outputs:
-      windows: ${{ steps.platforms.outputs.windows }}
-      build_number: ${{ steps.platforms.outputs.build_number }}
-      exact_ref: ${{ steps.run.outputs.exact_ref }}
     steps:
       - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
@@ -58,11 +54,11 @@ jobs:
             import { platform } from "./packages/disposabl-kit/server/platform.ts";
             const production = process.env.GITHUB_EVENT_NAME === "push";
             const web = platform.web || production ? ["web", "api", "mcp"].filter(name => platform[name]) : [];
-            const native = [...platform.mobile, ...(platform.macos ? ["macos"] : []), ...(platform.linux ? ["linux"] : [])];
+            const native = [...platform.mobile, ...platform.desktop];
             const plugins = [...platform.plugins];
             const { serviceOrigin } = await Bun.file("disposabl.json").json();
             const origin = typeof serviceOrigin === "string" && /^https:\/\/[a-z0-9.-]+$/.test(serviceOrigin) ? serviceOrigin : "";
-            console.log(`report_origin=${origin}\nweb=${platform.web}\nwindows=${Boolean(platform.windows)}\nweb_platforms=${JSON.stringify(web)}\nnative=${JSON.stringify(native)}\nplugins=${JSON.stringify(plugins)}`);
+            console.log(`report_origin=${origin}\nweb=${platform.web}\nweb_platforms=${JSON.stringify(web)}\nnative=${JSON.stringify(native)}\nplugins=${JSON.stringify(plugins)}`);
           ' >> "$GITHUB_OUTPUT"
           report=false
           if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.event.pull_request.head.repo.full_name }}" == "${{ github.repository }}" && "${{ github.actor }}" != "dependabot[bot]" ]]; then
@@ -215,66 +211,3 @@ jobs:
           WEB_RESULT: ${{ steps.run.outputs.web_result }}
           WEB_URL: ${{ steps.run.outputs.web_url }}
         run: bash "$CI_SCRIPTS/report-pr.sh"
-
-  deploy-windows:
-    needs: deploy
-    if: github.repository != 'disposabl-dev/create-disposabl-app' && github.event_name == 'push' && needs.deploy.outputs.windows == 'true'
-    runs-on: windows-latest
-    permissions: { contents: write, id-token: write }
-    env:
-      EXACT_BUILD_NUMBER: ${{ needs.deploy.outputs.build_number }}
-      EXACT_REF_HINT: ${{ needs.deploy.outputs.exact_ref }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
-      - if: github.repository != 'disposabl-dev/create-disposabl-app'
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: disposabl-dev/create-disposabl-app
-          ref: main
-          path: .disposabl-ci
-          sparse-checkout: |
-            .github/ci
-            packages/disposabl-kit/server
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2.2.0
-        with: { bun-version: '1.4.5' }
-      - name: Resolve pinned Exact revision & restore warm R2 Windows cache
-        shell: bash
-        env: { GH_TOKEN: '${{ github.token }}' }
-        run: |
-          set -euo pipefail
-          ref="${EXACT_REF_HINT:-}"
-          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
-            ref=$(gh api --paginate --slurp "repos/disposabl-dev/create-disposabl-app/releases?per_page=100" |
-              jq -f "$CI_SCRIPTS/cache-sets.jq" | jq -er 'first.exact // error("No qualified Exact cache set found")')
-          fi
-          echo "EXACT_REF=$ref" >> "$GITHUB_ENV"
-          export EXACT_REF="$ref"
-          bash "$CI_SCRIPTS/windows-release-cache.sh" restore
-          mkdir -p apps/apps/.exact
-          exact_win=$(cygpath -w "$HOME/work/_temp/exact-sdk" 2>/dev/null || echo "$HOME/work/_temp/exact-sdk")
-          link_win=$(cygpath -w "$PWD/apps/apps/.exact/checkout" 2>/dev/null || echo "$PWD/apps/apps/.exact/checkout")
-          bun -e '
-            import { rmSync, symlinkSync } from "node:fs";
-            rmSync(process.argv[2], { recursive: true, force: true });
-            symlinkSync(process.argv[1], process.argv[2], process.platform === "win32" ? "junction" : "dir");
-          ' "$exact_win" "$link_win"
-          (cd apps/apps && bun install --frozen-lockfile --silent)
-      - name: Resolve Convex origins
-        shell: bash
-        env: { CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}' }
-        run: bash "$CI_SCRIPTS/web.sh" origins
-      - name: Build & publish Windows x64 release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-          DISPOSABL_PUBLISH_KEY: ${{ secrets.DISPOSABL_PUBLISH_KEY }}
-        run: |
-          set -euo pipefail
-          (cd apps/apps && bun --no-env-file "../../$CI_SCRIPTS/windows-deploy.mjs")
-          if [[ -s "$RUNNER_TEMP/installer-windows.json" ]]; then
-            source "$CI_SCRIPTS/convex-env.sh"
-            convex_env set EXACT_INSTALL_WINDOWS < "$RUNNER_TEMP/installer-windows.json"
-          fi

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Run in the app directory after setup.sh supplies EXACT.
 set -euo pipefail
-phase=${1:?expected prepare, build, repack, or publish}; platform=${2:?expected android, ios, macos, or linux}
+phase=${1:?expected prepare, build, repack, or publish}; platform=${2:?expected android, ios, macos, linux, or windows}
 : "${RUNNER_TEMP:?}"
-case "$platform" in android|ios|macos|linux) ;; *) exit 2 ;; esac
+case "$platform" in android|ios|macos|linux|windows) ;; *) exit 2 ;; esac
 out="$RUNNER_TEMP/$platform-artifacts"
 ci_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 restore=
@@ -45,9 +45,15 @@ case "$phase" in
           pkg-config clang libudev-dev libinput-dev libdrm-dev libgbm-dev \
           libxkbcommon-dev libfontconfig1-dev libfreetype-dev libwayland-dev >/dev/null
         target=x86_64-unknown-linux-gnu ;;
+      windows)
+        target=x86_64-pc-windows-msvc ;;
     esac
     # The SDK installers and cache transfer are independent. Rust uses the restored tree.
     if [[ -n "$restore" ]]; then wait "$restore"; trap - EXIT; fi
+    if [[ "$platform" == windows ]]; then
+      source "$ci_dir/windows-linux.sh"
+      windows_linux prepare
+    fi
     cargo_check="$EXACT/scripts/cargo-check.mjs"
     android_profile="$CARGO_TARGET_DIR/.android-release-per-crate-v1"
     profile=
@@ -133,6 +139,14 @@ PYCODE
         archive=$(jq -er '.path | select(endswith(".tar.gz"))' "$out/build.json")
         test -s "$archive"
         tar -tzf "$archive" >/dev/null ;;
+      windows)
+        source "$ci_dir/windows-linux.sh"
+        windows_linux env
+        EXACT_UPDATE_TRUST="${EXACT_UPDATE_TRUST:-production}" \
+          bun --no-env-file "$ci_dir/build-windows-release.mjs" --out "$out" --json > "$out/build.json"
+        archive=$(jq -er '.path | select(endswith(".zip"))' "$out/build.json")
+        test -s "$archive"
+        unzip -tq "$archive" >/dev/null ;;
     esac ;;
   repack)
     # Fast zero-Cargo, zero-Swift, zero-Gradle repack using R2 Universal SuperBases.
@@ -204,6 +218,11 @@ PYCODE
         # (`updates.mjs plan linux`), and native/first builds fall back cleanly to the warm Cargo cache.
         echo 'repack refused: linux binary requires warm-cache release build' >&2
         exit 3 ;;
+      windows)
+        # Windows embeds plan/bytecode in the PE binary; unchanged commits skip via `windows-deploy.mjs plan`,
+        # and changed commits fall back cleanly to the warm Ubuntu cross-compile cache.
+        echo 'repack refused: windows binary requires warm-cache cross-build' >&2
+        exit 3 ;;
     esac ;;
   publish)
     case "$platform" in
@@ -211,15 +230,21 @@ PYCODE
       ios) file="$out/app.ipa" ;;
       macos) file="$out/app.zip" ;;
       linux) file="$out/app-linux-x64.tar.gz" ;;
+      windows) file="$out/app-windows-x64.zip" ;;
     esac
     [[ -s "$file" ]] || { echo "Missing $file" >&2; exit 1; }
     [[ ${EXACT_BUILD_NUMBER:-} =~ ^[1-9][0-9]{0,9}$ ]] || { echo '::error::Expected a numeric CI build number'; exit 1; }
     installer="$RUNNER_TEMP/installer-$platform.json"
-    if [[ "$platform" == linux ]]; then
-      : "${GH_TOKEN:?Missing GH_TOKEN for Linux GitHub release publish}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
+    if [[ "$platform" == linux || "$platform" == windows ]]; then
+      : "${GH_TOKEN:?Missing GH_TOKEN for $platform GitHub release publish}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
       version="${EXACT_VERSION:-$(jq -er '.version // "0.1.0"' app.json)}"
-      tag="exact-linux-v${version}-b${EXACT_BUILD_NUMBER}"
-      notes="Automated Linux x64 release v${version} (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
+      asset_name=$(basename "$file")
+      label=$([[ "$platform" == linux ]] && echo Linux || echo Windows)
+      tag="exact-${platform}-v${version}-b${EXACT_BUILD_NUMBER}"
+      notes="Automated ${label} x64 release v${version} (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
+      if [[ "$platform" == windows && -n "${EXACT_WINDOWS_FINGERPRINT:-}" ]]; then
+        notes=$(printf '%s\n\nwindows-fingerprint:%s' "$notes" "$EXACT_WINDOWS_FINGERPRINT")
+      fi
       if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
         gh release upload "$tag" "$file" --clobber -R "$GITHUB_REPOSITORY"
         gh release edit "$tag" --notes "$notes" -R "$GITHUB_REPOSITORY"
@@ -227,12 +252,12 @@ PYCODE
         gh release create "$tag" "$file" \
           -R "$GITHUB_REPOSITORY" \
           --target "$GITHUB_SHA" \
-          --title "Linux v${version} (#${EXACT_BUILD_NUMBER})" \
+          --title "${label} v${version} (#${EXACT_BUILD_NUMBER})" \
           --notes "$notes"
       fi
       published=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets \
-        --jq '.assets[] | select(.name == "app-linux-x64.tar.gz") | .url' | head -n 1)
-      [[ "$published" =~ ^https:// ]] || { echo '::error::Linux GitHub release upload did not return an asset URL'; exit 1; }
+        --jq --arg name "$asset_name" '.assets[] | select(.name == $name) | .url' | head -n 1)
+      [[ "$published" =~ ^https:// ]] || { echo "::error::${label} GitHub release upload did not return an asset URL"; exit 1; }
       jq -cn --arg url "$published" '{url: $url}' > "$installer"
       exit 0
     fi

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-platform=${1:?Expected web, android, ios, macos or linux}
-case "$platform:${RUNNER_OS:-}:$(uname -m)" in web:Linux:x86_64|android:Linux:x86_64|ios:Linux:x86_64|macos:Linux:x86_64|linux:Linux:x86_64) ;; *) exit 1 ;; esac
+platform=${1:?Expected web, android, ios, macos, linux or windows}
+case "$platform:${RUNNER_OS:-}:$(uname -m)" in web:Linux:x86_64|android:Linux:x86_64|ios:Linux:x86_64|macos:Linux:x86_64|linux:Linux:x86_64|windows:Linux:x86_64) ;; *) exit 1 ;; esac
 phase=${2:-all}
 case "$phase" in all|checkout|restore|ota) ;; *) echo "Unknown setup phase $phase" >&2; exit 2 ;; esac
 ref=${EXACT_REF:?Expected upstream Exact commit}
@@ -18,8 +18,8 @@ work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/exact-setup.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 tag=$(jq -r --arg platform "$platform" '.[$platform] // empty' <<< "${EXACT_CACHE_TAGS:?Expected verified platform cache tags}")
 if [[ -z "$tag" ]]; then
-  if [[ "$platform" == linux ]]; then
-    echo "::notice::No pre-warmed Linux cache tag in this cache set yet; building Linux cold."
+  if [[ "$platform" == linux || "$platform" == windows ]]; then
+    echo "::notice::No pre-warmed $platform cache tag in this cache set yet; building $platform cold."
     exit 0
   fi
   echo "Missing cache tag for platform $platform" >&2

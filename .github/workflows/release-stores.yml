@@ -291,10 +291,11 @@ jobs:
   windows-release:
     needs: resolve
     if: needs.resolve.outputs.windows == 'true'
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
     permissions: { contents: read, id-token: write }
     env:
       EXACT_REF: ${{ needs.resolve.outputs.exact_ref }}
+      EXACT_CACHE_TAGS: ${{ needs.resolve.outputs.cache_tags }}
       EXACT_VERSION: ${{ needs.resolve.outputs.version }}
       EXACT_BUILD_NUMBER: ${{ needs.resolve.outputs.build_number }}
       EXACT_UPDATE_TRUST: production
@@ -312,43 +313,34 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2.2.0
         with: { bun-version: '1.4.5' }
-      - name: Restore warm R2 Windows release cache & setup Exact SDK
-        shell: bash
+      - name: Setup Exact SDK & restore Windows cross-compile cache
+        env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           set -euo pipefail
-          bash "$CI_SCRIPTS/windows-release-cache.sh" restore
+          bash "$CI_SCRIPTS/setup.sh" windows checkout
+          export EXACT="$HOME/work/_temp/exact-sdk" CARGO_TARGET_DIR="$HOME/.cache/exact-native/cargo"
           mkdir -p apps/apps/.exact
-          exact_win=$(cygpath -w "$HOME/work/_temp/exact-sdk" 2>/dev/null || echo "$HOME/work/_temp/exact-sdk")
-          link_win=$(cygpath -w "$PWD/apps/apps/.exact/checkout" 2>/dev/null || echo "$PWD/apps/apps/.exact/checkout")
-          bun -e '
-            import { rmSync, symlinkSync } from "node:fs";
-            rmSync(process.argv[2], { recursive: true, force: true });
-            symlinkSync(process.argv[1], process.argv[2], process.platform === "win32" ? "junction" : "dir");
-          ' "$exact_win" "$link_win"
+          ln -sfn "$EXACT" apps/apps/.exact/checkout
           (cd apps/apps && bun install --frozen-lockfile)
+          (cd apps/apps && bash "$GITHUB_WORKSPACE/$CI_SCRIPTS/native.sh" prepare windows restore)
       - name: Resolve Convex origins
-        shell: bash
         env: { CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}' }
         run: bash "$CI_SCRIPTS/web.sh" origins
-      - name: Build production Windows x64 release (.zip)
-        shell: bash
+      - name: Cross-compile production Windows x64 release (.zip) on Ubuntu
         working-directory: apps/apps
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/release-windows"
-          dist="$out/dist"
-          mkdir -p "$dist"
+          mkdir -p "$out"
           t0=$(date +%s)
-          bun exact.mjs windows --release --out "$dist" --json > "$out/build.json"
-          exe=$(jq -er '.path | select(endswith(".exe"))' "$out/build.json")
-          test -s "$exe"
-          dist_win=$(cygpath -w "$dist")
-          zip_win=$(cygpath -w "$out/app-windows-x64.zip")
-          powershell -NoProfile -NonInteractive -Command "Compress-Archive -Path '${dist_win}\\*' -DestinationPath '${zip_win}' -CompressionLevel Optimal -Force"
-          test -s "$out/app-windows-x64.zip"
+          source "$GITHUB_WORKSPACE/$CI_SCRIPTS/windows-linux.sh"
+          windows_linux env
+          bun --no-env-file "$GITHUB_WORKSPACE/$CI_SCRIPTS/build-windows-release.mjs" --out "$out" --json > "$out/build.json"
+          artifact=$(jq -er '.path | select(endswith(".zip"))' "$out/build.json")
+          unzip -tq "$artifact" >/dev/null
           elapsed=$(( $(date +%s) - t0 ))
-          size=$(du -h "$out/app-windows-x64.zip" | cut -f1)
-          echo "Windows release built & verified in ${elapsed}s (${size})"
+          size=$(du -h "$artifact" | cut -f1)
+          echo "Windows release cross-built & verified in ${elapsed}s (${size})"
           echo "- **Windows (\`.zip\`)**: \`${elapsed}s\` build step — \`${size}\` (v${EXACT_VERSION} #${EXACT_BUILD_NUMBER})" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
         with:

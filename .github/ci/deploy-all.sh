@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Single-runner orchestrator for all enabled Disposabl platforms (web/api/mcp + android/ios/macos/linux).
-# Runs web (Convex deploy + static hosting) and all enabled Linux-hosted native platforms concurrently on ONE runner:
-#   1. OTA first (updates.mjs plan): JS/contract-only edits push signed OTAs in ~6-10s (no binary rebuild, no build-number bump).
-#   2. Fast R2 production repack (~30s): native/first builds repack from production store=A SuperBases, publish, and seed OTA seq 0.
-#   3. Automatic full-build fallback (exit 3): Linux and custom Rust/Swift/Kotlin/GPU/Widgets compile with warm caches and seed OTA seq 0.
+# Single-runner orchestrator for all enabled Disposabl platforms (web/api/mcp + android/ios/macos/linux/windows).
+# Runs web (Convex deploy + static hosting) and all enabled native platforms concurrently on ONE Ubuntu runner:
+#   1. OTA / fingerprint check first: JS/contract-only edits push signed OTAs in ~6-10s (android/ios/macos/linux); unchanged windows commits skip in ~2s.
+#   2. Fast R2 production repack (~30s): native/first builds repack from production store=A SuperBases (android/ios/macos), publish, and seed OTA seq 0.
+#   3. Automatic warm-cache build fallback (exit 3): linux, windows (xwin+lld-link+fxc), and custom Rust/Swift/Kotlin/GPU/Widgets compile with warm caches.
 set -euo pipefail
 
 ci_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -55,7 +55,9 @@ publish_and_seed() {
   upper=$(tr '[:lower:]' '[:upper:]' <<< "$plat")
   (source "$ci_dir/convex-env.sh" && convex_env set "EXACT_INSTALL_$upper" < "$RUNNER_TEMP/installer-$plat.json")
   printf '[Install %s](%s)\n' "$plat" "$(jq -er .url "$RUNNER_TEMP/installer-$plat.json")" >> "$STATUS_DIR/summary-$plat.md"
-  bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/updates.mjs" seed "$plat"
+  if [[ "$plat" != windows ]]; then
+    bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/updates.mjs" seed "$plat"
+  fi
 }
 
 mapfile -t NATIVE_PLATFORMS < <(jq -r '.[]' <<< "$NATIVE_JSON")
@@ -170,11 +172,17 @@ if [[ "$RUN_NATIVE" == true ]]; then
       export PLATFORM="$plat" CARGO_TARGET_DIR="$RUNNER_TEMP/target-$plat"
       cd "$wt/apps/apps"
 
-      # Step A: Check/publish signed OTA update first (~5-10s when only contract/TS/strings changed)
+      # Step A: Check/publish signed OTA update first (~5-10s when only contract/TS/strings changed;
+      # Windows has no Exact OTA store yet, so check its deterministic source fingerprint instead)
       PLAN_OUT="$STATUS_DIR/$plat-plan.out"; PLAN_ENV="$STATUS_DIR/$plat-plan.env"
       : > "$PLAN_OUT"; : > "$PLAN_ENV"
-      GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
-        bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/updates.mjs" plan "$plat"
+      if [[ "$plat" == windows ]]; then
+        GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
+          bun --no-env-file "$ci_dir/windows-deploy.mjs" plan
+      else
+        GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
+          bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/updates.mjs" plan "$plat"
+      fi
       need_native=$(kv native "$PLAN_OUT")
       mode=$(kv mode "$PLAN_OUT")
 
