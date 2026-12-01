@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Qualify a single platform (default runs all four)
+        description: Qualify a single platform (default runs all six Ubuntu platforms)
         type: choice
-        options: [all, web, android, ios, macos]
+        options: [all, web, android, ios, macos, linux, windows]
       r2_only:
         description: Only rebuild & publish the R2 repack kit/SuperBases from the latest qualified cache
         type: boolean
@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) || '["web","android","ios","macos"]') }}
+        platform: ${{ fromJSON(inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) || '["web","android","ios","macos","linux","windows"]') }}
     uses: ./.github/workflows/cache-platform.yml
     with:
       platform: ${{ matrix.platform }}
@@ -69,8 +69,8 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with: { pattern: cache-*, merge-multiple: true, path: cache }
       - run: |
-          for platform in web android ios macos; do test -s "cache/cache-$platform.tar.zst.part-aaa"; done
-          for platform in web android ios macos; do
+          for platform in web android ios macos linux windows; do test -s "cache/cache-$platform.tar.zst.part-aaa"; done
+          for platform in web android ios macos linux windows; do
             tag="exact-ci-linux-v2-$platform-$EXACT_REF-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             gh release create "$tag" --target "$GITHUB_SHA" --title "Exact $platform cache $EXACT_REF" --notes 'Verified on a fresh Ubuntu runner.' --latest=false cache/cache-"$platform".tar.zst.part-*
           done
@@ -79,7 +79,7 @@ jobs:
           jq -e --argjson run "$GITHUB_RUN_ID" 'any(.[]; .run == $run)' "$RUNNER_TEMP/sets.json" >/dev/null
           jq -r --slurpfile sets "$RUNNER_TEMP/sets.json" '
             ($sets[0][:2] | map(.tags[]) ) as $keep | .[][] | select(.draft == false) | .tag_name
-            | select(test("^exact-ci-linux-v2-(android|ios|macos|web)-[a-f0-9]{40}-[0-9]+-[0-9]+$")) | select(. as $t | $keep | index($t) == null)
+            | select(test("^exact-ci-linux-v2-(android|ios|macos|linux|windows|web)-[a-f0-9]{40}-[0-9]+-[0-9]+$")) | select(. as $t | $keep | index($t) == null)
           ' "$RUNNER_TEMP/releases.json" | while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
 
   r2-repack-kit:
