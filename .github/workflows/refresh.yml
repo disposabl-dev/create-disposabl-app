@@ -15,6 +15,10 @@ on:
         description: Only rebuild & publish the R2 repack kit/SuperBases from the latest qualified cache
         type: boolean
         default: false
+      r2_macos_only:
+        description: Only rebuild & publish the macOS (xcode-27) R2 release caches from the latest qualified cache
+        type: boolean
+        default: false
 permissions: { contents: read }
 concurrency: { group: 'exact-refresh-${{ github.ref }}', cancel-in-progress: false }
 jobs:
@@ -29,7 +33,7 @@ jobs:
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]] && echo "ref=$ref" >> "$GITHUB_OUTPUT"
   cache:
     needs: resolve
-    if: ${{ !inputs.r2_only }}
+    if: ${{ !inputs.r2_only && !inputs.r2_macos_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,7 +44,7 @@ jobs:
       exact: ${{ needs.resolve.outputs.ref }}
   boat:
     needs: resolve
-    if: ${{ !inputs.r2_only && github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all') }}
+    if: ${{ !inputs.r2_only && !inputs.r2_macos_only && github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -80,7 +84,7 @@ jobs:
 
   r2-repack-kit:
     needs: [resolve, publish]
-    if: ${{ always() && github.ref == 'refs/heads/main' && (inputs.r2_only || (needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_macos_only && (inputs.r2_only || (needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -130,3 +134,43 @@ jobs:
           fi
       - if: steps.check-r2.outputs.enabled == 'true'
         run: bash .github/ci/r2-publish.sh "${{ matrix.part }}"
+
+  r2-macos-cache:
+    needs: [resolve, publish]
+    if: ${{ always() && github.ref == 'refs/heads/main' && (inputs.r2_macos_only || (needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, macos]
+    runs-on: xcode-27
+    env:
+      EXACT_FEEDBACK: '0'
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+    steps:
+      - id: check-r2
+        run: |
+          if [[ -n "${R2_ACCESS_KEY_ID:-}" && -n "${R2_SECRET_ACCESS_KEY:-}" && -n "${R2_ENDPOINT:-}" && -n "${R2_BUCKET:-}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check-r2.outputs.enabled == 'true'
+        uses: actions/checkout@v7.0.1
+        with: { persist-credentials: false }
+      - if: steps.check-r2.outputs.enabled == 'true'
+        uses: oven-sh/setup-bun@v2.2.0
+        with: { bun-version: '1.4.5' }
+      - if: steps.check-r2.outputs.enabled == 'true'
+        name: Select Xcode 27 & resolve qualified Exact ref
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          [[ -n "$xcode" ]] && echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          ref=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -er 'first.exact')
+          echo "EXACT_REF=$ref" >> "$GITHUB_ENV"
+      - if: steps.check-r2.outputs.enabled == 'true'
+        run: bash .github/ci/macos-release-cache.sh publish "${{ matrix.platform }}"
