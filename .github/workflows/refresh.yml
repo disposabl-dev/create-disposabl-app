@@ -2,7 +2,19 @@ name: Refresh shared Exact cache
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/refresh.yml', '.github/workflows/cache-platform.yml', '.github/ci/**']
+    paths:
+      - '.github/workflows/refresh.yml'
+      - '.github/workflows/cache-platform.yml'
+      - '.github/ci/cache-build.sh'
+      - '.github/ci/boat.sh'
+      - '.github/ci/r2-publish.sh'
+      - '.github/ci/macos-release-cache.sh'
+      - '.github/ci/checkout.sh'
+      - '.github/ci/apple-linux.sh'
+      - '.github/ci/apple-linux-compat.py'
+      - '.github/ci/windows-linux.sh'
+      - '.github/ci/android-tools.sh'
+      - '.github/ci/native.sh'
   schedule:
     - cron: '0 */6 * * *'
   workflow_dispatch:
@@ -29,15 +41,44 @@ jobs:
   resolve:
     if: github.repository == 'disposabl-dev/create-disposabl-app'
     runs-on: ubuntu-24.04
-    outputs: { ref: '${{ steps.version.outputs.ref }}' }
+    outputs:
+      ref: '${{ steps.version.outputs.ref }}'
+      needed: '${{ steps.version.outputs.needed }}'
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          sparse-checkout: .github/ci/cache-sets.jq
+          persist-credentials: false
       - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXACT_R2_BASE_URL: ${{ vars.EXACT_R2_BASE_URL || 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2' }}
         run: |
+          set -euo pipefail
           ref=$(git ls-remote https://github.com/expo/exact.git refs/heads/main | cut -f1)
-          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] && echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          needed=true
+          if [[ "${{ github.event_name }}" == "schedule" || "${{ github.event_name }}" == "push" ]]; then
+            latest_exact=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -r 'first.exact // empty' 2>/dev/null || true)
+            r2_ref=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/common.json" 2>/dev/null | jq -r '.ref // empty' 2>/dev/null || true)
+            if [[ "$latest_exact" == "$ref" && "$r2_ref" == "$ref" ]]; then
+              if [[ "${{ github.event_name }}" == "schedule" ]]; then
+                needed=false
+                echo "::notice::Exact $ref is already qualified in GitHub releases and R2; skipping scheduled rebuild."
+              else
+                changed=$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --jq '.files[].filename' 2>/dev/null || true)
+                if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|boat\.sh|r2-publish\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
+                  needed=false
+                  echo "::notice::Exact $ref is already qualified and no cache-builder scripts changed; skipping full refresh."
+                fi
+              fi
+            fi
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
   cache:
     needs: resolve
-    if: ${{ !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only }}
+    if: ${{ needs.resolve.outputs.needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +89,7 @@ jobs:
       exact: ${{ needs.resolve.outputs.ref }}
   boat:
     needs: resolve
-    if: ${{ !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all') }}
+    if: ${{ needs.resolve.outputs.needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -63,7 +104,7 @@ jobs:
 
   publish:
     needs: [resolve, cache]
-    if: github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all')
+    if: needs.resolve.outputs.needed == 'true' && github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all')
     runs-on: ubuntu-24.04
     permissions: { contents: write, actions: write }
     env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}', EXACT_REF: '${{ needs.resolve.outputs.ref }}' }
