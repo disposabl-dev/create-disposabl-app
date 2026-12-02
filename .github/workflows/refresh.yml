@@ -44,6 +44,10 @@ on:
         description: Rebuild & publish the Boat snapshot (can be combined with r2_only / r2_macos_only)
         type: boolean
         default: false
+      boat_fresh:
+        description: Start Boat snapshot from a fresh 8 vCPU VM instead of warm-starting from exact-dev
+        type: boolean
+        default: false
 permissions: { contents: read }
 concurrency: { group: 'exact-refresh-${{ github.ref }}', cancel-in-progress: false }
 jobs:
@@ -133,7 +137,12 @@ jobs:
           curl -fsSL --retry 3 'https://boat.dev/api/boat/cli/download?platform=linux-x64&channel=prod' -o "$RUNNER_TEMP/boat"
           chmod +x "$RUNNER_TEMP/boat"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - env: { BOAT_API_KEY: '${{ secrets.BOAT_API_KEY }}', EXACT_REF: '${{ needs.resolve.outputs.ref }}', BUN_VERSION: '1.4.5' }
+      - env:
+          BOAT_API_KEY: '${{ secrets.BOAT_API_KEY }}'
+          EXACT_REF: '${{ needs.resolve.outputs.ref }}'
+          BUN_VERSION: '1.4.5'
+          BOAT_MACHINE_TYPE: 'large'
+          BOAT_FRESH: "${{ inputs.boat_fresh && '1' || '0' }}"
         run: bash .github/ci/boat.sh
 
   publish:
