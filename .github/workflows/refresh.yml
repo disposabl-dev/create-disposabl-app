@@ -16,7 +16,10 @@ on:
       - '.github/ci/android-tools.sh'
       - '.github/ci/native.sh'
   schedule:
-    - cron: '0 */6 * * *'
+    # GitHub can drop schedules at the top of the hour. The second tick retries
+    # a missed or failed refresh, and resolve skips it after a successful one.
+    - cron: '17 */6 * * *'
+    - cron: '47 */6 * * *'
   workflow_dispatch:
     inputs:
       platform:
@@ -52,20 +55,45 @@ jobs:
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2'
         run: |
           set -euo pipefail
+          actions="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
+          if [[ "$EVENT_NAME" == schedule ]]; then
+            # Workflow concurrency serializes both ticks. Use the creation time
+            # so the check covers the right interval even after waiting in line.
+            created_at=$(curl -fsSL --max-time 10 "$actions/runs/$GITHUB_RUN_ID" | jq -r '.created_at // empty' || true)
+            if [[ "$created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}: ]]; then
+              printf -v window_start '%sT%02d:00:00Z' "${created_at:0:10}" "$((10#${created_at:11:2} / 6 * 6))"
+              previous=$(curl -fsSLG --max-time 10 "$actions/workflows/refresh.yml/runs" \
+                --data-urlencode branch=main --data-urlencode event=schedule --data-urlencode status=success \
+                --data-urlencode "created=>=$window_start" --data-urlencode per_page=1 \
+                | jq -r '.workflow_runs[0].id // empty' || true)
+              if [[ -n "$previous" ]]; then
+                echo "needed=false" >> "$GITHUB_OUTPUT"
+                echo "::notice::Scheduled refresh $previous already succeeded for the six-hour interval starting $window_start."
+                exit 0
+              fi
+            fi
+          fi
+
           ref=$(git ls-remote https://github.com/expo/exact.git refs/heads/main | cut -f1)
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           needed=true
-          if [[ "${{ github.event_name }}" == "schedule" || "${{ github.event_name }}" == "push" ]]; then
-            latest_exact=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -r 'first.exact // empty' 2>/dev/null || true)
+          if [[ "$EVENT_NAME" == schedule || "$EVENT_NAME" == push ]]; then
+            latest=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -c 'first // empty' 2>/dev/null || true)
+            latest_exact=$(jq -r '.exact' <<< "$latest")
             r2_ref=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/common.json" 2>/dev/null | jq -r '.ref // empty' 2>/dev/null || true)
             if [[ "$latest_exact" == "$ref" && "$r2_ref" == "$ref" ]]; then
-              if [[ "${{ github.event_name }}" == "schedule" ]]; then
-                needed=false
-                echo "::notice::Exact $ref is already qualified in GitHub releases and R2; skipping scheduled rebuild."
+              if [[ "$EVENT_NAME" == schedule ]]; then
+                published_run=$(jq -r '.run' <<< "$latest")
+                conclusion=$(curl -fsSL --max-time 10 "$actions/runs/$published_run" | jq -r '.conclusion // empty' || true)
+                if [[ "$conclusion" == success ]]; then
+                  needed=false
+                  echo "::notice::Exact $ref is already qualified in GitHub releases and R2; skipping scheduled rebuild."
+                fi
               else
                 changed=$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --jq '.files[].filename' 2>/dev/null || true)
                 if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|boat\.sh|r2-publish\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
