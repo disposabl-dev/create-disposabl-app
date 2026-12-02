@@ -8,6 +8,8 @@ on:
       - '.github/ci/cache-build.sh'
       - '.github/ci/boat.sh'
       - '.github/ci/r2-publish.sh'
+      - '.github/ci/game-cache.sh'
+      - '.github/ci/r2-prune.sh'
       - '.github/ci/macos-release-cache.sh'
       - '.github/ci/checkout.sh'
       - '.github/ci/apple-linux.sh'
@@ -96,7 +98,7 @@ jobs:
                 fi
               else
                 changed=$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --jq '.files[].filename' 2>/dev/null || true)
-                if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|boat\.sh|r2-publish\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
+                if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|boat\.sh|r2-publish\.sh|game-cache\.sh|r2-prune\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
                   needed=false
                   echo "::notice::Exact $ref is already qualified and no cache-builder scripts changed; skipping full refresh."
                 fi
