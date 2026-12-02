@@ -52,7 +52,7 @@ jobs:
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          EXACT_R2_BASE_URL: ${{ vars.EXACT_R2_BASE_URL || 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2' }}
+          EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2'
         run: |
           set -euo pipefail
           ref=$(git ls-remote https://github.com/expo/exact.git refs/heads/main | cut -f1)
