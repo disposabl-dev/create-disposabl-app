@@ -167,16 +167,18 @@ jobs:
             echo "Exact $EXACT_REF has no published kit (current kit is $published)." >&2
             exit 1
           fi
+          prefix=$(jq -er '.prefix | select(test("^versions/common/[a-zA-Z0-9_-]+$"))' <<< "$pointer")
           recipe=$(git rev-parse HEAD:packages/backend/boat)
           receipt=$(curl -fsSL --max-time 10 "$EXACT_R2_BASE_URL/current/boat-devices.json" 2>/dev/null || true)
-          if [[ "$FORCE" != true ]] && jq -e --arg ref "$published" --arg recipe "$recipe" \
-            '.ref == $ref and .recipe == $recipe' <<< "$receipt" >/dev/null 2>&1; then
+          if [[ "$FORCE" != true ]] && jq -e --arg ref "$published" --arg recipe "$recipe" --arg prefix "$prefix" \
+            '.ref == $ref and .recipe == $recipe and .kit == $prefix' <<< "$receipt" >/dev/null 2>&1; then
             echo "Boat already qualified Exact $published with recipe $recipe."
             echo 'needed=false' >> "$GITHUB_OUTPUT"
           else
             echo 'needed=true' >> "$GITHUB_OUTPUT"
           fi
           echo "ref=$published" >> "$GITHUB_OUTPUT"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
       - if: steps.snapshot.outputs.needed == 'true'
         uses: oven-sh/setup-bun@v2.2.0
@@ -192,13 +194,14 @@ jobs:
         env:
           BOAT_API_KEY: '${{ secrets.BOAT_API_KEY }}'
           EXACT_REF: '${{ steps.snapshot.outputs.ref }}'
-          BOAT_REQUIRE_LATEST_EXACT: ${{ inputs.boat_devices_only && '0' || '1' }}
+          EXACT_KIT_PREFIX: '${{ steps.snapshot.outputs.prefix }}'
         run: bash packages/backend/boat/setup.sh
       - name: Record the promoted Exact version and Boat recipe
         if: steps.snapshot.outputs.needed == 'true'
         env:
           EXACT_REF: '${{ steps.snapshot.outputs.ref }}'
           BOAT_RECIPE: '${{ steps.snapshot.outputs.recipe }}'
+          EXACT_KIT_PREFIX: '${{ steps.snapshot.outputs.prefix }}'
           AWS_ACCESS_KEY_ID: '${{ secrets.R2_ACCESS_KEY_ID }}'
           AWS_SECRET_ACCESS_KEY: '${{ secrets.R2_SECRET_ACCESS_KEY }}'
           R2_ENDPOINT: '${{ secrets.R2_ENDPOINT }}'
@@ -206,7 +209,7 @@ jobs:
         run: |
           set -euo pipefail
           jq -n --arg ref "$EXACT_REF" --arg recipe "$BOAT_RECIPE" --arg commit "$(git rev-parse HEAD)" \
-            --arg run "$GITHUB_RUN_ID" '{ref: $ref, recipe: $recipe, commit: $commit, run: $run}' > "$RUNNER_TEMP/boat-devices.json"
+            --arg kit "$EXACT_KIT_PREFIX" --arg run "$GITHUB_RUN_ID" '{ref: $ref, recipe: $recipe, kit: $kit, commit: $commit, run: $run}' > "$RUNNER_TEMP/boat-devices.json"
           aws s3api put-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" \
             --key v2/current/boat-devices.json --body "$RUNNER_TEMP/boat-devices.json" \
             --content-type application/json --cache-control no-cache >/dev/null
