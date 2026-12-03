@@ -93,6 +93,9 @@ fetch_mobile_base() (
   pointer=$(curl -fsSL --max-time 8 "$R2_BASE/current/$platform.json" 2>/dev/null || true)
   ref=$(jq -r '.ref // empty' <<<"$pointer")
   prefix=$(jq -r '.prefix // empty' <<<"$pointer")
+  if [[ "$platform" == android ]] && jq -e '.splitBake == true' <<<"$pointer" >/dev/null; then
+    set -- "$@" android-base-compat.json
+  fi
   if [[ -z "$common_ref" || "$ref" != "$common_ref" || "$prefix" != versions/"$platform"/* ]]; then
     printf '%s\n' "No $platform repack base is available for Exact ${common_ref:-unknown}." >&2
     rm -f -- "$stamp" "$compat_file"
@@ -116,10 +119,6 @@ fetch_mobile_base() (
   if ((failed)); then return 1; fi
   for file; do test -s "$stage/$file"; done
   for file; do mv -f -- "$stage/$file" "$KIT_DIR/bases/$file"; done
-  if [[ "$platform" == android ]] &&
-    fetch_stream "$R2_BASE/$prefix/android-base-compat.json" "$stage/compat.json" 2>/dev/null; then
-    mv -f -- "$stage/compat.json" "$compat_file"
-  fi
   printf '%s\n' "$prefix" > "$stage/stamp"
   mv -f -- "$stage/stamp" "$stamp"
 )
