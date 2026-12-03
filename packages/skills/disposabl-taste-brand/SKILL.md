@@ -71,8 +71,8 @@ Before adding motion, apply the **Four-Question Filter**:
 3. **Speed:** Keep standard UI micro-interactions **under `300ms`** (`150–250ms` for controls and popovers). Never use `ease-in` for entries — use **`ease-out` (`cubic-bezier(0.23, 1, 0.32, 1)`)** or Exact physics springs.
 4. **Function:** Motion never blocks input, never obscures data, and reconciles once (no double-bounce when server replies confirm an optimistic write).
 
-**Compiler-verified Exact Motion Grammar (`still = media.prefersReducedMotion`):**
-- **Physical Springs (`transition` only, no duration):** `transition=(still ? "none" : "translate -exact-spring(300, 30, 1), scale -exact-spring(320, 24, 1), opacity -exact-spring(260, 28, 1)")`.
+**Compiler-verified Exact Motion Grammar (`resource viewport = exactViewport()` → `derive still = viewport.prefersReducedMotion`):**
+- **Physical Springs (`transition` directly on elements, not inside named `style` blocks):** `transition=(still ? "none" : "translate -exact-spring(300, 30, 1), scale -exact-spring(320, 24, 1), opacity -exact-spring(260, 28, 1)")` (putting spring transitions inside a named `style` block triggers a web-host skipped-transition warning).
 - **Tactile Press Give:** `-exact-press-scale=0.97` on buttons/swatches and `-exact-press-scale=0.992` on interactive cards/instruments.
 - **Popovers & Sheets:** Enter from **`scale(0.95)` + `opacity: 0`** anchored to trigger origin — **never from `scale(0)`**.
 - **Layout Reflow & Native List Transitions:** `-exact-layout-transition="300ms ease"` on collapsible sections, allocation bars, and rows inside `list appearance="auto"` (automatically unlocks native row insert/delete/reorder animations on iOS).
@@ -83,4 +83,4 @@ Before adding motion, apply the **Four-Question Filter**:
 
 - **Heading test:** Headings are 2–5 words, sentence case, zero uppercase eyebrows, sounding like a human speaking to a friend — never naming UI components (calculator, playground, comparison, transcript, specs, limits, features, summary). Never print backend, database, physics engine, renderer, or protocol names in user-facing copy.
 - **Complete `app.forma`:** Define full light/dark semantic tokens (`ground`, `surface`, `ink`, `ink-muted`, `border`, `focus`, `selected`, `accent`, `accent-ink`, `danger`, `success`, spacing, radius, type scale, elevation) plus **5–6 contrast-tested curated accent swatches** for the Profile picker; validate via `./exact.mjs forma check .`.
-- **Root Dynamic Accent:** Bind `accent-color=selectedAccentHex` (real hex/Forma color, never CSS `var(--accent)`) on the root `main` element so UIKit, AppKit, and Web update live together.
+- **Root Dynamic Accent:** Bind `accent-color=selectedAccentColor` using a resolved dual-polarity `light-dark(lightHex, darkHex)` pair or `-exact-system-*` role (never a single-polarity literal hex or CSS `var(--accent)`) on the root `main` element so UIKit, AppKit, and Web update live together with zero `lower-colour-one-scheme` warnings.
