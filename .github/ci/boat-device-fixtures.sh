@@ -4,6 +4,7 @@ set -euo pipefail
 : "${RUNNER_TEMP:?}" "${GITHUB_WORKSPACE:?}" "${PLATFORM:?}"
 ref=b2faef1f203915b864aed27e201d32c6fe66d6e4
 export EXACT="$RUNNER_TEMP/boat-fixture-exact"
+export EXACT_FEEDBACK=0 CONVEX_ORIGIN=ws://127.0.0.1:3210
 bash "$GITHUB_WORKSPACE/.github/ci/checkout.sh" "$ref" "$EXACT"
 (cd "$EXACT" && bun install --frozen-lockfile)
 command -v rustup >/dev/null || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; export PATH="$HOME/.cargo/bin:$PATH"; }
@@ -25,15 +26,18 @@ out="$RUNNER_TEMP/boat-mobile-fixtures"
 mkdir -p "$out"
 for name in paperstack star-catch; do
   app="$GITHUB_WORKSPACE/fixture-source/packages/backend/boat/fixtures/$name"
-  (cd "$app" && bun install --frozen-lockfile)
+  mkdir -p "$app/.exact"
+  ln -s "$EXACT" "$app/.exact/checkout"
+  if [[ -f "$app/bun.lock" ]]; then (cd "$app" && bun install --frozen-lockfile); fi
   if [[ "$PLATFORM" == android ]]; then
-    (cd "$app" && bun "$EXACT/scripts/exact.mjs" android --abis x86_64 --no-install --json > "$RUNNER_TEMP/$name.json")
-    cp "$(jq -er '.path' "$RUNNER_TEMP/$name.json")" "$out/$name.apk"
+    (cd "$app" && bun exact.mjs android --abis x86_64 --no-install --json | tee "$RUNNER_TEMP/$name.log")
+    built=$(jq -Rer 'fromjson? | .path // empty' "$RUNNER_TEMP/$name.log" | tail -1)
+    cp "$built" "$out/$name.apk"
   else
-    (cd "$EXACT" && EXACT_APP_DIR="$app" bun host/apple/build.mjs --ios --no-install --json > "$RUNNER_TEMP/$name.json")
-    built=$(jq -er '.path' "$RUNNER_TEMP/$name.json")
+    (cd "$EXACT" && EXACT_APP_DIR="$app" bun host/apple/build.mjs --ios --no-install --json | tee "$RUNNER_TEMP/$name.log")
+    built=$(jq -Rer 'fromjson? | .path // empty' "$RUNNER_TEMP/$name.log" | tail -1)
     case "$name" in paperstack) label=Paperstack;; star-catch) label=StarCatch;; esac
-    [[ -d "$built" && $(basename "$built") == "$label.app" ]]
-    COPYFILE_DISABLE=1 tar -czf "$out/$label.app.tar.gz" -C "$(dirname "$built")" "$label.app"
+    [[ -d "$built" && "$built" == *.app ]]
+    COPYFILE_DISABLE=1 tar -czf "$out/$label.app.tar.gz" -C "$(dirname "$built")" "$(basename "$built")"
   fi
 done
