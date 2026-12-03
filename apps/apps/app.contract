@@ -397,7 +397,7 @@ component Apps
     main testId="root" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow accent-color=activeAccentHex width="100%" height="100%" display="flex" flex-direction="column"
       for e in stack(nav) key=e.id
         if e.name == "settings"
-          column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll="settings-list" position="absolute" inset=0 display="flex" flex-direction="column"
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll="settings-list" position="absolute" inset=0 display="flex" flex-direction="column" align-items="stretch"
             header
               button id="back" press=closeSettings buttonStyle="glass" aria-label=t("settings.close") testId="settings-close"
                 image "symbol:close"
@@ -421,7 +421,7 @@ component Apps
                 image "symbol:copy"
                 text versionTitle
                 text versionSubtitle
-            list id="settings-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+            list id="settings-list" appearance="auto" listStyle="inset-grouped" width="100%" flex=1 min-height=0
               if appFeatures.authentication
                 if authReady and signedIn
                   section
