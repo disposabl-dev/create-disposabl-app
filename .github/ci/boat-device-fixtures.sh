@@ -14,14 +14,21 @@ case "$PLATFORM" in
     sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
     yes | "$sdk" --licenses >/dev/null || true
     "$sdk" 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;27.3.13750724'
-    (cd "$EXACT" && rustup target add x86_64-linux-android)
+    target=x86_64-linux-android
     ;;
   ios)
     [[ $(uname -m) == arm64 ]] || { echo 'iOS fixture requires Apple Silicon' >&2; exit 1; }
-    (cd "$EXACT" && rustup target add aarch64-apple-ios-sim)
+    target=aarch64-apple-ios-sim
     ;;
   *) echo "Unsupported fixture platform: $PLATFORM" >&2; exit 1 ;;
 esac
+(
+  cd "$EXACT"
+  rustup target add "$target"
+  host=$(rustc -vV | awk '/^host:/ {print $2}')
+  cargo run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- \
+    --target "$host" --target "$target"
+)
 out="$RUNNER_TEMP/boat-mobile-fixtures"
 mkdir -p "$out"
 for name in paperstack star-catch; do
