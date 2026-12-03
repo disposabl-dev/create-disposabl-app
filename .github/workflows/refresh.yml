@@ -7,6 +7,7 @@ on:
       - '.github/workflows/cache-platform.yml'
       - '.github/ci/cache-build.sh'
       - '.github/ci/boat.sh'
+      - '.github/ci/boat-device-fixtures.sh'
       - '.github/ci/r2-publish.sh'
       - '.github/ci/game-cache.sh'
       - '.github/ci/r2-prune.sh'
@@ -170,7 +171,7 @@ jobs:
             --key v2/current/boat-exact-dev.json --body "$RUNNER_TEMP/boat-exact-dev.json" \
             --content-type application/json --cache-control no-cache >/dev/null
 
-  boat-devices:
+  boat-devices-resolve:
     needs: [resolve, r2-repack-kit]
     if: >-
       always() && !cancelled() && github.repository == 'disposabl-dev/create-disposabl-app' &&
@@ -180,13 +181,25 @@ jobs:
         (!inputs.platform || inputs.platform == 'all') &&
         (needs.r2-repack-kit.result == 'success' || needs.resolve.outputs.needed == 'false')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 15
+    outputs:
+      needed: ${{ steps.snapshot.outputs.needed }}
+      ref: ${{ steps.snapshot.outputs.ref }}
+      prefix: ${{ steps.snapshot.outputs.prefix }}
+      recipe: ${{ steps.snapshot.outputs.recipe }}
+      commit: ${{ steps.snapshot.outputs.commit }}
     env:
       EXACT_REF: ${{ needs.resolve.outputs.ref }}
       EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          path: ci-source
+          sparse-checkout: .github/ci/boat-device-fixtures.sh
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: backend-source
           repository: disposabl-dev/disposabl
           ref: main
           sparse-checkout: packages/backend/boat
@@ -205,7 +218,7 @@ jobs:
             exit 1
           fi
           prefix=$(jq -er '.prefix | select(test("^versions/common/[a-zA-Z0-9_-]+$"))' <<< "$pointer")
-          recipe=$(git rev-parse HEAD:packages/backend/boat)
+          recipe=$(printf "%s\n%s\n" "$(git -C backend-source rev-parse HEAD:packages/backend/boat)" "$(git -C ci-source rev-parse HEAD:.github/ci/boat-device-fixtures.sh)" | sha256sum | cut -d' ' -f1)
           receipt=$(curl -fsSL --max-time 10 "$EXACT_R2_BASE_URL/current/boat-devices.json" 2>/dev/null || true)
           if [[ "$FORCE" != true ]] && jq -e --arg ref "$published" --arg recipe "$recipe" --arg prefix "$prefix" \
             '.ref == $ref and .recipe == $recipe and .kit == $prefix' <<< "$receipt" >/dev/null 2>&1; then
@@ -217,31 +230,84 @@ jobs:
           echo "ref=$published" >> "$GITHUB_OUTPUT"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
-      - if: steps.snapshot.outputs.needed == 'true'
-        uses: oven-sh/setup-bun@v2.2.0
+          echo "commit=$(git -C backend-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  boat-devices-fixtures:
+    needs: boat-devices-resolve
+    if: needs.boat-devices-resolve.outputs.needed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-24.04
+          - platform: ios
+            runner: xcode-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: disposabl-dev/disposabl
+          ref: ${{ needs.boat-devices-resolve.outputs.commit }}
+          path: fixture-source
+          sparse-checkout: packages/backend/boat/fixtures
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2.2.0
+        with: { bun-version: '1.4.5' }
+      - name: Build qualification fixtures
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: bash .github/ci/boat-device-fixtures.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: boat-device-fixtures-${{ matrix.platform }}
+          path: ${{ runner.temp }}/boat-mobile-fixtures/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  boat-devices:
+    needs: [boat-devices-resolve, boat-devices-fixtures]
+    if: needs.boat-devices-resolve.outputs.needed == 'true' && needs.boat-devices-fixtures.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: disposabl-dev/disposabl
+          ref: ${{ needs.boat-devices-resolve.outputs.commit }}
+          sparse-checkout: packages/backend/boat
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: boat-device-fixtures-*
+          path: ${{ runner.temp }}/boat-mobile-fixtures
+          merge-multiple: true
+      - uses: oven-sh/setup-bun@v2.2.0
         with: { bun-version: '1.4.5' }
       - name: Install Boat CLI
-        if: steps.snapshot.outputs.needed == 'true'
         run: |
           curl -fsSL --retry 3 'https://boat.dev/api/boat/cli/download?platform=linux-x64&channel=prod' -o "$RUNNER_TEMP/boat"
           chmod +x "$RUNNER_TEMP/boat"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Build and qualify the private snapshot
-        if: steps.snapshot.outputs.needed == 'true'
         env:
           BOAT_API_KEY: '${{ secrets.BOAT_DEVICES_API_KEY }}'
-          EXACT_REF: '${{ steps.snapshot.outputs.ref }}'
-          EXACT_KIT_PREFIX: '${{ steps.snapshot.outputs.prefix }}'
+          BOAT_MOBILE_FIXTURES: '${{ runner.temp }}/boat-mobile-fixtures'
+          EXACT_REF: '${{ needs.boat-devices-resolve.outputs.ref }}'
+          EXACT_KIT_PREFIX: '${{ needs.boat-devices-resolve.outputs.prefix }}'
         run: |
           set -eu
           : "${BOAT_API_KEY:?Configure BOAT_DEVICES_API_KEY for the Disposabl snapshot publisher}"
           bash packages/backend/boat/setup.sh
       - name: Record the promoted Exact version and Boat recipe
-        if: steps.snapshot.outputs.needed == 'true'
         env:
-          EXACT_REF: '${{ steps.snapshot.outputs.ref }}'
-          BOAT_RECIPE: '${{ steps.snapshot.outputs.recipe }}'
-          EXACT_KIT_PREFIX: '${{ steps.snapshot.outputs.prefix }}'
+          EXACT_REF: '${{ needs.boat-devices-resolve.outputs.ref }}'
+          BOAT_RECIPE: '${{ needs.boat-devices-resolve.outputs.recipe }}'
+          EXACT_KIT_PREFIX: '${{ needs.boat-devices-resolve.outputs.prefix }}'
           AWS_ACCESS_KEY_ID: '${{ secrets.R2_ACCESS_KEY_ID }}'
           AWS_SECRET_ACCESS_KEY: '${{ secrets.R2_SECRET_ACCESS_KEY }}'
           R2_ENDPOINT: '${{ secrets.R2_ENDPOINT }}'
