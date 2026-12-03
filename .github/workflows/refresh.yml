@@ -18,10 +18,8 @@ on:
       - '.github/ci/android-tools.sh'
       - '.github/ci/native.sh'
   schedule:
-    # GitHub can drop schedules at the top of the hour. The second tick retries
-    # a missed or failed refresh, and resolve skips it after a successful one.
-    - cron: '17 */6 * * *'
-    - cron: '47 */6 * * *'
+    # Poll Exact outside GitHub's top-of-hour scheduling rush.
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
       platform:
@@ -49,14 +47,14 @@ on:
         type: boolean
         default: false
       boat_devices_only:
-        description: Only rebuild & save the private disposabl-devices Boat snapshot (Android Quick Boot + iPhone Duo AOT)
+        description: Only rebuild and qualify the private Disposabl development snapshot from the published Exact kit
         type: boolean
         default: false
 permissions: { contents: read }
 concurrency: { group: 'exact-refresh-${{ github.ref }}', cancel-in-progress: false }
 jobs:
   resolve:
-    if: github.repository == 'disposabl-dev/create-disposabl-app' && !inputs.boat_devices_only
+    if: github.repository == 'disposabl-dev/create-disposabl-app'
     runs-on: ubuntu-24.04
     outputs:
       ref: '${{ steps.version.outputs.ref }}'
@@ -74,24 +72,6 @@ jobs:
         run: |
           set -euo pipefail
           actions="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
-          if [[ "$EVENT_NAME" == schedule ]]; then
-            # Workflow concurrency serializes both ticks. Use the creation time
-            # so the check covers the right interval even after waiting in line.
-            created_at=$(curl -fsSL --max-time 10 "$actions/runs/$GITHUB_RUN_ID" | jq -r '.created_at // empty' || true)
-            if [[ "$created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}: ]]; then
-              printf -v window_start '%sT%02d:00:00Z' "${created_at:0:10}" "$((10#${created_at:11:2} / 6 * 6))"
-              previous=$(curl -fsSLG --max-time 10 "$actions/workflows/refresh.yml/runs" \
-                --data-urlencode branch=main --data-urlencode event=schedule --data-urlencode status=success \
-                --data-urlencode "created=>=$window_start" --data-urlencode per_page=1 \
-                | jq -r '.workflow_runs[0].id // empty' || true)
-              if [[ -n "$previous" ]]; then
-                echo "needed=false" >> "$GITHUB_OUTPUT"
-                echo "::notice::Scheduled refresh $previous already succeeded for the six-hour interval starting $window_start."
-                exit 0
-              fi
-            fi
-          fi
-
           ref=$(git ls-remote https://github.com/expo/exact.git refs/heads/main | cut -f1)
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
@@ -103,8 +83,11 @@ jobs:
             if [[ "$latest_exact" == "$ref" && "$r2_ref" == "$ref" ]]; then
               if [[ "$EVENT_NAME" == schedule ]]; then
                 published_run=$(jq -r '.run' <<< "$latest")
-                conclusion=$(curl -fsSL --max-time 10 "$actions/runs/$published_run" | jq -r '.conclusion // empty' || true)
-                if [[ "$conclusion" == success ]]; then
+                # The private device snapshot can be retried on its own.
+                cache_jobs_ok=$(curl -fsSL --max-time 10 "$actions/runs/$published_run/jobs?per_page=100" \
+                  | jq -r '[.jobs[] | select(.name != "boat-devices")] |
+                    (length > 0 and all(.[]; .conclusion == "success" or .conclusion == "skipped"))' || true)
+                if [[ "$cache_jobs_ok" == true ]]; then
                   needed=false
                   echo "::notice::Exact $ref is already qualified in GitHub releases and R2; skipping scheduled rebuild."
                 fi
@@ -150,9 +133,19 @@ jobs:
         run: bash .github/ci/boat.sh
 
   boat-devices:
-    if: ${{ github.repository == 'disposabl-dev/create-disposabl-app' && github.ref == 'refs/heads/main' && inputs.boat_devices_only }}
+    needs: [resolve, r2-repack-kit]
+    if: >-
+      always() && !cancelled() && github.repository == 'disposabl-dev/create-disposabl-app' &&
+      github.ref == 'refs/heads/main' && needs.resolve.result == 'success' &&
+      (inputs.boat_devices_only ||
+       (!inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.boat_only &&
+        (!inputs.platform || inputs.platform == 'all') &&
+        (needs.r2-repack-kit.result == 'success' || needs.resolve.outputs.needed == 'false')))
     runs-on: ubuntu-24.04
     timeout-minutes: 150
+    env:
+      EXACT_REF: ${{ needs.resolve.outputs.ref }}
+      EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -160,17 +153,61 @@ jobs:
           ref: main
           sparse-checkout: packages/backend/boat
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2.2.0
+      - name: Resolve the published Exact kit and Boat recipe
+        id: snapshot
+        env:
+          FORCE: ${{ inputs.boat_devices_only }}
+        run: |
+          set -euo pipefail
+          # Manual device refreshes can rebuild the latest published kit while Exact CI catches up.
+          pointer=$(curl -fsSL --retry 3 --max-time 10 "$EXACT_R2_BASE_URL/current/common.json")
+          published=$(jq -er '.ref | select(test("^[a-f0-9]{40}$"))' <<< "$pointer")
+          if [[ "$FORCE" != true && "$published" != "$EXACT_REF" ]]; then
+            echo "Exact $EXACT_REF has no published kit (current kit is $published)." >&2
+            exit 1
+          fi
+          recipe=$(git rev-parse HEAD:packages/backend/boat)
+          receipt=$(curl -fsSL --max-time 10 "$EXACT_R2_BASE_URL/current/boat-devices.json" 2>/dev/null || true)
+          if [[ "$FORCE" != true ]] && jq -e --arg ref "$published" --arg recipe "$recipe" \
+            '.ref == $ref and .recipe == $recipe' <<< "$receipt" >/dev/null 2>&1; then
+            echo "Boat already qualified Exact $published with recipe $recipe."
+            echo 'needed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'needed=true' >> "$GITHUB_OUTPUT"
+          fi
+          echo "ref=$published" >> "$GITHUB_OUTPUT"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+      - if: steps.snapshot.outputs.needed == 'true'
+        uses: oven-sh/setup-bun@v2.2.0
         with: { bun-version: '1.4.5' }
       - name: Install Boat CLI
+        if: steps.snapshot.outputs.needed == 'true'
         run: |
           curl -fsSL --retry 3 'https://boat.dev/api/boat/cli/download?platform=linux-x64&channel=prod' -o "$RUNNER_TEMP/boat"
           chmod +x "$RUNNER_TEMP/boat"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Build and qualify the private snapshot
+        if: steps.snapshot.outputs.needed == 'true'
         env:
           BOAT_API_KEY: '${{ secrets.BOAT_API_KEY }}'
+          EXACT_REF: '${{ steps.snapshot.outputs.ref }}'
         run: bash packages/backend/boat/setup.sh
+      - name: Record the promoted Exact version and Boat recipe
+        if: steps.snapshot.outputs.needed == 'true'
+        env:
+          EXACT_REF: '${{ steps.snapshot.outputs.ref }}'
+          BOAT_RECIPE: '${{ steps.snapshot.outputs.recipe }}'
+          AWS_ACCESS_KEY_ID: '${{ secrets.R2_ACCESS_KEY_ID }}'
+          AWS_SECRET_ACCESS_KEY: '${{ secrets.R2_SECRET_ACCESS_KEY }}'
+          R2_ENDPOINT: '${{ secrets.R2_ENDPOINT }}'
+          R2_BUCKET: '${{ secrets.R2_BUCKET }}'
+        run: |
+          set -euo pipefail
+          jq -n --arg ref "$EXACT_REF" --arg recipe "$BOAT_RECIPE" --arg commit "$(git rev-parse HEAD)" \
+            --arg run "$GITHUB_RUN_ID" '{ref: $ref, recipe: $recipe, commit: $commit, run: $run}' > "$RUNNER_TEMP/boat-devices.json"
+          aws s3api put-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" \
+            --key v2/current/boat-devices.json --body "$RUNNER_TEMP/boat-devices.json" \
+            --content-type application/json --cache-control no-cache >/dev/null
 
   publish:
     needs: [resolve, cache]
