@@ -30,9 +30,11 @@ esac
     --target "$host" --target "$target"
 )
 out="$RUNNER_TEMP/boat-mobile-fixtures"
-mkdir -p "$out"
+apps="$RUNNER_TEMP/boat-fixture-apps"
+mkdir -p "$out" "$apps"
 for name in paperstack star-catch; do
-  app="$GITHUB_WORKSPACE/fixture-source/packages/backend/boat/fixtures/$name"
+  app="$apps/$name"
+  cp -a "$GITHUB_WORKSPACE/fixture-source/packages/backend/boat/fixtures/$name" "$app"
   mkdir -p "$app/.exact"
   ln -s "$EXACT" "$app/.exact/checkout"
   if [[ -f "$app/bun.lock" ]]; then (cd "$app" && bun install --frozen-lockfile); fi
