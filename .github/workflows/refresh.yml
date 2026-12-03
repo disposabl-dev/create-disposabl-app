@@ -7,6 +7,8 @@ on:
       - '.github/workflows/cache-platform.yml'
       - '.github/ci/cache-build.sh'
       - '.github/ci/boat.sh'
+      - '.github/ci/boat-device-cache.sh'
+      - '.github/ci/boat-devices/**'
       - '.github/ci/r2-publish.sh'
       - '.github/ci/game-cache.sh'
       - '.github/ci/r2-prune.sh'
@@ -22,12 +24,23 @@ on:
     # a missed or failed refresh, and resolve skips it after a successful one.
     - cron: '17 */6 * * *'
     - cron: '47 */6 * * *'
+  pull_request:
+    paths:
+      - '.github/workflows/refresh.yml'
+      - '.github/ci/boat-device-cache.sh'
+      - '.github/ci/boat-devices/**'
+      - '.github/ci/r2-publish.sh'
+      - '.github/ci/r2-prune.sh'
   workflow_dispatch:
     inputs:
       platform:
         description: Qualify a single platform (default runs all six Ubuntu platforms)
         type: choice
         options: [all, desktop, web, android, ios, macos, linux, windows]
+      devices_only:
+        description: Only package the clean Android and iPhone Duo device files
+        type: boolean
+        default: false
       r2_only:
         description: Only rebuild & publish the R2 repack kit/SuperBases from the latest qualified cache
         type: boolean
@@ -52,7 +65,7 @@ permissions: { contents: read }
 concurrency: { group: 'exact-refresh-${{ github.ref }}', cancel-in-progress: false }
 jobs:
   resolve:
-    if: github.repository == 'disposabl-dev/create-disposabl-app'
+    if: github.repository == 'disposabl-dev/create-disposabl-app' && github.event_name != 'pull_request' && !inputs.devices_only
     runs-on: ubuntu-24.04
     outputs:
       ref: '${{ steps.version.outputs.ref }}'
@@ -127,7 +140,7 @@ jobs:
       exact: ${{ needs.resolve.outputs.ref }}
   boat:
     needs: resolve
-    if: ${{ github.ref == 'refs/heads/main' && (inputs.boat_only || (needs.resolve.outputs.needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && (!inputs.platform || inputs.platform == 'all'))) }}
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.devices_only && (inputs.boat_only || (needs.resolve.outputs.needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && (!inputs.platform || inputs.platform == 'all'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -183,7 +196,7 @@ jobs:
 
   r2-repack-kit:
     needs: [resolve, publish]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && (inputs.r2_only || (!inputs.r2_macos_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.devices_only && !inputs.r2_prune_only && (inputs.r2_only || (!inputs.r2_macos_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -236,7 +249,7 @@ jobs:
 
   r2-macos-cache:
     needs: [resolve, publish]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && (inputs.r2_macos_only || (!inputs.r2_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.devices_only && !inputs.r2_prune_only && (inputs.r2_macos_only || (!inputs.r2_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -274,9 +287,41 @@ jobs:
       - if: steps.check-r2.outputs.enabled == 'true'
         run: bash .github/ci/macos-release-cache.sh publish "${{ matrix.platform }}"
 
+  r2-device-bundles:
+    if: >-
+      github.repository == 'disposabl-dev/create-disposabl-app' &&
+      (github.event_name == 'pull_request' || inputs.devices_only ||
+       (!inputs.r2_prune_only && !inputs.r2_macos_only && !inputs.boat_only &&
+        (!inputs.platform || inputs.platform == 'all')))
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [device-android, device-iphone-duo]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: { sparse-checkout: .github/ci, persist-credentials: false }
+      - run: command -v zstd >/dev/null || (sudo apt-get -qq update && sudo apt-get -yqq install --no-install-recommends zstd)
+      - env:
+          DEVICE_SLOT: ${{ matrix.slot }}
+        run: bash .github/ci/boat-device-cache.sh "$DEVICE_SLOT" "$RUNNER_TEMP/device.tar.zst"
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          DEVICE_SLOT: ${{ matrix.slot }}
+          EXACT_REF: ${{ github.sha }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -yqq install --no-install-recommends rclone
+          bash .github/ci/r2-publish.sh "$DEVICE_SLOT" "$RUNNER_TEMP/device.tar.zst"
+
   r2-prune:
-    needs: [r2-repack-kit, r2-macos-cache]
-    if: ${{ always() && github.ref == 'refs/heads/main' && (inputs.r2_prune_only || needs.r2-repack-kit.result == 'success' || needs.r2-macos-cache.result == 'success') }}
+    needs: [r2-repack-kit, r2-macos-cache, r2-device-bundles]
+    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.devices_only && (inputs.r2_prune_only || needs.r2-repack-kit.result == 'success' || needs.r2-macos-cache.result == 'success') }}
     runs-on: ubuntu-24.04
     env:
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

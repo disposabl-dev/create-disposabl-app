@@ -3,31 +3,39 @@
 # + pre-warmed Exact game engine caches (all exact/game* crates) to Cloudflare R2 under versioned paths
 # (strictly retaining 2 versions per platform).
 # Usage: bash .github/ci/r2-publish.sh <common|ios|macos|android|linux|windows|game-web|game-android|game-ios|game-macos|game-linux|game-windows>
+# Device bundles: bash .github/ci/r2-publish.sh <device-android|device-iphone-duo> <archive>
 set -euo pipefail
 
-PART=${1:?Expected common|ios|macos|android|linux|windows|game-*}
-: "${EXACT:?}" "${EXACT_REF:?}" "${R2_ACCESS_KEY_ID:?}" "${R2_SECRET_ACCESS_KEY:?}" "${R2_ENDPOINT:?}" "${R2_BUCKET:?}"
+PART=${1:?Expected common|ios|macos|android|linux|windows|game-*|device-*}
+: "${EXACT_REF:?}" "${R2_ACCESS_KEY_ID:?}" "${R2_SECRET_ACCESS_KEY:?}" "${R2_ENDPOINT:?}" "${R2_BUCKET:?}"
+case "$PART" in
+  device-android|device-iphone-duo) ;;
+  *) : "${EXACT:?}" ;;
+esac
 R2_PREFIX=${R2_PREFIX:-v2}
 R2_KEEP_VERSIONS=${R2_KEEP_VERSIONS:-2}
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 VERSION="$(date -u +%Y%m%d%H%M%S)-${EXACT_REF:0:10}"
 VERSION_PREFIX="versions/${PART}/${VERSION}"
 
-r2_upload() {
-  local src=$1 dst=$2
+r2_rclone() {
   RCLONE_CONFIG_R2_TYPE=s3 \
   RCLONE_CONFIG_R2_PROVIDER=Cloudflare \
   RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" \
   RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" \
   RCLONE_CONFIG_R2_ENDPOINT="$R2_ENDPOINT" \
   RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true \
-  rclone copyto --s3-disable-checksum --s3-upload-cutoff 200M "$src" "r2:${R2_BUCKET}/${R2_PREFIX}/${dst}"
+  rclone "$@"
+}
+
+r2_upload() {
+  r2_rclone copyto --s3-disable-checksum --s3-upload-cutoff 200M "$1" "r2:${R2_BUCKET}/${R2_PREFIX}/$2"
 }
 
 r2_publish_pointer_and_prune() {
-  local ptr="$WORK/current-${PART}.json"
+  local ptr="$WORK/current-${PART}.json" sha=${1:-}
   jq -n --arg slot "$PART" --arg ver "$VERSION" --arg ref "$EXACT_REF" --arg prefix "$VERSION_PREFIX" \
-    '{slot: $slot, version: $ver, ref: $ref, prefix: $prefix}' > "$ptr"
+    --arg sha "$sha" '{slot: $slot, version: $ver, ref: $ref, prefix: $prefix} + (if $sha == "" then {} else {sha256: $sha} end)' > "$ptr"
   r2_upload "$ptr" "current/${PART}.json"
   bash "$SCRIPT_DIR/r2-prune.sh" slot "$PART" "$R2_KEEP_VERSIONS"
 }
@@ -116,6 +124,20 @@ WORK=$(mktemp -d "${RUNNER_TEMP:-/tmp}/r2-publish.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
 case "$PART" in
+  device-android|device-iphone-duo)
+    archive=${2:?Expected a built device bundle}
+    sha=$(sha256sum "$archive" | cut -d' ' -f1)
+    base="r2:${R2_BUCKET}/${R2_PREFIX}"
+    active=$(r2_rclone cat "$base/current/$PART.json" 2>/dev/null || true)
+    active_prefix=$(jq -r --arg sha "$sha" 'select(.sha256 == $sha) | .prefix // empty' <<< "$active")
+    if [[ "$active_prefix" =~ ^versions/$PART/[0-9]{14}-[a-f0-9]{10}$ ]] &&
+       [[ $(r2_rclone cat "$base/$active_prefix/device.tar.zst" | sha256sum | cut -d' ' -f1) == "$sha" ]]; then
+      echo "$PART is already current."
+      exit 0
+    fi
+    r2_upload "$archive" "$VERSION_PREFIX/device.tar.zst"
+    [[ $(r2_rclone cat "$base/$VERSION_PREFIX/device.tar.zst" | sha256sum | cut -d' ' -f1) == "$sha" ]]
+    r2_publish_pointer_and_prune "$sha" ;;
   common)
     STAGE="$WORK/kit"
     mkdir -p "$STAGE/sdk" "$STAGE/tools" "$STAGE/hermes" "$STAGE/apple/bin"
