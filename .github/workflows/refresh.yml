@@ -229,10 +229,13 @@ jobs:
       - name: Build and qualify the private snapshot
         if: steps.snapshot.outputs.needed == 'true'
         env:
-          BOAT_API_KEY: '${{ secrets.BOAT_API_KEY }}'
+          BOAT_API_KEY: '${{ secrets.BOAT_DEVICES_API_KEY }}'
           EXACT_REF: '${{ steps.snapshot.outputs.ref }}'
           EXACT_KIT_PREFIX: '${{ steps.snapshot.outputs.prefix }}'
-        run: bash packages/backend/boat/setup.sh
+        run: |
+          set -eu
+          : "${BOAT_API_KEY:?Configure BOAT_DEVICES_API_KEY for the Disposabl snapshot publisher}"
+          bash packages/backend/boat/setup.sh
       - name: Record the promoted Exact version and Boat recipe
         if: steps.snapshot.outputs.needed == 'true'
         env:
