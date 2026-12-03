@@ -89,12 +89,13 @@ fetch_mobile_base() (
   shift
   local -a jobs=()
   local stamp="$KIT_DIR/bases/.$platform-base-prefix"
+  local compat_file="$KIT_DIR/bases/$platform-base-compat.json"
   pointer=$(curl -fsSL --max-time 8 "$R2_BASE/current/$platform.json" 2>/dev/null || true)
   ref=$(jq -r '.ref // empty' <<<"$pointer")
   prefix=$(jq -r '.prefix // empty' <<<"$pointer")
   if [[ -z "$common_ref" || "$ref" != "$common_ref" || "$prefix" != versions/"$platform"/* ]]; then
     printf '%s\n' "No $platform repack base is available for Exact ${common_ref:-unknown}." >&2
-    rm -f -- "$stamp"
+    rm -f -- "$stamp" "$compat_file"
     for file; do rm -f -- "$KIT_DIR/bases/$file"; done
     return 0
   fi
@@ -103,7 +104,7 @@ fetch_mobile_base() (
     if ((failed == 0)); then return 0; fi
   fi
   failed=0
-  rm -f -- "$stamp"
+  rm -f -- "$stamp" "$compat_file"
   stage=$(mktemp -d "$KIT_DIR/bases/.$platform.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   for file; do
@@ -115,6 +116,10 @@ fetch_mobile_base() (
   if ((failed)); then return 1; fi
   for file; do test -s "$stage/$file"; done
   for file; do mv -f -- "$stage/$file" "$KIT_DIR/bases/$file"; done
+  if [[ "$platform" == android ]] &&
+    fetch_stream "$R2_BASE/$prefix/android-base-compat.json" "$stage/compat.json" 2>/dev/null; then
+    mv -f -- "$stage/compat.json" "$compat_file"
+  fi
   printf '%s\n' "$prefix" > "$stage/stamp"
   mv -f -- "$stage/stamp" "$stamp"
 )

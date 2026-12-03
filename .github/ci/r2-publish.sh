@@ -315,21 +315,28 @@ PY
   android)
     make_superbase_app "$WORK/template-base" android
     cd "$WORK/template-base"
+    # A shared host must compile built-in capabilities that the template itself never calls.
+    linked=$(jq -ce '.properties.link.items.enum | select(type == "array" and length > 0)' "$EXACT/scripts/app.schema.json")
+    jq --argjson linked "$linked" '.link = $linked' app.json > app-with-capabilities.json
+    mv app-with-capabilities.json app.json
     keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$WORK/ephemeral.p12" \
       -storepass android -keypass android -alias android -keyalg RSA -keysize 2048 -dname "CN=TemplateBase" -validity 365 >/dev/null 2>&1
     EXACT_SUPERBASE_ALL_EXTS=1 EXACT_UPDATE_TRUST=production EXACT_UPDATE_GENESIS=1 \
       EXACT_KEYSTORE="$WORK/ephemeral.p12" EXACT_KEYSTORE_PASSWORD=android EXACT_KEY_ALIAS=android EXACT_KEY_PASSWORD=android \
       bun exact.mjs android --release --split-bake --abis arm64-v8a --no-install --write-locks --json > "$WORK/android.json"
-    cp "$(jq -er '.path' "$WORK/android.json")" "$WORK/android-repack-base.apk"
-    bun "$SCRIPT_DIR/repack-android.mjs" --verify-base --base "$WORK/android-repack-base.apk"
+    android_apk=$(jq -er '.path' "$WORK/android.json")
+    cp "$android_apk" "$WORK/android-repack-base.apk"
+    bun "$SCRIPT_DIR/repack-android.mjs" --verify-base --base "$WORK/android-repack-base.apk" \
+      --built-compat "${android_apk%/outputs/apk/*}/rust/bake/compat.json"
     MERGED=$(find "${CARGO_TARGET_DIR:-$EXACT/target}" -name "AndroidManifest.xml" -path "*merged_manifest*release*processReleaseMainManifest*" 2>/dev/null | head -n 1)
     cp "$MERGED" "$WORK/base-AndroidManifest.xml"
     if [[ -n "$candidate_dir" ]]; then
-      cp "$WORK/android-repack-base.apk" "$WORK/base-AndroidManifest.xml" "$candidate_dir/"
+      cp "$WORK/android-repack-base.apk" "$WORK/base-AndroidManifest.xml" "$WORK/android-base-compat.json" "$candidate_dir/"
       cp "$WORK/template-base/base-extensions.json" "$candidate_dir/android-base-extensions.json"
       exit 0
     fi
     r2_upload "$WORK/android-repack-base.apk" "${VERSION_PREFIX}/android-repack-base.apk"
+    r2_upload "$WORK/android-base-compat.json" "${VERSION_PREFIX}/android-base-compat.json"
     r2_upload "$WORK/base-AndroidManifest.xml" "${VERSION_PREFIX}/base-AndroidManifest.xml"
     r2_upload "$WORK/template-base/base-extensions.json" "${VERSION_PREFIX}/android-base-extensions.json"
     r2_publish_pointer_and_prune

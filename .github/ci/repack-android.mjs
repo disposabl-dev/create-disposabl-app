@@ -8,6 +8,7 @@
 //     --bake-bin <exact-js-bake> --out <out.apk> [--abis arm64-v8a] [--keystore <p12> --ks-pass <pass> --ks-alias <alias>] <app-dir>
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
@@ -34,6 +35,8 @@ const ksPass = at('--ks-pass') ?? process.env.EXACT_KEYSTORE_PASSWORD ?? '';
 const ksAlias = at('--ks-alias') ?? process.env.EXACT_KEY_ALIAS ?? 'android';
 const versionCode = at('--version-code') ?? process.env.EXACT_BUILD_NUMBER ?? '1';
 const bakeLibrary = 'libexactbaked.so';
+const baseReceiptFile = baseApk && resolve(dirname(baseApk), 'android-base-compat.json');
+const baseDigest = () => createHash('sha256').update(readFileSync(baseApk)).digest('hex');
 
 function verifySplitBake() {
   if (!baseApk || abis.length === 0) throw new Error('A base APK and at least one ABI are required.');
@@ -53,6 +56,15 @@ function verifySplitBake() {
 if (args.includes('--verify-base')) {
   try {
     verifySplitBake();
+    if (at('--built-compat')) {
+      const compat = JSON.parse(readFileSync(at('--built-compat'), 'utf8'));
+      const linked = compat.inputs?.linked;
+      if (compat.inputs?.platform !== 'android' || compat.embedded?.trust !== 'production' ||
+          !Array.isArray(linked) || !linked.includes('sqlite')) {
+        throw new Error('The Android base build has no production receipt with SQLite support.');
+      }
+      writeFileSync(baseReceiptFile, JSON.stringify({ exact: process.env.EXACT_REF, sha256: baseDigest(), linked }) + '\n');
+    }
     console.log('Verified Android split-bake base');
     process.exit(0);
   } catch (error) {
@@ -88,6 +100,12 @@ if (!platformJar || !existsSync(platformJar)) throw new Error(`Missing android.j
 async function main() {
   const t0 = Date.now(), times = {}, mark = (k) => { times[k] = ((Date.now() - t0) / 1000).toFixed(2); };
   verifySplitBake();
+  if (!existsSync(baseReceiptFile)) refuse('the Android base has no record of its linked capabilities');
+  const baseReceipt = JSON.parse(readFileSync(baseReceiptFile, 'utf8'));
+  if (baseReceipt.sha256 !== baseDigest() || !Array.isArray(baseReceipt.linked) ||
+      (process.env.EXACT_REF && baseReceipt.exact !== process.env.EXACT_REF)) {
+    refuse('the Android base capability receipt does not match the installed kit');
+  }
   const app = resolveApp(resolve(appArg));
 
   // Refusal checks: anything needing custom Rust, Kotlin, Maven, GPU, or Android widgets falls back cleanly (exit 3)
@@ -190,6 +208,11 @@ async function main() {
       throw new Error('The Android bake names a different platform, app or target');
     }
     if (bakeEnv.EXACT_UPDATE_TRUST === 'production') assertAndroidReleaseReceipt(compat, false);
+    const linked = new Set(baseReceipt.linked);
+    const required = compat.inputs.linked;
+    if (!Array.isArray(required)) refuse('the Android bake does not name its required native capabilities');
+    const missing = required.filter(capability => !linked.has(capability));
+    if (missing.length) refuse(`the Android base does not link ${missing.join(', ')}`);
     for (const abi of abis) {
       const triple = ANDROID_ABIS[abi];
       const toolchain = androidToolchainEnv(process.env, process.platform, 28, triple);
