@@ -71,7 +71,6 @@ jobs:
           EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2'
         run: |
           set -euo pipefail
-          actions="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
           ref=$(git ls-remote https://github.com/expo/exact.git refs/heads/main | cut -f1)
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
@@ -82,13 +81,18 @@ jobs:
             r2_ref=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/common.json" 2>/dev/null | jq -r '.ref // empty' 2>/dev/null || true)
             if [[ "$latest_exact" == "$ref" && "$r2_ref" == "$ref" ]]; then
               if [[ "$EVENT_NAME" == schedule ]]; then
-                published_run=$(jq -r '.run' <<< "$latest")
-                # The private device snapshot can be retried on its own.
-                cache_jobs_ok=$(curl -fsSL --max-time 10 "$actions/runs/$published_run/jobs?per_page=100" \
-                  | jq -r '["publish", "r2-repack-kit (common)", "r2-repack-kit (ios)", "r2-repack-kit (macos)",
-                    "r2-repack-kit (android)", "r2-repack-kit (linux)", "r2-repack-kit (windows)", "r2-macos-cache"]
-                    - [.jobs[] | select(.conclusion == "success") | .name] | length == 0' || true)
-                if [[ "$cache_jobs_ok" == true ]]; then
+                # Releases can be published in one run and repacked by a later run.
+                # Read the published pointers so Boat retries do not trigger cache rebuilds.
+                caches_current=true
+                for slot in ios macos android linux windows macos-cache-ios macos-cache-macos; do
+                  slot_ref=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/$slot.json" 2>/dev/null \
+                    | jq -r '.ref // empty' 2>/dev/null || true)
+                  if [[ "$slot_ref" != "$ref" ]]; then
+                    caches_current=false
+                    break
+                  fi
+                done
+                if [[ "$caches_current" == true ]]; then
                   needed=false
                   echo "::notice::Exact $ref is already qualified in GitHub releases and R2; skipping scheduled rebuild."
                 fi
