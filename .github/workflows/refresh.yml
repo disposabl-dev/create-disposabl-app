@@ -195,7 +195,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           path: ci-source
-          sparse-checkout: .github/ci/boat-device-fixtures.sh
+          sparse-checkout: |
+            .github/ci/boat-device-fixtures.sh
+            .github/ci/checkout.sh
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
@@ -218,7 +220,11 @@ jobs:
             exit 1
           fi
           prefix=$(jq -er '.prefix | select(test("^versions/common/[a-zA-Z0-9_-]+$"))' <<< "$pointer")
-          recipe=$(printf "%s\n%s\n" "$(git -C backend-source rev-parse HEAD:packages/backend/boat)" "$(git -C ci-source rev-parse HEAD:.github/ci/boat-device-fixtures.sh)" | sha256sum | cut -d' ' -f1)
+          recipe=$(
+            printf '%s\n' "$(git -C backend-source rev-parse HEAD:packages/backend/boat)"
+            git -C ci-source rev-parse HEAD:.github/ci/boat-device-fixtures.sh HEAD:.github/ci/checkout.sh
+          )
+          recipe=$(printf '%s\n' "$recipe" | sha256sum | cut -d' ' -f1)
           receipt=$(curl -fsSL --max-time 10 "$EXACT_R2_BASE_URL/current/boat-devices.json" 2>/dev/null || true)
           if [[ "$FORCE" != true ]] && jq -e --arg ref "$published" --arg recipe "$recipe" --arg prefix "$prefix" \
             '.ref == $ref and .recipe == $recipe and .kit == $prefix' <<< "$receipt" >/dev/null 2>&1; then
