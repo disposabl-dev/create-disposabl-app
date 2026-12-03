@@ -32,8 +32,17 @@ r2_slot_base() {
 pids=()
 
 # 1. Common repack kit + prebuilt web tools (share the same `common` version pointer)
+common_ref=
+if [[ -f "$KIT_DIR/.common-ready" && -s "$KIT_DIR/EXACT_REF" ]]; then
+  common_ref=$(<"$KIT_DIR/EXACT_REF")
+fi
 if [[ ! -f "$KIT_DIR/.common-ready" || ! -f "$KIT_DIR/.web-tools-ready" ]]; then
-  COMMON_BASE=$(r2_slot_base common)
+  common_pointer=$(curl -fsSL --max-time 8 "$R2_BASE/current/common.json" 2>/dev/null || true)
+  common_prefix=$(jq -r '.prefix // empty' <<<"$common_pointer")
+  COMMON_BASE="$R2_BASE${common_prefix:+/$common_prefix}"
+  if [[ ! -f "$KIT_DIR/.common-ready" ]]; then
+    common_ref=$(jq -r '.ref // empty' <<<"$common_pointer")
+  fi
 fi
 
 if [[ ! -f "$KIT_DIR/.common-ready" ]]; then
@@ -74,24 +83,49 @@ if ( [[ "$TARGET" == *"game-web"* || "${EXACT_GAME_CACHE:-0}" == 1 ]] ) && [[ ! 
   pids+=("$!")
 fi
 
-if need android && [[ ! -s "$KIT_DIR/bases/android-repack-base.apk" ]]; then
-  (
-    base=$(r2_slot_base android bases)
-    fetch_stream "$base/android-repack-base.apk" "$KIT_DIR/bases/android-repack-base.apk" & p1=$!
-    fetch_stream "$base/base-AndroidManifest.xml" "$KIT_DIR/bases/base-AndroidManifest.xml" & p2=$!
-    (curl -fsSL --max-time 5 "$base/android-base-extensions.json" -o "$KIT_DIR/bases/android-base-extensions.json" 2>/dev/null || echo '[]' > "$KIT_DIR/bases/android-base-extensions.json") & p3=$!
-    wait "$p1" "$p2" "$p3"
-  ) &
+# The mobile archives must match the common kit even while R2 pointers roll forward.
+fetch_mobile_base() (
+  local platform=$1 pointer ref prefix stage file pid failed=0
+  shift
+  local -a jobs=()
+  local stamp="$KIT_DIR/bases/.$platform-base-prefix"
+  pointer=$(curl -fsSL --max-time 8 "$R2_BASE/current/$platform.json" 2>/dev/null || true)
+  ref=$(jq -r '.ref // empty' <<<"$pointer")
+  prefix=$(jq -r '.prefix // empty' <<<"$pointer")
+  if [[ -z "$common_ref" || "$ref" != "$common_ref" || "$prefix" != versions/"$platform"/* ]]; then
+    printf '%s\n' "No $platform repack base is available for Exact ${common_ref:-unknown}." >&2
+    rm -f -- "$stamp"
+    for file; do rm -f -- "$KIT_DIR/bases/$file"; done
+    return 0
+  fi
+  if [[ -r "$stamp" && $(<"$stamp") == "$prefix" ]]; then
+    for file; do [[ -s "$KIT_DIR/bases/$file" ]] || failed=1; done
+    if ((failed == 0)); then return 0; fi
+  fi
+  failed=0
+  rm -f -- "$stamp"
+  stage=$(mktemp -d "$KIT_DIR/bases/.$platform.XXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  for file; do
+    rm -f -- "$KIT_DIR/bases/$file"
+    fetch_stream "$R2_BASE/$prefix/$file" "$stage/$file" &
+    jobs+=("$!")
+  done
+  for pid in "${jobs[@]}"; do wait "$pid" || failed=1; done
+  if ((failed)); then return 1; fi
+  for file; do test -s "$stage/$file"; done
+  for file; do mv -f -- "$stage/$file" "$KIT_DIR/bases/$file"; done
+  printf '%s\n' "$prefix" > "$stage/stamp"
+  mv -f -- "$stage/stamp" "$stamp"
+)
+
+if need android; then
+  fetch_mobile_base android android-repack-base.apk base-AndroidManifest.xml android-base-extensions.json &
   pids+=("$!")
 fi
 
-if need ios && [[ ! -s "$KIT_DIR/bases/ios-repack-base.ipa" ]]; then
-  (
-    base=$(r2_slot_base ios bases)
-    fetch_stream "$base/ios-repack-base.ipa" "$KIT_DIR/bases/ios-repack-base.ipa" & p1=$!
-    (curl -fsSL --max-time 5 "$base/ios-base-extensions.json" -o "$KIT_DIR/bases/ios-base-extensions.json" 2>/dev/null || echo '[]' > "$KIT_DIR/bases/ios-base-extensions.json") & p2=$!
-    wait "$p1" "$p2"
-  ) &
+if need ios; then
+  fetch_mobile_base ios ios-repack-base.ipa ios-base-extensions.json &
   pids+=("$!")
 fi
 
@@ -188,7 +222,11 @@ new2 = f"""    if (baseReceipt.build.nativeExtras !== extras) {{
       const baseExts = existsSync({ext_file!r}) ? new Set(JSON.parse(readFileSync({ext_file!r}, 'utf8'))) : new Set();
       const mods = app.modulesFor('ios');
       const {{ appleImplementations }} = await import('../../js/bake/src/typescript.mjs');
+      const {{ nativePackageConfig }} = await import('../../js/bake/src/package-config.mjs');
       const impls = appleImplementations(app.dir, 'ios', graph.extensions ?? {{}}, graph.contractSources ?? []);
+      const customNativeConfig = (mods.tags?.length ?? 0) > 0 ||
+        Object.keys(nativePackageConfig(app.manifest, 'ios', env, true)).length > 0 ||
+        impls.some(impl => impl.swiftPackages || impl.objc?.length || impl.objcModule);
       // The stock StoreUpdate module has no app theme references. Require the SDK implementation
       // itself before allowing a different forma file alongside a composed Swift module.
       const stockStoreUpdate = new URL('../../packages/store-update/apple/StoreUpdate.swift', import.meta.url);
@@ -198,7 +236,7 @@ new2 = f"""    if (baseReceipt.build.nativeExtras !== extras) {{
       const hasCustomSwift = (mods.apple?.length ?? 0) > 0 || (mods.frameworks?.length ?? 0) > 0 ||
         (usesNativeTheme && existsSync(resolve(app.dir, 'app.forma'))) || Boolean(app.manifest?.data?.length);
       const unknownExt = impls.find(x => !baseExts.has(x.extension))?.extension;
-      if (hasCustomSwift || unknownExt || baseExts.size === 0) {{
+      if (hasCustomSwift || customNativeConfig || unknownExt || baseExts.size === 0) {{
         refuse(unknownExt ? `extension ${{unknownExt}} is not pre-compiled in the universal iOS base` : 'the app\\'s custom Swift/forma/data inputs require a full build');
       }}
     }}"""

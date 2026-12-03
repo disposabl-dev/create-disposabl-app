@@ -69,7 +69,7 @@ const EXACT = process.env.EXACT;
 if (!EXACT) throw new Error('Set EXACT to the Exact SDK checkout');
 
 const { resolveApp, gpuModules } = await import(`${EXACT}/scripts/app.mjs`);
-const { ANDROID_ABIS, androidSdk, androidToolchainEnv, stageAndroidBake } = await import(`${EXACT}/scripts/android-abi.mjs`);
+const { ANDROID_ABIS, androidSdk, androidToolchainEnv, assertAndroidReleaseReceipt, stageAndroidBake } = await import(`${EXACT}/scripts/android-abi.mjs`);
 
 function highestDir(parent, filter = () => true) {
   if (!existsSync(parent)) return null;
@@ -119,7 +119,11 @@ async function main() {
       ...process.env,
       EXACT_UPDATE_TRUST: process.env.EXACT_UPDATE_TRUST ?? 'development',
       EXACT_ANDROID_BAKE_LIBRARY: bakeLibrary,
+      CARGO_CFG_TARGET_OS: 'android',
+      EXACT_BAKED: bakeOut,
+      EXACT_RUST_BAKE: '1',
     };
+    // The Android native host uses Exact's Linux module executor with an Android target.
     const b = spawnSync(bakeBin, [app.dir, '--cargo', 'linux', primaryTriple, bakeOut], {
       cwd: EXACT, env: bakeEnv, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
     });
@@ -181,12 +185,17 @@ async function main() {
     }
 
     // 3. Link fresh app-specific libexactbaked.so (~0.05s via NDK clang!)
+    const compat = JSON.parse(readFileSync(resolve(bakeOut, 'compat.json'), 'utf8'));
+    if (compat.inputs?.platform !== 'android' || compat.inputs?.app !== app.id || compat.target !== primaryTriple) {
+      throw new Error('The Android bake names a different platform, app or target');
+    }
+    if (bakeEnv.EXACT_UPDATE_TRUST === 'production') assertAndroidReleaseReceipt(compat, false);
     for (const abi of abis) {
       const triple = ANDROID_ABIS[abi];
       const toolchain = androidToolchainEnv(process.env, process.platform, 28, triple);
       const abiDir = resolve(jniDir, abi);
       mkdirSync(abiDir, { recursive: true });
-      stageAndroidBake(bakeOut, abiDir, toolchain, triple, [], bakeLibrary);
+      stageAndroidBake(bakeOut, abiDir, toolchain, triple, [], bakeLibrary, compat);
     }
 
     // Copy app's static assets
@@ -197,7 +206,6 @@ async function main() {
     mark('elf_copy');
 
     // 4. Recompile AndroidManifest.xml with app's applicationId, displayName, permissions & OAuth callbacks
-    const compat = JSON.parse(readFileSync(resolve(bakeOut, 'compat.json'), 'utf8'));
     const extraPerms = [...new Set([
       ...(compat.reach?.android ?? []),
       ...(existsSync(resolve(bakeOut, 'permissions.txt')) ? readFileSync(resolve(bakeOut, 'permissions.txt'), 'utf8').split('\n').filter(Boolean) : []),
