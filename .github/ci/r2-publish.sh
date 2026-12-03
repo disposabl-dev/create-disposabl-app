@@ -327,7 +327,6 @@ PY
     android_apk=$(jq -er '.path' "$WORK/android.json")
     cp "$android_apk" "$WORK/android-repack-base.apk"
     android_compat="${android_apk%/outputs/apk/*}/rust/bake/compat.json"
-    jq -e --argjson expected "$linked" '.inputs.linked | type == "array" and ($expected - . | length == 0)' "$android_compat" >/dev/null
     bun "$SCRIPT_DIR/repack-android.mjs" --verify-base --base "$WORK/android-repack-base.apk" \
       --built-compat "$android_compat"
     MERGED=$(find "${CARGO_TARGET_DIR:-$EXACT/target}" -name "AndroidManifest.xml" -path "*merged_manifest*release*processReleaseMainManifest*" 2>/dev/null | head -n 1)
