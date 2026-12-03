@@ -240,7 +240,9 @@ jobs:
 
   boat-devices-fixtures:
     needs: boat-devices-resolve
-    if: needs.boat-devices-resolve.outputs.needed == 'true'
+    if: >-
+      always() && !cancelled() && needs.boat-devices-resolve.result == 'success' &&
+      needs.boat-devices-resolve.outputs.needed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -277,7 +279,9 @@ jobs:
 
   boat-devices:
     needs: [boat-devices-resolve, boat-devices-fixtures]
-    if: needs.boat-devices-resolve.outputs.needed == 'true' && needs.boat-devices-fixtures.result == 'success'
+    if: >-
+      always() && !cancelled() && needs.boat-devices-resolve.result == 'success' &&
+      needs.boat-devices-resolve.outputs.needed == 'true' && needs.boat-devices-fixtures.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
