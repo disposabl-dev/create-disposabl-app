@@ -12,6 +12,17 @@ export const authGrants = [
   `secret.keep ${sessionKey}`,
 ].join('\n');
 
+export function webOrigin(): string {
+  if (exactHost() === 'web') {
+    try {
+      return new URL(authCallback()).origin;
+    } catch {
+      return site.replace(/\/+$/, '');
+    }
+  }
+  return site.replace(/\/+$/, '');
+}
+
 declare global {
   // Exact's web host supports pre-opening a window during the button press.
   function prepareAuthSession(): string | null;
@@ -19,7 +30,11 @@ declare global {
 }
 
 type AuthReply = Result<'restoreSession'>;
-type AuthResponse = { viewer: { name: string } | null; google: boolean; session?: string };
+type AuthResponse = {
+  viewer: { name: string; email?: string; image?: string } | null;
+  google: boolean;
+  session?: string;
+};
 
 export async function appRequest<T>(body: object, store: Store, signal?: AbortSignal, route = "auth"): Promise<T> {
   const web = exactHost() === 'web';
@@ -50,13 +65,15 @@ function acceptSession(response: AuthResponse, store: Store): AuthReply {
   return {
     signedIn: response.viewer !== null,
     name: response.viewer?.name ?? '',
+    email: response.viewer?.email ?? '',
+    image: response.viewer?.image ?? '',
     google: response.google,
     error: '',
   };
 }
 
 function authFailure(error: string): AuthReply {
-  return { signedIn: false, name: '', google: false, error };
+  return { signedIn: false, name: '', email: '', image: '', google: false, error };
 }
 
 function passwordError(error: unknown, create: boolean): string {
@@ -149,4 +166,11 @@ export const authSources = {
       return authFailure('sign-out');
     }
   },
-} satisfies Pick<Sources, 'restoreSession' | 'passwordSession' | 'openGoogleSession' | 'cancelGoogleSession' | 'finishGoogleSession' | 'signOut'>;
+  deleteAccount: async (_args, store) => {
+    try {
+      return acceptSession(await appRequest<AuthResponse>({ operation: 'deleteAccount' }, store), store);
+    } catch {
+      return authFailure('delete-account');
+    }
+  },
+} satisfies Pick<Sources, 'restoreSession' | 'passwordSession' | 'openGoogleSession' | 'cancelGoogleSession' | 'finishGoogleSession' | 'signOut' | 'deleteAccount'>;
