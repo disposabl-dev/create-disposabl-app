@@ -84,7 +84,8 @@ jobs:
                 # Releases can be published in one run and repacked by a later run.
                 # Read the published pointers so Boat retries do not trigger cache rebuilds.
                 caches_current=true
-                for slot in ios macos android linux windows macos-cache-ios macos-cache-macos; do
+                for slot in ios macos android linux windows macos-cache-ios macos-cache-macos \
+                  game-web game-ios game-macos game-android game-linux game-windows macos-game-cache-ios macos-game-cache-macos; do
                   slot_ref=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/$slot.json" 2>/dev/null \
                     | jq -r '.ref // empty' 2>/dev/null || true)
                   if [[ "$slot_ref" != "$ref" ]]; then
