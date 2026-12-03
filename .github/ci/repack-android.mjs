@@ -19,12 +19,6 @@ class RepackRefused extends Error {
 }
 const refuse = (why) => { throw new RepackRefused(why); };
 
-const EXACT = process.env.EXACT;
-if (!EXACT) throw new Error('Set EXACT to the Exact SDK checkout');
-
-const { resolveApp, gpuModules } = await import(`${EXACT}/scripts/app.mjs`);
-const { ANDROID_ABIS, androidSdk, androidToolchainEnv, stageAndroidBake } = await import(`${EXACT}/scripts/android-abi.mjs`);
-
 const args = process.argv.slice(2);
 const at = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : null;
 const valueFlags = new Set(['--base', '--base-manifest', '--bake-bin', '--out', '--abis', '--keystore', '--ks-pass', '--ks-alias', '--build-tools', '--platform-jar', '--version-code']);
@@ -39,10 +33,43 @@ const keystore = at('--keystore') ? resolve(at('--keystore')) : (process.env.EXA
 const ksPass = at('--ks-pass') ?? process.env.EXACT_KEYSTORE_PASSWORD ?? '';
 const ksAlias = at('--ks-alias') ?? process.env.EXACT_KEY_ALIAS ?? 'android';
 const versionCode = at('--version-code') ?? process.env.EXACT_BUILD_NUMBER ?? '1';
+const bakeLibrary = 'libexactbaked.so';
+
+function verifySplitBake() {
+  if (!baseApk || abis.length === 0) throw new Error('A base APK and at least one ABI are required.');
+  for (const abi of abis) {
+    const baseEntry = (name) => spawnSync('unzip', ['-p', baseApk, `lib/${abi}/${name}`], {
+      maxBuffer: 128 * 1024 * 1024,
+    });
+    const canvas = baseEntry('libexactcanvas.so');
+    const bake = baseEntry(bakeLibrary);
+    if (canvas.status !== 0 || !canvas.stdout?.includes(Buffer.from(bakeLibrary)) ||
+        bake.status !== 0 || !bake.stdout?.length) {
+      refuse(`the Android base for ${abi} does not load the separate ${bakeLibrary} payload`);
+    }
+  }
+}
+
+if (args.includes('--verify-base')) {
+  try {
+    verifySplitBake();
+    console.log('Verified Android split-bake base');
+    process.exit(0);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(error instanceof RepackRefused ? 3 : 1);
+  }
+}
 
 if (!baseApk || !baseManifest || !bakeBin || !outApk || !appArg) {
   throw new Error('usage: repack-android.mjs --base <apk> --base-manifest <xml> --bake-bin <bin> --out <apk> [--abis arm64-v8a] <app-dir>');
 }
+
+const EXACT = process.env.EXACT;
+if (!EXACT) throw new Error('Set EXACT to the Exact SDK checkout');
+
+const { resolveApp, gpuModules } = await import(`${EXACT}/scripts/app.mjs`);
+const { ANDROID_ABIS, androidSdk, androidToolchainEnv, stageAndroidBake } = await import(`${EXACT}/scripts/android-abi.mjs`);
 
 function highestDir(parent, filter = () => true) {
   if (!existsSync(parent)) return null;
@@ -60,6 +87,7 @@ if (!platformJar || !existsSync(platformJar)) throw new Error(`Missing android.j
 
 async function main() {
   const t0 = Date.now(), times = {}, mark = (k) => { times[k] = ((Date.now() - t0) / 1000).toFixed(2); };
+  verifySplitBake();
   const app = resolveApp(resolve(appArg));
 
   // Refusal checks: anything needing custom Rust, Kotlin, Maven, GPU, or Android widgets falls back cleanly (exit 3)
@@ -90,7 +118,7 @@ async function main() {
     const bakeEnv = {
       ...process.env,
       EXACT_UPDATE_TRUST: process.env.EXACT_UPDATE_TRUST ?? 'development',
-      EXACT_ANDROID_BAKE_LIBRARY: 'libexactbaked.so',
+      EXACT_ANDROID_BAKE_LIBRARY: bakeLibrary,
     };
     const b = spawnSync(bakeBin, [app.dir, '--cargo', 'linux', primaryTriple, bakeOut], {
       cwd: EXACT, env: bakeEnv, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
@@ -158,7 +186,7 @@ async function main() {
       const toolchain = androidToolchainEnv(process.env, process.platform, 28, triple);
       const abiDir = resolve(jniDir, abi);
       mkdirSync(abiDir, { recursive: true });
-      stageAndroidBake(bakeOut, abiDir, toolchain, triple, [], 'libexactbaked.so');
+      stageAndroidBake(bakeOut, abiDir, toolchain, triple, [], bakeLibrary);
     }
 
     // Copy app's static assets

@@ -6,7 +6,17 @@
 set -euo pipefail
 
 PART=${1:?Expected common|ios|macos|android|linux|windows|game-*}
-: "${EXACT:?}" "${EXACT_REF:?}" "${R2_ACCESS_KEY_ID:?}" "${R2_SECRET_ACCESS_KEY:?}" "${R2_ENDPOINT:?}" "${R2_BUCKET:?}"
+: "${EXACT:?}" "${EXACT_REF:?}"
+candidate_dir=${EXACT_REPACK_CANDIDATE_DIR:-}
+if [[ -n "$candidate_dir" ]]; then
+  [[ "$candidate_dir" == /* && ( "$PART" == android || "$PART" == ios ) ]] || {
+    echo 'EXACT_REPACK_CANDIDATE_DIR requires an absolute path and the Android or iOS build.' >&2
+    exit 2
+  }
+  mkdir -p "$candidate_dir"
+else
+  : "${R2_ACCESS_KEY_ID:?}" "${R2_SECRET_ACCESS_KEY:?}" "${R2_ENDPOINT:?}" "${R2_BUCKET:?}"
+fi
 R2_PREFIX=${R2_PREFIX:-v2}
 R2_KEEP_VERSIONS=${R2_KEEP_VERSIONS:-2}
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -252,6 +262,11 @@ PY
       echo "ERROR: ios-repack-base.ipa unexpectedly contains PlugIns/ which breaks repack!" >&2
       exit 1
     fi
+    if [[ -n "$candidate_dir" ]]; then
+      cp "$WORK/ios-repack-base.ipa" "$candidate_dir/"
+      cp "$WORK/template-base/base-extensions.json" "$candidate_dir/ios-base-extensions.json"
+      exit 0
+    fi
     r2_upload "$WORK/ios-repack-base.ipa" "${VERSION_PREFIX}/ios-repack-base.ipa"
     r2_upload "$WORK/template-base/base-extensions.json" "${VERSION_PREFIX}/ios-base-extensions.json"
     r2_publish_pointer_and_prune
@@ -304,10 +319,16 @@ PY
       -storepass android -keypass android -alias android -keyalg RSA -keysize 2048 -dname "CN=TemplateBase" -validity 365 >/dev/null 2>&1
     EXACT_SUPERBASE_ALL_EXTS=1 EXACT_UPDATE_TRUST=production EXACT_UPDATE_GENESIS=1 \
       EXACT_KEYSTORE="$WORK/ephemeral.p12" EXACT_KEYSTORE_PASSWORD=android EXACT_KEY_ALIAS=android EXACT_KEY_PASSWORD=android \
-      bun exact.mjs android --release --abis arm64-v8a --no-install --write-locks --json > "$WORK/android.json"
+      bun exact.mjs android --release --split-bake --abis arm64-v8a --no-install --write-locks --json > "$WORK/android.json"
     cp "$(jq -er '.path' "$WORK/android.json")" "$WORK/android-repack-base.apk"
+    bun "$SCRIPT_DIR/repack-android.mjs" --verify-base --base "$WORK/android-repack-base.apk"
     MERGED=$(find "${CARGO_TARGET_DIR:-$EXACT/target}" -name "AndroidManifest.xml" -path "*merged_manifest*release*processReleaseMainManifest*" 2>/dev/null | head -n 1)
     cp "$MERGED" "$WORK/base-AndroidManifest.xml"
+    if [[ -n "$candidate_dir" ]]; then
+      cp "$WORK/android-repack-base.apk" "$WORK/base-AndroidManifest.xml" "$candidate_dir/"
+      cp "$WORK/template-base/base-extensions.json" "$candidate_dir/android-base-extensions.json"
+      exit 0
+    fi
     r2_upload "$WORK/android-repack-base.apk" "${VERSION_PREFIX}/android-repack-base.apk"
     r2_upload "$WORK/base-AndroidManifest.xml" "${VERSION_PREFIX}/base-AndroidManifest.xml"
     r2_upload "$WORK/template-base/base-extensions.json" "${VERSION_PREFIX}/android-base-extensions.json"
