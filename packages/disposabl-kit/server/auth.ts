@@ -53,12 +53,18 @@ export const createGoogleUser = internalMutation({
   returns: v.id("users"),
   handler: (ctx, { method: { profile } }) => ctx.db.insert("users", {
     name: profile.name?.slice(0, 120),
+    email: profile.email?.slice(0, 254),
+    image: profile.picture?.slice(0, 2048),
   }),
 });
 
 export const viewer = query({
   args: {},
-  returns: v.union(v.null(), v.object({ name: v.string() })),
+  returns: v.union(v.null(), v.object({
+    name: v.string(),
+    email: v.string(),
+    image: v.string(),
+  })),
   handler: async (ctx) => {
     if (!platform.authentication) return null;
     const userId = await getAuthUserId(ctx);
@@ -66,7 +72,33 @@ export const viewer = query({
     const user = await ctx.db.get("users", userId);
     if (user === null) return null;
     const username = await ctx.runQuery(components.authUsername.public.getUsername, { userId });
-    return { name: username ?? user.name ?? "Google account" };
+    return {
+      name: user.name ?? username ?? "Account",
+      email: user.email ?? username ?? "",
+      image: user.image ?? "",
+    };
+  },
+});
+
+export const deleteAccount = internalMutation({
+  args: { userId: v.id("users") },
+  returns: v.null(),
+  handler: async (ctx, { userId }) => {
+    if (!platform.authentication) return null;
+    const sessions = await ctx.runQuery(components.auth.public.listSessions, { userId });
+    if (sessions.length > 0) {
+      await ctx.runMutation(components.auth.public.revokeSessions, {
+        sessionIds: sessions.map((session) => session.sessionId),
+      });
+    }
+    await ctx.runMutation(components.authUsername.public.deleteUsername, { userId });
+    if (googleEnabled()) {
+      await ctx.runMutation(googleComponent.provider.deleteUser, { userId }).catch(() => null);
+    }
+    if (await ctx.db.get("users", userId)) {
+      await ctx.db.delete("users", userId);
+    }
+    return null;
   },
 });
 

@@ -1,18 +1,21 @@
-import type { Answer, Result, Sources } from './app.contract.d.ts';
-import { authGrants, authSources } from './auth';
+// Apps: answers what app.contract asks for.
+import type { Answer, Result, Sources, Store } from './app.contract.d.ts';
+import { authGrants, authSources, webOrigin } from './auth';
 import { billingSources } from './billing';
 import { languages } from './locales.generated';
 import { convex } from '@exact/convex';
 import { getFunctionName, makeFunctionReference } from 'convex/server';
 import { convexToJson, jsonToConvex } from 'convex/values';
 
+const origin = import.meta.env.CONVEX_ORIGIN;
+const prefsKey = 'disposabl.settings.prefs.v1';
+
 declare global {
   var exactPlatformWeb: boolean | undefined;
-  function submitMcpConsent(request: string, decision: string, userCode: string): void;
+  function submitMcpConsent(id: string, decision: string, userCode: string): void;
 }
 
-const origin = import.meta.env.CONVEX_ORIGIN;
-export const grants = `net.websocket ${origin}\n${authGrants}
+export const grants = `net.websocket ${origin}\n${authGrants}\nsecret.keep ${prefsKey}
 net.fetch https://itunes.apple.com`;
 
 const client = convex(origin, { getFunctionName, convexToJson, jsonToConvex });
@@ -39,9 +42,43 @@ async function changeCredentials(body: object): Promise<Result<'createKey'>> {
   return { key: result.key ?? '' };
 }
 
+function readPrefs(store: Store): Result<'loadPrefs'> {
+  const fallback = { appearance: 'system', accent: 'cobalt', haptics: true };
+  const raw = store.get(prefsKey);
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as Partial<Result<'loadPrefs'>>;
+    return {
+      appearance: parsed.appearance === 'light' || parsed.appearance === 'dark' ? parsed.appearance : 'system',
+      accent: typeof parsed.accent === 'string' && parsed.accent !== '' ? parsed.accent : 'cobalt',
+      haptics: typeof parsed.haptics === 'boolean' ? parsed.haptics : true,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function displaySiteHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url.replace(/^https?:\/\//, '');
+  }
+}
+
 const sources: Sources = {
   ...authSources,
   ...billingSources,
+  loadPrefs: (_args, store) => readPrefs(store),
+  savePrefs: ([appearance, accent, haptics], store) => {
+    const next = { appearance, accent, haptics };
+    store.set(prefsKey, JSON.stringify(next));
+    return next;
+  },
+  loadSiteInfo: () => {
+    const url = webOrigin();
+    return { origin: url, host: displaySiteHost(url) };
+  },
   loadMcpConsent: async ([id]) => {
     const response = await webRequest(`/api/mcp/consent?request=${encodeURIComponent(id)}`);
     if (!response.ok) throw new Error('Could not load consent');

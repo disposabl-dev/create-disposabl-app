@@ -70,6 +70,14 @@ const session = httpAction(async (ctx, request) => {
       if (active) await ctx.runMutation(api.auth.signOut, { refreshToken: active.refreshToken });
       return signedOut();
     }
+    case "deleteAccount": {
+      if (!active) return authError("UNAUTHORIZED");
+      const userId = await authClient(active.accessToken).query(api.auth.viewerId, {}).catch(() => null);
+      if (!userId) return authError("UNAUTHORIZED");
+      await ctx.runMutation(api.auth.signOut, { refreshToken: active.refreshToken });
+      await ctx.runMutation(internal.auth.deleteAccount, { userId });
+      return signedOut();
+    }
     case "password": {
       if (typeof body.create !== "boolean" || typeof body.username !== "string" ||
           typeof body.password !== "string" || body.username.length > 256 || [...body.password].length > 100) {
