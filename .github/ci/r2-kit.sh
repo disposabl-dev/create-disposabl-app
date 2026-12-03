@@ -161,9 +161,19 @@ p = Path(sys.argv[1])
 ext_file = sys.argv[2]
 s = p.read_text()
 old1 = "export const withoutApp = ({ app: _app, icons: _icons, grantCeiling: _c, rustGrants: _r, javascriptGrants: _j, ...inputs }) => inputs;"
-new1 = "export const withoutApp = ({ app: _app, icons: _icons, grantCeiling: _c, rustGrants: _r, javascriptGrants: _j, localizations: _loc, grantPurposes: _gp, keys: _k, typescriptModule: _tm, ...inputs }) => inputs;"
+new1 = """export const withoutApp = ({ app: _app, icons: _icons, grantCeiling: _c, rustGrants: _r, javascriptGrants: _j, localizations: _loc, grantPurposes: _gp, keys: _k, typescriptModule: _tm, capabilities, ...inputs }) => {
+  if (!capabilities || typeof capabilities !== 'object') return { ...inputs, ...(capabilities === undefined ? {} : { capabilities }) };
+  // ExactAudioHost reads this preference from the Info.plist that repack regenerates.
+  const { audioSession: _audioSession, ...nativeCapabilities } = capabilities;
+  return { ...inputs, capabilities: nativeCapabilities };
+};"""
 if old1 in s:
     s = s.replace(old1, new1, 1)
+old_binding = "  const fields = differs.includes('inputs') ? Object.keys(withoutApp({ ...baseCompat.inputs, ...compat.inputs })).filter(key => canonical(baseCompat.inputs?.[key] ?? null) !== canonical(compat.inputs?.[key] ?? null)).map(key => `inputs.${key}`) : [];"
+new_binding = """  const baseInputs = withoutApp(baseCompat.inputs ?? {}), nextInputs = withoutApp(compat.inputs ?? {});
+  const fields = differs.includes('inputs') ? Object.keys({ ...baseInputs, ...nextInputs }).filter(key => canonical(baseInputs[key] ?? null) !== canonical(nextInputs[key] ?? null)).map(key => `inputs.${key}`) : [];"""
+if old_binding in s:
+    s = s.replace(old_binding, new_binding, 1)
 old_env = "  let env = withHostDeployment({ ...process.env, ...developmentBuildEnv(), EXACT_WIDGET_GALLERY: '0', SDKROOT: sdk, MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET || HOST_MACOS, IPHONEOS_DEPLOYMENT_TARGET: compiledTargets(app, 'development').ios, EXACT_APPLE_LINK: 'all' });\n  if (env.EXACT_UPDATE_TRUST && env.EXACT_UPDATE_TRUST !== 'development') refuse('only a development archive repacks');"
 new_env = "  const _trust = process.env.EXACT_UPDATE_TRUST || 'development';\n  let env = withHostDeployment({ ...process.env, ...(_trust === 'production' ? {} : developmentBuildEnv()), EXACT_UPDATE_TRUST: _trust, EXACT_WIDGET_GALLERY: '0', SDKROOT: sdk, MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET || HOST_MACOS, IPHONEOS_DEPLOYMENT_TARGET: compiledTargets(app, _trust).ios, EXACT_APPLE_LINK: 'all' });\n  if (env.EXACT_UPDATE_TRUST && env.EXACT_UPDATE_TRUST !== 'development' && process.env.EXACT_REPACK_ALLOW_PRODUCTION !== '1') refuse('only a development archive repacks');"
 if old_env in s:
@@ -179,7 +189,14 @@ new2 = f"""    if (baseReceipt.build.nativeExtras !== extras) {{
       const mods = app.modulesFor('ios');
       const {{ appleImplementations }} = await import('../../js/bake/src/typescript.mjs');
       const impls = appleImplementations(app.dir, 'ios', graph.extensions ?? {{}}, graph.contractSources ?? []);
-      const hasCustomSwift = (mods.apple?.length ?? 0) > 0 || (mods.frameworks?.length ?? 0) > 0 || existsSync(resolve(app.dir, 'app.forma')) || Boolean(app.manifest?.data?.length);
+      // The stock StoreUpdate module has no app theme references. Require the SDK implementation
+      // itself before allowing a different forma file alongside a composed Swift module.
+      const stockStoreUpdate = new URL('../../packages/store-update/apple/StoreUpdate.swift', import.meta.url);
+      const usesNativeTheme = impls.some(impl => impl.swiftPackageInterface !== '@exact/store-update' ||
+        impl.sources.length !== 1 || !existsSync(stockStoreUpdate) ||
+        !readFileSync(impl.sources[0]).equals(readFileSync(stockStoreUpdate)));
+      const hasCustomSwift = (mods.apple?.length ?? 0) > 0 || (mods.frameworks?.length ?? 0) > 0 ||
+        (usesNativeTheme && existsSync(resolve(app.dir, 'app.forma'))) || Boolean(app.manifest?.data?.length);
       const unknownExt = impls.find(x => !baseExts.has(x.extension))?.extension;
       if (hasCustomSwift || unknownExt || baseExts.size === 0) {{
         refuse(unknownExt ? `extension ${{unknownExt}} is not pre-compiled in the universal iOS base` : 'the app\\'s custom Swift/forma/data inputs require a full build');
