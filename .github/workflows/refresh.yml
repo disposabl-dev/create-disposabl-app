@@ -85,8 +85,9 @@ jobs:
                 published_run=$(jq -r '.run' <<< "$latest")
                 # The private device snapshot can be retried on its own.
                 cache_jobs_ok=$(curl -fsSL --max-time 10 "$actions/runs/$published_run/jobs?per_page=100" \
-                  | jq -r '[.jobs[] | select(.name != "boat-devices")] |
-                    (length > 0 and all(.[]; .conclusion == "success" or .conclusion == "skipped"))' || true)
+                  | jq -r '["publish", "r2-repack-kit (common)", "r2-repack-kit (ios)", "r2-repack-kit (macos)",
+                    "r2-repack-kit (android)", "r2-repack-kit (linux)", "r2-repack-kit (windows)", "r2-macos-cache"]
+                    - [.jobs[] | select(.conclusion == "success") | .name] | length == 0' || true)
                 if [[ "$cache_jobs_ok" == true ]]; then
                   needed=false
                   echo "::notice::Exact $ref is already qualified in GitHub releases and R2; skipping scheduled rebuild."
@@ -191,6 +192,7 @@ jobs:
         env:
           BOAT_API_KEY: '${{ secrets.BOAT_API_KEY }}'
           EXACT_REF: '${{ steps.snapshot.outputs.ref }}'
+          BOAT_REQUIRE_LATEST_EXACT: ${{ inputs.boat_devices_only && '0' || '1' }}
         run: bash packages/backend/boat/setup.sh
       - name: Record the promoted Exact version and Boat recipe
         if: steps.snapshot.outputs.needed == 'true'
