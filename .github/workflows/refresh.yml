@@ -151,19 +151,28 @@ jobs:
 
   boat-devices:
     if: ${{ github.repository == 'disposabl-dev/create-disposabl-app' && github.ref == 'refs/heads/main' && inputs.boat_devices_only }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    runs-on: xcode-27
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
-      - run: |
-          curl -fsSL --retry 3 'https://boat.dev/api/boat/cli/download?platform=linux-x64&channel=prod' -o "$RUNNER_TEMP/boat"
+        with:
+          repository: disposabl-dev/disposabl
+          ref: main
+          sparse-checkout: packages/backend/boat
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2.2.0
+        with: { bun-version: '1.4.5' }
+      - name: Install Boat CLI
+        run: |
+          platform=darwin-arm64
+          if [[ "$RUNNER_ARCH" == X64 ]]; then platform=darwin-x64; fi
+          curl -fsSL --retry 3 "https://boat.dev/api/boat/cli/download?platform=$platform&channel=prod" -o "$RUNNER_TEMP/boat"
           chmod +x "$RUNNER_TEMP/boat"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - env:
+      - name: Build and qualify the private snapshot
+        env:
           BOAT_API_KEY: '${{ secrets.BOAT_API_KEY }}'
-          BOAT_MACHINE_TYPE: 'large'
-        run: bash .github/ci/boat-devices.sh
+        run: bash packages/backend/boat/setup.sh
 
   publish:
     needs: [resolve, cache]
