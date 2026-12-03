@@ -112,7 +112,6 @@ async function main() {
   if (app.manifest.game) refuse('a game builds in full');
   if (app.hasGpu || gpuModules(app.manifest).length) refuse('GPU crates require a full Android build');
   if (existsSync(resolve(app.dir, 'data/Cargo.toml'))) refuse('a Rust data crate requires a full Android build');
-  if (existsSync(resolve(app.dir, 'modules/android'))) refuse('custom app Kotlin modules require a full Gradle build');
   if (app.manifest?.host?.android?.maven?.length) refuse('custom Maven dependencies require a full Gradle build');
   if (app.manifest?.widgets?.some((w) => !w.family || String(w.family).startsWith('system'))) refuse('Android home-screen widgets require a full Gradle build');
   if (app.manifest?.share_target) refuse('Android share_target activity requires a full Gradle build');
@@ -122,6 +121,15 @@ async function main() {
     const [cmd, ...cmdArgs] = app.manifest.before_build;
     const hook = spawnSync(cmd, cmdArgs, { cwd: app.dir, env: process.env, encoding: 'utf8' });
     if (hook.status !== 0) throw new Error(`before_build failed: ${hook.stderr || hook.stdout}`);
+  }
+  const nativeModules = process.env.ORG_GRADLE_PROJECT_modulesDir
+    ? resolve(app.dir, process.env.ORG_GRADLE_PROJECT_modulesDir)
+    : resolve(app.dir, 'modules/android');
+  const nativeSources = new Bun.Glob('**/*.{kt,kts,java}');
+  if (existsSync(nativeModules) && !nativeSources.scanSync({
+    cwd: nativeModules, dot: true, followSymlinks: true,
+  }).next().done) {
+    refuse('custom Android module sources require a full Gradle build');
   }
 
   const pkgId = app.manifest?.host?.android?.id ?? app.id;
