@@ -58,6 +58,8 @@ export ANDROID_HOME="$exact_root/android" ANDROID_SDK_ROOT="$exact_root/android"
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 export GRADLE_USER_HOME="$exact_root/gradle"
 export EXACT_APPLE_ROOT="${EXACT_APPLE_ROOT:-$exact_root/apple}"
+# Boat excludes ~/.cache, the Windows setup script's default location.
+export EXACT_WINDOWS_ROOT="${EXACT_WINDOWS_ROOT:-$exact_root/windows}"
 export RUNNER_TEMP="${RUNNER_TEMP:-$exact_root/tmp}"
 exact_boat_path="$HOME/.local/bin:$CARGO_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools"
 if [ -r "$EXACT_APPLE_ROOT/swift-sdk.json" ]; then
@@ -382,6 +384,10 @@ smoke() {
     test -x "$CARGO_HOME/bin/wasm-bindgen"
     test "$(command -v xcrun)" = "$EXACT_APPLE_ROOT/bin/xcrun"
     test -r "$EXACT_APPLE_SDK/ios/swift-sdk.json" && test -r "$EXACT_APPLE_SDK/macos/swift-sdk.json"
+    test -x "$EXACT_WINDOWS_ROOT/bin/fxc.exe" && test -d "$EXACT_WINDOWS_ROOT/xwin/sdk" || {
+      echo "The restored Boat image is missing the Windows cross-SDK." >&2
+      exit 1
+    }
     exec env BOAT_EXPECTED_CPUS="$2" BOAT_EXPECTED_MEM_MIN_KB="$3" BOAT_EXPECTED_MEM_MAX_KB="$4" \
       bash "$root/boat-smoke.sh" smoke "$1" "$5"
   ' boat-smoke "$ref" "$expected_cpus" "$expected_mem_min" "$expected_mem_max" "$platform"
