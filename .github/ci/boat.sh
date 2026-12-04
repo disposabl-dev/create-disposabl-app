@@ -61,7 +61,7 @@ export EXACT_APPLE_ROOT="${EXACT_APPLE_ROOT:-$exact_root/apple}"
 export RUNNER_TEMP="${RUNNER_TEMP:-$exact_root/tmp}"
 exact_boat_path="$HOME/.local/bin:$CARGO_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools"
 if [ -r "$EXACT_APPLE_ROOT/swift-sdk.json" ]; then
-  export EXACT_APPLE_SDK="$EXACT_APPLE_ROOT" EXACT_APPLE_LLVM_BIN=/usr/lib/llvm-23/bin
+  export EXACT_APPLE_SDK="$EXACT_APPLE_ROOT" EXACT_APPLE_LLVM_BIN=/usr/lib/llvm-23/bin APPIMAGE_EXTRACT_AND_RUN=1
   exact_boat_path="$exact_boat_path:$EXACT_APPLE_ROOT/bin:$EXACT_APPLE_ROOT/swift/usr/bin:$EXACT_APPLE_LLVM_BIN"
 fi
 case "$PATH" in
@@ -296,9 +296,9 @@ if [[ ${1:-} == smoke ]]; then
     # Release the Android build daemons before compiling Swift.
     (cd "$EXACT/host/android" && ./gradlew --stop)
   fi
+  export RUNNER_TEMP="$fixture/runner"
+  mkdir -p "$RUNNER_TEMP"
   if [[ ${3:-} == ios || ${3:-} == all ]]; then
-    export RUNNER_TEMP="$fixture/runner"
-    mkdir -p "$RUNNER_TEMP"
     time bun exact.mjs ios --device --release --unsigned --archive "$fixture/app.ipa" --json > "$fixture/ios.json"
     unzip -tq "$fixture/app.ipa" >/dev/null
     unzip -q "$fixture/app.ipa" 'Payload/*' -d "$fixture/ios"
@@ -307,7 +307,8 @@ if [[ ${1:-} == smoke ]]; then
     source "$script_dir/apple-linux.sh"
     apple_verify_bundle "${bundles[0]}" ios "$fixture"
   fi
-  if [[ ${3:-} == all ]]; then
+  if [[ ${3:-} == desktop || ${3:-} == all ]]; then
+    source "$script_dir/apple-linux.sh"
     time EXACT_IDENTITY=- bun exact.mjs mac --release --json > "$fixture/mac.json"
     bundle=$(jq -er '.path | select(endswith(".app"))' "$fixture/mac.json")
     test -d "$bundle"
@@ -432,6 +433,14 @@ boat exec --timeout 7200 --stream "$producer" -- env \
 boat stop "$producer"
 wait_for "$producer" '.sandbox.state == "stopped" and .sandbox.stop.status == "completed" and .sandbox.holdsCreatorLogins == false'
 
+promote() {
+  boat snapshot "$producer" "$name"
+  boat snapshots --limit 1 --json | jq -e --arg name "$name" --arg id "$producer" \
+    'any(.named[]; .name == $name and .sourceSandboxId == $id and .status == "ready")' >/dev/null
+  printf 'Qualified the private %s snapshot from Exact %s on %s vCPU.\n' \
+    "$name" "$ref" "$expected_cpus" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+
 started=$SECONDS
 if [[ ${BOAT_BENCHMARK:-0} == 1 ]]; then
   launch sandbox start boat fork --wait --no-env --type "$machine_type" --ttl 7200 --json "$producer"
@@ -447,13 +456,11 @@ if [[ ${BOAT_BENCHMARK:-0} == 1 ]]; then
   new_boot_id=$(boat exec "$sandbox" -- cat /proc/sys/kernel/random/boot_id)
   [[ -n "$new_boot_id" && "$new_boot_id" != "$boot_id" ]] || { echo 'Boat reused the same VM boot.' >&2; exit 1; }
   measure "Cold resume" "$started"
+  smoke "$sandbox" desktop
+  if [[ ${BOAT_PROMOTE:-0} == 1 ]]; then promote; fi
 else
   launch sandbox qualify boat fork --wait --no-env --no-snapshots --type "$machine_type" --ttl 7200 --json "$producer"
   wait_for "$sandbox" '.sandbox.hydrated == true'
   smoke "$sandbox" all
-  boat snapshot "$producer" "$name"
-  # Keep the promoted source under Boat’s ordinary stop retention.
-  producer=
-  printf 'Qualified the private %s snapshot from Exact %s on %s vCPU.\n' \
-    "$name" "$ref" "$expected_cpus" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  promote
 fi

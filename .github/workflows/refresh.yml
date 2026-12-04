@@ -136,7 +136,7 @@ jobs:
       exact: ${{ needs.resolve.outputs.ref }}
   boat:
     needs: resolve
-    if: ${{ inputs.boat_benchmark || (github.ref == 'refs/heads/main' && (inputs.boat_only || (needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && (!inputs.platform || inputs.platform == 'all')))) }}
+    if: ${{ github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && (!inputs.platform || inputs.platform == 'all'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -147,15 +147,16 @@ jobs:
           chmod +x "$RUNNER_TEMP/boat"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - env:
-          BOAT_API_KEY: '${{ secrets.BOAT_API_KEY }}'
+          BOAT_API_KEY: '${{ secrets.BOAT_EXACT_SNAPSHOT_API_KEY || secrets.BOAT_API_KEY }}'
           EXACT_REF: '${{ needs.resolve.outputs.ref }}'
           BUN_VERSION: '1.4.5'
           BOAT_MACHINE_TYPE: 'default'
           BOAT_BENCHMARK: "${{ inputs.boat_benchmark && '1' || '0' }}"
+          BOAT_PROMOTE: "${{ inputs.boat_only && '1' || '0' }}"
           BOAT_FRESH: "${{ inputs.boat_fresh && '1' || '0' }}"
         run: bash .github/ci/boat.sh
       - name: Record the promoted development snapshot
-        if: ${{ !inputs.boat_benchmark }}
+        if: ${{ github.ref == 'refs/heads/main' && (!inputs.boat_benchmark || inputs.boat_only) }}
         env:
           EXACT_REF: '${{ needs.resolve.outputs.ref }}'
           AWS_ACCESS_KEY_ID: '${{ secrets.R2_ACCESS_KEY_ID }}'

@@ -338,6 +338,12 @@ if [[ -f "$KIT_DIR/.game-web-ready" && -d "$HOME/.cache/exact-native/cargo" ]]; 
   GAME_CACHE_READY=1
 fi
 
+# Linked Apple repacks look for the prebuilt baker in Cargo's host-dev directory.
+if [[ -x "$KIT_DIR/tools/exact-js-bake" && ! -x "$CARGO_DIR_EXPORT/host-dev/exact-js-bake" ]]; then
+  mkdir -p "$CARGO_DIR_EXPORT/host-dev"
+  ln -sfn "$KIT_DIR/tools/exact-js-bake" "$CARGO_DIR_EXPORT/host-dev/exact-js-bake"
+fi
+
 # Export for GitHub Actions and/or eval in shell
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   {
