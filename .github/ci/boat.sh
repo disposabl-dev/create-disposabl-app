@@ -338,6 +338,8 @@ case "$machine_type" in
   *) echo "Unsupported BOAT_MACHINE_TYPE: $machine_type" >&2; exit 2 ;;
 esac
 
+source "$script_dir/boat-exec.sh"
+
 work=$(mktemp -d)
 producer=
 sandbox=
@@ -374,7 +376,7 @@ wait_for() {
 
 smoke() {
   local id=$1 platform=$2
-  boat exec --timeout 5400 --stream "$id" -- bash -lc '
+  boat_durable_exec "$id" 5400 bash -lc '
     set -e
     root="$HOME/.local/share/exact-boat"
     test "$EXACT" = "$root/sdk"
@@ -446,7 +448,7 @@ fi
 launch producer prepare boat new --type "$machine_type" --no-env --ttl 10800 --name "$name-builder" --json \
   "${source_args[@]}" "${common_files[@]}"
 wait_for "$producer" '.sandbox.hydrated == true'
-boat exec --timeout 7200 --stream "$producer" -- env \
+boat_durable_exec "$producer" 7200 env \
   BOAT_EXPECTED_CPUS="$expected_cpus" BOAT_EXPECTED_MEM_MIN_KB="$expected_mem_min" BOAT_EXPECTED_MEM_MAX_KB="$expected_mem_max" \
   bash /tmp/boat.sh prepare "$ref" "$bun_version"
 boat stop "$producer"
