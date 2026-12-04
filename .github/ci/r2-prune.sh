@@ -175,7 +175,7 @@ cleanup_legacy_and_orphans() {
 
   # 3. Remove unknown pointer files under $R2_PREFIX/current/
   while IFS= read -r entry; do
-    [[ -n "$entry" && "$entry" != boat-devices.json && "$entry" != boat-exact-dev.json ]] || continue
+    [[ -n "$entry" && "$entry" != boat-devices.json && "$entry" != boat-exact-dev.json && "$entry" != boat-disposabl-dev-environment.json ]] || continue
     local slot="${entry%.json}"
     if [[ "$entry" != *.json ]] || ! is_known_slot "$slot"; then
       echo "  deleting unknown pointer file: ${R2_PREFIX}/current/${entry}"

@@ -59,7 +59,7 @@ ensure_game_toolchains() {
   case "$platform" in
     web)
       web_tc=$(bun -e 'const { WEB_TOOLCHAIN } = await import(process.env.EXACT + "/scripts/cargo-check.mjs"); console.log(WEB_TOOLCHAIN);')
-      bindgen=$(bun -e 'console.log(Bun.TOML.parse(await Bun.file(process.env.EXACT + "/game/Cargo.toml").text()).workspace.dependencies["wasm-bindgen"].replace(/^=/, ""))')
+      bindgen=$(bash "$SCRIPT_DIR/game-cache.sh" bindgen-version "$EXACT/game/Cargo.toml")
       rustup target add --toolchain "$pin" wasm32-unknown-unknown >/dev/null 2>&1 || true
       rustup toolchain install "$web_tc" --profile minimal --component rust-src --component llvm-tools --component clippy --target wasm32-unknown-unknown
       if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $bindgen" ]]; then
@@ -357,6 +357,18 @@ case "$CMD" in
   seed)
     dest=${1:?Expected destination directory}
     create_game_seed "$dest"
+    ;;
+  bindgen-version)
+    bun -e '
+      const { workspace } = Bun.TOML.parse(await Bun.file(process.argv[1]).text());
+      const requirement = workspace?.metadata?.["sdk-dependencies"]?.["wasm-bindgen"]
+        ?? workspace?.dependencies?.["wasm-bindgen"];
+      const version = typeof requirement === "string" ? requirement : requirement?.version;
+      if (!/^=?[0-9]+\.[0-9]+\.[0-9]+$/.test(version ?? "")) {
+        throw new Error("Expected a pinned wasm-bindgen version in Exact game/Cargo.toml");
+      }
+      console.log(version.replace(/^=/, ""));
+    ' "${1:?Expected Exact game Cargo.toml}"
     ;;
   warm)
     platform=${1:?Expected platform}
