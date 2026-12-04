@@ -35,7 +35,7 @@ const ksPass = at('--ks-pass') ?? process.env.EXACT_KEYSTORE_PASSWORD ?? '';
 const ksAlias = at('--ks-alias') ?? process.env.EXACT_KEY_ALIAS ?? 'android';
 const versionCode = at('--version-code') ?? process.env.EXACT_BUILD_NUMBER ?? '1';
 const bakeLibrary = 'libexactbaked.so';
-const baseReceiptFile = baseApk && resolve(dirname(baseApk), 'android-base-compat.json');
+const baseReceiptFile = baseApk && resolve(dirname(baseApk), baseApk.endsWith('/android-x86_64-repack-base.apk') ? 'android-x86_64-base-compat.json' : 'android-base-compat.json');
 const baseDigest = () => createHash('sha256').update(readFileSync(baseApk)).digest('hex');
 
 function verifySplitBake() {

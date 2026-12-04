@@ -325,18 +325,22 @@ PY
       EXACT_KEYSTORE="$WORK/ephemeral.p12" EXACT_KEYSTORE_PASSWORD=android EXACT_KEY_ALIAS=android EXACT_KEY_PASSWORD=android \
       bun exact.mjs android --release --split-bake --abis arm64-v8a,x86_64 --no-install --write-locks --json > "$WORK/android.json"
     android_apk=$(jq -er '.path' "$WORK/android.json")
-    cp "$android_apk" "$WORK/android-repack-base.apk"
+    bash "$SCRIPT_DIR/split-android-base.sh" "$android_apk" "$WORK"
     android_compat="${android_apk%/outputs/apk/*}/rust/bake/compat.json"
-    bun "$SCRIPT_DIR/repack-android.mjs" --verify-base --base "$WORK/android-repack-base.apk" --abis arm64-v8a,x86_64 \
+    bun "$SCRIPT_DIR/repack-android.mjs" --verify-base --base "$WORK/android-repack-base.apk" --abis arm64-v8a \
+      --built-compat "$android_compat"
+    bun "$SCRIPT_DIR/repack-android.mjs" --verify-base --base "$WORK/android-x86_64-repack-base.apk" --abis x86_64 \
       --built-compat "$android_compat"
     MERGED=$(find "${CARGO_TARGET_DIR:-$EXACT/target}" -name "AndroidManifest.xml" -path "*merged_manifest*release*processReleaseMainManifest*" 2>/dev/null | head -n 1)
     cp "$MERGED" "$WORK/base-AndroidManifest.xml"
     if [[ -n "$candidate_dir" ]]; then
-      cp "$WORK/android-repack-base.apk" "$WORK/base-AndroidManifest.xml" "$WORK/android-base-compat.json" "$candidate_dir/"
+      cp "$WORK/android-repack-base.apk" "$WORK/android-x86_64-repack-base.apk" "$WORK/base-AndroidManifest.xml" "$WORK/android-base-compat.json" "$WORK/android-x86_64-base-compat.json" "$candidate_dir/"
       cp "$WORK/template-base/base-extensions.json" "$candidate_dir/android-base-extensions.json"
       exit 0
     fi
     r2_upload "$WORK/android-repack-base.apk" "${VERSION_PREFIX}/android-repack-base.apk"
+    r2_upload "$WORK/android-x86_64-repack-base.apk" "${VERSION_PREFIX}/android-x86_64-repack-base.apk"
+    r2_upload "$WORK/android-x86_64-base-compat.json" "${VERSION_PREFIX}/android-x86_64-base-compat.json"
     r2_upload "$WORK/android-base-compat.json" "${VERSION_PREFIX}/android-base-compat.json"
     r2_upload "$WORK/base-AndroidManifest.xml" "${VERSION_PREFIX}/base-AndroidManifest.xml"
     r2_upload "$WORK/template-base/base-extensions.json" "${VERSION_PREFIX}/android-base-extensions.json"

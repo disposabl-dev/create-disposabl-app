@@ -9,6 +9,7 @@ on:
       - '.github/ci/boat.sh'
       - '.github/ci/boat-exec.sh'
       - '.github/ci/r2-publish.sh'
+      - '.github/ci/split-android-base.sh'
       - '.github/ci/game-cache.sh'
       - '.github/ci/r2-prune.sh'
       - '.github/ci/macos-release-cache.sh'

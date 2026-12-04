@@ -211,9 +211,14 @@ PYCODE
         export EXACT_KEYSTORE_PASSWORD EXACT_KEY_PASSWORD="$EXACT_KEYSTORE_PASSWORD"
         jq -er '.keystore | select(type == "string" and length > 0)' <<< "$ANDROID_APK_SIGNING" | base64 --decode > "$EXACT_KEYSTORE"
         unset ANDROID_APK_SIGNING
+        case "${EXACT_ANDROID_ABIS:-arm64-v8a}" in
+          arm64-v8a) android_base=android-repack-base.apk ;;
+          x86_64) android_base=android-x86_64-repack-base.apk ;;
+          *) echo "EXACT_ANDROID_ABIS must be arm64-v8a or x86_64 for R2 repacks" >&2; exit 3 ;;
+        esac
         rc=0
         bun "$ci_dir/repack-android.mjs" \
-          --base "$EXACT_R2_KIT/bases/android-repack-base.apk" \
+          --base "$EXACT_R2_KIT/bases/$android_base" \
           --base-manifest "$EXACT_R2_KIT/bases/base-AndroidManifest.xml" \
           --bake-bin "$EXACT_BAKE_TOOL" \
           --abis "${EXACT_ANDROID_ABIS:-arm64-v8a}" \
