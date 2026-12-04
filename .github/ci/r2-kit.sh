@@ -317,6 +317,18 @@ fi
 if [[ -d "$KIT_DIR/hermes" ]]; then
   ln -sfn "$KIT_DIR/hermes" "$HOME/.cargo/hermes-lean-sys"
 fi
+if [[ -n "${BOAT_ID:-${BOX_ID:-}}" ]]; then
+  # GitHub's prebuilt baker resolves some tools and JS dependencies from its
+  # build-time directories. Retain those names on a fresh Boat VM too.
+  for relative in work/_temp/exact-sdk .cargo/hermes-lean-sys; do
+    kit_path="$HOME/$relative"
+    destination="/home/runner/$relative"
+    if [[ -e "$kit_path" && ! -e "$destination" && ! -L "$destination" ]]; then
+      sudo -n mkdir -p "$(dirname "$destination")"
+      sudo -n ln -s -T "$kit_path" "$destination" || [[ $(readlink "$destination") == "$kit_path" ]]
+    fi
+  done
+fi
 
 EXACT_REF=$(cat "$KIT_DIR/EXACT_REF" 2>/dev/null || echo "")
 # Expose prebuilt baker tools for Exact's OTA publisher (updates.mjs) so zero Rust is needed for OTA checks either
