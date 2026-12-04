@@ -216,7 +216,7 @@ PYCODE
           --base "$EXACT_R2_KIT/bases/android-repack-base.apk" \
           --base-manifest "$EXACT_R2_KIT/bases/base-AndroidManifest.xml" \
           --bake-bin "$EXACT_BAKE_TOOL" \
-          --abis arm64-v8a \
+          --abis "${EXACT_ANDROID_ABIS:-arm64-v8a}" \
           --keystore "$EXACT_KEYSTORE" --ks-pass "$EXACT_KEYSTORE_PASSWORD" --ks-alias "$EXACT_KEY_ALIAS" \
           --version-code "${EXACT_BUILD_NUMBER:-1}" \
           --out "$out/app.apk" . || rc=$?

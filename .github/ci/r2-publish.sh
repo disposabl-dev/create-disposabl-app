@@ -323,11 +323,11 @@ PY
       -storepass android -keypass android -alias android -keyalg RSA -keysize 2048 -dname "CN=TemplateBase" -validity 365 >/dev/null 2>&1
     EXACT_SUPERBASE_ALL_EXTS=1 EXACT_UPDATE_TRUST=production EXACT_UPDATE_GENESIS=1 \
       EXACT_KEYSTORE="$WORK/ephemeral.p12" EXACT_KEYSTORE_PASSWORD=android EXACT_KEY_ALIAS=android EXACT_KEY_PASSWORD=android \
-      bun exact.mjs android --release --split-bake --abis arm64-v8a --no-install --write-locks --json > "$WORK/android.json"
+      bun exact.mjs android --release --split-bake --abis arm64-v8a,x86_64 --no-install --write-locks --json > "$WORK/android.json"
     android_apk=$(jq -er '.path' "$WORK/android.json")
     cp "$android_apk" "$WORK/android-repack-base.apk"
     android_compat="${android_apk%/outputs/apk/*}/rust/bake/compat.json"
-    bun "$SCRIPT_DIR/repack-android.mjs" --verify-base --base "$WORK/android-repack-base.apk" \
+    bun "$SCRIPT_DIR/repack-android.mjs" --verify-base --base "$WORK/android-repack-base.apk" --abis arm64-v8a,x86_64 \
       --built-compat "$android_compat"
     MERGED=$(find "${CARGO_TARGET_DIR:-$EXACT/target}" -name "AndroidManifest.xml" -path "*merged_manifest*release*processReleaseMainManifest*" 2>/dev/null | head -n 1)
     cp "$MERGED" "$WORK/base-AndroidManifest.xml"

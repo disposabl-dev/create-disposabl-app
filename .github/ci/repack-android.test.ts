@@ -1,0 +1,32 @@
+import { test, expect } from 'bun:test';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const script = new URL('./repack-android.mjs', import.meta.url).pathname;
+test('split-bake base verification checks every requested ABI', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'android-base-test-'));
+  try {
+    for (const abi of ['arm64-v8a', 'x86_64']) {
+      const libs = join(dir, 'lib', abi);
+      mkdirSync(libs, { recursive: true });
+      writeFileSync(join(libs, 'libexactcanvas.so'), 'loads libexactbaked.so');
+      writeFileSync(join(libs, 'libexactbaked.so'), 'payload');
+    }
+    const zip = (name, ...paths) => {
+      const result = spawnSync('zip', ['-qr', join(dir, name), ...paths], { cwd: dir });
+      expect(result.status).toBe(0);
+    };
+    zip('arm.apk', 'lib/arm64-v8a');
+    zip('both.apk', 'lib');
+    const verify = (file, abis) => spawnSync('bun', [script, '--verify-base', '--base', join(dir, file), '--abis', abis], { encoding: 'utf8' });
+    expect(verify('arm.apk', 'arm64-v8a').status).toBe(0);
+    const missing = verify('arm.apk', 'x86_64');
+    expect(missing.status).toBe(3);
+    expect(missing.stderr).toContain('ABI x86_64');
+    expect(verify('both.apk', 'arm64-v8a,x86_64').status).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

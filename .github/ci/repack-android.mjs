@@ -48,7 +48,7 @@ function verifySplitBake() {
     const bake = baseEntry(bakeLibrary);
     if (canvas.status !== 0 || !canvas.stdout?.includes(Buffer.from(bakeLibrary)) ||
         bake.status !== 0 || !bake.stdout?.length) {
-      refuse(`the Android base for ${abi} does not load the separate ${bakeLibrary} payload`);
+      refuse(`the Android base does not contain a usable split-bake host for ABI ${abi}; use a base built for that ABI`);
     }
   }
 }
