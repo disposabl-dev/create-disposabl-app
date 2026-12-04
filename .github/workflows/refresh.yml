@@ -57,7 +57,9 @@ on:
         type: boolean
         default: false
 permissions: { contents: read }
-concurrency: { group: 'exact-refresh-${{ github.ref }}', cancel-in-progress: false }
+concurrency:
+  group: exact-refresh-${{ github.ref }}-${{ inputs.r2_benchmark && 'r2-benchmark' || 'publish' }}
+  cancel-in-progress: false
 jobs:
   resolve:
     if: github.repository == 'disposabl-dev/create-disposabl-app'
