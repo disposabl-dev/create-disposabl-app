@@ -413,6 +413,11 @@ measure() {
   return "$status"
 }
 
+vm_boot_id() {
+  boat exec "$1" --json -- cat /proc/sys/kernel/random/boot_id |
+    jq -er '.stdout | rtrimstr("\n") | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))'
+}
+
 common_files=()
 for file in boat.sh checkout.sh android-tools.sh native.sh apple-linux.sh apple-linux-compat.py swift-6-release.asc \
   windows-linux.sh build-windows-release.mjs windows-custom-base.mjs game-cache.sh; do
@@ -446,7 +451,7 @@ promote() {
 started=$SECONDS
 if [[ ${BOAT_BENCHMARK:-0} == 1 ]]; then
   launch sandbox start boat fork --wait --no-env --type "$machine_type" --ttl 7200 --json "$producer"
-  boot_id=$(boat exec "$sandbox" -- cat /proc/sys/kernel/random/boot_id)
+  boot_id=$(vm_boot_id "$sandbox")
   measure "Cold start" "$started"
   smoke "$sandbox" desktop
   if [[ ${BOAT_PROMOTE:-0} == 1 ]]; then promote; fi
@@ -457,8 +462,8 @@ if [[ ${BOAT_BENCHMARK:-0} == 1 ]]; then
   until ((SECONDS >= release_after)); do sleep 5; done
   started=$SECONDS
   boat resume "$sandbox" --no-env --type "$machine_type" --ttl 7200 --json
-  new_boot_id=$(boat exec "$sandbox" -- cat /proc/sys/kernel/random/boot_id)
-  [[ -n "$new_boot_id" && "$new_boot_id" != "$boot_id" ]] || { echo 'Boat reused the same VM boot.' >&2; exit 1; }
+  new_boot_id=$(vm_boot_id "$sandbox")
+  [[ "$new_boot_id" != "$boot_id" ]] || { echo 'Boat reused the same VM boot.' >&2; exit 1; }
   measure "Cold resume" "$started"
 else
   launch sandbox qualify boat fork --wait --no-env --no-snapshots --type "$machine_type" --ttl 7200 --json "$producer"
