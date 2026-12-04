@@ -49,7 +49,11 @@ on:
         type: boolean
         default: false
       boat_benchmark:
-        description: Measure an isolated Boat cold start and released-VM resume without publishing a snapshot
+        description: Measure Boat cold start and released-VM resume, plus R2 mobile repacks
+        type: boolean
+        default: false
+      r2_benchmark:
+        description: Measure only the published R2 mobile repacks on clean GitHub runners
         type: boolean
         default: false
 permissions: { contents: read }
@@ -125,7 +129,7 @@ jobs:
           echo "boat_needed=$boat_needed" >> "$GITHUB_OUTPUT"
   cache:
     needs: resolve
-    if: ${{ needs.resolve.outputs.needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.boat_only && !inputs.boat_benchmark }}
+    if: ${{ needs.resolve.outputs.needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.boat_only && !inputs.boat_benchmark && !inputs.r2_benchmark }}
     strategy:
       fail-fast: false
       matrix:
@@ -136,9 +140,10 @@ jobs:
       exact: ${{ needs.resolve.outputs.ref }}
   boat:
     needs: resolve
-    if: ${{ github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && (!inputs.platform || inputs.platform == 'all'))) }}
+    if: ${{ github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.r2_benchmark && (!inputs.platform || inputs.platform == 'all'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    concurrency: { group: 'boat-exact-snapshot-publisher', cancel-in-progress: false }
     steps:
       - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
@@ -147,14 +152,16 @@ jobs:
           chmod +x "$RUNNER_TEMP/boat"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - env:
-          BOAT_API_KEY: '${{ secrets.BOAT_EXACT_SNAPSHOT_API_KEY || secrets.BOAT_API_KEY }}'
+          BOAT_API_KEY: '${{ secrets.BOAT_EXACT_SNAPSHOT_API_KEY }}'
           EXACT_REF: '${{ needs.resolve.outputs.ref }}'
           BUN_VERSION: '1.4.5'
           BOAT_MACHINE_TYPE: 'default'
           BOAT_BENCHMARK: "${{ inputs.boat_benchmark && '1' || '0' }}"
           BOAT_PROMOTE: "${{ inputs.boat_only && '1' || '0' }}"
           BOAT_FRESH: "${{ inputs.boat_fresh && '1' || '0' }}"
-        run: bash .github/ci/boat.sh
+        run: |
+          : "${BOAT_API_KEY:?Configure BOAT_EXACT_SNAPSHOT_API_KEY for the paid Boat account}"
+          bash .github/ci/boat.sh
       - name: Record the promoted development snapshot
         if: ${{ github.ref == 'refs/heads/main' && (!inputs.boat_benchmark || inputs.boat_only) }}
         env:
@@ -176,7 +183,7 @@ jobs:
             --content-type application/json --cache-control no-cache >/dev/null
 
   r2-benchmark:
-    if: github.repository == 'disposabl-dev/create-disposabl-app' && inputs.boat_benchmark
+    if: github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.r2_benchmark)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -230,7 +237,7 @@ jobs:
 
   r2-repack-kit:
     needs: [resolve, publish]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && (inputs.r2_only || (!inputs.r2_macos_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_only || (!inputs.r2_macos_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -283,7 +290,7 @@ jobs:
 
   r2-macos-cache:
     needs: [resolve, publish]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && (inputs.r2_macos_only || (!inputs.r2_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_macos_only || (!inputs.r2_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -323,7 +330,7 @@ jobs:
 
   r2-prune:
     needs: [r2-repack-kit, r2-macos-cache]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.boat_benchmark && (inputs.r2_prune_only || needs.r2-repack-kit.result == 'success' || needs.r2-macos-cache.result == 'success') }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_prune_only || needs.r2-repack-kit.result == 'success' || needs.r2-macos-cache.result == 'success') }}
     runs-on: ubuntu-24.04
     env:
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

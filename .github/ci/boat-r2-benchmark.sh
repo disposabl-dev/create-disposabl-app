@@ -23,7 +23,15 @@ bun "$EXACT/scripts/exact.mjs" new "$work/app" --with ios,mac,android,windows --
 cd "$work/app"
 mkdir -p assets
 cp "$EXACT/apps/spark/assets/icon.png" assets/icon.png
-jq '.icons=[{src:"assets/icon.png",type:"image/png",sizes:"1024x1024"}] | .deploy.store.ios="0" | .deploy.store.macos="0"' app.json > "$work/manifest"
+public_key=$(bun -e 'const { generateKeyPairSync } = require("node:crypto"); console.log(generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64"));')
+jq --arg key "$public_key" '
+  .icons = [{src:"assets/icon.png",type:"image/png",sizes:"1024x1024"}]
+  | .deploy = {
+      activate: "immediate", store: {ios:"A",android:"A",macos:"A"},
+      channel: "base", channels: {base:"appdrop"},
+      signing: {key:"ci",keys:{ci:$key}}
+    }
+' app.json > "$work/manifest"
 mv "$work/manifest" app.json
 if [[ "$platform" == android ]]; then
   keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$work/android.p12" -storepass benchmarkonly \
