@@ -174,6 +174,23 @@ jobs:
             --key v2/current/boat-disposabl-dev-environment.json --body "$RUNNER_TEMP/boat-exact-dev.json" \
             --content-type application/json --cache-control no-cache >/dev/null
 
+  r2-benchmark:
+    if: github.repository == 'disposabl-dev/create-disposabl-app' && inputs.boat_benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [android, ios]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@v2.2.0
+        with: { bun-version: '1.4.5' }
+      - env:
+          PLATFORM: ${{ matrix.platform }}
+        run: bash .github/ci/boat-r2-benchmark.sh "$PLATFORM"
+
   publish:
     needs: [resolve, cache]
     if: needs.resolve.outputs.needed == 'true' && github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all')
