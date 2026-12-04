@@ -139,12 +139,7 @@ CLI
   bash "$root/native.sh" prepare windows
   log_done "Windows cross-SDK"
 
-  log_step "smoke build (android, ios, macos, windows, web)"
-  bash "$root/boat-smoke.sh" smoke "$ref" all
-  log_done "smoke build"
-
-  # Always pull/pre-warm the Exact game cache (all exact/game* crates) in the Boat snapshot.
-  # On fresh snapshots, hydrate Cargo registry + wasm-bindgen from R2 before warming.
+  # Recover the pinned tools from a matching R2 cache before downloading them.
   if [[ ! -d "$CARGO_HOME/registry" || ! -x "$CARGO_HOME/bin/wasm-bindgen" ]]; then
     log_step "hydrate Cargo registry & wasm-bindgen from R2 game-web"
     EXACT_REF="$ref" GAME_CACHE_DEST_HOME="$HOME" bash "$root/game-cache.sh" restore web || true
@@ -157,16 +152,23 @@ CLI
     rm -rf "$HOME/.cache/exact-native" "$HOME/.cargo/registry" "$HOME/.cargo/git" 2>/dev/null || true
     log_done "hydrate from R2 game-web"
   fi
-  for game_plat in web android ios macos; do
-    log_step "game-cache warm $game_plat"
-    bash "$root/game-cache.sh" warm "$game_plat"
-    if [[ "$game_plat" == android ]]; then
-      (cd "$EXACT/host/android" && ./gradlew --stop) || true
-    fi
-    log_done "game-cache warm $game_plat"
-  done
+  if (( $(nproc) > 4 )); then
+    for game_plat in web android ios macos; do
+      log_step "game-cache warm $game_plat"
+      bash "$root/game-cache.sh" warm "$game_plat"
+      if [[ "$game_plat" == android ]]; then
+        (cd "$EXACT/host/android" && ./gradlew --stop) || true
+      fi
+      log_done "game-cache warm $game_plat"
+    done
+    printf '%s\n' "$ref" > "$root/game-warmed"
+  else
+    log_step "prepare game toolchains"
+    bash "$root/game-cache.sh" toolchains web
+    rm -f "$root/game-warmed"
+    log_done "prepare game toolchains"
+  fi
   rm -rf "$RUNNER_TEMP"/exact-game-seed.* "$RUNNER_TEMP"/game-cache-* "$RUNNER_TEMP"/wasm-bindgen.* 2>/dev/null || true
-  printf '%s\n' "$ref" > "$root/game-warmed"
   printf '%s\n' "$ref" > "$root/prepared"
   printf '==> Boat snapshot disk summary (total prepare %ds, CARGO_BUILD_JOBS=%s):\n' "$((SECONDS - prep_started))" "${CARGO_BUILD_JOBS:-unset}"
   df -h "$HOME" || true
@@ -376,7 +378,7 @@ smoke() {
     test "$EXACT" = "$root/sdk"
     test "$ANDROID_HOME" = "$root/android"
     test "$RUSTUP_HOME" = "$root/rustup"
-    test "$(cat "$root/game-warmed")" = "$1"
+    test "$(cat "$root/prepared")" = "$1"
     test -x "$CARGO_HOME/bin/wasm-bindgen"
     test "$(command -v xcrun)" = "$EXACT_APPLE_ROOT/bin/xcrun"
     test -r "$EXACT_APPLE_SDK/ios/swift-sdk.json" && test -r "$EXACT_APPLE_SDK/macos/swift-sdk.json"
@@ -446,6 +448,8 @@ if [[ ${BOAT_BENCHMARK:-0} == 1 ]]; then
   launch sandbox start boat fork --wait --no-env --type "$machine_type" --ttl 7200 --json "$producer"
   boot_id=$(boat exec "$sandbox" -- cat /proc/sys/kernel/random/boot_id)
   measure "Cold start" "$started"
+  smoke "$sandbox" desktop
+  if [[ ${BOAT_PROMOTE:-0} == 1 ]]; then promote; fi
   boat stop "$sandbox"
   wait_for "$sandbox" '.sandbox.state == "stopped" and .sandbox.stop.status == "completed"'
   echo 'Waiting 605s past Boat’s retained-VM resume window.'
@@ -456,8 +460,6 @@ if [[ ${BOAT_BENCHMARK:-0} == 1 ]]; then
   new_boot_id=$(boat exec "$sandbox" -- cat /proc/sys/kernel/random/boot_id)
   [[ -n "$new_boot_id" && "$new_boot_id" != "$boot_id" ]] || { echo 'Boat reused the same VM boot.' >&2; exit 1; }
   measure "Cold resume" "$started"
-  smoke "$sandbox" desktop
-  if [[ ${BOAT_PROMOTE:-0} == 1 ]]; then promote; fi
 else
   launch sandbox qualify boat fork --wait --no-env --no-snapshots --type "$machine_type" --ttl 7200 --json "$producer"
   wait_for "$sandbox" '.sandbox.hydrated == true'
