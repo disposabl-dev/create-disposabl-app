@@ -7,6 +7,7 @@ on:
       - '.github/workflows/cache-platform.yml'
       - '.github/ci/cache-build.sh'
       - '.github/ci/boat.sh'
+      - '.github/ci/boat-exec.sh'
       - '.github/ci/r2-publish.sh'
       - '.github/ci/game-cache.sh'
       - '.github/ci/r2-prune.sh'
