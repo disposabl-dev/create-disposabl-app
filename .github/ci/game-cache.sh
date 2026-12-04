@@ -6,13 +6,14 @@
 #
 # Usage:
 #   bash .github/ci/game-cache.sh seed <dir>
+#   bash .github/ci/game-cache.sh toolchains <platform>
 #   bash .github/ci/game-cache.sh warm <web|android|ios|macos|linux|windows>
 #   bash .github/ci/game-cache.sh publish <web|android|ios|macos|linux|windows> [slot]
 #   bash .github/ci/game-cache.sh restore <web|android|ios|macos|linux|windows> [slot]
 #   bash .github/ci/game-cache.sh is-game [path/to/app.json]
 set -euo pipefail
 
-CMD=${1:?Expected seed|warm|publish|restore|is-game}
+CMD=${1:?Expected seed|toolchains|warm|publish|restore|is-game}
 shift || true
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -370,6 +371,11 @@ case "$CMD" in
       console.log(version.replace(/^=/, ""));
     ' "${1:?Expected Exact game Cargo.toml}"
     ;;
+  toolchains)
+    platform=${1:?Expected platform}
+    validate_platform "$platform"
+    ensure_game_toolchains "$platform"
+    ;;
   warm)
     platform=${1:?Expected platform}
     warm_game_platform "$platform"
@@ -385,7 +391,7 @@ case "$CMD" in
     restore_game_cache "$platform" "$slot"
     ;;
   *)
-    echo "Usage: game-cache.sh <seed|warm|publish|restore|is-game> ..." >&2
+    echo "Usage: game-cache.sh <seed|toolchains|warm|publish|restore|is-game> ..." >&2
     exit 2
     ;;
 esac
