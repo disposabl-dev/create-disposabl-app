@@ -394,14 +394,20 @@ smoke() {
 }
 
 measure() {
-  local phase=$1 started=$2 shell_elapsed ready_elapsed build_started status=0
+  local phase=$1 started=$2 shell_elapsed ready_elapsed build_started status=0 ready_check
   shell_elapsed=$((SECONDS - started))
-  boat exec --timeout 40 "$sandbox" -- bash -lc '
+  ready_check='
     set -e
     test "$(cat "$HOME/.local/share/exact-boat/prepared")" = "$1"
     exact --help >/dev/null
     xtool --version
-  ' boat-ready "$ref"
+  '
+  if ! boat exec --timeout 180 "$sandbox" -- bash -lc "$ready_check" boat-ready "$ref"; then
+    printf '%s: shell %ss. Exact and xTool did not answer in %ss from request. Retrying after hydration.\n' \
+      "$phase" "$shell_elapsed" "$((SECONDS - started))" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    wait_for "$sandbox" '.sandbox.hydrated == true'
+    boat exec --timeout 30 "$sandbox" -- bash -lc "$ready_check" boat-ready "$ref"
+  fi
   ready_elapsed=$((SECONDS - started))
   printf '%s: shell %ss, Exact and xTool %ss from request (target: 10–30s)\n' \
     "$phase" "$shell_elapsed" "$ready_elapsed" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
