@@ -35,7 +35,7 @@ const ksPass = at('--ks-pass') ?? process.env.EXACT_KEYSTORE_PASSWORD ?? '';
 const ksAlias = at('--ks-alias') ?? process.env.EXACT_KEY_ALIAS ?? 'android';
 const versionCode = at('--version-code') ?? process.env.EXACT_BUILD_NUMBER ?? '1';
 const bakeLibrary = 'libexactbaked.so';
-const baseReceiptFile = baseApk && resolve(dirname(baseApk), 'android-base-compat.json');
+const baseReceiptFile = baseApk && resolve(dirname(baseApk), baseApk.endsWith('/android-x86_64-repack-base.apk') ? 'android-x86_64-base-compat.json' : 'android-base-compat.json');
 const baseDigest = () => createHash('sha256').update(readFileSync(baseApk)).digest('hex');
 
 function verifySplitBake() {
@@ -48,7 +48,7 @@ function verifySplitBake() {
     const bake = baseEntry(bakeLibrary);
     if (canvas.status !== 0 || !canvas.stdout?.includes(Buffer.from(bakeLibrary)) ||
         bake.status !== 0 || !bake.stdout?.length) {
-      refuse(`the Android base for ${abi} does not load the separate ${bakeLibrary} payload`);
+      refuse(`the Android base does not contain a usable split-bake host for ABI ${abi}; use a base built for that ABI`);
     }
   }
 }

@@ -85,33 +85,48 @@ fi
 
 # The mobile archives must match the common kit even while R2 pointers roll forward.
 fetch_mobile_base() (
-  local platform=$1 pointer ref prefix stage file pid failed=0
+  local platform=$1 pointer ref prefix stage file pid failed=0 variant=${EXACT_ANDROID_ABIS:-arm64-v8a}
   shift
   local -a jobs=()
   local stamp="$KIT_DIR/bases/.$platform-base-prefix"
   local compat_file="$KIT_DIR/bases/$platform-base-compat.json"
+  if [[ "$platform" == android && "$variant" == x86_64 ]]; then
+    stamp="$KIT_DIR/bases/.android-x86_64-base-prefix"
+    compat_file="$KIT_DIR/bases/android-x86_64-base-compat.json"
+  fi
   pointer=$(curl -fsSL --max-time 8 "$R2_BASE/current/$platform.json" 2>/dev/null || true)
   ref=$(jq -r '.ref // empty' <<<"$pointer")
   prefix=$(jq -r '.prefix // empty' <<<"$pointer")
+  if [[ "$platform" == android && "$variant" == x86_64 ]] && ! jq -e '.splitBake == true' <<<"$pointer" >/dev/null; then
+    echo "No x86_64 Android repack base is available for this kit." >&2
+    rm -f -- "$stamp" "$compat_file" "$KIT_DIR/bases/$1"
+    return 1
+  fi
   if [[ "$platform" == android ]] && jq -e '.splitBake == true' <<<"$pointer" >/dev/null; then
-    set -- "$@" android-base-compat.json
+    if [[ "$variant" == x86_64 ]]; then
+      set -- "$@" android-x86_64-base-compat.json
+    else
+      set -- "$@" android-base-compat.json
+    fi
   fi
   if [[ -z "$common_ref" || "$ref" != "$common_ref" || "$prefix" != versions/"$platform"/* ]]; then
     printf '%s\n' "No $platform repack base is available for Exact ${common_ref:-unknown}." >&2
     rm -f -- "$stamp" "$compat_file"
-    for file; do rm -f -- "$KIT_DIR/bases/$file"; done
+    rm -f -- "$KIT_DIR/bases/$1"
     return 0
   fi
   if [[ -r "$stamp" && $(<"$stamp") == "$prefix" ]]; then
+    if [[ "$platform" == android ]] && { [[ ! -r "$KIT_DIR/bases/.android-shared-base-prefix" ]] || [[ $(<"$KIT_DIR/bases/.android-shared-base-prefix") != "$prefix" ]]; }; then
+      failed=1
+    fi
     for file; do [[ -s "$KIT_DIR/bases/$file" ]] || failed=1; done
     if ((failed == 0)); then return 0; fi
   fi
   failed=0
-  rm -f -- "$stamp" "$compat_file"
+  rm -f -- "$stamp"
   stage=$(mktemp -d "$KIT_DIR/bases/.$platform.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   for file; do
-    rm -f -- "$KIT_DIR/bases/$file"
     fetch_stream "$R2_BASE/$prefix/$file" "$stage/$file" &
     jobs+=("$!")
   done
@@ -119,12 +134,21 @@ fetch_mobile_base() (
   if ((failed)); then return 1; fi
   for file; do test -s "$stage/$file"; done
   for file; do mv -f -- "$stage/$file" "$KIT_DIR/bases/$file"; done
+  if [[ "$platform" == android ]]; then
+    printf '%s\n' "$prefix" > "$stage/shared-stamp"
+    mv -f -- "$stage/shared-stamp" "$KIT_DIR/bases/.android-shared-base-prefix"
+  fi
   printf '%s\n' "$prefix" > "$stage/stamp"
   mv -f -- "$stage/stamp" "$stamp"
 )
 
 if need android; then
-  fetch_mobile_base android android-repack-base.apk base-AndroidManifest.xml android-base-extensions.json &
+  case "${EXACT_ANDROID_ABIS:-arm64-v8a}" in
+    arm64-v8a) android_base=android-repack-base.apk ;;
+    x86_64) android_base=android-x86_64-repack-base.apk ;;
+    *) echo "EXACT_ANDROID_ABIS must be arm64-v8a or x86_64 for R2 repacks" >&2; exit 1 ;;
+  esac
+  fetch_mobile_base android "$android_base" base-AndroidManifest.xml android-base-extensions.json &
   pids+=("$!")
 fi
 
