@@ -161,9 +161,19 @@ test('Boat workspace bootstrap always pulls game-web cache and sets CARGO_BUILD_
   assert.match(boatSh, /game-cache\.sh" restore web/);
   assert.match(boatSh, /for game_plat in web android ios macos;/);
   assert.match(boatSh, /game-cache\.sh" warm "\$game_plat"/);
-  assert.match(boatSh, /machine_type=\$\{BOAT_MACHINE_TYPE:-large\}/);
-  assert.match(boatSh, /boat new --from "\$name" --type "\$machine_type"/);
+  assert.match(boatSh, /machine_type=\$\{BOAT_MACHINE_TYPE:-default\}/);
+  assert.match(boatSh, /source_args=\(--from "\$name"\)/);
   assert.match(boatSh, /BOAT_FRESH:-0/);
+});
+
+test('game cache reads the pinned wasm-bindgen version in both Exact manifest layouts', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'exact-game-bindgen-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const manifest = join(dir, 'Cargo.toml');
+  for (const table of ['workspace.metadata.sdk-dependencies', 'workspace.dependencies']) {
+    writeFileSync(manifest, `[${table}]\nwasm-bindgen = "=0.2.130"\n`);
+    assert.equal(execFileSync('bash', [gameCacheSh, 'bindgen-version', manifest], { encoding: 'utf8' }).trim(), '0.2.130');
+  }
 });
 
 test('all modified CI shell scripts pass bash -n syntax validation', () => {

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 upstream=https://github.com/expo/exact.git
-name=exact-dev
+name=disposabl-dev-environment
 script_dir=$(cd "$(dirname "$0")" && pwd)
 
 if [[ ${1:-} == prepare ]]; then
@@ -61,7 +61,7 @@ export EXACT_APPLE_ROOT="${EXACT_APPLE_ROOT:-$exact_root/apple}"
 export RUNNER_TEMP="${RUNNER_TEMP:-$exact_root/tmp}"
 exact_boat_path="$HOME/.local/bin:$CARGO_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools"
 if [ -r "$EXACT_APPLE_ROOT/swift-sdk.json" ]; then
-  export EXACT_APPLE_SDK="$EXACT_APPLE_ROOT" EXACT_APPLE_LLVM_BIN=/usr/lib/llvm-23/bin
+  export EXACT_APPLE_SDK="$EXACT_APPLE_ROOT" EXACT_APPLE_LLVM_BIN=/usr/lib/llvm-23/bin APPIMAGE_EXTRACT_AND_RUN=1
   exact_boat_path="$exact_boat_path:$EXACT_APPLE_ROOT/bin:$EXACT_APPLE_ROOT/swift/usr/bin:$EXACT_APPLE_LLVM_BIN"
 fi
 case "$PATH" in
@@ -91,6 +91,9 @@ ENV
 set -euo pipefail
 source "$HOME/.local/share/exact-boat/env.sh"
 case "${1:-}" in
+  windows)
+    [[ -f exact.mjs ]] || { echo 'Run this command from an Exact app directory.' >&2; exit 1; }
+    exec bash "$HOME/.local/share/exact-boat/native.sh" build windows ;;
   ios|mac)
     [[ -f exact.mjs ]] || { echo 'Run this command from an Exact app directory.' >&2; exit 1; }
     if [[ $(findmnt -n -o SOURCE -T "$HOME") == ascii-lazyfs ]]; then
@@ -118,10 +121,10 @@ CLI
   log_done "prepare-android"
 
   install -m 755 "$0" "$root/boat-smoke.sh"
-  for file in native.sh apple-linux.sh apple-linux-compat.py swift-6-release.asc game-cache.sh r2-prune.sh; do
+  for file in native.sh apple-linux.sh apple-linux-compat.py swift-6-release.asc windows-linux.sh build-windows-release.mjs windows-custom-base.mjs game-cache.sh; do
     install -m 644 "$script_dir/$file" "$root/$file"
   done
-  chmod +x "$root/game-cache.sh" "$root/r2-prune.sh"
+  chmod +x "$root/game-cache.sh"
 
   log_step "prepare Apple Linux cross-SDKs (ios, macos)"
   for platform in ios macos; do bash "$root/native.sh" prepare "$platform"; done
@@ -132,7 +135,11 @@ CLI
   test -x "$EXACT_APPLE_LLVM_BIN/llvm-otool" || { echo 'Apple cross-build setup did not provide llvm-otool.' >&2; exit 1; }
   log_done "Apple Linux cross-SDKs"
 
-  log_step "smoke build (android, ios, macos, web)"
+  log_step "prepare Windows cross-SDK"
+  bash "$root/native.sh" prepare windows
+  log_done "Windows cross-SDK"
+
+  log_step "smoke build (android, ios, macos, windows, web)"
   bash "$root/boat-smoke.sh" smoke "$ref" all
   log_done "smoke build"
 
@@ -272,7 +279,7 @@ if [[ ${1:-} == smoke ]]; then
   done
   fixture=$(mktemp -d)
   trap 'rm -rf "$fixture"' EXIT
-  exact new "$fixture/app" --with ios,mac,android --name BoatSmoke --bundle-id dev.boat.exact.smoke
+  exact new "$fixture/app" --with ios,mac,android,windows --name BoatSmoke --bundle-id dev.boat.exact.smoke
   cd "$fixture/app"
   mkdir -p assets
   cp "$EXACT/apps/spark/assets/icon.png" assets/icon.png
@@ -289,9 +296,9 @@ if [[ ${1:-} == smoke ]]; then
     # Release the Android build daemons before compiling Swift.
     (cd "$EXACT/host/android" && ./gradlew --stop)
   fi
-  if [[ ${3:-} == all ]]; then
-    export RUNNER_TEMP="$fixture/runner"
-    mkdir -p "$RUNNER_TEMP"
+  export RUNNER_TEMP="$fixture/runner"
+  mkdir -p "$RUNNER_TEMP"
+  if [[ ${3:-} == ios || ${3:-} == all ]]; then
     time bun exact.mjs ios --device --release --unsigned --archive "$fixture/app.ipa" --json > "$fixture/ios.json"
     unzip -tq "$fixture/app.ipa" >/dev/null
     unzip -q "$fixture/app.ipa" 'Payload/*' -d "$fixture/ios"
@@ -299,132 +306,161 @@ if [[ ${1:-} == smoke ]]; then
     [[ ${#bundles[@]} == 1 && -d "${bundles[0]}" ]]
     source "$script_dir/apple-linux.sh"
     apple_verify_bundle "${bundles[0]}" ios "$fixture"
+  fi
+  if [[ ${3:-} == desktop || ${3:-} == all ]]; then
+    source "$script_dir/apple-linux.sh"
     time EXACT_IDENTITY=- bun exact.mjs mac --release --json > "$fixture/mac.json"
     bundle=$(jq -er '.path | select(endswith(".app"))' "$fixture/mac.json")
     test -d "$bundle"
     apple_verify_bundle "$bundle" macos "$fixture"
+    time bash "$script_dir/native.sh" build windows
+    time bun exact.mjs web-build --out dist
+    test -s dist/shell.html
   fi
-  time bun exact.mjs web-build --out dist
-  test -s dist/shell.html
   exit
 fi
 
-# CI passes BOAT_API_KEY to the controller only. The sandbox receives public inputs.
+# The sandbox receives public inputs. Keep the account key on the controller.
 if [[ -n ${BOAT_API_KEY:-} ]]; then
   printf '%s\n' "$BOAT_API_KEY" | boat login --key-stdin
 fi
 ref=${EXACT_REF:-$(git ls-remote "$upstream" HEAD | cut -f1)}
 bun_version=${BUN_VERSION:-1.4.5}
-machine_type=${BOAT_MACHINE_TYPE:-large}
+machine_type=${BOAT_MACHINE_TYPE:-default}
 case "$machine_type" in
-  large)
-    expected_cpus=8 expected_mem_min=14000000 expected_mem_max=18000000 machine_desc='8 vCPU, 16 GB' ;;
-  default)
-    expected_cpus=4 expected_mem_min=7000000 expected_mem_max=9000000 machine_desc='4 vCPU, 8 GB' ;;
-  xlarge)
-    expected_cpus=16 expected_mem_min=28000000 expected_mem_max=36000000 machine_desc='16 vCPU, 32 GB' ;;
-  *)
-    echo "Unsupported BOAT_MACHINE_TYPE: $machine_type" >&2; exit 2 ;;
+  default) expected_cpus=4 expected_mem_min=7000000 expected_mem_max=9000000 ;;
+  large) expected_cpus=8 expected_mem_min=14000000 expected_mem_max=18000000 ;;
+  xlarge) expected_cpus=16 expected_mem_min=28000000 expected_mem_max=36000000 ;;
+  *) echo "Unsupported BOAT_MACHINE_TYPE: $machine_type" >&2; exit 2 ;;
 esac
 
-total_started=$SECONDS
+work=$(mktemp -d)
 producer=
 sandbox=
-trap 'if [[ -n $sandbox ]]; then boat stop "$sandbox" >&2 || true; fi
-      if [[ -n $producer ]]; then boat stop "$producer" >&2 || true; fi' EXIT
-ready_id() {
-  jq -ers 'map(select(.event == "ready") | .id) | first // error("Boat did not become ready")'
+cleanup() {
+  local id
+  for id in "$sandbox" "$producer"; do
+    [[ -z "$id" ]] || boat delete --yes "$id" >&2 || true
+  done
+  rm -rf -- "$work"
 }
+trap cleanup EXIT
+
+launch() {
+  local target=$1 phase=$2 status=0 id
+  shift 2
+  "$@" >"$work/$phase.jsonl" || status=$?
+  id=$(jq -rs '[.[] | (.id // .sandbox.id // empty) | select(startswith("bx_"))] | first // empty' "$work/$phase.jsonl")
+  printf -v "$target" '%s' "$id"
+  jq -c '{event, state, code, error, status} | with_entries(select(.value != null))' "$work/$phase.jsonl" >&2
+  ((status == 0)) && [[ -n "$id" ]]
+}
+
 wait_for() {
   local id=$1 predicate=$2 deadline=$((SECONDS + 900)) state
   while (( SECONDS < deadline )); do
     state=$(boat info "$id" --json)
     if jq -e "$predicate" <<<"$state" >/dev/null; then return; fi
-    sleep 3
+    if jq -e '.sandbox | .state == "error" or .stop.status == "failed"' <<<"$state" >/dev/null; then break; fi
+    sleep 2
   done
-  echo "Boat timeout waiting for $predicate on $id" >&2
+  echo "Boat did not reach $predicate on $id" >&2
   return 1
 }
 
-common_files=(
-  --file "/tmp/exact-boat.sh=$script_dir/boat.sh"
-  --file "/tmp/checkout.sh=$script_dir/checkout.sh"
-  --file "/tmp/android-tools.sh=$script_dir/android-tools.sh"
-  --file "/tmp/native.sh=$script_dir/native.sh"
-  --file "/tmp/apple-linux.sh=$script_dir/apple-linux.sh"
-  --file "/tmp/apple-linux-compat.py=$script_dir/apple-linux-compat.py"
-  --file "/tmp/swift-6-release.asc=$script_dir/swift-6-release.asc"
-  --file "/tmp/game-cache.sh=$script_dir/game-cache.sh"
-  --file "/tmp/r2-prune.sh=$script_dir/r2-prune.sh"
-)
+smoke() {
+  local id=$1 platform=$2
+  boat exec --timeout 5400 --stream "$id" -- bash -lc '
+    set -e
+    root="$HOME/.local/share/exact-boat"
+    test "$EXACT" = "$root/sdk"
+    test "$ANDROID_HOME" = "$root/android"
+    test "$RUSTUP_HOME" = "$root/rustup"
+    test "$(cat "$root/game-warmed")" = "$1"
+    test -x "$CARGO_HOME/bin/wasm-bindgen"
+    test "$(command -v xcrun)" = "$EXACT_APPLE_ROOT/bin/xcrun"
+    test -r "$EXACT_APPLE_SDK/ios/swift-sdk.json" && test -r "$EXACT_APPLE_SDK/macos/swift-sdk.json"
+    exec env BOAT_EXPECTED_CPUS="$2" BOAT_EXPECTED_MEM_MIN_KB="$3" BOAT_EXPECTED_MEM_MAX_KB="$4" \
+      bash "$root/boat-smoke.sh" smoke "$1" "$5"
+  ' boat-smoke "$ref" "$expected_cpus" "$expected_mem_min" "$expected_mem_max" "$platform"
+}
 
-build_mode=fresh
-if [[ "${BOAT_FRESH:-0}" != "1" ]] && boat snapshot shares "$name" --json >/dev/null 2>&1; then
-  echo "Warm-starting producer ($machine_type: $machine_desc) from saved snapshot '$name'..."
-  if producer=$(boat new --from "$name" --type "$machine_type" --no-env --ttl 10800 --name exact-snapshot-producer --json "${common_files[@]}" | ready_id); then
-    build_mode=incremental
-  else
-    echo "Failed to warm-start from saved snapshot '$name'; falling back to fresh $machine_type VM." >&2
-    producer=
+measure() {
+  local phase=$1 started=$2 shell_elapsed ready_elapsed build_started status=0
+  shell_elapsed=$((SECONDS - started))
+  boat exec --timeout 40 "$sandbox" -- bash -lc '
+    set -e
+    test "$(cat "$HOME/.local/share/exact-boat/prepared")" = "$1"
+    exact --help >/dev/null
+    xtool --version
+  ' boat-ready "$ref"
+  ready_elapsed=$((SECONDS - started))
+  printf '%s: shell %ss, Exact and xTool %ss from request (target: 10–30s)\n' \
+    "$phase" "$shell_elapsed" "$ready_elapsed" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  wait_for "$sandbox" '.sandbox.hydrated == true'
+  printf '%s: filesystem hydrated in %ss from request\n' "$phase" "$((SECONDS - started))"
+  for platform in android ios; do
+    build_started=$SECONDS
+    if smoke "$sandbox" "$platform"; then
+      printf '%s: %s artifact verified in %ss build time, %ss from request\n' \
+        "$phase" "$platform" "$((SECONDS - build_started))" "$((SECONDS - started))" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    else
+      status=1
+    fi
+  done
+  return "$status"
+}
+
+common_files=()
+for file in boat.sh checkout.sh android-tools.sh native.sh apple-linux.sh apple-linux-compat.py swift-6-release.asc \
+  windows-linux.sh build-windows-release.mjs windows-custom-base.mjs game-cache.sh; do
+  common_files+=(--file "/tmp/$file=$script_dir/$file")
+done
+
+source_args=()
+if [[ ${BOAT_FRESH:-0} != 1 ]]; then
+  inventory=$(boat snapshots --limit 1 --json)
+  if jq -e --arg name "$name" 'any(.named[]; .name == $name and .status == "ready")' <<<"$inventory" >/dev/null; then
+    source_args=(--from "$name")
   fi
 fi
-if [[ -z "$producer" ]]; then
-  echo "Starting fresh producer ($machine_type: $machine_desc)..."
-  producer=$(boat new --type "$machine_type" --no-env --ttl 10800 --name exact-snapshot-producer --json "${common_files[@]}" | ready_id)
-  build_mode=fresh
-fi
-
+launch producer prepare boat new --type "$machine_type" --no-env --ttl 10800 --name "$name-builder" --json \
+  "${source_args[@]}" "${common_files[@]}"
 wait_for "$producer" '.sandbox.hydrated == true'
-prep_t0=$SECONDS
 boat exec --timeout 7200 --stream "$producer" -- env \
-  BOAT_EXPECTED_CPUS="$expected_cpus" \
-  BOAT_EXPECTED_MEM_MIN_KB="$expected_mem_min" \
-  BOAT_EXPECTED_MEM_MAX_KB="$expected_mem_max" \
-  bash /tmp/exact-boat.sh prepare "$ref" "$bun_version"
-prep_elapsed=$((SECONDS - prep_t0))
+  BOAT_EXPECTED_CPUS="$expected_cpus" BOAT_EXPECTED_MEM_MIN_KB="$expected_mem_min" BOAT_EXPECTED_MEM_MAX_KB="$expected_mem_max" \
+  bash /tmp/boat.sh prepare "$ref" "$bun_version"
 boat stop "$producer"
 wait_for "$producer" '.sandbox.state == "stopped" and .sandbox.stop.status == "completed" and .sandbox.holdsCreatorLogins == false'
 
-started=$SECONDS
-sandbox=$(boat fork --wait --no-env --no-snapshots --type "$machine_type" --ttl 7200 --json "$producer" | ready_id)
-echo "Boat shell ready in $((SECONDS - started))s"
-wait_for "$sandbox" '.sandbox.hydrated == true'
-boat exec --timeout 5400 --stream "$sandbox" -- bash -lc '
-  set -e
-  root="$HOME/.local/share/exact-boat"
-  test "$EXACT" = "$root/sdk"
-  test "$ANDROID_HOME" = "$root/android"
-  test "$RUSTUP_HOME" = "$root/rustup"
-  test "$CARGO_BUILD_BUILD_DIR" = "$CARGO_TARGET_DIR"
-  test "$(cat "$root/game-warmed")" = "$1"
-  test -x "$CARGO_HOME/bin/wasm-bindgen"
-  test "$(command -v rustup)" = "$root/cargo/bin/rustup"
-  test -x "$EXACT_APPLE_ROOT/swift/usr/bin/swiftc"
-  test -x "$EXACT_APPLE_ROOT/bin/xtool"
-  test -r "$EXACT_APPLE_SDK/ios/swift-sdk.json" && test -r "$EXACT_APPLE_SDK/macos/swift-sdk.json"
-  test "$(command -v xcrun)" = "$EXACT_APPLE_ROOT/bin/xcrun"
-  exec env BOAT_EXPECTED_CPUS="$2" BOAT_EXPECTED_MEM_MIN_KB="$3" BOAT_EXPECTED_MEM_MAX_KB="$4" \
-    bash "$root/boat-smoke.sh" smoke "$1" all
-' boat-smoke "$ref" "$expected_cpus" "$expected_mem_min" "$expected_mem_max"
-verify_elapsed=$((SECONDS - started))
-echo "Boat Android, Apple, and web builds and hydration verified in ${verify_elapsed}s (mode=${build_mode}, prepare=${prep_elapsed}s, total=$((SECONDS - total_started))s)"
-boat stop "$sandbox"
-sandbox=
+promote() {
+  boat snapshot "$producer" "$name"
+  boat snapshots --limit 1 --json | jq -e --arg name "$name" --arg id "$producer" \
+    'any(.named[]; .name == $name and .sourceSandboxId == $id and .status == "ready")' >/dev/null
+  printf 'Qualified the private %s snapshot from Exact %s on %s vCPU.\n' \
+    "$name" "$ref" "$expected_cpus" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
 
-boat snapshot "$producer" "$name"
-producer=
-total_elapsed=$((SECONDS - total_started))
-if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
-  {
-    printf 'Exact `%s` passed a `%s` Boat build & restore (`%s`: %s) in **%ds** (prepare %ds, fork+verify %ds).\n\n' \
-      "$ref" "$build_mode" "$machine_type" "$machine_desc" "$total_elapsed" "$prep_elapsed" "$verify_elapsed"
-    shares=$(boat snapshot shares "$name" --json)
-    if jq -e 'any(.shares[]; .status == "active")' <<<"$shares" >/dev/null; then
-      printf 'The existing share code now deploys this snapshot.\n\n'
-      printf '```sh\nboat new --type %s --no-env --from "$EXACT_BOAT_SHARE_CODE"\n```\n' "$machine_type"
-    else
-      share_code=$(boat snapshot share "$name" --json | jq -er '.shareCode | select(startswith("bsh_"))')
-      printf '```sh\nboat new --type %s --no-env --from %s\n```\n' "$machine_type" "$share_code"
-    fi
-  } >> "$GITHUB_STEP_SUMMARY"
+started=$SECONDS
+if [[ ${BOAT_BENCHMARK:-0} == 1 ]]; then
+  launch sandbox start boat fork --wait --no-env --type "$machine_type" --ttl 7200 --json "$producer"
+  boot_id=$(boat exec "$sandbox" -- cat /proc/sys/kernel/random/boot_id)
+  measure "Cold start" "$started"
+  boat stop "$sandbox"
+  wait_for "$sandbox" '.sandbox.state == "stopped" and .sandbox.stop.status == "completed"'
+  echo 'Waiting 605s past Boat’s retained-VM resume window.'
+  release_after=$((SECONDS + 605))
+  until ((SECONDS >= release_after)); do sleep 5; done
+  started=$SECONDS
+  boat resume "$sandbox" --no-env --type "$machine_type" --ttl 7200 --json
+  new_boot_id=$(boat exec "$sandbox" -- cat /proc/sys/kernel/random/boot_id)
+  [[ -n "$new_boot_id" && "$new_boot_id" != "$boot_id" ]] || { echo 'Boat reused the same VM boot.' >&2; exit 1; }
+  measure "Cold resume" "$started"
+  smoke "$sandbox" desktop
+  if [[ ${BOAT_PROMOTE:-0} == 1 ]]; then promote; fi
+else
+  launch sandbox qualify boat fork --wait --no-env --no-snapshots --type "$machine_type" --ttl 7200 --json "$producer"
+  wait_for "$sandbox" '.sandbox.hydrated == true'
+  smoke "$sandbox" all
+  promote
 fi
