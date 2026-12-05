@@ -74,7 +74,12 @@ for key, value in original.items():
     if key not in out:
         out[key] = value
 for key, value in out.items():
-    if not permitted(value, allowed.get(key)):
+    grant = allowed.get(key)
+    # Apple can grant Associated Domains with a scalar wildcard even though
+    # the app entitlement is an array of domain strings.
+    if key == "com.apple.developer.associated-domains" and grant == "*" and isinstance(value, list):
+        grant = [grant]
+    if not permitted(value, grant):
         raise SystemExit("App Store profile does not authorize entitlement " + key)
 with (scratch / "entitlements.plist").open("wb") as handle:
     plistlib.dump(out, handle)

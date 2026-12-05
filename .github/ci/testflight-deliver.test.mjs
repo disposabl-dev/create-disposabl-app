@@ -5,6 +5,44 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+test('App Store signing accepts a scalar Associated Domains wildcard', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apple-entitlements-test-'));
+  try {
+    const signer = readFileSync('.github/ci/testflight-sign.sh', 'utf8').split("<<'PY'\n")[1].split('\nPY\n')[0];
+    const fixtures = `
+import datetime, os, plistlib, sys
+from pathlib import Path
+
+scratch = Path(sys.argv[2])
+domain = "com.apple.developer.associated-domains"
+app_id = "TEAM.example.app"
+base = {
+    "application-identifier": app_id, "com.apple.developer.team-identifier": "TEAM",
+    "get-task-allow": False, "beta-reports-active": True, "keychain-access-groups": ["TEAM.*"],
+}
+app_info = dict(CFBundleIdentifier="example.app", CFBundleVersion="56",
+                CFBundleShortVersionString="1.2.3", ITSAppUsesNonExemptEncryption=False)
+for grant, accept in [("*", True), (["webcredentials:other.example"], False), (None, False)]:
+    allowed = base if grant is None else {**base, domain: grant}
+    profile = dict(TeamIdentifier=["TEAM"], Entitlements=allowed, ExpirationDate=datetime.datetime(2099, 1, 1))
+    for name, payload in [("Info.plist", app_info), ("profile.plist", profile),
+                          ("original-entitlements.plist", {domain: ["webcredentials:site.example"]})]:
+        (scratch / name).write_bytes(plistlib.dumps(payload))
+    try:
+        exec(compile(os.environ["SIGNER"], "testflight-sign.sh", "exec"), {"__name__": "__main__"})
+    except SystemExit as error:
+        assert not accept and str(error) == "App Store profile does not authorize entitlement " + domain, error
+    else:
+        assert accept
+        assert plistlib.loads((scratch / "entitlements.plist").read_bytes())[domain] == ["webcredentials:site.example"]
+`;
+    const run = spawnSync('python3', ['-c', fixtures, dir, dir, 'example.app'], {
+      encoding: 'utf8', env: { ...process.env, SIGNER: signer, TESTFLIGHT_VERSION: '1.2.3', TESTFLIGHT_BUILD: '56' },
+    });
+    assert.equal(run.status, 0, run.stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('unlinked handoff sends exact deploy identity and skips Apple', () => {
   const dir = mkdtempSync(join(tmpdir(), 'apple-handoff-test-'));
   try {
