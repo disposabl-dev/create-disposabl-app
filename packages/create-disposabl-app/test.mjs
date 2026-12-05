@@ -149,6 +149,15 @@ test("the packed generator defaults to web and CLI and preserves selections thro
 
   const appConfig = JSON.parse(await read("apps/apps/app.json"));
   assert.equal(appConfig.name, "exact-demo");
+  const icons = [...appConfig.icons, ...appConfig.color_scheme_dark.icons];
+  assert.deepEqual(icons.map(icon => icon.src), [
+    "assets/icon.png", "assets/disposabl-light.svg", "assets/icon-monochrome.png",
+    "assets/icon-dark.png", "assets/disposabl-dark.svg",
+  ]);
+  for (const { src } of icons) {
+    const original = new URL(`../../apps/apps/${src}`, import.meta.url);
+    assert.deepEqual(await readFile(join(directory, "apps/apps", src)), await readFile(original));
+  }
   appConfig.name = "Exact Demo";
   await writeFile(join(directory, "apps/apps/app.json"), JSON.stringify(appConfig));
   connected.convex = true;
