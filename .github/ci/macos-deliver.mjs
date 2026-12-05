@@ -145,7 +145,11 @@ try {
       const filename = `macos-notarized-${version}-b${build}.zip`;
       const out = join(runnerTemp, filename);
       command("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, out]);
-      writeFileSync(process.env.GITHUB_OUTPUT, `filename=${filename}\nversion=${version}\nbuild=${build}\nhead=${run.head_sha}\n`, { flag: "a" });
+      const releaseDigest = createHash("sha256");
+      for await (const chunk of createReadStream(out)) releaseDigest.update(chunk);
+      writeFileSync(process.env.GITHUB_OUTPUT,
+        `filename=${filename}\nversion=${version}\nbuild=${build}\nhead=${run.head_sha}\ndigest=${releaseDigest.digest("hex")}\n`,
+        { flag: "a" });
       console.log(`Apple notarized macOS ${version} (${build}) from ${run.head_sha.slice(0, 12)}.`);
     } finally {
       command("security", ["list-keychains", "-d", "user", "-s", ...searchList]);

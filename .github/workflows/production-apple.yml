@@ -50,7 +50,3 @@ jobs:
           TESTFLIGHT_BUNDLE: ${{ steps.candidate.outputs.bundle }}
           TESTFLIGHT_USES_NON_EXEMPT_ENCRYPTION: ${{ inputs.uses_non_exempt_encryption }}
         run: bun --no-env-file trusted/.github/ci/testflight-deliver.mjs
-  macos:
-    uses: disposabl-dev/create-disposabl-app/.github/workflows/production-macos.yml@main
-    with:
-      deploy_run_id: ${{ inputs.deploy_run_id }}
