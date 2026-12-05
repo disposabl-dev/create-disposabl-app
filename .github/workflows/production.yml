@@ -16,7 +16,7 @@ permissions:
   id-token: write
 jobs:
   apple:
-    if: github.repository != 'disposabl-dev/create-disposabl-app'
+    if: github.repository != 'disposabl-dev/create-disposabl-app' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     uses: disposabl-dev/create-disposabl-app/.github/workflows/production-apple.yml@main
     with:
       deploy_run_id: ${{ github.event.workflow_run.id || inputs.deploy_run_id }}

@@ -78,8 +78,21 @@ for key, value in out.items():
         raise SystemExit("App Store profile does not authorize entitlement " + key)
 with (scratch / "entitlements.plist").open("wb") as handle:
     plistlib.dump(out, handle)
-if "ITSAppUsesNonExemptEncryption" not in info:
-    raise SystemExit("App must declare ITSAppUsesNonExemptEncryption before store delivery")
+encryption_key = "ITSAppUsesNonExemptEncryption"
+configured = os.environ.get("TESTFLIGHT_USES_NON_EXEMPT_ENCRYPTION", "")
+if configured and configured not in ("true", "false"):
+    raise SystemExit("uses_non_exempt_encryption must be true or false")
+if encryption_key in info:
+    if type(info[encryption_key]) is not bool:
+        raise SystemExit("ITSAppUsesNonExemptEncryption must be a boolean")
+    if configured and info[encryption_key] != (configured == "true"):
+        raise SystemExit("The workflow's export declaration conflicts with the IPA")
+elif configured:
+    info[encryption_key] = configured == "true"
+    with (app / "Info.plist").open("wb") as handle:
+        plistlib.dump(info, handle, fmt=plistlib.FMT_BINARY)
+else:
+    raise SystemExit("Declare ITSAppUsesNonExemptEncryption in the IPA or in the production workflow")
 PY
 
 keychain="$scratch/signing.keychain-db"
