@@ -76,6 +76,10 @@ elif operation == "complete":
     result["bytes"] = api.head_object(**object_args)["ContentLength"]
     result["get"] = api.generate_presigned_url("get_object", Params=object_args, ExpiresIn=7200)
     print(f"Completed live R2 multipart object ({result['bytes']} bytes).")
+elif operation == "read":
+    result["bytes"] = api.head_object(**object_args)["ContentLength"]
+    result["get"] = api.generate_presigned_url("get_object", Params=object_args, ExpiresIn=7200)
+    print(f"Renewed scoped live R2 read access for {result['bytes']} bytes.")
 elif operation == "delete":
     if os.environ["PILOT_MULTIPART"]:
         api.abort_multipart_upload(**object_args, UploadId=os.environ["PILOT_MULTIPART"])

@@ -6,7 +6,7 @@ on:
         description: R2 pilot operation
         type: choice
         required: true
-        options: [probe, begin, complete, delete]
+        options: [probe, begin, complete, read, delete]
       object:
         description: Unique pilot object name
         type: string
