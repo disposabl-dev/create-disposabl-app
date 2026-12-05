@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dedicated single-platform fallback runner invoked in parallel by deploy.yml's `native-fallback` matrix.
 # Each platform that required full native compilation (custom Rust/Swift/Kotlin/GPU/Widgets/Games)
-# runs on its own fresh Ubuntu runner with full CPU and disk headroom instead of blocking sequentially.
+# runs on a dedicated runner. Production iOS uses Xcode to compile its asset catalog.
 set -euo pipefail
 
 plat=${1:?Expected android, ios, macos, linux, or windows}
@@ -14,6 +14,7 @@ cd "$root"
 : "${RUNNER_TEMP:?}" "${EXACT_REF:?}" "${EXACT_CACHE_TAGS:?}"
 EVENT_NAME=${GITHUB_EVENT_NAME:?}
 IS_PR=false; [[ "$EVENT_NAME" == pull_request ]] && IS_PR=true
+MAC_IOS=false; [[ "$plat" == ios && "$(uname -s)" == Darwin ]] && MAC_IOS=true
 IS_GAME=false; [[ -f "$root/apps/apps/app.json" ]] && jq -e '.game != null' "$root/apps/apps/app.json" >/dev/null 2>&1 && IS_GAME=true
 export PLATFORM="$plat" EXACT_GAME_APP=$([[ "$IS_GAME" == true ]] && echo 1 || echo 0)
 
@@ -111,7 +112,7 @@ prepare_pr_manifest() {
 pid_disk="" pid_checkout="" pid_backend="" pid_app="" pid_appdrop="" pid_ota=""
 ORIGINS_ENV=""
 
-if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+if [[ "${GITHUB_ACTIONS:-}" == true && "$MAC_IOS" != true ]]; then
   free_dirs=(/usr/share/dotnet /opt/ghc /usr/local/share/boost)
   [[ "$plat" != android ]] && free_dirs+=(/usr/local/lib/android)
   (sudo rm -rf "${free_dirs[@]}" 2>/dev/null || true) &
@@ -119,7 +120,11 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
 fi
 
 FB_ENV="$RUNNER_TEMP/fb-$plat.env"; : > "$FB_ENV"
-(GITHUB_ENV="$FB_ENV" bash "$ci_dir/setup.sh" "$plat" checkout) &
+if [[ "$MAC_IOS" == true ]]; then
+  (GITHUB_ENV="$FB_ENV" bash "$ci_dir/macos-release-cache.sh" restore ios) &
+else
+  (GITHUB_ENV="$FB_ENV" bash "$ci_dir/setup.sh" "$plat" checkout) &
+fi
 pid_checkout=$!
 
 if [[ -z "${CONVEX_ORIGIN:-}" || -z "${CONVEX_SITE_ORIGIN:-}" ]]; then
@@ -136,7 +141,7 @@ if [[ "$plat" == android || "$plat" == ios || "$plat" == macos ]]; then
   pid_appdrop=$!
 fi
 
-if [[ "$IS_PR" != true && "$IS_GAME" != true && "$plat" != windows ]]; then
+if [[ "$IS_PR" != true && "$IS_GAME" != true && "$plat" != windows && "$MAC_IOS" != true ]]; then
   OTA_ENV="$RUNNER_TEMP/ota-$plat.env"; : > "$OTA_ENV"
   (GITHUB_ENV="$OTA_ENV" bash "$ci_dir/setup.sh" web ota) &
   pid_ota=$!
@@ -144,7 +149,7 @@ fi
 
 wait "$pid_checkout"
 load_env "$FB_ENV"
-export CARGO_TARGET_DIR="$HOME/.cache/exact-native/cargo"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/exact-native/cargo}"
 if [[ "$IS_GAME" == true ]]; then
   export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
 fi
@@ -212,7 +217,11 @@ else
 fi
 
 # 3. Prepare toolchain + restore cached Cargo/SDK tree, build, publish, and seed OTA
-bash "$ci_dir/native.sh" prepare "$plat" restore
+if [[ "$MAC_IOS" == true ]]; then
+  bash "$ci_dir/native.sh" prepare ios
+else
+  bash "$ci_dir/native.sh" prepare "$plat" restore
+fi
 
 if [[ "$plat" == android ]]; then
   bash "$ci_dir/with-signing.sh" ANDROID_APK_SIGNING bash "$ci_dir/native.sh" build "$plat"

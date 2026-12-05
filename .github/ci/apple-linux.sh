@@ -201,6 +201,18 @@ if plist["CFBundleIdentifier"] != expected_id or not name or Path(name).name != 
 print(root / "MacOS" / name if platform == "macos" else root / name)
 PY
 )
+  if [[ "$(uname -s)" == Darwin && "$platform" == ios ]]; then
+    xcrun lipo "$binary" -verify_arch arm64
+    xcrun vtool -show-build "$binary" > "$out/platform.txt"
+    grep -Eiq '^[[:space:]]*platform[[:space:]]+ios[[:space:]]*$' "$out/platform.txt"
+    xcrun assetutil --info "$bundle/Assets.car" | jq -e '
+      [.[] | select(.Name == "AppIcon" and .PixelWidth == 1024 and .PixelHeight == 1024)]
+      | all(.Opaque == true)' >/dev/null || {
+        echo '::error::The compiled iOS AppIcon contains transparency.' >&2
+        return 1
+      }
+    return
+  fi
   llvm-lipo "$binary" -verify_arch arm64
   llvm-objdump --macho --private-headers "$binary" > "$out/platform.txt"
   if [[ "$platform" == macos ]]; then
