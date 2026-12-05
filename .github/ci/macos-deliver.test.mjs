@@ -50,3 +50,51 @@ esac
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("AppDrop preserves a verified notarized revision on release retry", () => {
+  const run = appdrop("56");
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /AppDrop is serving the notarized macOS build 56/);
+});
+
+test("AppDrop rejects an older archive when a newer build is live", () => {
+  const run = appdrop("57");
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /has a newer build/);
+});
+
+function appdrop(currentVersion) {
+  const dir = mkdtempSync(join(tmpdir(), "apple-macos-appdrop-"));
+  try {
+    const text = "verified release";
+    const sha = createHash("sha256").update(text).digest("hex");
+    const preload = join(dir, "mock.mjs");
+    writeFileSync(preload, `
+      globalThis.fetch = async (resource, options) => {
+        const url = new URL(resource);
+        if (url.hostname === 'oidc.example') return Response.json({ value: 'fixture' });
+        if (url.hostname === 'www.disposabl.dev') {
+          const body = JSON.parse(options.body);
+          if (body.operation === 'prepare') return Response.json({ url: 'https://appdrop.app/d/example', manageKey: 'fixture' });
+          if (body.operation === 'finish' && body.url === 'https://appdrop.app/d/example' && body.buildNumber === '56') {
+            return Response.json({ url: body.url });
+          }
+        }
+        if (url.pathname === '/api/drops/example') {
+          return Response.json({ version: '${currentVersion}', revision: 4, bundleId: 'example.app' });
+        }
+        if (url.pathname === '/api/drops/example/file' && url.searchParams.get('revision') === '4') {
+          return new Response('${text}');
+        }
+        throw new Error('Unexpected request');
+      };
+    `);
+    return spawnSync("bun", ["--no-env-file", "--preload", preload, resolve(".github/ci/macos-appdrop.mjs"), "publish", "verified.zip"], {
+      encoding: "utf8", env: { ...process.env, DEPLOY_RUN_ID: "42", RELEASE_BUILD: "56", RELEASE_BUNDLE: "example.app",
+        RELEASE_DIGEST: sha, GITHUB_STEP_SUMMARY: join(dir, "summary"), ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture" },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

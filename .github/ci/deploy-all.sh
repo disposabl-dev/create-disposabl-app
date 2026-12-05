@@ -76,18 +76,22 @@ load_env() {
 publish_and_seed() {
   local plat=$1 upper url label pid_env="" pid_seed="" rc_env=0 rc_seed=0
   bash "$ci_dir/native.sh" publish "$plat"
-  url=$(jq -er .url "$RUNNER_TEMP/installer-$plat.json")
-  printf '%s\n' "$url" > "$STATUS_DIR/$plat.url"
-  label="$plat"; if [[ "$IS_PR" == true ]]; then label="$plat (PR #$PR_NUMBER)"; fi
-  printf '[Install %s](%s)\n' "$label" "$url" >> "$STATUS_DIR/summary-$plat.md"
-  upper=$(tr '[:lower:]' '[:upper:]' <<< "$plat")
-  (source "$ci_dir/convex-env.sh" && convex_env set "EXACT_INSTALL_$upper" < "$RUNNER_TEMP/installer-$plat.json") &
-  pid_env=$!
+  if jq -e '.notarizationPending == true' "$RUNNER_TEMP/installer-$plat.json" >/dev/null; then
+    printf 'macOS package is ready for signing and notarization.\n' >> "$STATUS_DIR/summary-$plat.md"
+  else
+    url=$(jq -er .url "$RUNNER_TEMP/installer-$plat.json")
+    printf '%s\n' "$url" > "$STATUS_DIR/$plat.url"
+    label="$plat"; if [[ "$IS_PR" == true ]]; then label="$plat (PR #$PR_NUMBER)"; fi
+    printf '[Install %s](%s)\n' "$label" "$url" >> "$STATUS_DIR/summary-$plat.md"
+    upper=$(tr '[:lower:]' '[:upper:]' <<< "$plat")
+    (source "$ci_dir/convex-env.sh" && convex_env set "EXACT_INSTALL_$upper" < "$RUNNER_TEMP/installer-$plat.json") &
+    pid_env=$!
+  fi
   if [[ "$IS_PR" != true && "$IS_GAME" != true && "$plat" != windows ]]; then
     bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/updates.mjs" seed "$plat" &
     pid_seed=$!
   fi
-  wait "$pid_env" || rc_env=$?
+  if [[ -n "$pid_env" ]]; then wait "$pid_env" || rc_env=$?; fi
   if [[ -n "$pid_seed" ]]; then
     wait "$pid_seed" || rc_seed=$?
   fi
