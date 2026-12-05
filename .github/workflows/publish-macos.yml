@@ -50,6 +50,7 @@ jobs:
           DEPLOY_RUN_ID: ${{ inputs.deploy_run_id }}
           RELEASE_BUILD: ${{ inputs.build }}
           RELEASE_BUNDLE: ${{ inputs.bundle }}
+          RELEASE_HEAD: ${{ inputs.head }}
           RELEASE_DIGEST: ${{ inputs.digest }}
           RELEASE_FILENAME: ${{ inputs.filename }}
         run: |

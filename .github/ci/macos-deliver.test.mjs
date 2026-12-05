@@ -81,7 +81,7 @@ function appdrop(currentVersion) {
           }
         }
         if (url.pathname === '/api/drops/example') {
-          return Response.json({ version: '${currentVersion}', revision: 4, bundleId: 'example.app' });
+          return Response.json({ version: '${currentVersion}', revision: 4, bundleId: 'example.app', label: 'aaaaaaa' });
         }
         if (url.pathname === '/api/drops/example/file' && url.searchParams.get('revision') === '4') {
           return new Response('${text}');
@@ -91,7 +91,7 @@ function appdrop(currentVersion) {
     `);
     return spawnSync("bun", ["--no-env-file", "--preload", preload, resolve(".github/ci/macos-appdrop.mjs"), "publish", "verified.zip"], {
       encoding: "utf8", env: { ...process.env, DEPLOY_RUN_ID: "42", RELEASE_BUILD: "56", RELEASE_BUNDLE: "example.app",
-        RELEASE_DIGEST: sha, GITHUB_STEP_SUMMARY: join(dir, "summary"), ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/",
+        RELEASE_DIGEST: sha, RELEASE_HEAD: "a".repeat(40), GITHUB_STEP_SUMMARY: join(dir, "summary"), ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/",
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture" },
     });
   } finally {
