@@ -5,6 +5,9 @@ on:
       deploy_run_id:
         required: true
         type: string
+      recover_existing:
+        default: false
+        type: boolean
 permissions:
   actions: read
   contents: read
@@ -46,6 +49,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_RUN_ID: ${{ inputs.deploy_run_id }}
+          RECOVER_EXISTING_MACOS: ${{ inputs.recover_existing }}
           EXACT_SIGNER: ${{ github.workspace }}/exact-signing/host/apple/assets.mjs
         run: bun --no-env-file trusted/.github/ci/macos-deliver.mjs
       - name: Upload verified macOS download

@@ -4,7 +4,8 @@ import { createReadStream, openSync, closeSync, mkdtempSync, readdirSync, readFi
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const endpoint = "https://www.disposabl.dev/github/apple-production";
+const recover = process.env.RECOVER_EXISTING_MACOS === "true";
+const endpoint = new URL(recover ? "/github/macos-appdrop" : "/github/apple-production", "https://www.disposabl.dev").href;
 const { DEPLOY_RUN_ID: runId, GITHUB_REPOSITORY: repo, RUNNER_TEMP: runnerTemp } = process.env;
 if (!/^\d+$/.test(runId ?? "") || !/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") || !runnerTemp) {
   throw new Error("Expected the originating Deploy app run and repository");
@@ -18,19 +19,20 @@ function command(executable, args, { stdout, ...options } = {}) {
 const get = path => JSON.parse(command("gh", ["api", `repos/${repo}/${path}`]));
 const run = get(`actions/runs/${runId}`);
 if (String(run.id) !== runId || run.name !== "Deploy app" || run.path !== ".github/workflows/deploy.yml" ||
-    run.event !== "push" || run.head_branch !== "main" || run.head_repository.full_name !== repo || run.conclusion !== "success" ||
+    run.event !== "push" || run.head_branch !== "main" || run.head_repository.full_name !== repo ||
+    (run.conclusion !== "success" && !(recover && run.status === "in_progress")) ||
     !/^[a-f0-9]{40}$/.test(run.head_sha ?? "")) {
   throw new Error("Expected a successful main Deploy app run");
 }
 const name = `exact-macos-candidate-${run.id}-${run.run_attempt}`;
-const { artifacts } = get(`actions/runs/${runId}/artifacts?name=${name}`);
-if (!artifacts.length) {
+const { artifacts } = recover ? { artifacts: [] } : get(`actions/runs/${runId}/artifacts?name=${name}`);
+if (!recover && !artifacts.length) {
   console.log("This deployment did not build a new Mac binary.");
   process.exit(0);
 }
 const [artifact] = artifacts;
-if (artifacts.length !== 1 || artifact.name !== name || artifact.expired || !Number.isSafeInteger(artifact.id) ||
-    !/^sha256:[a-f0-9]{64}$/.test(artifact.digest ?? "")) {
+if (!recover && (artifacts.length !== 1 || artifact.name !== name || artifact.expired || !Number.isSafeInteger(artifact.id) ||
+    !/^sha256:[a-f0-9]{64}$/.test(artifact.digest ?? ""))) {
   throw new Error("The deployment's Mac artifact could not be verified");
 }
 const manifest = JSON.parse(Buffer.from(get(`contents/apps/apps/app.json?ref=${run.head_sha}`).content, "base64").toString("utf8"));
@@ -40,25 +42,57 @@ const build = String(run.run_number + (repo === "disposabl-dev/disposabl" ? 200 
 if (!/^\d+\.\d+\.\d+$/.test(version ?? "") || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId ?? "") ||
     !/^[1-9]\d*$/.test(build)) throw new Error("Invalid version or bundle ID for the Mac release");
 
+async function credentials(payload) {
+  const oidcUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+  oidcUrl.searchParams.set("audience", endpoint);
+  const oidc = await fetch(oidcUrl, { redirect: "error", signal: AbortSignal.timeout(30_000),
+    headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` } });
+  if (!oidc.ok) throw new Error("GitHub OIDC token request failed");
+  const { value } = await oidc.json();
+  const handoff = await fetch(endpoint, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+    headers: { Authorization: `Bearer ${value}`, "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const signing = await handoff.json().catch(() => null);
+  if (!handoff.ok) {
+    const message = typeof signing?.message === "string" ? signing.message.replace(/[\r\n]/g, " ").slice(0, 180) : "";
+    throw new Error(`Mac signing credential request failed (HTTP ${handoff.status})${message ? `: ${message}` : ""}`);
+  }
+  return signing;
+}
+
 const work = mkdtempSync(join(runnerTemp, "apple-macos-"));
 const keychain = join(work, "signing.keychain-db");
 const keychainPassword = randomBytes(24).toString("base64url");
 let createdKeychain = false;
 try {
-  const archive = join(work, "candidate.zip");
-  const fd = openSync(archive, "wx", 0o600);
-  try {
-    command("gh", ["api", `repos/${repo}/actions/artifacts/${artifact.id}/zip`], { stdout: fd });
-  } finally {
-    closeSync(fd);
-  }
-  const digest = createHash("sha256");
-  for await (const chunk of createReadStream(archive)) digest.update(chunk);
-  if (`sha256:${digest.digest("hex")}` !== artifact.digest) throw new Error("The Mac archive digest changed");
-  if (command("unzip", ["-Z1", archive]).trim() !== "app.zip") throw new Error("Unexpected files in the Mac artifact");
-  command("unzip", ["-q", archive, "-d", work]);
-
+  let signing;
   const input = join(work, "app.zip");
+  if (recover) {
+    signing = await credentials({ operation: "candidate", deploymentRunId: runId, bundleId, buildNumber: build });
+    if (signing?.status !== "ready" ||
+        !/^https:\/\/appdrop\.app\/api\/drops\/[A-Za-z0-9]+\/file\?revision=[1-9][0-9]*$/.test(signing.downloadUrl ?? "")) {
+      throw new Error("The connected Mac build is unavailable on AppDrop");
+    }
+    const download = await fetch(signing.downloadUrl, { redirect: "error", signal: AbortSignal.timeout(180_000) });
+    if (!download.ok || !download.body) throw new Error("Could not read the current AppDrop Mac archive");
+    await Bun.write(input, download);
+  } else {
+    const archive = join(work, "candidate.zip");
+    const fd = openSync(archive, "wx", 0o600);
+    try {
+      command("gh", ["api", `repos/${repo}/actions/artifacts/${artifact.id}/zip`], { stdout: fd });
+    } finally {
+      closeSync(fd);
+    }
+    const digest = createHash("sha256");
+    for await (const chunk of createReadStream(archive)) digest.update(chunk);
+    if (`sha256:${digest.digest("hex")}` !== artifact.digest) throw new Error("The Mac archive digest changed");
+    if (command("unzip", ["-Z1", archive]).trim() !== "app.zip") throw new Error("Unexpected files in the Mac artifact");
+    command("unzip", ["-q", archive, "-d", work]);
+  }
+
   const entries = command("unzip", ["-Z1", input]).trim().split("\n");
   const appRoot = entries[0]?.split("/")[0];
   if (!appRoot?.endsWith(".app") || !entries.every(entry =>
@@ -91,25 +125,13 @@ try {
     throw new Error("The Mac app's bundle ID, version, build, or Exact receipt does not match the deployment");
   }
 
-  const oidcUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
-  oidcUrl.searchParams.set("audience", endpoint);
-  const oidc = await fetch(oidcUrl, { redirect: "error", signal: AbortSignal.timeout(30_000),
-    headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` } });
-  if (!oidc.ok) throw new Error("GitHub OIDC token request failed");
-  const { value } = await oidc.json();
-  const handoff = await fetch(endpoint, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
-    headers: { Authorization: `Bearer ${value}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ platform: "macos", deploymentRunId: runId, releaseAssetId: String(artifact.id),
-      assetDigest: artifact.digest, bundleId, version, buildNumber: build }),
-  });
-  const signing = await handoff.json();
-  if (!handoff.ok) throw new Error(`Mac signing credential request failed (HTTP ${handoff.status})`);
-  if (signing.status === "unlinked") {
+  if (!recover) signing = await credentials({ platform: "macos", deploymentRunId: runId,
+    releaseAssetId: String(artifact.id), assetDigest: artifact.digest, bundleId, version, buildNumber: build });
+  if (signing?.status === "unlinked") {
     console.log("No macOS Developer ID certificate is connected for this app.");
     process.exitCode = 0;
   } else {
-    if (signing.status !== "ready" || signing.bundleId !== bundleId || !/^[A-F0-9]{40}$/.test(signing.identity ?? "") ||
+    if (signing?.status !== "ready" || signing.bundleId !== bundleId || !/^[A-F0-9]{40}$/.test(signing.identity ?? "") ||
         !["p12", "password", "keyId", "issuerId", "privateKey"].every(key => typeof signing[key] === "string" && signing[key])) {
       throw new Error("Invalid Mac signing credential response");
     }
