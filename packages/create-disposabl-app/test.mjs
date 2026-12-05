@@ -294,6 +294,11 @@ test("the packed generator defaults to web and CLI and preserves selections thro
   assert.equal(deploy.getIn(["jobs", "deploy", "uses"]), "disposabl-dev/create-disposabl-app/.github/workflows/deploy.yml@main");
   assert.equal(deploy.getIn(["jobs", "deploy", "permissions", "contents"]), "write");
   assert.equal(deploy.getIn(["jobs", "deploy", "permissions", "id-token"]), "write");
+  const production = parseDocument(await read(".github/workflows/production.yml"));
+  assert.deepEqual(production.errors, []);
+  assert.equal(production.getIn(["jobs", "apple", "uses"]), "disposabl-dev/create-disposabl-app/.github/workflows/production-apple.yml@main");
+  assert.equal(production.getIn(["permissions", "id-token"]), "write");
+  await assert.rejects(access(join(directory, ".github/workflows/production-apple.yml")), { code: "ENOENT" });
   const submit = parseDocument(await read(".github/workflows/submit-plugins.yml"));
   assert.deepEqual(submit.errors, []);
   assert.equal(submit.getIn(["jobs", "submit", "uses"]), "disposabl-dev/create-disposabl-app/.github/workflows/submit-plugins.yml@main");
