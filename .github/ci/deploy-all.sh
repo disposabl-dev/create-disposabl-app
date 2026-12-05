@@ -162,7 +162,7 @@ if [[ "$EVENT_NAME" == push && "$RUN_WEB" == true && "$WEB" == true ]]; then
   report_platform web '' building build &
   pid_web_start=$!
 elif [[ "$IS_PR" == true && "${REPORT_PR:-false}" == true && -n "${REPORT_ORIGIN:-}" ]]; then
-  bash "$ci_dir/report-pr.sh" >/dev/null 2>&1 &
+  PR_ORIGINS_FILE="$STATUS_DIR/pr-origins" bash "$ci_dir/report-pr.sh" >/dev/null 2>&1 &
   pid_pr_start=$!
 fi
 if [[ "$EVENT_NAME" == push && "$RUN_NATIVE" == true ]]; then
@@ -209,7 +209,12 @@ fi
 [[ -n "$pid_appdrop" ]] && wait "$pid_appdrop" && [[ -x "$RUNNER_TEMP/appdrop-cli/node_modules/.bin/appdrop" ]] && \
   export EXACT_APPDROP_BIN="$RUNNER_TEMP/appdrop-cli/node_modules/.bin/appdrop" || true
 wait_for_start_reports
-[[ -n "$pid_pr_start" ]] && wait "$pid_pr_start" || true
+if [[ -n "$pid_pr_start" ]] && wait "$pid_pr_start" && [[ -s "$STATUS_DIR/pr-origins" ]]; then
+  preview_origin=$(sort -u "$STATUS_DIR/pr-origins")
+  if [[ "$preview_origin" =~ ^https://[a-z0-9][a-z0-9-]{0,62}\.disposabl\.xyz$ ]]; then
+    export PREVIEW_PUBLIC_ORIGIN="$preview_origin"
+  fi
+fi
 
 ensure_fallback_cache_meta() {
   [[ -n "${EXACT_CACHE_TAGS:-}" && -n "${FALLBACK_EXACT_REF:-}" ]] && return 0
@@ -504,9 +509,10 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
       --arg u "$(cat "$STATUS_DIR/$plat.url" 2>/dev/null || true)" \
       '$acc + {($p): {result: $r, url: $u}}')
   done
-  printf 'web_site=%s\nweb_url=%s\nweb_result=%s\nnative_results=%s\nexact_ref=%s\nfallback_platforms=%s\nfallback_plans=%s\nfallback_exact_ref=%s\nfallback_cache_tags=%s\nconvex_origin=%s\nconvex_site_origin=%s\n' \
+  printf 'web_site=%s\nweb_url=%s\npreview_origin=%s\nweb_result=%s\nnative_results=%s\nexact_ref=%s\nfallback_platforms=%s\nfallback_plans=%s\nfallback_exact_ref=%s\nfallback_cache_tags=%s\nconvex_origin=%s\nconvex_site_origin=%s\n' \
     "$(cat "$STATUS_DIR/web.site" 2>/dev/null || true)" \
     "$(cat "$STATUS_DIR/web.url" 2>/dev/null || true)" \
+    "${PREVIEW_PUBLIC_ORIGIN:-}" \
     "$(cat "$STATUS_DIR/web.result" 2>/dev/null || echo skipped)" \
     "$native_results" \
     "${EXACT_REF:-${FALLBACK_EXACT_REF:-}}" \

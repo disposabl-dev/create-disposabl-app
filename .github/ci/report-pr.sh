@@ -9,12 +9,16 @@ token=$(curl --silent --show-error --fail --max-time 10 --get \
 printf '::add-mask::%s\n' "$token"
 
 send() {
-  local payload
-  payload=$(jq -cn --arg platform "$1" --arg status "$2" --arg url "${3:-}" \
-    '{platform: $platform, status: $status} + (if $url == "" then {} else {url: $url} end)')
-  curl --silent --show-error --fail --max-time 15 --retry 1 \
+  local payload response
+  payload=$(jq -cn --arg platform "$1" --arg status "$2" --arg url "${3:-}" --arg origin "${4:-}" \
+    '{platform: $platform, status: $status} + (if $url == "" then {} else {url: $url} end)
+      + (if $origin == "" then {} else {publicOrigin: $origin} end)')
+  response=$(curl --silent --show-error --fail --max-time 15 --retry 1 \
     -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-    --data "$payload" "$endpoint" >/dev/null
+    --data "$payload" "$endpoint") || return 1
+  if [[ -n "${PR_ORIGINS_FILE:-}" && "$2" == building ]]; then
+    jq -r '.previewOrigin // empty' <<< "$response" >> "$PR_ORIGINS_FILE"
+  fi
 }
 
 pids=() failed=0
@@ -29,7 +33,9 @@ for platform in $(jq -r '.[]' <<< "${WEB_PLATFORMS:-[]}"); do
       status=error
     fi
   fi
-  send "$platform" "$status" "$url" &
+  public_origin=
+  if [[ "$status" == done ]]; then public_origin="${PREVIEW_PUBLIC_ORIGIN:-}"; fi
+  send "$platform" "$status" "$url" "$public_origin" &
   pids+=("$!")
 done
 
