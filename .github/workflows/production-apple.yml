@@ -1,0 +1,47 @@
+name: Apple production delivery
+on:
+  workflow_call:
+    inputs:
+      deploy_run_id:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+concurrency:
+  group: apple-production-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  deliver:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - name: Check out trusted delivery code
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: disposabl-dev/create-disposabl-app
+          ref: main
+          path: trusted
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: '1.4.5'
+      - name: Resolve deployed iOS artifact
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_RUN_ID: ${{ inputs.deploy_run_id }}
+        run: bash trusted/.github/ci/testflight-candidate.sh
+      - name: Deliver to internal TestFlight
+        if: steps.candidate.outputs.asset != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_RUN_ID: ${{ inputs.deploy_run_id }}
+          TESTFLIGHT_HEAD: ${{ steps.candidate.outputs.head }}
+          TESTFLIGHT_VERSION: ${{ steps.candidate.outputs.version }}
+          TESTFLIGHT_BUILD: ${{ steps.candidate.outputs.number }}
+          TESTFLIGHT_ASSET_ID: ${{ steps.candidate.outputs.asset }}
+          TESTFLIGHT_ASSET_DIGEST: ${{ steps.candidate.outputs.digest }}
+          TESTFLIGHT_BUNDLE: ${{ steps.candidate.outputs.bundle }}
+        run: bun --no-env-file trusted/.github/ci/testflight-deliver.mjs
