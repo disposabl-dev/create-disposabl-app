@@ -30,6 +30,9 @@ export async function reportPublish(platform, { site, status = "done", mode, key
     ...(buildNumber ? { buildNumber } : {}),
     ...(packageId ? { packageId } : {}),
     run: Object.values(run).every(value => Number.isSafeInteger(value) && value > 0) ? run : undefined };
+  const iconFile = process.env.DISPOSABL_PUBLISH_ICON_FILE;
+  const iconPng = platform === "web" && status === "done" && payload.run && iconFile
+    ? await Bun.file(iconFile).text() : undefined;
   const endpoint = new URL("/api/apps/publish", origin);
   const send = body => fetch(endpoint, {
     method: "POST",
@@ -40,10 +43,11 @@ export async function reportPublish(platform, { site, status = "done", mode, key
   }).catch(() => null);
 
   for (const delay of [1_000, 3_000, 0]) {
-    let response = await send(payload);
-    // Native jobs can finish while the first deployment of the new receiver is still running.
+    let response = await send(iconPng ? { ...payload, iconPng } : payload);
     if (status === "done" && response?.status === 400 && (await response.json().catch(() => null))?.error === "invalid_arguments") {
-      response = await send({ platform, commitSha, url });
+      // Older receivers can accept the release even before the storage field is deployed.
+      response = iconPng ? await send(payload) : await send({ platform, commitSha, url });
+      if (iconPng && response?.ok) console.warn("This receiver accepted the release but did not store the app icon.");
     }
     if (response?.ok) return;
     const code = response?.status;

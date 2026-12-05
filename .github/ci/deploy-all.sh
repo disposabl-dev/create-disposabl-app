@@ -222,6 +222,12 @@ if [[ "$KIT_READY" != true && ( "$WEB" == true || "$RUN_NATIVE" == true ) ]]; th
   export EXACT_OTA_TOOLS_READY=1
 fi
 
+# Check the assets with the same icon tools the release uses and keep a library thumbnail for the web receipt.
+if [[ "$WEB" == true || "$RUN_NATIVE" == true ]]; then
+  bun --no-env-file "$ci_dir/app-icon.mjs" "$root/apps/apps" "$STATUS_DIR/app-icon.base64" ${NATIVE_PLATFORMS[@]+"${NATIVE_PLATFORMS[@]}"}
+  [[ ! -f "$STATUS_DIR/app-icon.base64" ]] || export DISPOSABL_PUBLISH_ICON_FILE="$STATUS_DIR/app-icon.base64"
+fi
+
 # 2. Finish app deps + Convex origins + Apple compat patches once before fan-out
 pid_app=""
 if [[ "$WEB" == true || "$RUN_NATIVE" == true ]]; then
