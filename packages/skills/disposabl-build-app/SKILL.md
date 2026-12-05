@@ -14,6 +14,7 @@ Use this skill for every Disposabl project. Read the companion skills that apply
 - `disposabl-gtm-growth` — unforgettable front door, one share moment, SSR metadata proof, truthful launch-kit files, and invisible discovery.
 - `disposabl-game-studio` — mandatory for any game (native GPU engine, genre-matched 2.5D/3D camera, sculpted PBR + WGSL terrain, real checkpoints, full-screen split touch, 8 invariants).
 - `disposabl-visual-qa` — Zero-Disturbance real-user flow gate (`≤ 5.5/10` cap on any disturbance), two-session truth & deletion tests, published-artifact verification, and fresh-context grading.
+- `disposabl-cicd` — Local, Preview/PR, and Production (`main`) GitHub Actions environments, worktree-based previews, automatic Disposabl database sync, and platform matrix.
 
 ## 1. Platform Matrix & Delivery Targets
 
@@ -63,14 +64,21 @@ Before writing product code:
 - **Mandatory native lockfile & clean-build gate (P0):** Whenever `app.json` adds or changes native capabilities (such as `@exact/purchases` or media modules) for an APK target, run **`./exact.mjs android --write-locks --no-install`** from `apps/apps`, review and commit both `gradle.lockfile` and `gradle-verification.xml`, and verify a clean build passes with lock-writing disabled. Similarly verify a clean desktop build (`./exact.mjs mac` / target equivalent) after pruning unused template native modules.
 - If using `@exact/shader` on Linux CI, include a `before_build` preparation script when the runner lacks the wasm target or bindgen tool.
 
-## 4. Ship Cleanly (4-Step Deploy + Published Binary Proof)
+## 4. Ship Cleanly (Previews / PRs & Production Deploy Proof)
 
-### GitHub Actions and TestFlight
+Follow `disposabl-cicd` for environment and platform rules:
 
-- Same-repository pull requests automatically deploy enabled Web, API, and MCP targets to a preview. Merge to `main` to build Android, iOS, macOS, Linux, and Windows packages for enabled platforms.
+### Previews / Pull Requests (Exploration & Fixes)
+
+- **PR and preview are interchangeable.** Automatically create a git worktree and branch from `origin/main`, push, and open a same-repository pull request.
+- GitHub Actions (`deploy.yml`) automatically builds and deploys enabled **Web, API, and MCP** preview targets and syncs live status and URLs (`<appSlug>--pr-<N>`) to Disposabl's `previews` database with no manual `disposabl previews create` or cold local web build required. Read the live preview URL with `disposabl previews get --previewSlug <appSlug>--pr-<N>` (or `previews_internal_get`).
+
+### Production (`main`) and TestFlight
+
+- Merge or push to `main` to trigger GitHub Actions production deploys for Web, API, and MCP, native builds for enabled Android, iOS, macOS, Linux, and Windows packages, and agent-plugin publishing — all synced automatically to Disposabl's production database via `DISPOSABL_PUBLISH_KEY`.
 - Internal TestFlight requires a paid Apple Developer Program team connected in Disposabl, an App Store Connect app record for the bundle ID, the app's signing capabilities, and an internal tester group. Each new production iOS IPA is built with Xcode on macOS, signed with Apple Distribution and an App Store profile, and uploaded to the internal group. Verify that Apple processed the expected bundle ID, version, and build and that the group can test it. [Exact's iOS CI recipe](https://exact.expo.dev/reference/developer/run-an-app-from-a-terminal-on-macos#build-an-ios-app-on-a-ci-machine)
 
-Commit and push to `main`, then verify the full 4-step deploy chain succeeded for the exact pushed revision:
+After merging or pushing to `main`, verify the full 4-step deploy chain succeeded for the exact pushed revision:
 1. `generate:platforms` (with `web` enabled)
 2. Backend cloud deploy
 3. `exact web-build` (with `CONVEX_ORIGIN` and `CONVEX_SITE_ORIGIN` in `app.json` `env`)
