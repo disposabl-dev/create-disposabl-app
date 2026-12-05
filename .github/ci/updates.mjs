@@ -302,7 +302,10 @@ async function main() {
     if (phase === 'plan' && ['ios', 'macos'].includes(platform) && env.EXACT_OTA_TOOLS_READY === '1' && env.EXACT_APPLE_COMPAT_READY !== '1' && existsSync(appleBatch)) {
       execFileSync(process.execPath, ['--no-env-file', appleBatch], { env: candidateEnv, stdio: 'inherit' });
     }
-    execFileSync(process.execPath, ['--no-env-file', 'scripts/locales.mjs'], { env: candidateEnv, stdio: 'inherit' });
+    const locales = resolve('scripts/locales.mjs');
+    if (existsSync(locales)) {
+      execFileSync(process.execPath, ['--no-env-file', locales], { env: candidateEnv, stdio: 'inherit' });
+    }
     const app = appApi.resolveApp(process.cwd());
     return deliver({ origin, sdk: { ...appApi, ...publisher, preparePublisher, cachedPublisherTools }, app, platform, channel, signer,
       env: candidateEnv, fingerprint: inputs.fingerprint, seed: phase === 'seed', beforePublish });
