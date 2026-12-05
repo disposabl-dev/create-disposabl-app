@@ -47,9 +47,11 @@ if (operation === "policy") {
   if (typeof enabled !== "boolean") throw new Error("Invalid macOS release policy");
   console.log(enabled);
 } else if (operation === "publish") {
-  const { DEPLOY_RUN_ID: deploymentRunId, RELEASE_BUILD: buildNumber, RELEASE_BUNDLE: bundleId, RELEASE_DIGEST: expected } = process.env;
+  const { DEPLOY_RUN_ID: deploymentRunId, RELEASE_BUILD: buildNumber, RELEASE_BUNDLE: bundleId,
+    RELEASE_HEAD: head, RELEASE_DIGEST: expected } = process.env;
   if (!archive || !/^[1-9]\d*$/.test(deploymentRunId ?? "") || !/^[1-9]\d*$/.test(buildNumber ?? "") ||
-      !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId ?? "") || !/^[a-f0-9]{64}$/.test(expected ?? "")) {
+      !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId ?? "") || !/^[a-f0-9]{40}$/.test(head ?? "") ||
+      !/^[a-f0-9]{64}$/.test(expected ?? "")) {
     throw new Error("Expected a verified notarized Mac archive and production build");
   }
   const candidate = { deploymentRunId, buildNumber, bundleId };
@@ -71,7 +73,8 @@ if (operation === "policy") {
       const updateArgs = existingUrl ? ["--update", existingUrl, ...(String(current.version) === buildNumber ? ["--force"] : [])] : [];
       // Keep CI authentication out of the AppDrop process.
       const env = { PATH: process.env.PATH, HOME: home, APPDROP_HOME: home, APPDROP_MANAGE_KEY: manageKey ?? "" };
-      const result = spawnSync("bunx", ["--bun", "appdrop@0.12.0", archive, "--origin", origin, "--json", ...updateArgs], {
+      const result = spawnSync("bunx", ["--bun", "appdrop@0.12.0", archive, "--origin", origin, "--json",
+        "--label", head.slice(0, 7), ...updateArgs], {
         encoding: "utf8", timeout: 240_000, env,
       });
       if (result.status !== 0) throw new Error("AppDrop could not upload the notarized Mac archive");
@@ -91,7 +94,8 @@ if (operation === "policy") {
   }
   const id = dropLink.exec(url)?.[1];
   const accepted = await info(id);
-  if (String(accepted.version) !== buildNumber || accepted.bundleId !== bundleId || await digest(id, accepted.revision) !== expected) {
+  if (String(accepted.version) !== buildNumber || accepted.bundleId !== bundleId ||
+      accepted.label !== head.slice(0, 7) || await digest(id, accepted.revision) !== expected) {
     throw new Error("AppDrop did not serve the verified notarized ZIP");
   }
   await request({ operation: "finish", ...candidate, url, ...(createdKey ? { manageKey: createdKey } : {}) });
