@@ -1,0 +1,99 @@
+name: macOS production notarization
+on:
+  workflow_call:
+    inputs:
+      deploy_run_id:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+concurrency:
+  group: macos-production-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  notarize:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    outputs:
+      filename: ${{ steps.notarize.outputs.filename }}
+      version: ${{ steps.notarize.outputs.version }}
+      build: ${{ steps.notarize.outputs.build }}
+      head: ${{ steps.notarize.outputs.head }}
+      digest: ${{ steps.notarize.outputs.digest }}
+    steps:
+      - name: Check out trusted delivery code
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: disposabl-dev/create-disposabl-app
+          ref: main
+          path: trusted
+          persist-credentials: false
+      - name: Check out Exact’s signing implementation
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: expo/exact
+          ref: main
+          path: exact-signing
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: '1.4.5'
+      - name: Sign, notarize, and verify the macOS release
+        id: notarize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_RUN_ID: ${{ inputs.deploy_run_id }}
+          EXACT_SIGNER: ${{ github.workspace }}/exact-signing/host/apple/assets.mjs
+        run: bun --no-env-file trusted/.github/ci/macos-deliver.mjs
+      - name: Upload verified macOS download
+        if: steps.notarize.outputs.filename != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ steps.notarize.outputs.filename }}
+          path: ${{ runner.temp }}/${{ steps.notarize.outputs.filename }}
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+  publish:
+    needs: notarize
+    if: needs.notarize.outputs.filename != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ needs.notarize.outputs.filename }}
+          path: ${{ runner.temp }}/verified-mac
+      - name: Publish the verified macOS release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.notarize.outputs.version }}
+          RELEASE_BUILD: ${{ needs.notarize.outputs.build }}
+          RELEASE_HEAD: ${{ needs.notarize.outputs.head }}
+          RELEASE_DIGEST: ${{ needs.notarize.outputs.digest }}
+          RELEASE_FILENAME: ${{ needs.notarize.outputs.filename }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
+             "$RELEASE_BUILD" =~ ^[1-9][0-9]*$ &&
+             "$RELEASE_HEAD" =~ ^[a-f0-9]{40}$ &&
+             "$RELEASE_DIGEST" =~ ^[a-f0-9]{64}$ &&
+             "$RELEASE_FILENAME" == "macos-notarized-$RELEASE_VERSION-b$RELEASE_BUILD.zip" ]]
+          archive="$RUNNER_TEMP/verified-mac/$RELEASE_FILENAME"
+          printf '%s  %s\n' "$RELEASE_DIGEST" "$archive" | sha256sum --check
+          tag="exact-macos-v$RELEASE_VERSION-b$RELEASE_BUILD"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object | select(.type == "commit") | .sha')
+            [[ "$sha" == "$RELEASE_HEAD" ]]
+            if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$RELEASE_FILENAME"; then
+              gh release upload "$tag" "$archive" --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            gh release create "$tag" "$archive" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_HEAD" --latest=false \
+              --title "macOS $RELEASE_VERSION ($RELEASE_BUILD)" --notes "Signed with Developer ID and notarized by Apple."
+          fi
+          printf '[Install macOS %s (%s)](https://github.com/%s/releases/download/%s/%s)\n' \
+            "$RELEASE_VERSION" "$RELEASE_BUILD" "$GITHUB_REPOSITORY" "$tag" "$RELEASE_FILENAME" >> "$GITHUB_STEP_SUMMARY"

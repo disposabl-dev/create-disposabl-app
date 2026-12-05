@@ -392,7 +392,7 @@ PYCODE
     package_id=""
     if [[ "$platform" == android ]]; then
       package_id=$(jq -er '.host.android.id // .app.id // .id' app.json 2>/dev/null || true)
-    elif [[ "$platform" == ios ]]; then
+    elif [[ "$platform" == ios || "$platform" == macos ]]; then
       package_id=$(jq -er '.app.id // .id' app.json 2>/dev/null || true)
     fi
     if [[ ( "$platform" == android || "$platform" == ios ) && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" && -n "${GITHUB_SHA:-}" ]]; then

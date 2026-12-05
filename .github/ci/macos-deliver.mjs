@@ -1,0 +1,161 @@
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream, openSync, closeSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const endpoint = "https://www.disposabl.dev/github/apple-production";
+const { DEPLOY_RUN_ID: runId, GITHUB_REPOSITORY: repo, RUNNER_TEMP: runnerTemp } = process.env;
+if (!/^\d+$/.test(runId ?? "") || !/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") || !runnerTemp) {
+  throw new Error("Expected the originating Deploy app run and repository");
+}
+
+function command(executable, args, { stdout, ...options } = {}) {
+  const result = spawnSync(executable, args, { ...options, stdio: ["ignore", stdout ?? "pipe", "inherit"], encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`${executable} failed (${result.status ?? result.error?.code ?? "spawn"})`);
+  return result.stdout;
+}
+const get = path => JSON.parse(command("gh", ["api", `repos/${repo}/${path}`]));
+const run = get(`actions/runs/${runId}`);
+if (String(run.id) !== runId || run.name !== "Deploy app" || run.path !== ".github/workflows/deploy.yml" ||
+    run.event !== "push" || run.head_branch !== "main" || run.head_repository.full_name !== repo || run.conclusion !== "success" ||
+    !/^[a-f0-9]{40}$/.test(run.head_sha ?? "")) {
+  throw new Error("Expected a successful main Deploy app run");
+}
+const name = `exact-macos-candidate-${run.id}-${run.run_attempt}`;
+const { artifacts } = get(`actions/runs/${runId}/artifacts?name=${name}`);
+if (!artifacts.length) {
+  console.log("This deployment did not build a new Mac binary.");
+  process.exit(0);
+}
+const [artifact] = artifacts;
+if (artifacts.length !== 1 || artifact.name !== name || artifact.expired || !Number.isSafeInteger(artifact.id) ||
+    !/^sha256:[a-f0-9]{64}$/.test(artifact.digest ?? "")) {
+  throw new Error("The deployment's Mac artifact could not be verified");
+}
+const manifest = JSON.parse(Buffer.from(get(`contents/apps/apps/app.json?ref=${run.head_sha}`).content, "base64").toString("utf8"));
+const version = manifest.version;
+const bundleId = manifest.app?.id ?? manifest.id;
+const build = String(run.run_number + (repo === "disposabl-dev/disposabl" ? 200 : 0));
+if (!/^\d+\.\d+\.\d+$/.test(version ?? "") || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId ?? "") ||
+    !/^[1-9]\d*$/.test(build)) throw new Error("Invalid version or bundle ID for the Mac release");
+
+const work = mkdtempSync(join(runnerTemp, "apple-macos-"));
+const keychain = join(work, "signing.keychain-db");
+const keychainPassword = randomBytes(24).toString("base64url");
+let createdKeychain = false;
+try {
+  const archive = join(work, "candidate.zip");
+  const fd = openSync(archive, "wx", 0o600);
+  try {
+    command("gh", ["api", `repos/${repo}/actions/artifacts/${artifact.id}/zip`], { stdout: fd });
+  } finally {
+    closeSync(fd);
+  }
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(archive)) digest.update(chunk);
+  if (`sha256:${digest.digest("hex")}` !== artifact.digest) throw new Error("The Mac archive digest changed");
+  if (command("unzip", ["-Z1", archive]).trim() !== "app.zip") throw new Error("Unexpected files in the Mac artifact");
+  command("unzip", ["-q", archive, "-d", work]);
+
+  const input = join(work, "app.zip");
+  const entries = command("unzip", ["-Z1", input]).trim().split("\n");
+  const appRoot = entries[0]?.split("/")[0];
+  if (!appRoot?.endsWith(".app") || !entries.every(entry =>
+    entry.startsWith(`${appRoot}/`) && !entry.split("/").some(part => part === ".." || part === "."))) {
+    throw new Error("The Mac artifact must contain a single app bundle");
+  }
+  const extracted = join(work, "unpacked");
+  command("ditto", ["-x", "-k", input, extracted]);
+  if (!readdirSync(extracted, { withFileTypes: true }).some(entry => entry.name === appRoot && entry.isDirectory())) {
+    throw new Error("The Mac app bundle did not extract correctly");
+  }
+  const app = join(extracted, appRoot);
+  const appPath = realpathSync(app);
+  function checkBundle(dir) {
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, item.name);
+      if (item.isDirectory()) checkBundle(path);
+      else if (item.isSymbolicLink() && !realpathSync(path).startsWith(appPath + sep)) {
+        throw new Error("The Mac app contains a link outside its bundle");
+      } else if (!item.isSymbolicLink() && !item.isFile()) {
+        throw new Error("The Mac app contains an unsupported file type");
+      }
+    }
+  }
+  checkBundle(app);
+  const info = JSON.parse(command("plutil", ["-convert", "json", "-o", "-", join(app, "Contents", "Info.plist")]));
+  const receipt = JSON.parse(readFileSync(join(app, "Contents", "Resources", "receipt.json"), "utf8"));
+  if (info.CFBundleIdentifier !== bundleId || info.CFBundleShortVersionString !== version ||
+      String(info.CFBundleVersion) !== build || !receipt.build?.compat) {
+    throw new Error("The Mac app's bundle ID, version, build, or Exact receipt does not match the deployment");
+  }
+
+  const oidcUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+  oidcUrl.searchParams.set("audience", endpoint);
+  const oidc = await fetch(oidcUrl, { redirect: "error", signal: AbortSignal.timeout(30_000),
+    headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` } });
+  if (!oidc.ok) throw new Error("GitHub OIDC token request failed");
+  const { value } = await oidc.json();
+  const handoff = await fetch(endpoint, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+    headers: { Authorization: `Bearer ${value}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ platform: "macos", deploymentRunId: runId, releaseAssetId: String(artifact.id),
+      assetDigest: artifact.digest, bundleId, version, buildNumber: build }),
+  });
+  const signing = await handoff.json();
+  if (!handoff.ok) throw new Error(`Mac signing credential request failed (HTTP ${handoff.status})`);
+  if (signing.status === "unlinked") {
+    console.log("No macOS Developer ID certificate is connected for this app.");
+    process.exitCode = 0;
+  } else {
+    if (signing.status !== "ready" || signing.bundleId !== bundleId || !/^[A-F0-9]{40}$/.test(signing.identity ?? "") ||
+        !["p12", "password", "keyId", "issuerId", "privateKey"].every(key => typeof signing[key] === "string" && signing[key])) {
+      throw new Error("Invalid Mac signing credential response");
+    }
+    // Use a separate directory for credentials and never execute code from the app ZIP.
+    const p12 = join(work, "identity.p12");
+    const p8 = join(work, "notary.p8");
+    writeFileSync(p12, Buffer.from(signing.p12, "base64"), { mode: 0o600 });
+    writeFileSync(p8, signing.privateKey, { mode: 0o600 });
+    command("security", ["create-keychain", "-p", keychainPassword, keychain]);
+    createdKeychain = true;
+    command("security", ["unlock-keychain", "-p", keychainPassword, keychain]);
+    command("security", ["import", p12, "-P", signing.password, "-k", keychain, "-T", "/usr/bin/codesign"]);
+    command("security", ["set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", keychainPassword, keychain]);
+    const searchList = command("security", ["list-keychains", "-d", "user"]).split("\n")
+      .map(line => line.trim().replace(/^"|"$/g, "")).filter(Boolean);
+    command("security", ["list-keychains", "-d", "user", "-s", keychain, ...searchList]);
+    try {
+      const { signRelease } = await import(pathToFileURL(resolve(process.env.EXACT_SIGNER)).href);
+      signRelease(app, { compat: receipt.build.compat, manifest, identity: signing.identity, id: bundleId, scratch: work });
+      command("codesign", ["--verify", "--deep", "--strict", app]);
+
+      const notarize = join(work, "for-notarization.zip");
+      command("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, notarize]);
+      const auth = ["--key", p8, "--key-id", signing.keyId, "--issuer", signing.issuerId];
+      const submission = JSON.parse(command("xcrun", ["notarytool", "submit", notarize, ...auth,
+        "--output-format", "json", "--wait"]));
+      if (submission.status !== "Accepted") throw new Error(`Apple notarization returned ${submission.status} for ${submission.id}`);
+      command("xcrun", ["stapler", "staple", app]);
+      command("xcrun", ["stapler", "validate", app]);
+      command("codesign", ["--verify", "--deep", "--strict", app]);
+      command("spctl", ["--assess", "--type", "execute", "--verbose=2", app]);
+
+      const filename = `macos-notarized-${version}-b${build}.zip`;
+      const out = join(runnerTemp, filename);
+      command("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, out]);
+      const releaseDigest = createHash("sha256");
+      for await (const chunk of createReadStream(out)) releaseDigest.update(chunk);
+      writeFileSync(process.env.GITHUB_OUTPUT,
+        `filename=${filename}\nversion=${version}\nbuild=${build}\nhead=${run.head_sha}\ndigest=${releaseDigest.digest("hex")}\n`,
+        { flag: "a" });
+      console.log(`Apple notarized macOS ${version} (${build}) from ${run.head_sha.slice(0, 12)}.`);
+    } finally {
+      command("security", ["list-keychains", "-d", "user", "-s", ...searchList]);
+    }
+  }
+} finally {
+  if (createdKeychain) spawnSync("security", ["delete-keychain", keychain], { stdio: "ignore" });
+  rmSync(work, { recursive: true, force: true });
+}
