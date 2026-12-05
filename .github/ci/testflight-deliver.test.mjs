@@ -29,6 +29,50 @@ test('unlinked handoff sends exact deploy identity and skips Apple', () => {
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
+test('detects an existing iOS build on a later Apple results page before uploading', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apple-collision-test-'));
+  try {
+    const preload = join(dir, 'mock.mjs');
+    writeFileSync(preload, `
+      import { generateKeyPairSync } from 'node:crypto';
+      const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      globalThis.fetch = async (url, options) => {
+        const { hostname, pathname, searchParams } = new URL(url);
+        if (hostname === 'oidc.example') return Response.json({ value: 'oidc-fixture' });
+        if (hostname === 'www.disposabl.dev' && !JSON.parse(options.body).operation) {
+          return Response.json({
+            status: 'ready', bundleId: 'example.app', retry: false,
+            keyId: 'KEY0000001', issuerId: '00000000-0000-0000-0000-000000000001',
+            privateKey: privateKey.export({ format: 'pem', type: 'pkcs8' }),
+            p12: 'test', password: 'test', profile: 'test', internalGroupId: 'group',
+          });
+        }
+        if (pathname === '/v1/apps') return Response.json({ data: [{ id: 'app', attributes: { bundleId: 'example.app' } }] });
+        if (pathname === '/v1/apps/app/betaGroups') return Response.json({ data: [{ id: 'group', attributes: { isInternalGroup: true } }] });
+        if (pathname !== '/v1/builds') throw Error('Unexpected resource');
+        const nextPage = searchParams.has('cursor');
+        const release = nextPage ? 'ios-release' : 'mac-release';
+        return Response.json({
+          data: [{ attributes: { version: '56' }, relationships: { preReleaseVersion: { data: { id: release } } } }],
+          included: [{ id: release, attributes: { version: '1.2.3', platform: nextPage ? 'IOS' : 'MAC_OS' } }],
+          links: { next: nextPage ? null : '/v1/builds?cursor=page-2' },
+        });
+      };
+    `);
+    const run = spawnSync('bun', ['--preload', preload, resolve('.github/ci/testflight-deliver.mjs')], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, GITHUB_REPOSITORY: 'owner/repo', TESTFLIGHT_BUNDLE: 'example.app',
+        TESTFLIGHT_HEAD: 'a'.repeat(40), TESTFLIGHT_VERSION: '1.2.3',
+        TESTFLIGHT_BUILD: '56', TESTFLIGHT_ASSET_ID: '34', TESTFLIGHT_ASSET_DIGEST: 'sha256:' + 'a'.repeat(64),
+        DEPLOY_RUN_ID: '12', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example/token', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'test',
+      },
+    });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /Apple already has this version and build without a matching upload reservation/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('candidate binds successful main deployment to release asset and tag commit', () => {
   const dir = mkdtempSync(join(tmpdir(), 'apple-candidate-test-'));
   try {

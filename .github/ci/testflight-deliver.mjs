@@ -60,13 +60,19 @@ async function records(api, path) {
 
 async function findBuild(api, app, version, number) {
   const params = new URLSearchParams({ "filter[app]": app, "filter[version]": number, include: "preReleaseVersion" });
-  const result = await api(`/v1/builds?${params}`);
-  const matches = result.data.filter(build => {
-    const release = result.included?.find(item => item.id === build.relationships?.preReleaseVersion?.data?.id);
-    if (!release) throw new Error("App Store Connect returned a build without its marketing version");
-    return release.attributes.platform === "IOS" && release.attributes.version === version &&
-      build.attributes.version === number;
-  });
+  let path = `/v1/builds?${params}`;
+  const matches = [];
+  while (path) {
+    const page = await api(path);
+    for (const build of page.data) {
+      const release = page.included?.find(item => item.id === build.relationships?.preReleaseVersion?.data?.id);
+      if (!release) throw new Error("App Store Connect returned a build without its marketing version");
+      if (release.attributes.platform === "IOS" && release.attributes.version === version && build.attributes.version === number) {
+        matches.push(build);
+      }
+    }
+    path = page.links?.next;
+  }
   if (matches.length > 1) throw new Error("App Store Connect returned multiple matching iOS builds");
   return matches[0];
 }
