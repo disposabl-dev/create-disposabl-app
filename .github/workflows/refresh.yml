@@ -1,359 +1,60 @@
-name: Refresh shared Exact cache
+name: Isolated live R2 device transfer
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/refresh.yml'
-      - '.github/workflows/cache-platform.yml'
-      - '.github/ci/cache-build.sh'
-      - '.github/ci/boat.sh'
-      - '.github/ci/boat-exec.sh'
-      - '.github/ci/r2-publish.sh'
-      - '.github/ci/split-android-base.sh'
-      - '.github/ci/game-cache.sh'
-      - '.github/ci/r2-prune.sh'
-      - '.github/ci/macos-release-cache.sh'
-      - '.github/ci/checkout.sh'
-      - '.github/ci/apple-linux.sh'
-      - '.github/ci/apple-linux-compat.py'
-      - '.github/ci/windows-linux.sh'
-      - '.github/ci/build-windows-release.mjs'
-      - '.github/ci/windows-custom-base.mjs'
-      - '.github/ci/android-tools.sh'
-      - '.github/ci/native.sh'
-  schedule:
-    # Check for a new Exact revision every six hours.
-    - cron: '17 */6 * * *'
   workflow_dispatch:
     inputs:
-      platform:
-        description: Qualify a single platform (default runs all six Ubuntu platforms)
+      operation:
+        description: R2 pilot operation
         type: choice
-        options: [all, desktop, web, android, ios, macos, linux, windows]
-      r2_only:
-        description: Only rebuild & publish the R2 repack kit/SuperBases from the latest qualified cache
-        type: boolean
-        default: false
-      r2_macos_only:
-        description: Only rebuild & publish the macOS (xcode-27) R2 release caches from the latest qualified cache
-        type: boolean
-        default: false
-      r2_prune_only:
-        description: Only migrate/prune R2 caches (keep max 2 versions per platform, delete stale/unreferenced objects)
-        type: boolean
-        default: false
-      boat_only:
-        description: Rebuild & publish the Boat snapshot (can be combined with r2_only / r2_macos_only)
-        type: boolean
-        default: false
-      boat_fresh:
-        description: Start with a clean 4 vCPU Boat VM
-        type: boolean
-        default: false
-      boat_benchmark:
-        description: Measure Boat cold start and released-VM resume, plus R2 mobile repacks
-        type: boolean
-        default: false
-      r2_benchmark:
-        description: Measure only the published R2 mobile repacks on clean GitHub runners
-        type: boolean
-        default: false
-permissions: { contents: read }
-concurrency:
-  group: exact-refresh-${{ github.ref }}-${{ inputs.r2_benchmark && 'r2-benchmark' || 'publish' }}
-  cancel-in-progress: false
+        required: true
+        options: [probe, begin, complete, delete]
+      object:
+        description: Unique pilot object name
+        type: string
+        required: true
+      bytes:
+        description: Ciphertext size for begin
+        type: string
+        default: '0'
+      certificate:
+        description: Base64 public certificate for encrypting the grant receipt
+        type: string
+        required: true
+      multipart:
+        description: Multipart completion metadata
+        type: string
+        default: ''
+permissions:
+  contents: read
 jobs:
-  resolve:
-    if: github.repository == 'disposabl-dev/create-disposabl-app'
+  live-r2:
+    if: github.repository == 'disposabl-dev/create-disposabl-app' && github.ref == 'refs/heads/pilot/live-r2-device-transfer' && github.actor == 'vivek-yast'
     runs-on: ubuntu-24.04
-    outputs:
-      ref: '${{ steps.version.outputs.ref }}'
-      needed: '${{ steps.version.outputs.needed }}'
-      boat_needed: '${{ steps.version.outputs.boat_needed }}'
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          sparse-checkout: .github/ci/cache-sets.jq
           persist-credentials: false
-      - id: version
+          sparse-checkout: .github/ci/live-r2-pilot.py
+          sparse-checkout-cone-mode: false
+      - name: Prepare isolated R2 transfer
         env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2'
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          PILOT_OPERATION: ${{ inputs.operation }}
+          PILOT_OBJECT: ${{ inputs.object }}
+          PILOT_BYTES: ${{ inputs.bytes }}
+          PILOT_CERT: ${{ inputs.certificate }}
+          PILOT_MULTIPART: ${{ inputs.multipart }}
         run: |
           set -euo pipefail
-          ref=$(git ls-remote https://github.com/expo/exact.git refs/heads/main | cut -f1)
-          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          needed=true
-          if [[ "$EVENT_NAME" == schedule || "$EVENT_NAME" == push ]]; then
-            latest=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -c 'first // empty' 2>/dev/null || true)
-            latest_exact=$(jq -r '.exact' <<< "$latest")
-            r2_ref=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/common.json" 2>/dev/null | jq -r '.ref // empty' 2>/dev/null || true)
-            if [[ "$latest_exact" == "$ref" && "$r2_ref" == "$ref" ]]; then
-              if [[ "$EVENT_NAME" == schedule ]]; then
-                # Releases can be published in one run and repacked by a later run.
-                # Read the published pointers so Boat retries do not trigger cache rebuilds.
-                release_stamp=$(jq -r '.published | gsub("[^0-9]"; "")' <<< "$latest")
-                caches_current=true
-                for slot in common ios macos android linux windows macos-cache-ios macos-cache-macos \
-                  game-web game-ios game-macos game-android game-linux game-windows macos-game-cache-ios macos-game-cache-macos; do
-                  pointer=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/$slot.json" 2>/dev/null || true)
-                  if ! jq -e --arg ref "$ref" --arg release "$release_stamp" \
-                    '.ref == $ref and (.version | split("-")[0] | test("^[0-9]{14}$") and . >= $release)' \
-                    <<< "$pointer" >/dev/null 2>&1; then
-                    caches_current=false
-                    break
-                  fi
-                done
-                if [[ "$caches_current" == true ]]; then
-                  needed=false
-                  echo "::notice::Exact $ref is already qualified in GitHub releases and R2; skipping scheduled rebuild."
-                fi
-              else
-                changed=$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --jq '.files[].filename' 2>/dev/null || true)
-                if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|boat\.sh|r2-publish\.sh|game-cache\.sh|r2-prune\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
-                  needed=false
-                  echo "::notice::Exact $ref is already qualified and no cache-builder scripts changed; skipping full refresh."
-                fi
-              fi
-            fi
-          fi
-          echo "needed=$needed" >> "$GITHUB_OUTPUT"
-
-          boat_needed=true
-          if [[ "$EVENT_NAME" == schedule || ( "$EVENT_NAME" == push && "$needed" == false ) ]]; then
-            boat_recipe=$(git rev-parse HEAD:.github/ci)
-            boat_receipt=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/boat-disposabl-dev-environment.json" 2>/dev/null || true)
-            if jq -e --arg ref "$ref" --arg recipe "$boat_recipe" \
-              '.ref == $ref and .recipe == $recipe' <<< "$boat_receipt" >/dev/null 2>&1; then
-              boat_needed=false
-            fi
-          fi
-          echo "boat_needed=$boat_needed" >> "$GITHUB_OUTPUT"
-  cache:
-    needs: resolve
-    if: ${{ needs.resolve.outputs.needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.boat_only && !inputs.boat_benchmark && !inputs.r2_benchmark }}
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ${{ fromJSON(inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) || '["web","android","ios","macos","linux","windows"]') }}
-    uses: ./.github/workflows/cache-platform.yml
-    with:
-      platform: ${{ matrix.platform }}
-      exact: ${{ needs.resolve.outputs.ref }}
-  boat:
-    needs: resolve
-    if: ${{ github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.r2_benchmark && (!inputs.platform || inputs.platform == 'all'))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    concurrency: { group: 'boat-exact-snapshot-publisher', cancel-in-progress: false }
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
-      - run: |
-          curl -fsSL --retry 3 'https://boat.dev/api/boat/cli/download?platform=linux-x64&channel=prod' -o "$RUNNER_TEMP/boat"
-          chmod +x "$RUNNER_TEMP/boat"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - env:
-          BOAT_API_KEY: '${{ secrets.BOAT_EXACT_SNAPSHOT_API_KEY }}'
-          EXACT_REF: '${{ needs.resolve.outputs.ref }}'
-          BUN_VERSION: '1.4.5'
-          BOAT_MACHINE_TYPE: 'default'
-          BOAT_BENCHMARK: "${{ inputs.boat_benchmark && '1' || '0' }}"
-          BOAT_PROMOTE: "${{ inputs.boat_only && '1' || '0' }}"
-          BOAT_FRESH: "${{ inputs.boat_fresh && '1' || '0' }}"
-        run: |
-          : "${BOAT_API_KEY:?Configure BOAT_EXACT_SNAPSHOT_API_KEY for the paid Boat account}"
-          bash .github/ci/boat.sh
-      - name: Record the promoted development snapshot
-        if: ${{ github.ref == 'refs/heads/main' && (!inputs.boat_benchmark || inputs.boat_only) }}
-        env:
-          EXACT_REF: '${{ needs.resolve.outputs.ref }}'
-          AWS_ACCESS_KEY_ID: '${{ secrets.R2_ACCESS_KEY_ID }}'
-          AWS_SECRET_ACCESS_KEY: '${{ secrets.R2_SECRET_ACCESS_KEY }}'
-          R2_ENDPOINT: '${{ secrets.R2_ENDPOINT }}'
-          R2_BUCKET: '${{ secrets.R2_BUCKET }}'
-        run: |
-          set -euo pipefail
-          if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" || -z "$R2_ENDPOINT" || -z "$R2_BUCKET" ]]; then
-            echo 'R2 credentials unavailable. The disposabl-dev-environment snapshot was saved.'
-            exit 0
-          fi
-          jq -n --arg ref "$EXACT_REF" --arg recipe "$(git rev-parse HEAD:.github/ci)" \
-            --arg run "$GITHUB_RUN_ID" '{ref: $ref, recipe: $recipe, run: $run}' > "$RUNNER_TEMP/boat-exact-dev.json"
-          aws s3api put-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" \
-            --key v2/current/boat-disposabl-dev-environment.json --body "$RUNNER_TEMP/boat-exact-dev.json" \
-            --content-type application/json --cache-control no-cache >/dev/null
-
-  r2-benchmark:
-    if: github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.r2_benchmark)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [android, ios]
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
-      - uses: oven-sh/setup-bun@v2.2.0
-        with: { bun-version: '1.4.5' }
-      - env:
-          PLATFORM: ${{ matrix.platform }}
-        run: bash .github/ci/boat-r2-benchmark.sh "$PLATFORM"
-
-  publish:
-    needs: [resolve, cache]
-    if: needs.resolve.outputs.needed == 'true' && github.ref == 'refs/heads/main' && (!inputs.platform || inputs.platform == 'all')
-    runs-on: ubuntu-24.04
-    permissions: { contents: write, actions: write }
-    env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}', EXACT_REF: '${{ needs.resolve.outputs.ref }}' }
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with: { sparse-checkout: .github/ci, persist-credentials: false }
-      - uses: actions/download-artifact@v8.0.2
-        with: { pattern: cache-*, merge-multiple: true, path: cache }
-      - run: |
-          for platform in web android ios macos linux windows; do test -s "cache/cache-$platform.tar.zst.part-aaa"; done
-          for platform in web android ios macos linux windows; do
-            tag="exact-ci-linux-v2-$platform-$EXACT_REF-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-            gh release create "$tag" --target "$GITHUB_SHA" --title "Exact $platform cache $EXACT_REF" --notes 'Verified on a fresh Ubuntu runner.' --latest=false cache/cache-"$platform".tar.zst.part-*
-          done
-          ok=0
-          for attempt in 1 2 3 4 5 6; do
-            gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-            jq -f .github/ci/cache-sets.jq "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/sets.json"
-            if jq -e --argjson run "$GITHUB_RUN_ID" 'any(.[]; .run == $run)' "$RUNNER_TEMP/sets.json" >/dev/null; then
-              ok=1
-              break
-            fi
-            sleep $((attempt * 5))
-          done
-          test "$ok" -eq 1
-          jq -r --slurpfile sets "$RUNNER_TEMP/sets.json" '
-            ($sets[0][:2] | map(.tags[]) ) as $keep | .[][] | select(.draft == false) | .tag_name
-            | select(test("^exact-ci-linux-v2-(android|ios|macos|linux|windows|web)-[a-f0-9]{40}-[0-9]+-[0-9]+$")) | select(. as $t | $keep | index($t) == null)
-          ' "$RUNNER_TEMP/releases.json" | while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
-          # Immediately remove intermediate cache-* workflow artifacts now that they are published as releases
-          gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.name | startswith("cache-")) | .id' \
-            | while IFS= read -r aid; do [[ -n "$aid" ]] && gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$aid" >/dev/null || true; done
-
-  r2-repack-kit:
-    needs: [resolve, publish]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_only || (!inputs.r2_macos_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(inputs.r2_only && inputs.platform == 'desktop' && '["linux","windows"]' || inputs.r2_only && inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform == 'web' && 'common' || inputs.platform) || '["common","ios","macos","android","linux","windows"]') }}
-    runs-on: ubuntu-24.04
-    env:
-      EXACT_REF: ${{ needs.resolve.outputs.ref }}
-      EXACT_FEEDBACK: '0'
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-      R2_BUCKET: ${{ secrets.R2_BUCKET }}
-    steps:
-      - id: check-r2
-        run: |
-          if [[ -n "${R2_ACCESS_KEY_ID:-}" && -n "${R2_SECRET_ACCESS_KEY:-}" && -n "${R2_ENDPOINT:-}" && -n "${R2_BUCKET:-}" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "R2 secrets not configured; skipping R2 repack kit publish."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.check-r2.outputs.enabled == 'true'
-        uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
-      - if: steps.check-r2.outputs.enabled == 'true'
-        uses: oven-sh/setup-bun@v2.2.0
-        with: { bun-version: '1.4.5' }
-      - if: steps.check-r2.outputs.enabled == 'true'
-        run: sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends rclone zstd rsync jq unzip zip >/dev/null
-      - if: steps.check-r2.outputs.enabled == 'true'
-        env: { GH_TOKEN: '${{ github.token }}' }
-        run: |
-          set -euo pipefail
-          platform=$([[ "${{ matrix.part }}" == common ]] && echo web || echo "${{ matrix.part }}")
-          meta=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -er 'first')
-          tags=$(jq -er '.tags | tojson' <<< "$meta")
-          ref=$(jq -er '.exact' <<< "$meta")
-          echo "EXACT_CACHE_TAGS=$tags" >> "$GITHUB_ENV"
-          echo "EXACT_REF=$ref" >> "$GITHUB_ENV"
-          export EXACT_CACHE_TAGS="$tags" EXACT_REF="$ref"
-          if [[ "$platform" == web ]]; then
-            bash .github/ci/setup.sh web
-          else
-            bash .github/ci/setup.sh "$platform" checkout
-            export EXACT="$HOME/work/_temp/exact-sdk" CARGO_TARGET_DIR="$HOME/.cache/exact-native/cargo"
-            (cd apps/apps && mkdir -p .exact && ln -sfn "$EXACT" .exact/checkout && bash "$GITHUB_WORKSPACE/.github/ci/native.sh" prepare "$platform" restore)
-          fi
-      - if: steps.check-r2.outputs.enabled == 'true'
-        run: bash .github/ci/r2-publish.sh "${{ matrix.part }}"
-
-  r2-macos-cache:
-    needs: [resolve, publish]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_macos_only || (!inputs.r2_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [ios, macos]
-    runs-on: xcode-27
-    env:
-      EXACT_FEEDBACK: '0'
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-      R2_BUCKET: ${{ secrets.R2_BUCKET }}
-    steps:
-      - id: check-r2
-        run: |
-          if [[ -n "${R2_ACCESS_KEY_ID:-}" && -n "${R2_SECRET_ACCESS_KEY:-}" && -n "${R2_ENDPOINT:-}" && -n "${R2_BUCKET:-}" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.check-r2.outputs.enabled == 'true'
-        uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
-      - if: steps.check-r2.outputs.enabled == 'true'
-        uses: oven-sh/setup-bun@v2.2.0
-        with: { bun-version: '1.4.5' }
-      - if: steps.check-r2.outputs.enabled == 'true'
-        name: Select Xcode 27 & resolve qualified Exact ref
-        env: { GH_TOKEN: '${{ github.token }}' }
-        run: |
-          set -euo pipefail
-          xcode=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
-          [[ -n "$xcode" ]] && echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-          ref=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -er 'first.exact')
-          echo "EXACT_REF=$ref" >> "$GITHUB_ENV"
-      - if: steps.check-r2.outputs.enabled == 'true'
-        run: bash .github/ci/macos-release-cache.sh publish "${{ matrix.platform }}"
-
-  r2-prune:
-    needs: [r2-repack-kit, r2-macos-cache]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_prune_only || needs.r2-repack-kit.result == 'success' || needs.r2-macos-cache.result == 'success') }}
-    runs-on: ubuntu-24.04
-    env:
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-      R2_BUCKET: ${{ secrets.R2_BUCKET }}
-    steps:
-      - id: check-r2
-        run: |
-          if [[ -n "${R2_ACCESS_KEY_ID:-}" && -n "${R2_SECRET_ACCESS_KEY:-}" && -n "${R2_ENDPOINT:-}" && -n "${R2_BUCKET:-}" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "R2 secrets not configured; skipping R2 prune."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.check-r2.outputs.enabled == 'true'
-        uses: actions/checkout@v7.0.1
-        with: { sparse-checkout: .github/ci, persist-credentials: false }
-      - if: steps.check-r2.outputs.enabled == 'true'
-        run: sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends rclone jq >/dev/null
-      - if: steps.check-r2.outputs.enabled == 'true'
-        run: bash .github/ci/r2-prune.sh all --migrate 2
+          python3 -m venv "$RUNNER_TEMP/r2-pilot-python"
+          "$RUNNER_TEMP/r2-pilot-python/bin/pip" install --quiet boto3==1.42.97
+          "$RUNNER_TEMP/r2-pilot-python/bin/python" .github/ci/live-r2-pilot.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sealed-r2-grants
+          path: ${{ runner.temp }}/r2-pilot-grants.der
+          retention-days: 1
+          if-no-files-found: error
