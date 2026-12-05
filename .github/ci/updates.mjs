@@ -58,7 +58,10 @@ export function appInputs(env, exactRef, { dir = process.cwd(), generatedEntry =
 }
 
 export function signerScope(env, platform, nativeInputs) {
-  return [env.GITHUB_REPOSITORY, platform, env.CONVEX_ORIGIN, env.CONVEX_SITE_ORIGIN, nativeInputs];
+  const scope = [env.GITHUB_REPOSITORY, platform, env.CONVEX_ORIGIN, env.CONVEX_SITE_ORIGIN, nativeInputs];
+  // Portable iOS asset catalogs are incompatible with App Store validation.
+  if (platform === 'ios') scope.push('xcode-asset-catalog');
+  return scope;
 }
 
 export function isGameManifest(manifest) {

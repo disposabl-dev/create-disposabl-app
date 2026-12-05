@@ -376,6 +376,12 @@ if [[ "$RUN_NATIVE" == true ]]; then
       # Step B: Native build needed -> run fast R2 repack
       echo "build" > "$STATUS_DIR/$plat.started"
 
+      if [[ "$IS_PR" != true && "$plat" == ios && "${EXACT_DEFER_FALLBACKS:-0}" == 1 ]]; then
+        # Store uploads require an AppIcon compiled by Apple's actool.
+        echo "fallback" > "$STATUS_DIR/$plat.result"
+        exit 0
+      fi
+
       if [[ "$KIT_READY" == true ]]; then
         rc=0
         if [[ "$plat" == android ]]; then
