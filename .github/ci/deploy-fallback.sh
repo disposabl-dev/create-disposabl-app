@@ -4,6 +4,7 @@
 # runs on a dedicated runner. Production iOS uses Xcode to compile its asset catalog.
 set -euo pipefail
 
+[[ "${GITHUB_EVENT_NAME:?}" == push ]] || exit 0
 plat=${1:?Expected android, ios, macos, linux, or windows}
 case "$plat" in android|ios|macos|linux|windows) ;; *) echo "Unsupported fallback platform: $plat" >&2; exit 2 ;; esac
 
