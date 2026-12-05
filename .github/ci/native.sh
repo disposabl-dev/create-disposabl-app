@@ -296,6 +296,16 @@ PYCODE
     [[ -s "$file" ]] || { echo "Missing $file" >&2; exit 1; }
     [[ ${EXACT_BUILD_NUMBER:-} =~ ^[1-9][0-9]{0,9}$ ]] || { echo '::error::Expected a numeric CI build number'; exit 1; }
     installer="$RUNNER_TEMP/installer-$platform.json"
+    if [[ "$platform" == macos && "${GITHUB_EVENT_NAME:-}" == push && "${REPORT_ORIGIN:-}" == https://www.disposabl.dev ]]; then
+      notarize=$(bun --no-env-file "$ci_dir/macos-appdrop.mjs" policy)
+      if [[ "$notarize" == true ]]; then
+        package_id=$(jq -er '.app.id // .id' app.json)
+        jq -cn --arg packageId "$package_id" --argjson buildNumber "$EXACT_BUILD_NUMBER" \
+          '{packageId: $packageId, buildNumber: $buildNumber, notarizationPending: true}' > "$installer"
+        echo 'Mac archive is ready for Apple notarization. Publishing after Apple accepts it.'
+        exit 0
+      fi
+    fi
     if [[ "$platform" == linux || "$platform" == windows ]]; then
       : "${GH_TOKEN:?Missing GH_TOKEN for $platform GitHub release publish}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
       version="${EXACT_VERSION:-$(jq -er '.version // "0.1.0"' app.json)}"
