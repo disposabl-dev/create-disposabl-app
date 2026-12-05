@@ -151,7 +151,7 @@ test("the packed generator defaults to web and CLI and preserves selections thro
   assert.equal(appConfig.name, "exact-demo");
   const icons = [...appConfig.icons, ...appConfig.color_scheme_dark.icons];
   assert.deepEqual(icons.map(icon => icon.src), [
-    "assets/icon.png", "assets/disposabl-light.svg", "assets/icon-monochrome.png",
+    "assets/icon.png", "assets/disposabl-light.svg",
     "assets/icon-dark.png", "assets/disposabl-dark.svg",
   ]);
   for (const { src } of icons) {
