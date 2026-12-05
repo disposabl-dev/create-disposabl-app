@@ -33,6 +33,7 @@ if (!baseDir || !bakeBin || !outArchive) {
 }
 
 const { copyShaders, gpuModules, resolveApp } = await import(`${EXACT}/scripts/app.mjs`);
+const { pickWindowsIcons } = await import(`${EXACT}/scripts/app-icons.mjs`);
 
 const TARGET = 'x86_64-pc-windows-msvc';
 const MAGIC = Buffer.from('EXACT_REPACK_V1\0', 'ascii');
@@ -119,6 +120,10 @@ async function main() {
     if (hatchesRs && !hatchesRs.includes('None')) refuse('custom Windows hatches require a full build');
     if (moduleRs.includes('pub const PRELOAD') || moduleRs.includes('exact_native_shim')) {
       refuse('preloads or native module shims require a full Windows build');
+    }
+    const icons = pickWindowsIcons(app.manifest, app.dir);
+    if (icons && (!customBaseUsed || icons.some(({ icon }) => icon.src !== 'assets/icon.png'))) {
+      refuse('the Windows base is not keyed to the app’s icon; a full build is needed to embed it');
     }
 
     const plan = readFileSync(resolve(bakeOut, 'app.plan'));

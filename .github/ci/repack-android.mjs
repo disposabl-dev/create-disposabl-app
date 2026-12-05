@@ -82,6 +82,14 @@ if (!EXACT) throw new Error('Set EXACT to the Exact SDK checkout');
 
 const { resolveApp, gpuModules } = await import(`${EXACT}/scripts/app.mjs`);
 const { ANDROID_ABIS, androidSdk, androidToolchainEnv, assertAndroidReleaseReceipt, stageAndroidBake } = await import(`${EXACT}/scripts/android-abi.mjs`);
+const { androidIcons } = await import(`${EXACT}/scripts/agent-android.mjs`);
+
+function launcherResource(resources) {
+  const lines = resources.split(/\r?\n/);
+  const index = lines.findIndex(line => /^\s*resource 0x[0-9a-f]+ mipmap\/exact_icon\s*$/.test(line));
+  if (index < 0 || /^\s*\(/.test(lines[index + 2] ?? '')) return;
+  return /^\s*\(xxxhdpi\) \(file\) (res\/[A-Za-z0-9_.\/-]+\.png) type=PNG\s*$/.exec(lines[index + 1] ?? '')?.[1];
+}
 
 function highestDir(parent, filter = () => true) {
   if (!existsSync(parent)) return null;
@@ -179,6 +187,25 @@ async function main() {
     const apkDir = resolve(work, 'apk');
     const u = spawnSync('unzip', ['-q', '-o', baseApk, '-d', apkDir], { encoding: 'utf8' });
     if (u.status !== 0) throw new Error(`unzip base APK failed: ${u.stderr}`);
+    const iconDir = resolve(work, 'icons');
+    const icons = androidIcons(app.manifest, app.dir, iconDir);
+    if (icons.banner) refuse('a custom Android TV banner requires a full Gradle build');
+    if (icons.icon) {
+      const launcher = resolve(iconDir, 'mipmap-xxxhdpi/exact_icon.png');
+      if (!existsSync(launcher)) refuse('an adaptive Android icon requires a full Gradle build');
+      const table = spawnSync(resolve(buildTools, 'aapt2'), ['dump', 'resources', baseApk],
+        { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+      const resource = table.status === 0 && launcherResource(table.stdout);
+      if (!resource || !readFileSync(baseManifest, 'utf8').includes('android:icon="@mipmap/exact_icon"')) {
+        refuse('the Android base does not have a compatible launcher resource');
+      }
+      const destination = resolve(apkDir, resource);
+      if (!destination.startsWith(resolve(apkDir, 'res') + '/') || !existsSync(destination)) {
+        refuse('the Android base launcher resource is missing');
+      }
+      cpSync(launcher, destination);
+      mark('launcher_icon');
+    }
     // Strip only APK v1 signature files from META-INF, preserving META-INF/services/* (required by kotlinx-coroutines-android!)
     const metaInf = resolve(apkDir, 'META-INF');
     if (existsSync(metaInf)) {

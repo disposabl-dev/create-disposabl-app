@@ -28,7 +28,7 @@ const { fitLinkedSections, readLinkedSections } = await import(`${EXACT}/host/ap
 const { nativeExtras } = await import(`${EXACT}/host/apple/native-extras.mjs`);
 const { appleCargo } = await import(`${EXACT}/scripts/cargo-check.mjs`);
 const { copyAppleStaticTrees } = await import(`${EXACT}/host/apple/build.mjs`);
-const { appleAssets, bakedAssetInputs } = await import(`${EXACT}/host/apple/assets.mjs`);
+const { appIcon, appleAssets, bakedAssetInputs } = await import(`${EXACT}/host/apple/assets.mjs`);
 const { spawnSync: appleSpawn } = await import(`${EXACT}/host/apple/toolchain.mjs`);
 
 const args = process.argv.slice(2);
@@ -146,6 +146,7 @@ async function main() {
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, readFileSync(resolve(baked, card.name)));
     }
+    const icon = appIcon(app, resDir, 'macos');
     appleAssets(app, resDir, { platform: 'macos', device: false, catalog: false, ...bakedAssetInputs(graph) });
 
     const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -157,6 +158,11 @@ async function main() {
       .replace(/(<key>CFBundleDisplayName<\/key>\s*<string>)[^<]*/, `$1${esc(app.displayName)}`)
       .replace(/(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*/, `$1${esc(app.manifest.version ?? '1.0.0')}`)
       .replace(/(<key>CFBundleVersion<\/key>\s*<string>)[^<]*/, `$1${esc(process.env.EXACT_BUILD_NUMBER ?? '1')}`);
+    if (icon.CFBundleIconFile) {
+      const entry = `<key>CFBundleIconFile</key><string>${esc(icon.CFBundleIconFile)}</string>`;
+      const previous = /<key>CFBundleIconFile<\/key>\s*<string>[^<]*<\/string>/;
+      plist = previous.test(plist) ? plist.replace(previous, entry) : plist.replace(/<\/dict>\s*<\/plist>/, `${entry}\n</dict>\n</plist>`);
+    }
     // Inject per-app Apple NS*UsageDescription keys ONLY for device grants this app actually reaches
     const appleUsage = compat.reach?.apple?.usage ?? compat.reach?.ios?.usage ?? {};
     const grantUsage = {
