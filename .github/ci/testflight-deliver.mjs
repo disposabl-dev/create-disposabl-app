@@ -155,7 +155,11 @@ async function handoff(operation) {
   if (typeof oidc.value !== "string" || !oidc.value) throw new Error("GitHub OIDC response missing token");
   const body = { deploymentRunId, releaseAssetId: assetId, assetDigest: digest, bundleId: bundle, version, buildNumber: number, ...(operation ? { operation } : {}) };
   const response = await fetch(endpoint, { method: "POST", headers: { Authorization: `Bearer ${oidc.value}`, "Content-Type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(30000), body: JSON.stringify(body) });
-  if (!response.ok) throw new Error(`Apple production credential request failed (HTTP ${response.status})`);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const message = typeof body?.message === "string" ? body.message.replace(/[\r\n]/g, " ").slice(0, 240) : "";
+    throw new Error(`Apple production credential request failed (HTTP ${response.status})${message ? `: ${message}` : ""}`);
+  }
   return response.json();
 }
 const credentials = await handoff();

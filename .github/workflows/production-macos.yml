@@ -1,0 +1,50 @@
+name: macOS production notarization
+on:
+  workflow_call:
+    inputs:
+      deploy_run_id:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+concurrency:
+  group: macos-production-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  notarize:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - name: Check out trusted delivery code
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: disposabl-dev/create-disposabl-app
+          ref: main
+          path: trusted
+          persist-credentials: false
+      - name: Check out Exact’s signing implementation
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: expo/exact
+          ref: main
+          path: exact-signing
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: '1.4.5'
+      - name: Sign, notarize, and verify the macOS release
+        id: notarize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_RUN_ID: ${{ inputs.deploy_run_id }}
+          EXACT_SIGNER: ${{ github.workspace }}/exact-signing/host/apple/assets.mjs
+        run: bun --no-env-file trusted/.github/ci/macos-deliver.mjs
+      - name: Upload verified macOS download
+        if: steps.notarize.outputs.filename != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          path: ${{ runner.temp }}/${{ steps.notarize.outputs.filename }}
+          archive: false
+          if-no-files-found: error
