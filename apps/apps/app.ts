@@ -20,6 +20,7 @@ net.fetch https://itunes.apple.com`;
 
 const client = convex(origin, { getFunctionName, convexToJson, jsonToConvex });
 const getFeatures = makeFunctionReference<'query', Record<string, never>, Omit<Result<'loadAppFeatures'>, 'ready'>>('app:features');
+const getMacUpdate = makeFunctionReference<'query', Record<string, never>, Result<'loadMacUpdate'>>('app:macUpdate');
 const credentials = '/api/dashboard/api-keys';
 
 function webRequest(path: string, body?: object) {
@@ -103,6 +104,20 @@ const sources: Sources = {
     const flags = await client.query(rev, getFeatures, {});
     const topLevelWeb = exactHost() === 'web' && globalThis.exactPlatformWeb === true;
     return { ...flags, ready: true, credentials: topLevelWeb && flags.credentials, consent: topLevelWeb && flags.consent };
+  },
+  loadMacUpdate: async ([rev, _checkSeq, currentBuild]) => {
+    try {
+      const latest = await client.query(rev, getMacUpdate, {});
+      const current = Number.parseInt(currentBuild, 10);
+      const newer = latest.available && Number.isFinite(current) && current > 0 && latest.buildNumber > current;
+      return {
+        available: newer,
+        url: newer ? latest.url : '',
+        buildNumber: latest.buildNumber,
+      };
+    } catch {
+      return { available: false, url: '', buildNumber: 0 };
+    }
   },
 };
 export const answer: Answer = (source, args, store, storage, native) =>

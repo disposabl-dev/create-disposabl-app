@@ -91,7 +91,7 @@ async function evaluateCandidateContract(registrySource: string) {
 }
 
 async function generate({ acceptBreaking = false, interactive = true }: { acceptBreaking?: boolean; interactive?: boolean } = {}) {
-  await writeGenerated(resolve(sourceDir, "app.ts"), `${generated}\nexport { features } from "@disposabl-kit/server";\n`);
+  await writeGenerated(resolve(sourceDir, "app.ts"), `${generated}\nexport { features, macUpdate } from "@disposabl-kit/server";\n`);
   const imports: string[] = [];
   const entries: string[] = [];
   for (const name of [...glob.scanSync(sourceDir)].sort()) {

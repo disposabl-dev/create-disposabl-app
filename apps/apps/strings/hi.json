@@ -108,5 +108,18 @@
   "storeUpdate.install": "ऐप अपडेट करें",
   "storeUpdate.restart": "अपडेट के लिए फिर से शुरू करें",
   "storeUpdate.downloading": "अपडेट डाउनलोड हो रहा है…",
-  "storeUpdate.failed": "ऐप अपडेट नहीं हो सका। फिर कोशिश करें।"
+  "storeUpdate.failed": "ऐप अपडेट नहीं हो सका। फिर कोशिश करें।",
+  "updates.menuItem": "अपडेट देखें…",
+  "updates.title": "सॉफ़्टवेयर अपडेट",
+  "updates.currentVersion": "{name} v{version} ({build})",
+  "updates.checking": "अपडेट की जाँच हो रही है…",
+  "updates.upToDate": "आपका ऐप अप टू डेट है। {name} अभी उपलब्ध सबसे नया संस्करण है।",
+  "updates.otaReady": "एक नया अपडेट इंस्टॉल होने के लिए तैयार है।",
+  "updates.nativeAvailable": "डाउनलोड के लिए एक नया संस्करण (बिल्ड {build}) उपलब्ध है।",
+  "updates.storeAvailable": "App Store में एक नया संस्करण उपलब्ध है।",
+  "updates.autoInstall": "अपडेट अपने-आप इंस्टॉल करें",
+  "updates.autoInstallHint": "तैयार होते ही अपडेट अपने-आप इंस्टॉल करें।",
+  "updates.updateNow": "अभी अपडेट करें",
+  "updates.checkAgain": "फिर से जाँचें",
+  "updates.done": "पूर्ण"
 }

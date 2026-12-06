@@ -108,5 +108,18 @@
   "storeUpdate.install": "تحديث التطبيق",
   "storeUpdate.restart": "إعادة التشغيل للتحديث",
   "storeUpdate.downloading": "جارٍ تنزيل التحديث…",
-  "storeUpdate.failed": "تعذّر تحديث التطبيق. حاول مرة أخرى."
+  "storeUpdate.failed": "تعذّر تحديث التطبيق. حاول مرة أخرى.",
+  "updates.menuItem": "التحقق من وجود تحديثات…",
+  "updates.title": "تحديث البرنامج",
+  "updates.currentVersion": "{name} v{version} ({build})",
+  "updates.checking": "جارٍ التحقق من وجود تحديثات…",
+  "updates.upToDate": "تطبيقك محدّث. {name} هو أحدث إصدار متاح حاليًا.",
+  "updates.otaReady": "يتوفر تحديث جديد جاهز للتثبيت.",
+  "updates.nativeAvailable": "يتوفر إصدار أحدث (الإصدار {build}) للتنزيل.",
+  "updates.storeAvailable": "يتوفر إصدار أحدث في App Store.",
+  "updates.autoInstall": "تثبيت التحديثات تلقائيًا",
+  "updates.autoInstallHint": "تثبيت التحديثات تلقائيًا بمجرد جاهزيتها.",
+  "updates.updateNow": "التحديث الآن",
+  "updates.checkAgain": "التحقق مجددًا",
+  "updates.done": "تم"
 }
