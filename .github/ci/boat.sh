@@ -4,6 +4,7 @@ set -euo pipefail
 upstream=https://github.com/expo/exact.git
 name=disposabl-dev-environment
 script_dir=$(cd "$(dirname "$0")" && pwd)
+export BOAT_NO_UPDATE=1
 
 if [[ ${1:-} == prepare ]]; then
   ref=${2:?Expected an Exact commit}
@@ -496,11 +497,6 @@ done
 boat_env=${BOAT_ENVIRONMENT:-disposabl-exact-production}
 if [[ ${BOAT_NO_ENV:-0} == 1 ]]; then
   boat_env=
-elif [[ -n "$boat_env" ]]; then
-  if ! boat env info "$boat_env" --json 2>/dev/null | jq -e --arg name "$boat_env" '.environment.name == $name' >/dev/null 2>&1; then
-    echo "Boat environment $boat_env not found; falling back to --no-env." >&2
-    boat_env=
-  fi
 fi
 env_args=(--no-env)
 allow_codex_auth=0
@@ -519,6 +515,13 @@ fi
 launch producer prepare boat new --type "$machine_type" "${env_args[@]}" --ttl 10800 --name "$name-builder" --json \
   "${source_args[@]}" "${common_files[@]}"
 wait_for "$producer" '.sandbox.hydrated == true'
+if [[ -n "$boat_env" ]]; then
+  boat info "$producer" --json | jq -e --arg env "$boat_env" '.sandbox.environment == $env and .sandbox.holdsCreatorLogins == true' >/dev/null || {
+    echo "Boat builder $producer did not keep environment=$boat_env with holdsCreatorLogins=true:" >&2
+    boat info "$producer" --json | jq -c '.sandbox | {id, environment, holdsCreatorLogins, state}' >&2 || true
+    exit 1
+  }
+fi
 boat_durable_exec "$producer" 7200 env \
   BOAT_EXPECTED_CPUS="$expected_cpus" BOAT_EXPECTED_MEM_MIN_KB="$expected_mem_min" BOAT_EXPECTED_MEM_MAX_KB="$expected_mem_max" \
   bash /tmp/boat.sh prepare "$ref" "$bun_version"
