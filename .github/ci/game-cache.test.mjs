@@ -162,6 +162,9 @@ test('Boat workspace bootstrap always pulls game-web cache and sets CARGO_BUILD_
   assert.match(boatSh, /for game_plat in web android ios macos;/);
   assert.match(boatSh, /game-cache\.sh" warm "\$game_plat"/);
   assert.match(boatSh, /machine_type=\$\{BOAT_MACHINE_TYPE:-large\}/);
+  assert.match(boatSh, /boat_env=\$\{BOAT_ENVIRONMENT:-disposabl-exact-production\}/);
+  assert.match(boatSh, /restore_r2_game_cache "\$game_plat" "\$ref"/);
+  assert.match(boatSh, /system-images\/android-37\.0\/google_apis\/x86_64\/system\.img/);
   assert.match(boatSh, /source_args=\(--from "\$name"\)/);
   assert.match(boatSh, /BOAT_FRESH:-0/);
 

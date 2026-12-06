@@ -30,6 +30,9 @@ if [[ ${1:-} == prepare ]]; then
   if [[ "$("$bin/bun" --version 2>/dev/null || true)" != "$bun_version" ]]; then
     curl -fsSL --retry 3 https://bun.sh/install | bash -s "bun-v$bun_version"
   fi
+  if [[ -L "$root/sdk" ]]; then
+    rm -f -- "$root/sdk"
+  fi
   if [[ -d "$root/sdk/.git" ]]; then
     # Update the existing checkout in-place so unchanged source files keep their mtimes
     # and Cargo/Swift/Bun reuse existing build artifacts and node_modules on warm snapshots.
@@ -71,6 +74,9 @@ case "$PATH" in
   *) export PATH="$exact_boat_path:$PATH" ;;
 esac
 export CHROME=/usr/bin/google-chrome
+if [ -d /opt/disposabl-devices/ms-playwright ]; then
+  export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/opt/disposabl-devices/ms-playwright}"
+fi
 # Exact's browser profile lock requires real directories, separate from the SDK cache symlink.
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache/exact-boat}"
 mkdir -p "$HOME/.cache" "$XDG_CACHE_HOME" "$RUNNER_TEMP"
@@ -81,7 +87,11 @@ ENV
     grep -Fqx "$login_hook" "$profile" || printf '\n%s\n' "$login_hook" >> "$profile"
   done
   mkdir -p "$root/cache" "$root/cargo/bin"
+  export PATH="$HOME/.cargo/bin:/usr/local/cargo/bin:$PATH"
   if [[ ! -x "$root/cargo/bin/rustup" ]]; then
+    if ! command -v rustup >/dev/null 2>&1; then
+      curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+    fi
     install -m 755 "$(command -v rustup)" "$root/cargo/bin/rustup"
   fi
   for tool in cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do
@@ -141,6 +151,31 @@ CLI
   bash "$root/native.sh" prepare windows
   log_done "Windows cross-SDK"
 
+  restore_r2_game_cache() (
+    local game_plat=$1 expected_ref=$2 stage_home
+    stage_home=$(mktemp -d "${RUNNER_TEMP:-/tmp}/boat-r2-game.XXXXXX")
+    trap 'rm -rf -- "$stage_home"' EXIT
+    EXACT_REF="$expected_ref" GAME_CACHE_DEST_HOME="$stage_home" \
+      CARGO_TARGET_DIR="$stage_home/.cache/exact-native/cargo" \
+      bash "$root/game-cache.sh" restore "$game_plat" || exit 1
+    [[ -d "$stage_home/.cache/exact-native/cargo" ]] || exit 1
+    mkdir -p "$CARGO_HOME/registry" "$CARGO_HOME/git" "$CARGO_HOME/bin" "$CARGO_TARGET_DIR"
+    if [[ -d "$stage_home/.cargo/registry" ]]; then
+      cp -a "$stage_home/.cargo/registry/." "$CARGO_HOME/registry/" 2>/dev/null || true
+    fi
+    if [[ -d "$stage_home/.cargo/git" ]]; then
+      cp -a "$stage_home/.cargo/git/." "$CARGO_HOME/git/" 2>/dev/null || true
+    fi
+    if [[ -x "$stage_home/.cargo/bin/wasm-bindgen" ]]; then
+      cp -p "$stage_home/.cargo/bin/wasm-bindgen" "$CARGO_HOME/bin/wasm-bindgen"
+    fi
+    cp -a "$stage_home/.cache/exact-native/cargo/." "$CARGO_TARGET_DIR/" 2>/dev/null || true
+    if [[ "$game_plat" == android && -d "$stage_home/.gradle" ]]; then
+      mkdir -p "$GRADLE_USER_HOME"
+      cp -a "$stage_home/.gradle/." "$GRADLE_USER_HOME/" 2>/dev/null || true
+    fi
+  )
+
   # Recover the pinned tools from a matching R2 cache before downloading them.
   if [[ ! -d "$CARGO_HOME/registry" || ! -x "$CARGO_HOME/bin/wasm-bindgen" ]]; then
     log_step "hydrate Cargo registry & wasm-bindgen from R2 game-web"
@@ -156,12 +191,17 @@ CLI
   fi
   if (( $(nproc) > 4 )); then
     for game_plat in web android ios macos; do
-      log_step "game-cache warm $game_plat"
-      bash "$root/game-cache.sh" warm "$game_plat"
-      if [[ "$game_plat" == android ]]; then
-        (cd "$EXACT/host/android" && ./gradlew --stop) || true
+      log_step "game-cache $game_plat"
+      if restore_r2_game_cache "$game_plat" "$ref"; then
+        bash "$root/game-cache.sh" toolchains "$game_plat"
+        log_done "game-cache restored from R2 ($game_plat)"
+      else
+        bash "$root/game-cache.sh" warm "$game_plat"
+        if [[ "$game_plat" == android ]]; then
+          (cd "$EXACT/host/android" && ./gradlew --stop) || true
+        fi
+        log_done "game-cache warm $game_plat"
       fi
-      log_done "game-cache warm $game_plat"
     done
     printf '%s\n' "$ref" > "$root/game-warmed"
   else
@@ -170,7 +210,7 @@ CLI
     rm -f "$root/game-warmed"
     log_done "prepare game toolchains"
   fi
-  rm -rf "$RUNNER_TEMP"/exact-game-seed.* "$RUNNER_TEMP"/game-cache-* "$RUNNER_TEMP"/wasm-bindgen.* 2>/dev/null || true
+  rm -rf "$RUNNER_TEMP"/exact-game-seed.* "$RUNNER_TEMP"/game-cache-* "$RUNNER_TEMP"/wasm-bindgen.* "$RUNNER_TEMP"/boat-r2-game.* "$HOME/.cache/exact-native" 2>/dev/null || true
   printf '%s\n' "$ref" > "$root/prepared"
   printf '==> Boat snapshot disk summary (total prepare %ds, CARGO_BUILD_JOBS=%s):\n' "$((SECONDS - prep_started))" "${CARGO_BUILD_JOBS:-unset}"
   df -h "$HOME" || true
@@ -278,9 +318,22 @@ if [[ ${1:-} == smoke ]]; then
   awk -v min="$expected_mem_min" -v max="$expected_mem_max" '/MemTotal/ {exit !($2 >= min && $2 <= max)}' /proc/meminfo
   source "$HOME/.local/share/exact-boat/env.sh"
   test "$(git -C "$EXACT" rev-parse HEAD)" = "$2"
-  for path in "$HOME"/{.netrc,.git-credentials,.config/gh/hosts.yml,.codex/auth.json,.claude/.credentials.json,.local/share/x86sim/runtimes}; do
+  forbidden_paths=("$HOME/.netrc" "$HOME/.git-credentials" "$HOME/.config/gh/hosts.yml" "$HOME/.claude/.credentials.json" "$HOME/.local/share/x86sim/runtimes")
+  if [[ ${BOAT_ALLOW_CODEX_AUTH:-0} != 1 ]]; then
+    forbidden_paths+=("$HOME/.codex/auth.json")
+  fi
+  for path in "${forbidden_paths[@]}"; do
     [[ ! -e $path ]] || { echo "Unexpected snapshot path: $path" >&2; exit 1; }
   done
+  if [[ -f /opt/disposabl-devices/versions.txt ]]; then
+    test -x /opt/disposabl-devices/bin/disposabl-device || test -x "$HOME/.local/bin/disposabl-device"
+    test -x /opt/disposabl-devices/android/sdk/emulator/emulator
+    test -s /opt/disposabl-devices/android/sdk/system-images/android-37.0/google_apis/x86_64/system.img
+    test -s /opt/disposabl-devices/android/avd/disposabl_android.avd/snapshots/default_boot/ram-parts/part-0000
+    for ios_asset in ios-pool1-seed.sqsh ios-pool2-seed.sqsh ios-duo1-seed.sqsh ios-duo2-seed.sqsh darling.sqsh seed.sqsh runtime-parts/part-0000; do
+      test -s "/opt/disposabl-devices/$ios_asset"
+    done
+  fi
   fixture=$(mktemp -d)
   trap 'rm -rf "$fixture"' EXIT
   exact new "$fixture/app" --with ios,mac,android,windows --name BoatSmoke --bundle-id dev.boat.exact.smoke
@@ -379,6 +432,7 @@ smoke() {
   boat_durable_exec "$id" 5400 bash -lc '
     set -e
     root="$HOME/.local/share/exact-boat"
+    source "$root/env.sh"
     test "$EXACT" = "$root/sdk"
     test "$ANDROID_HOME" = "$root/android"
     test "$RUSTUP_HOME" = "$root/rustup"
@@ -391,8 +445,9 @@ smoke() {
       exit 1
     }
     exec env BOAT_EXPECTED_CPUS="$2" BOAT_EXPECTED_MEM_MIN_KB="$3" BOAT_EXPECTED_MEM_MAX_KB="$4" \
+      BOAT_ALLOW_CODEX_AUTH="$6" \
       bash "$root/boat-smoke.sh" smoke "$1" "$5"
-  ' boat-smoke "$ref" "$expected_cpus" "$expected_mem_min" "$expected_mem_max" "$platform"
+  ' boat-smoke "$ref" "$expected_cpus" "$expected_mem_min" "$expected_mem_max" "$platform" "$allow_codex_auth"
 }
 
 measure() {
@@ -438,6 +493,22 @@ for file in boat.sh checkout.sh android-tools.sh native.sh apple-linux.sh apple-
   common_files+=(--file "/tmp/$file=$script_dir/$file")
 done
 
+boat_env=${BOAT_ENVIRONMENT:-disposabl-exact-production}
+if [[ ${BOAT_NO_ENV:-0} == 1 ]]; then
+  boat_env=
+elif [[ -n "$boat_env" ]]; then
+  if ! boat env info "$boat_env" --json 2>/dev/null | jq -e --arg name "$boat_env" '.environment.name == $name' >/dev/null 2>&1; then
+    echo "Boat environment $boat_env not found; falling back to --no-env." >&2
+    boat_env=
+  fi
+fi
+env_args=(--no-env)
+allow_codex_auth=0
+if [[ -n "$boat_env" ]]; then
+  env_args=(--environment "$boat_env")
+  allow_codex_auth=1
+fi
+
 source_args=()
 if [[ ${BOAT_FRESH:-0} != 1 ]]; then
   inventory=$(boat snapshots --limit 1 --json)
@@ -445,14 +516,18 @@ if [[ ${BOAT_FRESH:-0} != 1 ]]; then
     source_args=(--from "$name")
   fi
 fi
-launch producer prepare boat new --type "$machine_type" --no-env --ttl 10800 --name "$name-builder" --json \
+launch producer prepare boat new --type "$machine_type" "${env_args[@]}" --ttl 10800 --name "$name-builder" --json \
   "${source_args[@]}" "${common_files[@]}"
 wait_for "$producer" '.sandbox.hydrated == true'
 boat_durable_exec "$producer" 7200 env \
   BOAT_EXPECTED_CPUS="$expected_cpus" BOAT_EXPECTED_MEM_MIN_KB="$expected_mem_min" BOAT_EXPECTED_MEM_MAX_KB="$expected_mem_max" \
   bash /tmp/boat.sh prepare "$ref" "$bun_version"
 boat stop "$producer"
-wait_for "$producer" '.sandbox.state == "stopped" and .sandbox.stop.status == "completed" and .sandbox.holdsCreatorLogins == false'
+if [[ -n "$boat_env" ]]; then
+  wait_for "$producer" '.sandbox.state == "stopped" and .sandbox.stop.status == "completed"'
+else
+  wait_for "$producer" '.sandbox.state == "stopped" and .sandbox.stop.status == "completed" and .sandbox.holdsCreatorLogins == false'
+fi
 
 promote() {
   boat snapshot "$producer" "$name"
@@ -464,7 +539,7 @@ promote() {
 
 started=$SECONDS
 if [[ ${BOAT_BENCHMARK:-0} == 1 ]]; then
-  launch sandbox start boat fork --wait --no-env --type "$machine_type" --ttl 7200 --json "$producer"
+  launch sandbox start boat fork --wait "${env_args[@]}" --type "$machine_type" --ttl 7200 --json "$producer"
   boot_id=$(vm_boot_id "$sandbox")
   measure "Cold start" "$started"
   smoke "$sandbox" desktop
@@ -475,12 +550,12 @@ if [[ ${BOAT_BENCHMARK:-0} == 1 ]]; then
   release_after=$((SECONDS + 605))
   until ((SECONDS >= release_after)); do sleep 5; done
   started=$SECONDS
-  boat resume "$sandbox" --no-env --type "$machine_type" --ttl 7200 --json
+  boat resume "$sandbox" "${env_args[@]}" --type "$machine_type" --ttl 7200 --json
   new_boot_id=$(vm_boot_id "$sandbox")
   [[ "$new_boot_id" != "$boot_id" ]] || { echo 'Boat reused the same VM boot.' >&2; exit 1; }
   measure "Cold resume" "$started"
 else
-  launch sandbox qualify boat fork --wait --no-env --no-snapshots --type "$machine_type" --ttl 7200 --json "$producer"
+  launch sandbox qualify boat fork --wait "${env_args[@]}" --no-snapshots --type "$machine_type" --ttl 7200 --json "$producer"
   wait_for "$sandbox" '.sandbox.hydrated == true'
   smoke "$sandbox" all
   promote
