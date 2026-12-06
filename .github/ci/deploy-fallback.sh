@@ -174,7 +174,15 @@ if [[ -n "${CONVEX_SELF_HOSTED_URL:-}" ]]; then unset CONVEX_DEPLOY_KEY CONVEX_D
 
 cd "$root/apps/apps"
 
-# 2. Configure manifest and build env for this platform
+# 2. Prepare toolchain + restore cached Cargo/SDK tree BEFORE updates.mjs
+# (Exact's verify-heads.mjs builds exact-bake with `cargo --offline` during configure/plan.)
+if [[ "$MAC_IOS" == true ]]; then
+  bash "$ci_dir/native.sh" prepare ios
+else
+  bash "$ci_dir/native.sh" prepare "$plat" restore
+fi
+
+# 3. Configure manifest and build env for this platform
 plans_raw=${FALLBACK_PLANS_JSON:-'{}'}
 plan_json=$(jq -c --arg p "$plat" '.[$p] // {}' <<< "$plans_raw")
 plan_channel=$(jq -r '.channel // empty' <<< "$plan_json")
@@ -217,13 +225,7 @@ else
   fi
 fi
 
-# 3. Prepare toolchain + restore cached Cargo/SDK tree, build, publish, and seed OTA
-if [[ "$MAC_IOS" == true ]]; then
-  bash "$ci_dir/native.sh" prepare ios
-else
-  bash "$ci_dir/native.sh" prepare "$plat" restore
-fi
-
+# 4. Build, publish, and seed OTA
 if [[ "$plat" == android ]]; then
   bash "$ci_dir/with-signing.sh" ANDROID_APK_SIGNING bash "$ci_dir/native.sh" build "$plat"
 else
