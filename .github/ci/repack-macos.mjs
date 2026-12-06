@@ -7,6 +7,7 @@
 //   EXACT_EXPERIMENTAL=1 bun .github/ci/repack-macos.mjs --base <TemplateBase.app> --zip <out.zip> <app-dir>
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
@@ -58,7 +59,23 @@ async function main() {
   if (existsSync(resolve(app.dir, 'library')) || app.manifest.library) refuse('a package framework builds in full');
   if (app.manifest?.host?.macos?.presenter === 'painted') refuse('painted macOS presenter builds in full');
   if (app.manifest?.widgets?.length) refuse('macOS widgets build in full');
-  if (existsSync(resolve(app.dir, 'macos/modules')) || existsSync(resolve(app.dir, 'modules/apple'))) refuse('custom macOS Swift modules require a full macOS build');
+  if (existsSync(resolve(app.dir, 'modules/apple'))) refuse('custom Apple Swift modules require a full macOS build');
+  let sparkleBaseMatched = false;
+  const macModulesDir = resolve(app.dir, 'macos/modules');
+  if (existsSync(macModulesDir)) {
+    const entries = readdirSync(macModulesDir).filter((name) => !name.startsWith('.'));
+    const allowedOnly = entries.every((name) => name === 'Updates.swift' || name === 'Sparkle.xcframework');
+    const updatesPath = resolve(macModulesDir, 'Updates.swift');
+    const baseSparkleFramework = resolve(baseApp, 'Contents/Frameworks/Sparkle.framework/Sparkle');
+    const baseSparkleHashPath = resolve(baseApp, 'Contents/Resources/sparkle-module.sha256');
+    if (allowedOnly && existsSync(updatesPath) && existsSync(baseSparkleFramework) && existsSync(baseSparkleHashPath)) {
+      const updatesHash = createHash('sha256').update(readFileSync(updatesPath)).digest('hex');
+      if (updatesHash === readFileSync(baseSparkleHashPath, 'utf8').trim()) {
+        sparkleBaseMatched = true;
+      }
+    }
+    if (!sparkleBaseMatched) refuse('custom macOS Swift modules require a full macOS build');
+  }
 
   if (process.env.EXACT_SKIP_BEFORE_BUILD !== '1' && Array.isArray(app.manifest?.before_build) && app.manifest.before_build.length) {
     const [cmd, ...cmdArgs] = app.manifest.before_build;
@@ -102,7 +119,7 @@ async function main() {
         const mods = app.modulesFor('macos');
         const { appleImplementations } = await import(`${EXACT}/js/bake/src/typescript.mjs`);
         const impls = appleImplementations(app.dir, 'macos', graph.extensions ?? {}, graph.contractSources ?? []);
-        const hasCustomSwift = (mods.apple?.length ?? 0) > 0 || (mods.frameworks?.length ?? 0) > 0 || existsSync(resolve(app.dir, 'app.forma')) || Boolean(app.manifest?.data?.length);
+        const hasCustomSwift = (!sparkleBaseMatched && ((mods.apple?.length ?? 0) > 0 || (mods.frameworks?.length ?? 0) > 0)) || existsSync(resolve(app.dir, 'app.forma')) || Boolean(app.manifest?.data?.length);
         const unknownExt = impls.find((x) => !baseExts.has(x.extension))?.extension;
         if (hasCustomSwift || unknownExt || baseExts.size === 0) {
           refuse(unknownExt ? `extension ${unknownExt} is not pre-compiled in the universal macOS base` : 'custom Swift/forma/data inputs require a full build');
@@ -184,6 +201,20 @@ async function main() {
       .map(([k, v]) => `\t<key>${esc(k)}</key>\n\t<string>${esc(v)}</string>`)
       .join('\n');
     if (extraUsageXml) plist = plist.replace(/<\/dict>\s*<\/plist>/, `${extraUsageXml}\n</dict>\n</plist>`);
+    // Inject host.macos.infoPlist vendor keys (e.g. Sparkle SUFeedURL, SUPublicEDKey, SUEnableAutomaticChecks)
+    const vendorPlist = app.manifest?.host?.macos?.infoPlist ?? {};
+    for (const [k, v] of Object.entries(vendorPlist)) {
+      let valueXml = null;
+      if (typeof v === 'string') valueXml = `<string>${esc(v)}</string>`;
+      else if (typeof v === 'boolean') valueXml = v ? '<true/>' : '<false/>';
+      else if (typeof v === 'number' && Number.isFinite(v)) valueXml = Number.isInteger(v) ? `<integer>${v}</integer>` : `<real>${v}</real>`;
+      if (!valueXml) continue;
+      const entry = `\t<key>${esc(k)}</key>\n\t${valueXml}`;
+      const existing = new RegExp(`<key>${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}<\\/key>\\s*(?:<string>[^<]*<\\/string>|<true\\/>|<false\\/>|<integer>[^<]*<\\/integer>|<real>[^<]*<\\/real>)`);
+      plist = existing.test(plist)
+        ? plist.replace(existing, entry.trim())
+        : plist.replace(/<\/dict>\s*<\/plist>/, `${entry}\n</dict>\n</plist>`);
+    }
     writeFileSync(resolve(contents, 'Info.plist'), plist);
     mark('resources');
 

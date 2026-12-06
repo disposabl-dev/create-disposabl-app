@@ -7,3 +7,4 @@
 /locales.generated.ts
 /.exact/
 /.env.local
+/macos/modules/Sparkle.xcframework/

@@ -356,8 +356,11 @@ if [[ "$RUN_NATIVE" == true ]]; then
           GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
             bun --no-env-file "$ci_dir/windows-deploy.mjs" plan
         else
-          # Ensure prebuilt macOS desktop signing xcframework is present during OTA planning so
+          # Ensure prebuilt macOS desktop signing xcframework and Sparkle.xcframework are present during OTA planning so
           # binaryInputs matches the production build receipt (avoiding spurious macOS rebuilds).
+          if [[ "$plat" == macos && -f macos/modules/Updates.swift && ! -d macos/modules/Sparkle.xcframework ]]; then
+            bun --no-env-file "$ci_dir/sparkle.mjs" ensure-xcframework macos/modules >/dev/null
+          fi
           if [[ "$plat" == macos && -f macos/modules/DesktopIosInstaller.swift && ! -d macos/modules/DesktopSigningEngine.xcframework && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
             xcfw_dl=$(mktemp -d "$RUNNER_TEMP/xcfw-plan.XXXXXX")
             if gh release download desktop-signing-engine-v1 -p DesktopSigningEngine.xcframework.tar.gz -D "$xcfw_dl" -R "$GITHUB_REPOSITORY" --clobber >/dev/null 2>&1; then

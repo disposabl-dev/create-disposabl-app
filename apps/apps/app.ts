@@ -119,6 +119,12 @@ const sources: Sources = {
       return { available: false, url: '', buildNumber: 0 };
     }
   },
+  sparkleState: (_args, _store, _storage, native) =>
+    native?.available ? native.call({}) as Result<'sparkleState'> : { available: false, autoCheck: false, autoDownload: false },
+  sparkleCheck: (_args, _store, _storage, native) =>
+    native?.available ? native.call({ check: true }) as Result<'sparkleCheck'> : { available: false, autoCheck: false, autoDownload: false },
+  sparkleSetAutoDownload: ([enabled], _store, _storage, native) =>
+    native?.available ? native.call({ setAutoDownload: enabled }) as Result<'sparkleSetAutoDownload'> : { available: false, autoCheck: false, autoDownload: false },
 };
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);

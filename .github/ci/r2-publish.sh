@@ -301,9 +301,17 @@ if lold in lsrc: lp.write_text(lsrc.replace(lold, lnew, 1))
 PY
     make_superbase_app "$WORK/template-base" macos
     cd "$WORK/template-base"
+    if [[ -f "$GITHUB_WORKSPACE/apps/apps/macos/modules/Updates.swift" ]]; then
+      mkdir -p macos/modules
+      cp "$GITHUB_WORKSPACE/apps/apps/macos/modules/Updates.swift" macos/modules/Updates.swift
+      bun --no-env-file "$ci_dir/sparkle.mjs" ensure-xcframework macos/modules
+    fi
     EXACT_SUPERBASE_BUILD=1 EXACT_SUPERBASE_ALL_EXTS=1 EXACT_EXPERIMENTAL=1 EXACT_UPDATE_TRUST=production EXACT_UPDATE_GENESIS=1 EXACT_IDENTITY=- \
       bun exact.mjs mac --release --json > "$WORK/mac.json"
     cp -a "$(jq -er '.path' "$WORK/mac.json")" "$WORK/TemplateBase.app"
+    if [[ -f "$WORK/template-base/macos/modules/Updates.swift" ]]; then
+      sha256sum "$WORK/template-base/macos/modules/Updates.swift" | awk '{print $1}' > "$WORK/TemplateBase.app/Contents/Resources/sparkle-module.sha256"
+    fi
     (cd "$WORK" && tar -cf - TemplateBase.app | zstd -T0 -3 -o "$WORK/macos-repack-base.tar.zst")
     r2_upload "$WORK/macos-repack-base.tar.zst" "${VERSION_PREFIX}/macos-repack-base.tar.zst"
     r2_upload "$WORK/template-base/base-extensions.json" "${VERSION_PREFIX}/macos-base-extensions.json"

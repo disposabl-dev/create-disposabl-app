@@ -7,7 +7,7 @@ import { registerCliConsent } from "./cliConsent";
 import { registerBilling } from "./billing/http";
 import { authClient, cookieName, isAppRequest, privateHeaders, readBody, readSession, reply, sessionHeader, statePattern, tokenPattern } from "./requests";
 import { api, components, internal } from "../../backend/convex/_generated/api";
-import { httpAction } from "../../backend/convex/_generated/server";
+import { env, httpAction } from "../../backend/convex/_generated/server";
 import { mcp } from "./mcp";
 import { registerAppOperations, registerRest, type SandboxAuthorization } from "./rest";
 import { GOOGLE_NATIVE_CALLBACK, GOOGLE_NATIVE_RETURN, GOOGLE_WEB_RETURN, googleAvailable, googleEnabled } from "./authSettings";
@@ -151,6 +151,77 @@ const webReturn = httpAction(async (ctx) => {
 
 const notFound = httpAction(async () => reply({ error: "NOT_FOUND" }, 404));
 
+const appcastDownloadPattern = /^https:\/\/(?:www\.)?appdrop\.app\/api\/drops\/[a-zA-Z0-9]+\/file\?revision=[1-9][0-9]*$/;
+const appcastSigPattern = /^[A-Za-z0-9+/=]{64,128}$/;
+const appcastVersionPattern = /^\d+(?:\.\d+){0,2}$/;
+
+function escapeXml(value: string) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+const macAppcast = httpAction(async () => {
+  let item = "";
+  const raw = env.EXACT_INSTALL_MACOS?.trim();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as {
+        downloadUrl?: unknown;
+        version?: unknown;
+        buildNumber?: unknown;
+        length?: unknown;
+        edSignature?: unknown;
+        pubDate?: unknown;
+      };
+      if (
+        typeof parsed.downloadUrl === "string" && appcastDownloadPattern.test(parsed.downloadUrl) &&
+        typeof parsed.edSignature === "string" && appcastSigPattern.test(parsed.edSignature) &&
+        typeof parsed.buildNumber === "number" && Number.isSafeInteger(parsed.buildNumber) && parsed.buildNumber > 0 &&
+        typeof parsed.length === "number" && Number.isSafeInteger(parsed.length) && parsed.length > 0
+      ) {
+        const version = typeof parsed.version === "string" && appcastVersionPattern.test(parsed.version)
+          ? parsed.version
+          : String(parsed.buildNumber);
+        const pubDate = typeof parsed.pubDate === "string" && parsed.pubDate.trim() !== ""
+          ? parsed.pubDate.trim()
+          : new Date(0).toUTCString();
+        item = [
+          "    <item>",
+          `      <title>Version ${escapeXml(version)}</title>`,
+          `      <pubDate>${escapeXml(pubDate)}</pubDate>`,
+          `      <sparkle:version>${parsed.buildNumber}</sparkle:version>`,
+          `      <sparkle:shortVersionString>${escapeXml(version)}</sparkle:shortVersionString>`,
+          `      <enclosure url="${escapeXml(parsed.downloadUrl)}" sparkle:edSignature="${escapeXml(parsed.edSignature)}" length="${parsed.length}" type="application/octet-stream" />`,
+          "    </item>",
+        ].join("\n") + "\n";
+      }
+    } catch {
+      // Serve an empty appcast if release metadata is malformed.
+    }
+  }
+  const xml = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">',
+    "  <channel>",
+    "    <title>Software Updates</title>",
+    item.trimEnd(),
+    "  </channel>",
+    "</rss>",
+    "",
+  ].filter(Boolean).join("\n");
+  return new Response(xml, {
+    status: 200,
+    headers: {
+      ...privateHeaders,
+      "Content-Type": "application/xml; charset=utf-8",
+    },
+  });
+});
+
 export function createHttp(config: PlatformSelection = platform, authorizeSandbox?: SandboxAuthorization) {
   const http = httpRouter();
   if (config.authentication && config.web) {
@@ -186,6 +257,7 @@ export function createHttp(config: PlatformSelection = platform, authorizeSandbo
 
   if (config.oauth && !config.web) registerCliConsent(http);
   else if (!config.consent) http.route({ path: "/consent", method: "GET", handler: notFound });
+  http.route({ path: "/api/updates/appcast.xml", method: "GET", handler: macAppcast });
   // Disabled endpoints must not resolve to the static host's SPA fallback.
   http.route({ pathPrefix: "/api/", method: "GET", handler: notFound });
   http.route({ pathPrefix: "/mcp/", method: "GET", handler: notFound });

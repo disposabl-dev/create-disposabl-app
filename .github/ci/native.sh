@@ -164,6 +164,9 @@ PYCODE
         [[ ${#bundles[@]} == 1 && -d "${bundles[0]}" ]]
         apple_verify_bundle "${bundles[0]}" ios "$out" ;;
       macos)
+        if [[ -f macos/modules/Updates.swift && ! -d macos/modules/Sparkle.xcframework ]]; then
+          bun --no-env-file "$ci_dir/sparkle.mjs" ensure-xcframework macos/modules >/dev/null
+        fi
         if [[ -f macos/modules/DesktopIosInstaller.swift && ! -d macos/modules/DesktopSigningEngine.xcframework && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
           gh release download desktop-signing-engine-v1 -p DesktopSigningEngine.xcframework.tar.gz -D "$RUNNER_TEMP" -R "$GITHUB_REPOSITORY" --clobber
           tar -xzf "$RUNNER_TEMP/DesktopSigningEngine.xcframework.tar.gz" -C macos/modules
@@ -433,13 +436,33 @@ PYCODE
       fi
       artifact_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${asset_name}"
     fi
+    sparkle_json='{}'
+    if [[ "$platform" == macos && -f macos/modules/Updates.swift && -n "${GITHUB_REPOSITORY:-}" ]]; then
+      drop_id="${published##*/}"
+      drop_meta=$(curl -fsS --max-time 15 "https://appdrop.app/api/drops/${drop_id}" 2>/dev/null || true)
+      drop_rev=$(jq -r '.revision | select(type == "number" and . >= 1)' <<< "$drop_meta" 2>/dev/null || true)
+      drop_ver=$(jq -r '.shortVersion // empty' <<< "$drop_meta" 2>/dev/null || true)
+      app_ver="${drop_ver:-${EXACT_VERSION:-$(jq -er '.version // "0.1.0"' app.json)}}"
+      if [[ -n "$drop_rev" ]]; then
+        sig_json=$(bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/sparkle.mjs" sign-archive "$file" "$package_id" 2>/dev/null || true)
+        if [[ -n "$sig_json" ]] && jq -e '.edSignature and .length' <<< "$sig_json" >/dev/null 2>&1; then
+          sparkle_json=$(jq -cn \
+            --arg downloadUrl "https://appdrop.app/api/drops/${drop_id}/file?revision=${drop_rev}" \
+            --arg version "$app_ver" \
+            --argjson sig "$sig_json" \
+            '{downloadUrl: $downloadUrl, version: $version, length: $sig.length, edSignature: $sig.edSignature, pubDate: $sig.pubDate}')
+        fi
+      fi
+    fi
     jq -cn \
       --arg url "$published" \
       --arg artifactUrl "$artifact_url" \
       --arg packageId "$package_id" \
       --argjson buildNumber "$EXACT_BUILD_NUMBER" \
+      --argjson sparkle "$sparkle_json" \
       '{url: $url, buildNumber: $buildNumber}
        + (if $artifactUrl != "" then {artifactUrl: $artifactUrl} else {} end)
-       + (if $packageId != "" then {packageId: $packageId} else {} end)' > "$installer" ;;
+       + (if $packageId != "" then {packageId: $packageId} else {} end)
+       + $sparkle' > "$installer" ;;
   *) exit 2 ;;
 esac

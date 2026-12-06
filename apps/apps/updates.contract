@@ -1,4 +1,4 @@
-// macOS menu bar "Check for Updates…" and automatic update orchestration.
+// macOS menu bar "Check for Updates…" with Sparkle 2 native updater + Exact OTA orchestration.
 use storeUpdateStatus, openStorePage, StoreUpdateStatus from "@exact/store-update"
 
 shape UpdateSurface
@@ -13,6 +13,11 @@ shape MacUpdateInfo
   available: bool
   url: string
   buildNumber: number
+
+shape SparkleState
+  available: bool
+  autoCheck: bool
+  autoDownload: bool
 
 component MacUpdater
   props
@@ -30,6 +35,8 @@ component MacUpdater
   state applyingNow = false
 
   derive isMac = surface.platform == "macos"
+  resource sparkle = sparkleState() when isMac as shape SparkleState else empty(available=false, autoCheck=false, autoDownload=false)
+  mutation sparkleAction as shape SparkleState
   resource macUpdate = loadMacUpdate(liveRev, checkSeq, delivery.buildNumber) when isMac and liveReady as shape MacUpdateInfo else empty(available=false, url="", buildNumber=0)
 
   derive currentVersion = delivery.version != "" ? delivery.version : "0.1.0"
@@ -41,16 +48,22 @@ component MacUpdater
 
   task autoInstallOta when isMac and autoUpdate and delivery.staged and not dialogOpen
     after(1000, applyOtaUpdate)
+  task syncSparkleAuto when isMac and sparkle.available key=autoUpdate
+    change(syncSparklePref)
   task finishCheck when checking and not pending(macUpdate)
     after(900, completeCheck)
 
   action openUpdates
-    dialogOpen = true
-    checking = true
-    applyingNow = false
-    checkSeq = checkSeq + 1
-    deliveryCheck()
-    showModal("updates-dialog")
+    if sparkle.available and not delivery.staged
+      deliveryCheck()
+      send sparkleAction = sparkleCheck()
+    else
+      dialogOpen = true
+      checking = true
+      applyingNow = false
+      checkSeq = checkSeq + 1
+      deliveryCheck()
+      showModal("updates-dialog")
   action recheckUpdates
     checking = true
     checkSeq = checkSeq + 1
@@ -66,6 +79,8 @@ component MacUpdater
     checking = false
   action toggleAutoUpdate(value: bool)
     onAutoUpdateChange(value)
+  action syncSparklePref
+    send sparkleAction = sparkleSetAutoDownload(autoUpdate)
   action applyOtaUpdate
     deliveryActivate()
   action installNow
@@ -76,13 +91,17 @@ component MacUpdater
       applyingNow = true
       deliveryActivate()
     else if nativeAvailable
-      openURL(macUpdate.url)
+      if sparkle.available
+        send sparkleAction = sparkleCheck()
+      else
+        openURL(macUpdate.url)
     else if storeListed
       openStorePage()
 
   view
     if isMac
-      button press=openUpdates -exact-menu="about" deliveryHold=(not autoUpdate and not applyingNow) aria-label=t("updates.menuItem") position="absolute" top=0 left=0 width=2 height=2 padding=0 border="none" background-color="transparent" opacity=0 tabindex=-1 testId="check-for-updates-menu"
+      button press=openUpdates -exact-menu="about" deliveryHold=(not autoUpdate and not applyingNow) aria-label=t("updates.menuItem") position="absolute" bottom=0 right=0 opacity=0 tabindex=-1 testId="check-for-updates-menu"
+        text t("updates.menuItem")
       dialog id="updates-dialog" closedby="any" cancel=onDialogClosed aria-label=t("updates.title") width="24rem" max-width="90%" padding=20 border-radius=14 border="1px solid -exact-separator" background-color="-exact-background" color="-exact-label" testId="updates-dialog"
         column gap=14 width="100%"
           column gap=4 width="100%"

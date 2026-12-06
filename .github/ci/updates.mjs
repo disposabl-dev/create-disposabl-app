@@ -5,6 +5,7 @@ import { accessSync, appendFileSync, constants, existsSync, lstatSync, mkdirSync
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { reportPublish } from './report-publish.mjs';
+import { applySparkleManifest } from './sparkle.mjs';
 
 const keyId = 'ci';
 const channelPattern = /^base-(android|ios|macos|linux)-([1-9][0-9]{0,8})$/;
@@ -288,6 +289,9 @@ async function main() {
     ['app', 'publisher', 'origin', 'deploy-signing'].map(name => import(resolve(EXACT, 'scripts', name + '.mjs'))));
   const signer = updateSigner(seed, signerScope(env, platform, inputs.native), canonicalBytes);
   manifest.deploy = releaseDelivery(manifest.deploy, platform, signer.publicKey);
+  if (platform === 'macos' && existsSync(resolve('macos/modules/Updates.swift'))) {
+    applySparkleManifest(manifest, { seed, repository: GITHUB_REPOSITORY, siteOrigin: CONVEX_SITE_ORIGIN });
+  }
   const origin = openOrigin(appdropOrigin(manifest)).useSigner(signer);
   const configure = channel => {
     manifest.deploy.channel = channel;
