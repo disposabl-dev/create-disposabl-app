@@ -37,3 +37,25 @@ test "Play can offer an immediate update without requiring it" on android
   tap "store-update-immediate"
   tap "@store-update" canceled
   expect tree missing "store-update-error"
+
+test "non-macOS platforms do not mount the Mac Check for Updates menu item" on web, ios, android
+  expect tree has "root"
+  expect tree missing "check-for-updates-menu"
+
+test "macOS Check for Updates menu opens dialog, toggles auto-install, and reports up to date or available update" on macos
+  prefer extension store-update.storeUpdateStatus={"available":false,"updateAvailability":"unknown"}
+  expect tree has "check-for-updates-menu"
+  tap "check-for-updates-menu"
+  expect tree has "updates-dialog"
+  expect tree has "updates-status"
+  expect tree has "updates-auto-toggle"
+  clock +1000
+  expect text "updates-status" == "You're up to date. Apps is currently the newest version available."
+  expect tree has "updates-check-again"
+  tap "updates-auto-toggle"
+  expect state autoUpdate == false
+  prefer extension store-update.storeUpdateStatus={"available":true,"updateAvailability":"listed","apple":{"version":"2.0"}}
+  clock data
+  expect text "updates-status" == "A newer version is available in the App Store."
+  expect tree has "updates-install-now"
+  tap "updates-install-now"

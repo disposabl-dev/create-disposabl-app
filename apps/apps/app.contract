@@ -1,6 +1,7 @@
 // Apps: the starter view. app.ts answers what it asks for.
 // Colours, fonts, sizes and safe areas follow each platform's own design language.
 use ConvexLive from "@exact/convex"
+use MacUpdater from "./updates.contract"
 use storeUpdateStatus, openStorePage, StoreUpdateStatus from "@exact/store-update"
 use startStoreUpdate, completeStoreUpdate, StoreUpdateResult from "@exact/store-update/android"
 
@@ -174,6 +175,7 @@ component Apps
   state liked = false
   state waited = 0
   state wait = 1
+  state autoUpdate = true persist
 
   task initPrefs when not prefsLoaded and storedPrefs.appearance != ""
     after(1, hydratePrefs)
@@ -378,6 +380,9 @@ component Apps
     nav = go(nav, url)
   action goBack
     nav = back(nav)
+    pulse("selection")
+  action toggleAutoUpdate(value: bool)
+    autoUpdate = value
     pulse("selection")
   action like
     liked = not liked
@@ -590,6 +595,7 @@ component Apps
                   if appFeatures.payments
                     link href=path("pricing") testId="pricing-link"
                       text t("billing.title")
+      MacUpdater(liveRev=live.rev, liveReady=(live.status == "open" or live.status == "ready"), autoUpdate=autoUpdate, onAutoUpdateChange=toggleAutoUpdate)
 
 component StoreUpdate
   resource store = storeUpdateStatus() as shape StoreUpdateStatus else empty()

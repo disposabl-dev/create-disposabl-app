@@ -1,0 +1,115 @@
+// macOS menu bar "Check for Updates…" and automatic update orchestration.
+use storeUpdateStatus, openStorePage, StoreUpdateStatus from "@exact/store-update"
+
+shape UpdateSurface
+  platform: string
+
+shape UpdateDelivery
+  version: string
+  buildNumber: string
+  staged: bool
+
+shape MacUpdateInfo
+  available: bool
+  url: string
+  buildNumber: number
+
+component MacUpdater
+  props
+    liveRev: number
+    liveReady: bool
+    autoUpdate: bool
+    onAutoUpdateChange: action
+
+  resource surface = exactPage() as shape UpdateSurface
+  resource delivery = exactDelivery() as shape UpdateDelivery else empty(version="0.1.0", buildNumber="1", staged=false)
+  resource store = storeUpdateStatus() as shape StoreUpdateStatus else empty()
+  state checkSeq = 0
+  state dialogOpen = false
+  state checking = false
+  state applyingNow = false
+
+  derive isMac = surface.platform == "macos"
+  resource macUpdate = loadMacUpdate(liveRev, checkSeq, delivery.buildNumber) when isMac and liveReady as shape MacUpdateInfo else empty(available=false, url="", buildNumber=0)
+
+  derive currentVersion = delivery.version != "" ? delivery.version : "0.1.0"
+  derive currentBuild = delivery.buildNumber != "" ? delivery.buildNumber : "1"
+  derive storeListed = store.available and store.updateAvailability == "listed"
+  derive nativeAvailable = macUpdate.available and macUpdate.url != ""
+  derive updateAvailable = delivery.staged or nativeAvailable or storeListed
+  derive isChecking = checking or (dialogOpen and pending(macUpdate))
+
+  task autoInstallOta when isMac and autoUpdate and delivery.staged and not dialogOpen
+    after(1000, applyOtaUpdate)
+  task finishCheck when checking and not pending(macUpdate)
+    after(900, completeCheck)
+
+  action openUpdates
+    dialogOpen = true
+    checking = true
+    applyingNow = false
+    checkSeq = checkSeq + 1
+    deliveryCheck()
+    showModal("updates-dialog")
+  action recheckUpdates
+    checking = true
+    checkSeq = checkSeq + 1
+    deliveryCheck()
+  action completeCheck
+    checking = false
+  action closeUpdates
+    dialogOpen = false
+    checking = false
+    close("updates-dialog")
+  action onDialogClosed
+    dialogOpen = false
+    checking = false
+  action toggleAutoUpdate(value: bool)
+    onAutoUpdateChange(value)
+  action applyOtaUpdate
+    deliveryActivate()
+  action installNow
+    dialogOpen = false
+    checking = false
+    close("updates-dialog")
+    if delivery.staged
+      applyingNow = true
+      deliveryActivate()
+    else if nativeAvailable
+      openURL(macUpdate.url)
+    else if storeListed
+      openStorePage()
+
+  view
+    if isMac
+      button press=openUpdates -exact-menu="about" deliveryHold=(not autoUpdate and not applyingNow) aria-label=t("updates.menuItem") position="absolute" top=0 left=0 width=2 height=2 padding=0 border="none" background-color="transparent" opacity=0 tabindex=-1 testId="check-for-updates-menu"
+      dialog id="updates-dialog" closedby="any" cancel=onDialogClosed aria-label=t("updates.title") width="24rem" max-width="90%" padding=20 border-radius=14 border="1px solid -exact-separator" background-color="-exact-background" color="-exact-label" testId="updates-dialog"
+        column gap=14 width="100%"
+          column gap=4 width="100%"
+            text t("updates.title") role="heading" aria-level=2 font="-exact-headline" color="-exact-label" testId="updates-title"
+            text t("updates.currentVersion", name=t("app.name"), version=currentVersion, build=currentBuild) font="-exact-footnote" color="-exact-secondary-label" testId="updates-version"
+          if updateAvailable
+            if delivery.staged
+              text t("updates.otaReady") font="-exact-body" color="-exact-label" role="status" testId="updates-status"
+            else if nativeAvailable
+              text t("updates.nativeAvailable", build=`${macUpdate.buildNumber}`) font="-exact-body" color="-exact-label" role="status" testId="updates-status"
+            else
+              text t("updates.storeAvailable") font="-exact-body" color="-exact-label" role="status" testId="updates-status"
+          else if isChecking
+            text t("updates.checking") font="-exact-body" color="-exact-secondary-label" role="status" testId="updates-status"
+          else
+            text t("updates.upToDate", name=t("app.name")) font="-exact-body" color="-exact-label" role="status" testId="updates-status"
+          row justify-content="space-between" align-items="center" gap=12 width="100%" padding="10px 0 4px" border-top="1px solid -exact-separator"
+            column gap=2 flex=1 min-width=0
+              text t("updates.autoInstall") font="-exact-body" color="-exact-label"
+              text t("updates.autoInstallHint") font="-exact-footnote" color="-exact-secondary-label"
+            input type="checkbox" switch checked=autoUpdate change=toggleAutoUpdate aria-label=t("updates.autoInstall") testId="updates-auto-toggle"
+          row justify-content="flex-end" align-items="center" gap=8 width="100%"
+            button press=closeUpdates commandfor="updates-dialog" command="close" buttonStyle="bordered" testId="updates-close"
+              text t("updates.done")
+            if updateAvailable
+              button press=installNow buttonStyle="filled" testId="updates-install-now"
+                text t("updates.updateNow")
+            else
+              button press=recheckUpdates disabled=isChecking buttonStyle="filled" testId="updates-check-again"
+                text t("updates.checkAgain")
