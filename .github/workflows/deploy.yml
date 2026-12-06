@@ -27,6 +27,7 @@ jobs:
     permissions: { contents: write, id-token: write }
     outputs:
       build_number: ${{ steps.platforms.outputs.build_number }}
+      report_origin: ${{ steps.platforms.outputs.report_origin }}
       fallback_platforms: ${{ steps.run.outputs.fallback_platforms || '[]' }}
       fallback_plans: ${{ steps.run.outputs.fallback_plans || '{}' }}
       fallback_exact_ref: ${{ steps.run.outputs.fallback_exact_ref }}
@@ -263,6 +264,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PLATFORM: ${{ matrix.platform }}
           EXACT_BUILD_NUMBER: ${{ needs.deploy.outputs.build_number }}
+          REPORT_ORIGIN: ${{ needs.deploy.outputs.report_origin }}
           EXACT_REF: ${{ needs.deploy.outputs.fallback_exact_ref }}
           EXACT_CACHE_TAGS: ${{ needs.deploy.outputs.fallback_cache_tags }}
           FALLBACK_PLANS_JSON: ${{ needs.deploy.outputs.fallback_plans }}
