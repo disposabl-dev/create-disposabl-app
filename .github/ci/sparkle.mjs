@@ -106,7 +106,17 @@ async function main() {
     return;
   }
   if (command === 'sign-archive') {
-    const [archivePath, bundleIdArg] = args;
+    let outPath;
+    const positional = [];
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '--out') {
+        outPath = args[++i];
+        if (!outPath) throw new Error('Expected a file path after --out');
+      } else {
+        positional.push(args[i]);
+      }
+    }
+    const [archivePath, bundleIdArg] = positional;
     const seed = process.env.EXACT_UPDATE_SEED;
     const repository = process.env.GITHUB_REPOSITORY;
     delete process.env.EXACT_UPDATE_SEED;
@@ -119,11 +129,17 @@ async function main() {
     const { privateKey } = deriveSparkleKeyPair(seed, repository, bundleId);
     const bytes = readFileSync(archivePath);
     const edSignature = signSparkleBytes(bytes, privateKey);
-    console.log(JSON.stringify({
+    const payload = JSON.stringify({
       length: bytes.length,
       edSignature,
       pubDate: new Date().toUTCString(),
-    }));
+    });
+    if (outPath) {
+      mkdirSync(dirname(resolve(outPath)), { recursive: true });
+      writeFileSync(outPath, payload + '\n');
+    } else {
+      console.log(payload);
+    }
     return;
   }
   if (command === 'public-key') {

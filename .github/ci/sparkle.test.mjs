@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createPublicKey, randomBytes, verify } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { applySparkleManifest, deriveSparkleKeyPair, signSparkleBytes } from './sparkle.mjs';
 
@@ -54,4 +58,32 @@ test('applySparkleManifest injects SUFeedURL and SUPublicEDKey while preserving 
   });
   assert.equal(custom.host.macos.infoPlist.SUFeedURL, 'https://custom.example.com/feed.xml');
   assert.equal(custom.host.macos.infoPlist.SUAutomaticallyUpdate, false);
+});
+
+test('sign-archive --out writes clean JSON without polluting stdout', () => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'sparkle-cli-'));
+  try {
+    const zip = resolve(dir, 'app.zip');
+    const out = resolve(dir, 'sig.json');
+    const payload = Buffer.from('unnotarized-macos-archive-bytes');
+    writeFileSync(zip, payload);
+    const seed = randomBytes(32).toString('base64');
+    const res = spawnSync(process.execPath, [resolve(import.meta.dirname, 'sparkle.mjs'), 'sign-archive', zip, 'dev.disposabl.demo', '--out', out], {
+      env: { ...process.env, EXACT_UPDATE_SEED: seed, GITHUB_REPOSITORY: 'disposabl-dev/demo' },
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, '');
+    const parsed = JSON.parse(readFileSync(out, 'utf8'));
+    assert.equal(parsed.length, payload.length);
+    const { publicKey } = deriveSparkleKeyPair(seed, 'disposabl-dev/demo', 'dev.disposabl.demo');
+    const pubKeyObj = createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(publicKey, 'base64')]),
+      format: 'der',
+      type: 'spki',
+    });
+    assert.equal(verify(null, payload, pubKeyObj, Buffer.from(parsed.edSignature, 'base64')), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

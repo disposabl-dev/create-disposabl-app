@@ -452,13 +452,14 @@ PYCODE
       drop_ver=$(jq -r '.shortVersion // empty' <<< "$drop_meta" 2>/dev/null || true)
       app_ver="${drop_ver:-${EXACT_VERSION:-$(jq -er '.version // "0.1.0"' app.json)}}"
       if [[ -n "$drop_rev" ]]; then
-        sig_json=$(bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/sparkle.mjs" sign-archive "$file" "$package_id" 2>/dev/null || true)
-        if [[ -n "$sig_json" ]] && jq -e '.edSignature and .length' <<< "$sig_json" >/dev/null 2>&1; then
+        rm -f "$private/sparkle.json"
+        bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/sparkle.mjs" sign-archive "$file" "$package_id" --out "$private/sparkle.json" || true
+        if [[ -s "$private/sparkle.json" ]] && jq -e '.edSignature and .length' "$private/sparkle.json" >/dev/null 2>&1; then
           sparkle_json=$(jq -cn \
             --arg downloadUrl "https://appdrop.app/api/drops/${drop_id}/file?revision=${drop_rev}" \
             --arg version "$app_ver" \
-            --argjson sig "$sig_json" \
-            '{downloadUrl: $downloadUrl, version: $version, length: $sig.length, edSignature: $sig.edSignature, pubDate: $sig.pubDate}')
+            --slurpfile sig "$private/sparkle.json" \
+            '{downloadUrl: $downloadUrl, version: $version, length: $sig[0].length, edSignature: $sig[0].edSignature, pubDate: $sig[0].pubDate}')
         fi
       fi
     fi
