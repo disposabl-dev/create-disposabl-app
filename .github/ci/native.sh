@@ -116,6 +116,10 @@ PYCODE
     hermes_target_args=(--target "$host")
     for t in "${rust_targets[@]}"; do hermes_target_args+=(--target "$t"); done
     cargo +"$pin" run --locked --manifest-path "$EXACT/vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml" -- "${hermes_target_args[@]}"
+    # Ensure Exact workspace crates are present in CARGO_HOME before offline builds (e.g. verify-heads.mjs).
+    if [[ -f "$EXACT/Cargo.toml" ]] && ! cargo +"$pin" metadata --locked --offline --format-version 1 --manifest-path "$EXACT/Cargo.toml" >/dev/null 2>&1; then
+      cargo +"$pin" fetch --locked --manifest-path "$EXACT/Cargo.toml"
+    fi
     if [[ -f app.json ]] && jq -e '.game != null' app.json >/dev/null 2>&1; then
       rustup component add --toolchain "$pin" rustfmt clippy
       rustup target add --toolchain "$pin" wasm32-unknown-unknown

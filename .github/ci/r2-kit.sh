@@ -361,6 +361,18 @@ if [[ -n "$EXACT_REF" && -x "$KIT_DIR/tools/exact-bake" && -x "$KIT_DIR/tools/ex
   ln -sfn "$KIT_DIR/tools/exact-bake" "$HOME/.cache/exact/ota-tools/$EXACT_REF/exact-bake"
   ln -sfn "$KIT_DIR/tools/exact-js-bake" "$HOME/.cache/exact/ota-tools/$EXACT_REF/exact-js-bake"
 fi
+if [[ -f "$KIT_DIR/sdk/scripts/verify-heads.mjs" && -x "$KIT_DIR/tools/exact-bake" ]]; then
+  python3 - "$KIT_DIR/sdk/scripts/verify-heads.mjs" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+s = p.read_text()
+marker = "if (process.env.EXACT_GRAPH_TOOL)"
+old = "function exactBake() {\n"
+if marker not in s and old in s:
+    p.write_text(s.replace(old, old + "  if (process.env.EXACT_GRAPH_TOOL) return process.env.EXACT_GRAPH_TOOL;\n", 1))
+PY
+fi
 HERMES_DIR=$(dirname "$(find "$KIT_DIR/hermes" -type f -name hermesc -print -quit 2>/dev/null || true)" 2>/dev/null || true)
 # hermesc is inside <bundle>/bin/hermesc -> HERMES_LEAN_SYS_DIR is <bundle>
 if [[ -n "$HERMES_DIR" && "$(basename "$HERMES_DIR")" == bin ]]; then
