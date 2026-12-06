@@ -79,7 +79,7 @@ ensure_game_toolchains() {
       fi
       ;;
     android)
-      rustup target add --toolchain "$pin" aarch64-linux-android >/dev/null 2>&1 || true ;;
+      rustup target add --toolchain "$pin" aarch64-linux-android x86_64-linux-android >/dev/null 2>&1 || true ;;
     ios)
       rustup target add --toolchain "$pin" aarch64-apple-ios >/dev/null 2>&1 || true ;;
     macos)

@@ -98,16 +98,24 @@ PYCODE
       fi
     fi
     pin=$(bun -e 'console.log(Bun.TOML.parse(await Bun.file(process.env.EXACT + "/rust-toolchain.toml").text()).toolchain.channel)')
+    rust_targets=("$target")
+    if [[ "$platform" == android ]]; then
+      rust_targets+=(x86_64-linux-android)
+    fi
     if ! rustc +"$pin" --version >/dev/null 2>&1 || ! cargo +"$pin" --version >/dev/null 2>&1; then
       rustup toolchain uninstall "$pin" >/dev/null 2>&1 || true
-      rustup toolchain install "$pin" --profile minimal --component rustc --component cargo --target "$target"
+      rustup_target_args=()
+      for t in "${rust_targets[@]}"; do rustup_target_args+=(--target "$t"); done
+      rustup toolchain install "$pin" --profile minimal --component rustc --component cargo "${rustup_target_args[@]}"
     else
-      rustup target add --toolchain "$pin" "$target"
+      rustup target add --toolchain "$pin" "${rust_targets[@]}"
     fi
     rustc +"$pin" --version >/dev/null
     cargo +"$pin" --version >/dev/null
     host=$(rustc +"$pin" -vV | awk '/^host:/ {print $2}')
-    cargo +"$pin" run --locked --manifest-path "$EXACT/vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml" -- --target "$host" --target "$target"
+    hermes_target_args=(--target "$host")
+    for t in "${rust_targets[@]}"; do hermes_target_args+=(--target "$t"); done
+    cargo +"$pin" run --locked --manifest-path "$EXACT/vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml" -- "${hermes_target_args[@]}"
     if [[ -f app.json ]] && jq -e '.game != null' app.json >/dev/null 2>&1; then
       rustup component add --toolchain "$pin" rustfmt clippy
       rustup target add --toolchain "$pin" wasm32-unknown-unknown

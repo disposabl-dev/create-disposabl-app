@@ -161,9 +161,14 @@ test('Boat workspace bootstrap always pulls game-web cache and sets CARGO_BUILD_
   assert.match(boatSh, /game-cache\.sh" restore web/);
   assert.match(boatSh, /for game_plat in web android ios macos;/);
   assert.match(boatSh, /game-cache\.sh" warm "\$game_plat"/);
-  assert.match(boatSh, /machine_type=\$\{BOAT_MACHINE_TYPE:-default\}/);
+  assert.match(boatSh, /machine_type=\$\{BOAT_MACHINE_TYPE:-large\}/);
   assert.match(boatSh, /source_args=\(--from "\$name"\)/);
   assert.match(boatSh, /BOAT_FRESH:-0/);
+
+  const nativeSh = readFileSync(join(ciDir, 'native.sh'), 'utf8');
+  assert.match(nativeSh, /x86_64-linux-android/);
+  const r2PublishSh = readFileSync(join(ciDir, 'r2-publish.sh'), 'utf8');
+  assert.match(r2PublishSh, /rustup target add --toolchain "\$pin" aarch64-linux-android x86_64-linux-android/);
 });
 
 test('game cache reads the pinned wasm-bindgen version in both Exact manifest layouts', t => {

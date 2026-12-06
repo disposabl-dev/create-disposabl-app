@@ -330,7 +330,7 @@ if [[ -n ${BOAT_API_KEY:-} ]]; then
 fi
 ref=${EXACT_REF:-$(git ls-remote "$upstream" HEAD | cut -f1)}
 bun_version=${BUN_VERSION:-1.4.5}
-machine_type=${BOAT_MACHINE_TYPE:-default}
+machine_type=${BOAT_MACHINE_TYPE:-large}
 case "$machine_type" in
   default) expected_cpus=4 expected_mem_min=7000000 expected_mem_max=9000000 ;;
   large) expected_cpus=8 expected_mem_min=14000000 expected_mem_max=18000000 ;;

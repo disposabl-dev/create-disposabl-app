@@ -329,6 +329,8 @@ PY
     mv app-with-capabilities.json app.json
     keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$WORK/ephemeral.p12" \
       -storepass android -keypass android -alias android -keyalg RSA -keysize 2048 -dname "CN=TemplateBase" -validity 365 >/dev/null 2>&1
+    pin=$(bun -e 'console.log(Bun.TOML.parse(await Bun.file(process.env.EXACT + "/rust-toolchain.toml").text()).toolchain.channel)')
+    rustup target add --toolchain "$pin" aarch64-linux-android x86_64-linux-android >/dev/null
     EXACT_SUPERBASE_ALL_EXTS=1 EXACT_UPDATE_TRUST=production EXACT_UPDATE_GENESIS=1 \
       EXACT_KEYSTORE="$WORK/ephemeral.p12" EXACT_KEYSTORE_PASSWORD=android EXACT_KEY_ALIAS=android EXACT_KEY_PASSWORD=android \
       bun exact.mjs android --release --split-bake --abis arm64-v8a,x86_64 --no-install --write-locks --json > "$WORK/android.json"
