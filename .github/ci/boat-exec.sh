@@ -18,8 +18,14 @@ boat_durable_exec() {
     status=0
     boat exec --attach "$pid" --json "$id" | tee "$frame" || status=$?
     exit_code=$(jq -rs '[.[] | select(.type == "exit") | .exitCode | select(type == "number")] | last // empty' "$frame")
+    not_found=0
+    if grep -q '"code":"not_found"' "$frame" 2>/dev/null; then not_found=1; fi
     rm -f -- "$frame"
     if [[ -n $exit_code ]]; then return "$exit_code"; fi
+    if (( not_found == 1 )); then
+      echo "Boat sandbox $id no longer exists; stopping attach retries." >&2
+      return 1
+    fi
     attempt=$((attempt + 1))
     echo "Boat process $pid stream ended without an exit record (status $status); reconnecting ($attempt)." >&2
     sleep 5
