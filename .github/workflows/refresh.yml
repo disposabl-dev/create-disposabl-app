@@ -112,7 +112,7 @@ jobs:
                 fi
               else
                 changed=$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --jq '.files[].filename' 2>/dev/null || true)
-                if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|boat\.sh|boat-exec\.sh|r2-publish\.sh|split-android-base\.sh|game-cache\.sh|r2-prune\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
+                if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|r2-publish\.sh|split-android-base\.sh|game-cache\.sh|r2-prune\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
                   needed=false
                   echo "::notice::Exact $ref is already qualified and no cache-builder scripts changed; skipping full refresh."
                 fi
@@ -143,8 +143,8 @@ jobs:
       platform: ${{ matrix.platform }}
       exact: ${{ needs.resolve.outputs.ref }}
   boat:
-    needs: resolve
-    if: ${{ github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.r2_benchmark && (!inputs.platform || inputs.platform == 'all'))) }}
+    needs: [resolve, r2-repack-kit]
+    if: ${{ always() && needs.resolve.result == 'success' && github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.r2_benchmark && (!inputs.platform || inputs.platform == 'all') && (needs.r2-repack-kit.result == 'success' || needs.r2-repack-kit.result == 'skipped'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     concurrency: { group: 'boat-exact-snapshot-publisher', cancel-in-progress: false }
@@ -157,6 +157,7 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - env:
           BOAT_API_KEY: '${{ secrets.BOAT_EXACT_SNAPSHOT_API_KEY }}'
+          BOAT_ENVIRONMENT: 'disposabl-exact-production'
           EXACT_REF: '${{ needs.resolve.outputs.ref }}'
           BUN_VERSION: '1.4.5'
           BOAT_MACHINE_TYPE: 'large'
