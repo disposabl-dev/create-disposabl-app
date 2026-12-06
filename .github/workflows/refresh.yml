@@ -47,7 +47,7 @@ on:
         type: boolean
         default: false
       boat_fresh:
-        description: Start with a clean 4 vCPU Boat VM
+        description: Start with a clean 8 vCPU Boat VM
         type: boolean
         default: false
       boat_benchmark:
@@ -112,7 +112,7 @@ jobs:
                 fi
               else
                 changed=$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --jq '.files[].filename' 2>/dev/null || true)
-                if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|boat\.sh|r2-publish\.sh|game-cache\.sh|r2-prune\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
+                if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|boat\.sh|boat-exec\.sh|r2-publish\.sh|split-android-base\.sh|game-cache\.sh|r2-prune\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
                   needed=false
                   echo "::notice::Exact $ref is already qualified and no cache-builder scripts changed; skipping full refresh."
                 fi
@@ -159,7 +159,7 @@ jobs:
           BOAT_API_KEY: '${{ secrets.BOAT_EXACT_SNAPSHOT_API_KEY }}'
           EXACT_REF: '${{ needs.resolve.outputs.ref }}'
           BUN_VERSION: '1.4.5'
-          BOAT_MACHINE_TYPE: 'default'
+          BOAT_MACHINE_TYPE: 'large'
           BOAT_BENCHMARK: "${{ inputs.boat_benchmark && '1' || '0' }}"
           BOAT_PROMOTE: "${{ inputs.boat_only && '1' || '0' }}"
           BOAT_FRESH: "${{ inputs.boat_fresh && '1' || '0' }}"
