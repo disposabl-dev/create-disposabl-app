@@ -20,6 +20,7 @@
     "setup.mjs",
     "terminal.mjs",
     "platform-config.mjs",
+    "app-icon-gen.mjs",
     "template.tar.gz"
   ],
   "engines": {

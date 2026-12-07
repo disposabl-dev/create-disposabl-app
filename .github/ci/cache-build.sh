@@ -20,9 +20,13 @@ bash "$GITHUB_WORKSPACE/.github/ci/checkout.sh" "$EXACT_REF" "$EXACT" ${mode:+"$
 app="$GITHUB_WORKSPACE/apps/apps"
 export CONVEX_ORIGIN=wss://cache-check.invalid CONVEX_SITE_ORIGIN=https://cache-check.invalid
 if [[ ${CACHE_VERIFY:-} != 1 ]]; then
-  app="$RUNNER_TEMP/exact-cache-fixture"
-  # Seed the same native capabilities as a generated app, under another identity.
+  fixture_root="$RUNNER_TEMP/exact-cache-fixture"
+  app="$fixture_root/apps/apps"
+  # Seed the same native capabilities as a generated app, under another identity,
+  # preserving repo-relative `file:../../packages/...` workspace links.
+  rm -rf "$fixture_root"
   mkdir -p "$app"
+  [[ -d "$GITHUB_WORKSPACE/packages" ]] && ln -sfn "$GITHUB_WORKSPACE/packages" "$fixture_root/packages"
   git -C "$GITHUB_WORKSPACE" archive HEAD:apps/apps | tar -x -C "$app"
   (cd "$app" && jq '.id="dev.disposabl.exactcacheseed" | .app.id=.id | .app.name="ExactCacheSeed" | .name=.app.name | .short_name=.name' app.json > manifest.tmp && mv manifest.tmp app.json)
   sed -i 's/dev\.disposabl\.exact:\/oauth\/google/dev.disposabl.exactcacheseed:\/oauth\/google/g' "$app/auth.ts"

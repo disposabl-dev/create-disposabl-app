@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { extract } from "tar";
 import lockfile from "proper-lockfile";
+import { writePersonalizedAppIcons } from "./app-icon-gen.mjs";
 import { features, normalizePlatforms, platforms, readProjectConfig } from "./platform-config.mjs";
 import { git, readJson, setup, writeJson } from "./setup.mjs";
 
@@ -77,6 +78,7 @@ async function createProject(directory, name, options) {
     app.id = app.app.id = app.host.android.id = id;
     app.name = app.short_name = app.app.name = name;
     app.variants.preview.name = `${name} Preview`;
+    writePersonalizedAppIcons(join(directory, "apps/apps"), name, { manifest: app, seed: name, removeStarterSvgs: true });
     await writeJson(appPath, app);
     await setNativeCallback(directory, id);
     git(directory, "init", "--quiet", "--initial-branch=main");

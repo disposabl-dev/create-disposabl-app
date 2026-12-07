@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { ensureAppIcons } from './app-icon-gen.mjs';
 import { buildAndUploadCustomWindowsBase, downloadCachedReleaseAsset, windowsHelperTag } from './windows-custom-base.mjs';
 
 const EXACT = process.env.EXACT;
@@ -26,16 +27,20 @@ const TARGET = 'x86_64-pc-windows-msvc';
 
 const [
   { bakeWatchEnv, buildBake, copyShaders, resolveApp, windowsFile },
+  { pickWindowsIcons },
   { assertNoVcRuntimeImports, peImports, prepareShaders, prepareWindowsIcon, windowsRuntime, writeAtomic, writePackagedReceipt },
   { syncStaticTree },
 ] = await Promise.all([
   import(resolve(EXACT, 'scripts/app.mjs')),
+  import(resolve(EXACT, 'scripts/app-icons.mjs')),
   import(resolve(EXACT, 'host/windows/build.mjs')),
   import(resolve(EXACT, 'host/web/serve.mjs')),
 ]);
 
 async function main() {
-  const app = resolveApp(resolve(appArg));
+  const resolvedAppDir = resolve(appArg);
+  ensureAppIcons(resolvedAppDir);
+  const app = resolveApp(resolvedAppDir);
   const trust = process.env.EXACT_UPDATE_TRUST ?? 'production';
 
   if (process.env.EXACT_SKIP_BEFORE_BUILD !== '1' && Array.isArray(app.manifest?.before_build) && app.manifest.before_build.length) {
@@ -145,6 +150,7 @@ async function main() {
         exactDir: EXACT,
         exactRef: process.env.EXACT_REF,
         iconRes,
+        icons: pickWindowsIcons(app.manifest, app.dir),
         peImports,
       });
     } catch (err) {

@@ -52,6 +52,8 @@ try {
   }, files);
   await copyFile(join(root, "packages/disposabl-kit/server/platform-config.mjs"),
     join(import.meta.dirname, "platform-config.mjs"));
+  await copyFile(join(root, ".github/ci/app-icon-gen.mjs"),
+    join(import.meta.dirname, "app-icon-gen.mjs"));
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }

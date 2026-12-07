@@ -141,6 +141,9 @@ PYCODE
     ;;
   build)
     mkdir -p "$out"
+    if [[ -f app.json && -f "$ci_dir/app-icon-gen.mjs" ]]; then
+      bun --no-env-file "$ci_dir/app-icon-gen.mjs" --ensure "$PWD"
+    fi
     case "$platform" in
       android)
         : "${ANDROID_APK_SIGNING:?Missing the Android APK signing key}" "${ANDROID_HOME:?}"
@@ -210,6 +213,9 @@ PYCODE
     # Exits 3 when an app needs custom native/Rust/Swift/Kotlin/GPU/Widgets so deploy.yml falls back cleanly.
     : "${EXACT:?Run r2-kit.sh first}" "${EXACT_R2_KIT:?Run r2-kit.sh first}"
     mkdir -p "$out"
+    if [[ -f app.json && -f "$ci_dir/app-icon-gen.mjs" ]]; then
+      bun --no-env-file "$ci_dir/app-icon-gen.mjs" --ensure "$PWD"
+    fi
     app_id=$(jq -er '.app.id // .id' app.json)
     export EXACT_VERSION="${EXACT_VERSION:-$(jq -er '.version // "0.1.0"' app.json)}"
     # Run app.json before_build hook (e.g., scripts/locales.mjs) if present and not already run by deploy-all.sh

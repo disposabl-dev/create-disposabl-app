@@ -240,6 +240,7 @@ jobs:
     needs: deploy
     if: ${{ github.event_name == 'push' && needs.deploy.outputs.fallback_platforms != '' && needs.deploy.outputs.fallback_platforms != '[]' }}
     runs-on: ${{ matrix.platform == 'ios' && 'xcode-27' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
     concurrency:
       group: deploy-native-${{ github.ref }}-${{ matrix.platform }}
       cancel-in-progress: false

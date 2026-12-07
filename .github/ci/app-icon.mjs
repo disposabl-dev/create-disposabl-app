@@ -2,9 +2,11 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ensureAppIcons } from "./app-icon-gen.mjs";
 
 export async function prepareAppIcon(appDir, exactDir, platforms) {
   const dir = realpathSync(appDir);
+  ensureAppIcons(dir);
   const manifest = JSON.parse(readFileSync(resolve(dir, "app.json"), "utf8"));
   const { alternateIcons, appIconProblems, pickIcon, pickWindowsIcons, readPng, resize } = await import(`${exactDir}/scripts/app-icons.mjs`);
   const { encodePng } = await import(`${exactDir}/scripts/png.mjs`);

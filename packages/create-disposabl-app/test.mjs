@@ -40,6 +40,7 @@ test("the packed generator defaults to web and CLI and preserves selections thro
   await list({ file: archive, onReadEntry: entry => files.add(entry.path) });
   assert.ok(files.has("package/template.tar.gz"));
   assert.ok(files.has("package/platform-config.mjs"));
+  assert.ok(files.has("package/app-icon-gen.mjs"));
   assert.ok(!files.has("package/build.mjs"));
   assert.ok(!files.has("package/bun.lock"));
   execFileSync("bun", ["add", "--ignore-scripts", archive], { cwd: work });
@@ -151,12 +152,26 @@ test("the packed generator defaults to web and CLI and preserves selections thro
   assert.equal(appConfig.name, "exact-demo");
   const icons = [...appConfig.icons, ...appConfig.color_scheme_dark.icons];
   assert.deepEqual(icons.map(icon => icon.src), [
-    "assets/icon.png", "assets/disposabl-light.svg",
-    "assets/icon-dark.png", "assets/disposabl-dark.svg",
+    "assets/icon.png", "assets/icon-light.svg",
+    "assets/icon-dark.png", "assets/icon-dark.svg",
   ]);
-  for (const { src } of icons) {
-    const original = new URL(`../../apps/apps/${src}`, import.meta.url);
-    assert.deepEqual(await readFile(join(directory, "apps/apps", src)), await readFile(original));
+  for (const staleSvg of ["assets/disposabl-light.svg", "assets/disposabl-dark.svg"]) {
+    await assert.rejects(access(join(directory, "apps/apps", staleSvg)), { code: "ENOENT" });
+  }
+  const starterIcon = await readFile(new URL("../../apps/apps/assets/icon.png", import.meta.url));
+  const generatedLightIcon = await readFile(join(directory, "apps/apps/assets/icon.png"));
+  const generatedDarkIcon = await readFile(join(directory, "apps/apps/assets/icon-dark.png"));
+  for (const png of [generatedLightIcon, generatedDarkIcon]) {
+    assert.equal(png.readUInt32BE(0), 0x89504e47);
+    assert.equal(png.readUInt32BE(16), 1024);
+    assert.equal(png.readUInt32BE(20), 1024);
+    assert.equal(png[25], 2); // opaque RGB PNG (colorType=2, no alpha)
+  }
+  assert.notDeepEqual(generatedLightIcon, starterIcon);
+  assert.notDeepEqual(generatedLightIcon, generatedDarkIcon);
+  for (const svg of ["assets/icon-light.svg", "assets/icon-dark.svg"]) {
+    const body = await readFile(join(directory, "apps/apps", svg), "utf8");
+    assert.match(body, /^<svg\b/);
   }
   appConfig.name = "Exact Demo";
   await writeFile(join(directory, "apps/apps/app.json"), JSON.stringify(appConfig));
@@ -348,6 +363,8 @@ test("the packed generator defaults to web and CLI and preserves selections thro
   await assert.rejects(scaffold("offline-app", ["--skip-setup"], env), /EEXIST/);
 
   const offlineApp = join(work, "offline-app");
+  const offlineIcon = await readFile(join(offlineApp, "apps/apps/assets/icon.png"));
+  assert.notDeepEqual(offlineIcon, generatedLightIcon);
   for (const path of [".changelog/.gitkeep", ".agents/skills/.gitkeep", ".claude/skills/.gitkeep"]) {
     assert.equal(await readFile(join(offlineApp, path), "utf8"), "");
     execFileSync("git", ["add", "--dry-run", "--", path], { cwd: offlineApp });
