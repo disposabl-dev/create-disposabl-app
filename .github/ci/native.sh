@@ -394,6 +394,17 @@ PYCODE
           appdrop_ok=1
           break
         fi
+        # Attempt 1 can commit the new build on AppDrop before returning an error; avoid a 409 on retry.
+        if [[ -n "$drop" ]]; then
+          retry_version=$(curl -fsS --max-time 15 "https://appdrop.app/api/drops/${url##*/}" 2>/dev/null |
+            jq -er '.version | select(test("^[1-9][0-9]{0,9}$"))' 2>/dev/null || true)
+          if [[ "$retry_version" == "$EXACT_BUILD_NUMBER" ]]; then
+            published="$url"
+            appdrop_ok=1
+            appdrop_skipped=1
+            break
+          fi
+        fi
         (( attempt == 1 )) && sleep 3
       done
       if (( appdrop_ok == 0 )); then
@@ -406,11 +417,13 @@ PYCODE
         fi
         echo '::error::AppDrop upload failed'; exit 1
       fi
-      published=$(jq -er "$url_filter" "$private/result.json")
-      if [[ -z "$drop" ]]; then
-        jq -ce "{url: ($url_filter), manageKey: ($key_filter)}" "$private/result.json" | convex_env set "$name"
-      elif [[ "$published" != "$url" ]]; then
-        echo '::error::AppDrop returned an unexpected install link'; exit 1
+      if [[ "${appdrop_skipped:-0}" != "1" ]]; then
+        published=$(jq -er "$url_filter" "$private/result.json")
+        if [[ -z "$drop" ]]; then
+          jq -ce "{url: ($url_filter), manageKey: ($key_filter)}" "$private/result.json" | convex_env set "$name"
+        elif [[ "$published" != "$url" ]]; then
+          echo '::error::AppDrop returned an unexpected install link'; exit 1
+        fi
       fi
     fi
     artifact_url=""
