@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, openSync, closeSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, openSync, closeSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -12,7 +12,7 @@ if (!/^\d+$/.test(runId ?? "") || !/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") || !run
 }
 
 function command(executable, args, { stdout, ...options } = {}) {
-  const result = spawnSync(executable, args, { ...options, stdio: ["ignore", stdout ?? "pipe", "inherit"], encoding: "utf8" });
+  const result = spawnSync(executable, args, { ...options, stdio: [options.input !== undefined ? "pipe" : "ignore", stdout ?? "pipe", "inherit"], encoding: "utf8" });
   if (result.status !== 0) throw new Error(`${executable} failed (${result.status ?? result.error?.code ?? "spawn"})`);
   return result.stdout;
 }
@@ -151,6 +151,26 @@ try {
     try {
       const { signRelease } = await import(pathToFileURL(resolve(process.env.EXACT_SIGNER)).href);
       signRelease(app, { compat: receipt.build.compat, manifest, identity: signing.identity, id: bundleId, scratch: work });
+      // Developer ID apps distributed without an embedded provisioning profile fail AMFI at launch
+      // (NSPOSIXErrorDomain Code=163) if they retain restricted com.apple.developer.* entitlements.
+      if (!existsSync(join(app, "Contents", "embedded.provisionprofile"))) {
+        const xml = command("codesign", ["--display", "--entitlements", "-", "--xml", app]);
+        if (xml.includes("<plist")) {
+          const entitlements = JSON.parse(command("plutil", ["-convert", "json", "-o", "-", "-"], { input: xml }));
+          const restricted = Object.keys(entitlements).filter(key => key.startsWith("com.apple.developer."));
+          if (restricted.length > 0) {
+            for (const key of restricted) delete entitlements[key];
+            const resignArgs = ["--force", "--options", "runtime", "--timestamp", "--sign", signing.identity];
+            if (Object.keys(entitlements).length > 0) {
+              const cleaned = join(work, "cleaned-entitlements.plist");
+              writeFileSync(cleaned, command("plutil", ["-convert", "xml1", "-o", "-", "-"], { input: JSON.stringify(entitlements) }));
+              resignArgs.push("--entitlements", cleaned);
+            }
+            command("codesign", [...resignArgs, app]);
+            console.log(`Stripped unprovisioned macOS Developer ID entitlements: ${restricted.join(", ")}`);
+          }
+        }
+      }
       command("codesign", ["--verify", "--deep", "--strict", app]);
 
       const notarize = join(work, "for-notarization.zip");
