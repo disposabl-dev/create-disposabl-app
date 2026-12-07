@@ -17,16 +17,21 @@ description: Concise CI/CD guide for Disposabl apps across local development, au
 
 ## 2. Preview / PR Workflow (Default for Exploration & Fixes)
 
-1. **Create an isolated worktree & branch** from `origin/main` (e.g. `preview/<topic>` or `fix/<topic>`) so `main` stays untouched.
-2. **Keep local checks fast**: run lightweight checks (`./exact.mjs contract build app.contract`, `./exact.mjs test web`, `bun run typecheck`) when Exact is already installed locally. Do **not** block a preview on a cold local `disposabl build web` or native build — GitHub Actions builds and deploys the preview automatically.
-3. **Push and open a same-repo PR** (draft or ready). Every push to that PR branch automatically rebuilds, redeploys, and updates the preview record in Disposabl.
-4. **Read the live preview URL** from Disposabl once CI completes:
+1. **Always sync latest before starting**: run `git fetch --prune origin` (clone the app repository first if it is missing) and prune/remove any clean worktrees whose branches are already merged into `origin/main` or deleted upstream so you never work on a stale checkout or accumulate old worktrees.
+2. **Create an isolated worktree & branch** from fresh `origin/main` (e.g. `preview/<topic>` or `fix/<topic>`) so `main` stays untouched.
+3. **Keep local checks fast**: run lightweight checks (`./exact.mjs contract build app.contract`, `./exact.mjs test web`, `bun run typecheck`) when Exact is already installed locally. Do **not** block a preview on a cold local `disposabl build web` or native build — GitHub Actions builds and deploys the preview automatically.
+4. **Push, open a same-repo PR, and start verification immediately** (do **not** wait for CI to finish before starting verification or provisioning emulators):
+   - For user-visible changes, add a concise `.changelog/<YYYY-MM-DD>-<slug>.md` fragment per [disposabl-changelog](../disposabl-changelog/SKILL.md) so `/changelog` updates cohesively without merge conflicts.
+   - Every push to the PR branch automatically rebuilds, redeploys, and updates the preview record in Disposabl.
+   - Provisioning/warming cloud emulators takes ~2–3 minutes — run `disposabl devices start` right away (in parallel with CI) when mobile platforms are enabled, and start capturing local/mobile verification evidence immediately while CI deploys the hosted web preview.
+5. **Read the live preview URL** from Disposabl once CI completes (to attach the live link or run any hosted-preview check):
    - CLI: `disposabl previews get --previewSlug <appSlug>-<branchSlug>-<number>` (or `disposabl previews list --appSlug <appSlug> --paginationOpts '{"cursor":null,"numItems":20}'`)
    - MCP: `previews_internal_get` / `previews_internal_list`
    - Example slug for `preview/mode-toggle` on Disposabl PR #29 is `disposabl-preview-mode-toggle-29`. Use the returned `platforms.*.url` for live links.
    - Fork and Dependabot PRs run build-only checks.
-5. **Exercise the deployed behavior** with [disposabl-verify-preview](../disposabl-verify-preview/SKILL.md). Run the same scenario on the base and current preview where possible and attach the evidence to the PR.
-6. **Triage & batch-publish previews cleanly:** Use [disposabl-triage](../disposabl-triage/SKILL.md) to cluster incoming GitHub Issues into live previews, auto-ship low-impact verified fixes, and selectively compose/publish multiple approved previews in a single atomic release to `main` (while excluding and rebasing unchosen previews).
+6. **Publish the verification video** with [disposabl-verify-preview](../disposabl-verify-preview/SKILL.md) (comparing base vs PR across all affected platforms and attaching the composed video to the PR body).
+7. **Triage & batch-publish previews cleanly:** Use [disposabl-triage](../disposabl-triage/SKILL.md) to cluster incoming GitHub Issues into live previews, auto-ship low-impact verified fixes, and selectively compose/publish multiple approved previews in a single atomic release to `main` (while excluding and rebasing unchosen previews).
+8. **Clean up merged or superseded worktrees**: once a preview PR is merged or closed (or when starting a fresh task after changes were published elsewhere), remove the old worktree and local branch (`git worktree remove <path>` + `git worktree prune` + `git branch -D <branch>`) and refresh the primary checkout to `origin/main` to avoid stale state and keep sandbox disk usage low across multiple apps.
 
 ## 3. Production (`main`) Workflow
 

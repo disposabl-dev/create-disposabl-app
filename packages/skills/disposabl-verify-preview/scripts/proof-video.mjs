@@ -931,7 +931,7 @@ function pushProofBranch({ repo, pr, sha, dir, meta }) {
     run("git", ["remote", "add", "origin", remoteUrl], { cwd: stage });
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const fetchRes = spawnSync("git", ["fetch", "--depth=1", "origin", "disposabl-proof"], { cwd: stage, encoding: "utf8" });
+      const fetchRes = spawnSync("git", ["fetch", "--depth=1", "origin", "refs/heads/disposabl-proof"], { cwd: stage, encoding: "utf8" });
       if (fetchRes.status === 0) {
         run("git", ["checkout", "-B", "disposabl-proof", "FETCH_HEAD"], { cwd: stage });
       } else {
@@ -949,7 +949,7 @@ function pushProofBranch({ repo, pr, sha, dir, meta }) {
       const status = run("git", ["status", "--porcelain"], { cwd: stage });
       if (!status) return;
       run("git", ["commit", "-m", `proof: PR #${pr} (${sha})`], { cwd: stage });
-      const pushRes = spawnSync("git", ["push", "origin", "disposabl-proof"], { cwd: stage, encoding: "utf8" });
+      const pushRes = spawnSync("git", ["push", "origin", "HEAD:refs/heads/disposabl-proof"], { cwd: stage, encoding: "utf8" });
       if (pushRes.status === 0) return;
       if (attempt === 1) {
         throw new Error(`Failed to push disposabl-proof branch: ${(pushRes.stderr || pushRes.stdout || "").trim()}`);
