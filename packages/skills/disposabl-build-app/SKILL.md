@@ -15,6 +15,8 @@ Use this skill for every Disposabl project. Read the companion skills that apply
 - `disposabl-game-studio` — mandatory for any game (native GPU engine, genre-matched 2.5D/3D camera, sculpted PBR + WGSL terrain, real checkpoints, full-screen split touch, 8 invariants).
 - `disposabl-visual-qa` — Zero-Disturbance real-user flow gate (`≤ 5.5/10` cap on any disturbance), two-session truth & deletion tests, published-artifact verification, and fresh-context grading.
 - `disposabl-cicd` — Local, Preview/PR, and Production (`main`) GitHub Actions environments, worktree-based previews, automatic Disposabl database sync, and platform matrix.
+- `disposabl-feedback` — Autonomous agent bug/feedback reporting and human feedback capture across every platform (with attachments, async PII redaction, and GitHub Issue labeling).
+- `disposabl-triage` — Issue clustering into live PR previews, policy-gated Tier 1 auto-publishing, and context-aware selective batch merging across multiple previews.
 
 ## 1. Platform Matrix & Delivery Targets
 
@@ -29,7 +31,7 @@ Enabled platforms in `disposabl.json` and `apps/apps/app.json` (`web`, `ios`, `a
 
 Before writing product code:
 
-1. **Remove starter boilerplate:** Delete every counter, welcome placeholder, and starter schema or route. Inventory template native modules against capabilities the app actually uses and remove unused installer sources and their build references so clean desktop builds succeed.
+1. **Remove starter boilerplate (preserve feedback plumbing):** Delete every counter, welcome placeholder, and starter schema or route, **but keep** `packages/backend/convex/feedback.ts`, `packages/backend/convex/feedbackNode.ts`, `apps/apps/feedback.ts`, and `FeedbackSheet` from `@disposabl-kit/client` wired into the app's calm native chrome (quiet footer/sidebar on web, `-exact-menu="help"` on macOS, Settings/`⋯` sheet on mobile/desktop) so humans and agents can report bugs or share feedback with file attachments on every enabled platform. Inventory template native modules against capabilities the app actually uses and remove unused installer sources and their build references so clean desktop builds succeed.
 2. **Real brand icon & OG card:** Replace `apps/apps/assets/icon.png` with an original **1024×1024 opaque RGB PNG** (`colorType=2`, `hasAlpha: no`) and generate a `1200×630` `og-share.png`; programmatically verify non-blank pixel variance on both (never ship solid black/white images). Commit the artwork before the first push. Keep its bundled path, format, size, and purpose in the Exact manifest in sync. Use the same mark in the web and native launchers. For dark appearance, use a separate opaque 1024×1024 PNG. Use custom icon appearances only when they pass the hosted Apple asset compiler. The shared workflow validates icons before publishing and saves a thumbnail with the successful production web release for Your apps. For each launcher icon change, inspect the OS launcher resource in the published binary and open that build on its target. An OTA update cannot replace an OS launcher icon.
 3. **Server-enforced workspace ownership & session transitions (P0):**
    - For signed-in work, derive the owner from authenticated identity on the server. After sign-in or sign-up, await session commit and pass the authenticated token before unlocking writes so early creates never land in a guest workspace or prompt to sign in again.

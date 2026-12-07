@@ -26,6 +26,7 @@ description: Concise CI/CD guide for Disposabl apps across local development, au
    - Example slug for `preview/mode-toggle` on Disposabl PR #29 is `disposabl-preview-mode-toggle-29`. Use the returned `platforms.*.url` for live links.
    - Fork and Dependabot PRs run build-only checks.
 5. **Exercise the deployed behavior** with [disposabl-verify-preview](../disposabl-verify-preview/SKILL.md). Run the same scenario on the base and current preview where possible and attach the evidence to the PR.
+6. **Triage & batch-publish previews cleanly:** Use [disposabl-triage](../disposabl-triage/SKILL.md) to cluster incoming GitHub Issues into live previews, auto-ship low-impact verified fixes, and selectively compose/publish multiple approved previews in a single atomic release to `main` (while excluding and rebasing unchosen previews).
 
 ## 3. Production (`main`) Workflow
 

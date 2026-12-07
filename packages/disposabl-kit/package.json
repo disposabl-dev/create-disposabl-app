@@ -11,7 +11,9 @@
     "./http.ts": "./server/http.ts",
     "./mcp.ts": "./server/mcp.ts",
     "./billing/index.ts": "./server/billing/index.ts",
-    "./components.ts": "./server/components.ts"
+    "./components.ts": "./server/components.ts",
+    "./feedback.ts": "./server/feedback.ts",
+    "./feedbackNode.ts": "./server/feedbackNode.ts"
   },
   "dependencies": {
     "@convex-dev/auth": "2.1.0",
