@@ -33,15 +33,20 @@ pids=()
 
 # 1. Common repack kit + prebuilt web tools (share the same `common` version pointer)
 common_ref=
+common_prefix=${EXACT_R2_COMMON_PREFIX:-}
 if [[ -f "$KIT_DIR/.common-ready" && -s "$KIT_DIR/EXACT_REF" ]]; then
   common_ref=$(<"$KIT_DIR/EXACT_REF")
 fi
 if [[ ! -f "$KIT_DIR/.common-ready" || ! -f "$KIT_DIR/.web-tools-ready" ]]; then
-  common_pointer=$(curl -fsSL --max-time 8 "$R2_BASE/current/common.json" 2>/dev/null || true)
-  common_prefix=$(jq -r '.prefix // empty' <<<"$common_pointer")
-  COMMON_BASE="$R2_BASE${common_prefix:+/$common_prefix}"
-  if [[ ! -f "$KIT_DIR/.common-ready" ]]; then
-    common_ref=$(jq -r '.ref // empty' <<<"$common_pointer")
+  if [[ "$common_prefix" == versions/common/* && "$common_prefix" != *..* ]]; then
+    COMMON_BASE="$R2_BASE/$common_prefix"
+  else
+    common_pointer=$(curl -fsSL --max-time 8 "$R2_BASE/current/common.json" 2>/dev/null || true)
+    common_prefix=$(jq -r '.prefix // empty' <<<"$common_pointer")
+    COMMON_BASE="$R2_BASE${common_prefix:+/$common_prefix}"
+    if [[ ! -f "$KIT_DIR/.common-ready" ]]; then
+      common_ref=$(jq -r '.ref // empty' <<<"$common_pointer")
+    fi
   fi
 fi
 
@@ -397,6 +402,7 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
   {
     echo "EXACT=$EXACT_EXPORT"
     echo "EXACT_REF=$EXACT_REF"
+    echo "EXACT_R2_COMMON_PREFIX=$common_prefix"
     echo "EXACT_R2_KIT=$KIT_DIR"
     echo "EXACT_BAKE_TOOL=$KIT_DIR/tools/exact-js-bake"
     echo "EXACT_GRAPH_TOOL=$KIT_DIR/tools/exact-bake"
@@ -424,6 +430,7 @@ fi
 cat > "$KIT_DIR/env.sh" <<EOF
 export EXACT="$EXACT_EXPORT"
 export EXACT_REF="$EXACT_REF"
+export EXACT_R2_COMMON_PREFIX="$common_prefix"
 export EXACT_R2_KIT="$KIT_DIR"
 export EXACT_BAKE_TOOL="$KIT_DIR/tools/exact-js-bake"
 export EXACT_GRAPH_TOOL="$KIT_DIR/tools/exact-bake"

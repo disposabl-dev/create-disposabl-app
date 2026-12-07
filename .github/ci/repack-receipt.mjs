@@ -49,6 +49,17 @@ export async function writeRepackBuildReceipt({ app, platform, target, bakedDir,
 
   recordFile('.exact/backend-origin');
   for (const entry of appleAssetCatalogs) recordFile(entry.path);
+  const seenIcons = new Set();
+  for (const icon of [
+    ...(app.manifest.icons ?? []),
+    ...(app.manifest.color_scheme_dark?.icons ?? []),
+    ...(app.manifest.alternate_icons ?? []).flatMap((alt) => alt?.icons ?? []),
+  ]) {
+    if (typeof icon?.src === 'string' && icon.src && !seenIcons.has(icon.src)) {
+      seenIcons.add(icon.src);
+      recordFile(icon.src);
+    }
+  }
   const picture = platform === 'android' ? app.manifest.host?.android?.launchImage : launchImage;
   for (const src of [picture?.src, picture?.color_scheme_dark?.src]) if (src) recordFile(src);
   for (const file of app.manifest?.env?.length ? ['.env.local', '.env'] : []) recordFile(file);

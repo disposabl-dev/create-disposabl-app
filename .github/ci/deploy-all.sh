@@ -165,13 +165,8 @@ elif [[ "$IS_PR" == true && "${REPORT_PR:-false}" == true && -n "${REPORT_ORIGIN
   PR_ORIGINS_FILE="$STATUS_DIR/pr-origins" bash "$ci_dir/report-pr.sh" >/dev/null 2>&1 &
   pid_pr_start=$!
 fi
-if [[ "$EVENT_NAME" == push && "$RUN_NATIVE" == true ]]; then
-  for plat in ${NATIVE_PLATFORMS[@]+"${NATIVE_PLATFORMS[@]}"}; do
-    echo "build" > "$STATUS_DIR/$plat.started"
-    report_platform "$plat" '' building build &
-    pids_native_start+=("$!")
-  done
-fi
+# Native platforms report lazily after planning: unchanged platforms skip reporting so fast
+# pushes never flash "building" or clobber run numbers of in-flight native fallback jobs.
 if [[ "${PREVIEW_BUILD_ONLY:-false}" != true && ( "$RUN_WEB" == true || "$RUN_NATIVE" == true ) ]]; then
   if [[ "$RUN_NATIVE" == true ]]; then
     ORIGINS_ENV=$(mktemp "$RUNNER_TEMP/origins.XXXXXX"); chmod 600 "$ORIGINS_ENV"
@@ -323,7 +318,6 @@ if [[ "$RUN_NATIVE" == true ]]; then
             bun --no-env-file "$ci_dir/windows-deploy.mjs" plan
           need_native=$(kv native "$PLAN_OUT")
           if [[ "$need_native" != true ]]; then
-            report_platform "$plat" '' done build
             echo "ok" > "$STATUS_DIR/$plat.result"
             exit 0
           fi
@@ -339,6 +333,7 @@ if [[ "$RUN_NATIVE" == true ]]; then
           jq '.deploy.store |= with_entries(.value = "0")' app.json > app.json.tmp && mv app.json.tmp app.json
         fi
         echo "build" > "$STATUS_DIR/$plat.started"
+        report_platform "$plat" '' building build
         echo "$plat: game app skips repack; queued for full native build"
         echo "fallback" > "$STATUS_DIR/$plat.result"
         exit 0
@@ -378,8 +373,6 @@ if [[ "$RUN_NATIVE" == true ]]; then
           if [[ "$mode" == update ]]; then
             echo "update" > "$STATUS_DIR/$plat.started"
             report_platform "$plat" '' done update
-          else
-            report_platform "$plat" '' done build
           fi
           echo "ok" > "$STATUS_DIR/$plat.result"
           exit 0
@@ -387,8 +380,9 @@ if [[ "$RUN_NATIVE" == true ]]; then
         load_env "$PLAN_ENV"
       fi
 
-      # Step B: Native build needed -> run fast R2 repack
+      # Step B: Native build needed -> report building and run fast R2 repack
       echo "build" > "$STATUS_DIR/$plat.started"
+      report_platform "$plat" '' building build
 
       if [[ "$IS_PR" != true && "$plat" == ios && "${EXACT_DEFER_FALLBACKS:-0}" == 1 ]]; then
         # Store uploads require an AppIcon compiled by Apple's actool.
@@ -512,13 +506,14 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
       --arg u "$(cat "$STATUS_DIR/$plat.url" 2>/dev/null || true)" \
       '$acc + {($p): {result: $r, url: $u}}')
   done
-  printf 'web_site=%s\nweb_url=%s\npreview_origin=%s\nweb_result=%s\nnative_results=%s\nexact_ref=%s\nfallback_platforms=%s\nfallback_plans=%s\nfallback_exact_ref=%s\nfallback_cache_tags=%s\nconvex_origin=%s\nconvex_site_origin=%s\n' \
+  printf 'web_site=%s\nweb_url=%s\npreview_origin=%s\nweb_result=%s\nnative_results=%s\nexact_ref=%s\nr2_common_prefix=%s\nfallback_platforms=%s\nfallback_plans=%s\nfallback_exact_ref=%s\nfallback_cache_tags=%s\nconvex_origin=%s\nconvex_site_origin=%s\n' \
     "$(cat "$STATUS_DIR/web.site" 2>/dev/null || true)" \
     "$(cat "$STATUS_DIR/web.url" 2>/dev/null || true)" \
     "${PREVIEW_PUBLIC_ORIGIN:-}" \
     "$(cat "$STATUS_DIR/web.result" 2>/dev/null || echo skipped)" \
     "$native_results" \
     "${EXACT_REF:-${FALLBACK_EXACT_REF:-}}" \
+    "${EXACT_R2_COMMON_PREFIX:-}" \
     "$fallback_platforms_json" \
     "$fallback_plans_json" \
     "${FALLBACK_EXACT_REF:-}" \
