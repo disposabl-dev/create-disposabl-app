@@ -339,6 +339,9 @@ test("the packed generator defaults to web and CLI and preserves selections thro
     execFileSync("git", ["add", "--dry-run", "--", path], { cwd: offlineApp });
   }
   await access(join(offlineApp, "packages/disposabl-kit/server/changelog.ts"));
+  await access(join(offlineApp, "packages/disposabl-kit/server/changelog-http.ts"));
   await access(join(offlineApp, "packages/disposabl-kit/server/changelog-build.mjs"));
+  await access(join(offlineApp, "packages/disposabl-kit/client/changelog.contract"));
+  await access(join(offlineApp, "packages/disposabl-kit/client/platform-icon.contract"));
   await assert.rejects(access(join(offlineApp, "packages/skills")), { code: "ENOENT" });
 });

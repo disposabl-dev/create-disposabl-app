@@ -1,0 +1,201 @@
+use PlatformIcon from "./platform-icon.contract"
+
+shape ChangelogItem
+  title: string
+  bullets: string[]
+
+shape ChangelogPlatformGroup
+  platform: string
+  label: string
+  items: ChangelogItem[]
+  changeCount: number
+
+shape ChangelogDay
+  date: string
+  label: string
+  platforms: ChangelogPlatformGroup[]
+  changeCount: number
+  markdown: string
+
+shape ChangelogPlatformSummary
+  platform: string
+  label: string
+  count: number
+
+shape ChangelogDocument
+  appName: string
+  platforms: ChangelogPlatformSummary[]
+  days: ChangelogDay[]
+  totalChanges: number
+  markdown: string
+
+fn itemMatches(item: ChangelogItem, q: string): bool = (
+  q == "" or item.title.toLowerCase().includes(q) or item.bullets.filter(b => b.toLowerCase().includes(q)).length > 0
+)
+
+fn groupMatches(group: ChangelogPlatformGroup, selected: string, q: string): bool = (
+  (selected == "" or group.platform == selected) and (
+    q == "" or group.label.toLowerCase().includes(q) or group.platform.includes(q) or
+    group.items.filter(item => itemMatches(item, q)).length > 0
+  )
+)
+
+fn dayMatches(day: ChangelogDay, filterDate: string, selected: string, q: string): bool = (
+  (filterDate == "" or day.date == filterDate) and
+  day.platforms.filter(g => groupMatches(g, selected, q)).length > 0
+)
+
+style ChangelogPill
+  appearance="none" display="flex" flex-direction="row" align-items="center" gap=6
+  height=32 padding="0 11px" box-sizing="border-box" flex-shrink=0
+  border="1px solid -exact-separator" border-radius=999
+  background-color="transparent" color="-exact-secondary-label"
+  font-size=13 font-weight=500 cursor="pointer" white-space="nowrap" text-decoration="none"
+
+style ChangelogSearch
+  height=32 min-width=0 padding="0 12px" box-sizing="border-box"
+  border="1px solid -exact-separator" border-radius=999
+  background-color="transparent" color="-exact-label"
+  font-size=13
+
+component ChangelogView
+  props
+    document: ChangelogDocument
+    date: string
+    phoneMode: bool
+  state query = ""
+  state selectedPlatform = ""
+  state copied = false
+  derive q = query.trim().toLowerCase()
+  derive activeDay = date != "" ? first(document.days.filter(d => d.date == date)) : none
+  derive visibleDays = document.days.filter(d => dayMatches(d, date, selectedPlatform, q))
+  derive activeMarkdown = match activeDay {
+    case some(day) => day.markdown,
+    case none => document.markdown
+  }
+  derive headingText = match activeDay {
+    case some(day) => day.label,
+    case none => document.appName != "" ? `What’s new in ${document.appName}.` : "Changelog"
+  }
+  task resetCopied when copied
+    after(1800, clearCopied)
+  action onSearch(value: string)
+    query = value
+  action pickPlatform(platform: string)
+    selectedPlatform = (selectedPlatform == platform ? "" : platform)
+  action resetFilters
+    selectedPlatform = ""
+    query = ""
+  action copyMarkdown
+    if activeMarkdown != ""
+      copyText(activeMarkdown)
+      copied = true
+  action clearCopied
+    copied = false
+  view
+    column width="100%" max-width="52rem" margin-left="auto" margin-right="auto" padding=(phoneMode ? "20px 16px 48px" : "36px 24px 64px") box-sizing="border-box" gap=20 testId="changelog-view"
+      column gap=8
+        if date != ""
+          link href="/changelog" font-size=13 color="-exact-secondary-label" text-decoration="none" testId="changelog-back"
+            text "← All updates"
+        text headingText role="heading" aria-level=1 font="-exact-large-title" font-weight=700 letter-spacing="-0.03em" color="-exact-label" testId="changelog-heading"
+      if document.days.length > 0
+        if phoneMode
+          column gap=10 padding-bottom=14 border-bottom="1px solid -exact-separator" testId="changelog-controls"
+            row align-items="center" gap=8 width="100%"
+              input type="search" class=ChangelogSearch flex=1 height=36 font-size=16 value=query input=onSearch placeholder="Search updates…" aria-label="Search changelog" testId="changelog-search"
+              button class=ChangelogPill press=copyMarkdown color="-exact-label" height=36 testId="changelog-copy-markdown"
+                image "symbol:copy" width=14 height=14 aria-hidden=true
+                text (copied ? "Copied" : "Copy Markdown")
+            if document.platforms.length > 0
+              row gap=6 overflow-x="auto" width="100%" padding="2px 0" testId="changelog-filters"
+                if date == ""
+                  button class=ChangelogPill press=pickPlatform("") aria-pressed=(selectedPlatform == "") background-color=(selectedPlatform == "" ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == "" ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == "" ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == "" ? 600 : 500) testId="changelog-filter-all"
+                    text `All ${document.totalChanges}`
+                for p in document.platforms key=p.platform
+                  button class=ChangelogPill press=pickPlatform(p.platform) aria-pressed=(selectedPlatform == p.platform) background-color=(selectedPlatform == p.platform ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == p.platform ? 600 : 500) testId=`changelog-filter-${p.platform}`
+                    PlatformIcon(platform=p.platform, size=14)
+                    text `${p.label} ${p.count}`
+        else
+          row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap" padding-bottom=14 border-bottom="1px solid -exact-separator" testId="changelog-controls"
+            row align-items="center" gap=6 flex=1 min-width=0 flex-wrap="wrap" testId="changelog-filters"
+              if date == "" and document.platforms.length > 0
+                button class=ChangelogPill press=pickPlatform("") aria-pressed=(selectedPlatform == "") background-color=(selectedPlatform == "" ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == "" ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == "" ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == "" ? 600 : 500) testId="changelog-filter-all"
+                  text `All ${document.totalChanges}`
+              for p in document.platforms key=p.platform
+                button class=ChangelogPill press=pickPlatform(p.platform) aria-pressed=(selectedPlatform == p.platform) background-color=(selectedPlatform == p.platform ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == p.platform ? 600 : 500) testId=`changelog-filter-${p.platform}`
+                  PlatformIcon(platform=p.platform, size=14)
+                  text `${p.label} ${p.count}`
+            row align-items="center" gap=8 flex-shrink=0
+              input type="search" class=ChangelogSearch width=196 value=query input=onSearch placeholder="Search updates…" aria-label="Search changelog" testId="changelog-search"
+              button class=ChangelogPill press=copyMarkdown color="-exact-label" testId="changelog-copy-markdown"
+                image "symbol:copy" width=14 height=14 aria-hidden=true
+                text (copied ? "Copied" : "Copy Markdown")
+      if document.days.length == 0
+        column padding="28px 0" gap=4 testId="changelog-empty"
+          text "No updates published yet" font-weight=600 color="-exact-label"
+          text "Updates will appear here as new changes ship." font-size=14 color="-exact-secondary-label"
+      else if visibleDays.length == 0
+        column align-items="flex-start" padding="24px 0" gap=10 testId="changelog-no-results"
+          text "No matching updates" font-weight=600 color="-exact-label"
+          button class=ChangelogPill press=resetFilters color="-exact-label"
+            text "Clear filters"
+      else
+        column gap=0 testId="changelog-timeline"
+          for day in visibleDays key=day.date
+            ChangelogDayRow(day=day, singleDay=(date != ""), selectedPlatform=selectedPlatform, query=q, phoneMode=phoneMode)
+
+component ChangelogDayRow
+  props
+    day: ChangelogDay
+    singleDay: bool
+    selectedPlatform: string
+    query: string
+    phoneMode: bool
+  derive shownGroups = day.platforms.filter(g => groupMatches(g, selectedPlatform, query))
+  view
+    if phoneMode or singleDay
+      column gap=16 padding=(singleDay ? "4px 0 24px" : "22px 0") border-bottom=(singleDay ? "none" : "1px solid -exact-separator") testId=`changelog-day-${day.date}`
+        if not singleDay
+          row align-items="baseline" justify-content="space-between" gap=8
+            link href=`/changelog/${day.date}` font-size=15 font-weight=650 color="-exact-label" text-decoration="none"
+              text day.label
+            text `${day.changeCount} ${day.changeCount == 1 ? "update" : "updates"}` font-size=12 color="-exact-secondary-label"
+        column gap=18
+          for group in shownGroups key=group.platform
+            ChangelogPlatformSection(day=day, group=group, singleDay=singleDay, query=query)
+    else
+      row align-items="flex-start" gap=28 padding="26px 0" border-bottom="1px solid -exact-separator" testId=`changelog-day-${day.date}`
+        column width=136 flex-shrink=0 gap=2 padding-top=2
+          link href=`/changelog/${day.date}` font-size=14 font-weight=650 color="-exact-label" text-decoration="none"
+            text day.label
+          text `${day.changeCount} ${day.changeCount == 1 ? "update" : "updates"}` font-size=12 color="-exact-secondary-label"
+        column flex=1 min-width=0 gap=18
+          for group in shownGroups key=group.platform
+            ChangelogPlatformSection(day=day, group=group, singleDay=singleDay, query=query)
+
+component ChangelogPlatformSection
+  props
+    day: ChangelogDay
+    group: ChangelogPlatformGroup
+    singleDay: bool
+    query: string
+  derive shownItems = query == "" ? group.items : group.items.filter(item => itemMatches(item, query))
+  derive anchorId = singleDay ? group.platform : `${day.date}-${group.platform}`
+  view
+    column id=anchorId gap=8 testId=`changelog-section-${day.date}-${group.platform}`
+      row align-items="center" gap=8
+        PlatformIcon(platform=group.platform, size=15)
+        text group.label font-size=14 font-weight=650 color="-exact-label"
+        link href=`/changelog/${day.date}#${group.platform}` font-size=12 color="-exact-secondary-label" text-decoration="none"
+          text `#${group.platform}`
+      column gap=8
+        for item in shownItems key=`${item.title}-${item.bullets.length}`
+          column gap=4
+            if item.title != ""
+              text item.title font-size=14 font-weight=600 color="-exact-label"
+            column gap=4
+              for bullet in item.bullets key=bullet
+                row align-items="flex-start" gap=8
+                  text "•" color="-exact-secondary-label" flex-shrink=0
+                  text bullet markup="markdown" flex=1 min-width=0 font-size=14 line-height=1.55 color="-exact-secondary-label" white-space="normal" overflow-wrap="break-word"

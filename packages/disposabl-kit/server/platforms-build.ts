@@ -149,9 +149,7 @@ async function generate({ acceptBreaking = false, interactive = true }: { accept
 
   await writeGenerated(registryPath, registry);
   await writeGenerated(contractPath, contractJson, false);
-  writeChangelogGenerated(rootDir, {
-    ...(process.env.CONVEX_SITE_ORIGIN ? { origin: process.env.CONVEX_SITE_ORIGIN } : {}),
-  });
+  writeChangelogGenerated(rootDir);
   const disposablConfig = await Bun.file(resolve(rootDir, "disposabl.json")).json();
   if (platform.plugins.length === 0 || resolvePluginOrigin(disposablConfig)) {
     writePlugins(rootDir);

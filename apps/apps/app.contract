@@ -1,6 +1,7 @@
 // Apps: the starter view. app.ts answers what it asks for.
 // Colours, fonts, sizes and safe areas follow each platform's own design language.
 use ConvexLive from "@exact/convex"
+use ChangelogView, ChangelogDocument from "@disposabl-kit/client"
 use MacUpdater from "./updates.contract"
 use storeUpdateStatus, openStorePage, StoreUpdateStatus from "@exact/store-update"
 use startStoreUpdate, completeStoreUpdate, StoreUpdateResult from "@exact/store-update/android"
@@ -27,6 +28,9 @@ shape Prefs
 shape SiteInfo
   origin: string
   host: string
+
+shape Viewport
+  width: number
 
 shape Ok
   ok: bool
@@ -99,6 +103,8 @@ fn initialsOf(name: string): string = (
 
 routes nav
   home "/"
+    changelog "/changelog"
+    changelogDay "/changelog/:date"
     pricing "/dashboard/billing"
   settings "/settings"
   consent "/consent"
@@ -133,6 +139,8 @@ component Apps
   resource localeList = locales() as shape Languages
   resource delivery = exactDelivery() as shape DeliveryInfo else empty(version="0.1.0", buildNumber="1")
   resource siteInfo = loadSiteInfo() as shape SiteInfo else empty(origin="http://127.0.0.1:3211", host="127.0.0.1:3211")
+  resource viewport = exactViewport() as shape Viewport
+  resource changelog = loadChangelog() as shape ChangelogDocument else empty()
   resource storedPrefs = loadPrefs() as shape Prefs else empty(appearance="system", accent="cobalt", haptics=true)
   mutation savedPrefs as shape Prefs
   derive languages = localeList.choices
@@ -580,6 +588,8 @@ component Apps
                 else if e.name == "credentials"
                   if appFeatures.credentials and signedIn and e.id == top(nav).id
                     ApiKeys(authBusy=authBusy)
+                else if e.name == "changelog" or e.name == "changelogDay"
+                  ChangelogView(document=changelog, date=(e.name == "changelogDay" ? e.params.date : ""), phoneMode=(viewport.width < 600))
                 else if e.name == "pricing"
                   if not appFeatures.payments and appFeatures.ready
                     text t("billing.disabled") testId="billing-disabled"

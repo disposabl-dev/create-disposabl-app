@@ -218,11 +218,6 @@ if [[ "$WEB" == true ]]; then
     [[ -z "${pid_web_build:-}" ]] || wait "$pid_web_build" || true
     run_web_build "$origin" "${public_site:-$site}"
   fi
-  changelog_script="$root/packages/disposabl-kit/server/changelog-build.mjs"
-  [[ -f "$changelog_script" ]] || changelog_script="$ci_dir/../packages/disposabl-kit/server/changelog-build.mjs"
-  if [[ -f "$changelog_script" ]]; then
-    bun --no-env-file "$changelog_script" --root "$root" --dist "$root/apps/apps/dist/convex" --origin "${public_site:-$site}"
-  fi
   if [[ "${PREVIEW_BUILD_ONLY:-false}" != true ]]; then bun run static-hosting upload --dist ../../apps/apps/dist/convex "$upload_mode"; fi
 fi
 if [[ "${PREVIEW_BUILD_ONLY:-false}" != true ]]; then
