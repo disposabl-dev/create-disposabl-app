@@ -5,6 +5,7 @@ import { platform, type PlatformSelection } from "./platform";
 import { registerConnections } from "./connections";
 import { registerCliConsent } from "./cliConsent";
 import { registerBilling } from "./billing/http";
+import { registerChangelog } from "./changelog";
 import { authClient, cookieName, isAppRequest, privateHeaders, readBody, readSession, reply, sessionHeader, statePattern, tokenPattern } from "./requests";
 import { api, components, internal } from "../../backend/convex/_generated/api";
 import { env, httpAction } from "../../backend/convex/_generated/server";
@@ -278,7 +279,10 @@ export function createHttp(config: PlatformSelection = platform, authorizeSandbo
   if (!config.authentication || !config.web) {
     http.route({ path: "/.exact/auth/callback", method: "GET", handler: notFound });
   }
-  if (config.web) registerStaticRoutes(http, components.staticHosting);
+  if (config.web) {
+    registerChangelog(http);
+    registerStaticRoutes(http, components.staticHosting);
+  }
   return http;
 }
 

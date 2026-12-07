@@ -334,9 +334,11 @@ test("the packed generator defaults to web and CLI and preserves selections thro
   await assert.rejects(scaffold("offline-app", ["--skip-setup"], env), /EEXIST/);
 
   const offlineApp = join(work, "offline-app");
-  for (const path of [".agents/skills/.gitkeep", ".claude/skills/.gitkeep"]) {
+  for (const path of [".changelog/.gitkeep", ".agents/skills/.gitkeep", ".claude/skills/.gitkeep"]) {
     assert.equal(await readFile(join(offlineApp, path), "utf8"), "");
     execFileSync("git", ["add", "--dry-run", "--", path], { cwd: offlineApp });
   }
+  await access(join(offlineApp, "packages/disposabl-kit/server/changelog.ts"));
+  await access(join(offlineApp, "packages/disposabl-kit/server/changelog-build.mjs"));
   await assert.rejects(access(join(offlineApp, "packages/skills")), { code: "ENOENT" });
 });

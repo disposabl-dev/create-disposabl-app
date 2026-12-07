@@ -5,6 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { platform } from "./platform";
 import { detectBreakingChanges, extractContract } from "./platform-compat.mjs";
+import { writeChangelogGenerated } from "./changelog-build.mjs";
 import { resolvePluginOrigin, writePlugins } from "./plugins-build.mjs";
 
 const rootDir = fileURLToPath(new URL("../../..", import.meta.url));
@@ -148,6 +149,14 @@ async function generate({ acceptBreaking = false, interactive = true }: { accept
 
   await writeGenerated(registryPath, registry);
   await writeGenerated(contractPath, contractJson, false);
+  const prNumber = process.env.PR_NUMBER ? Number(process.env.PR_NUMBER) : NaN;
+  const hasPr = Number.isSafeInteger(prNumber) && prNumber > 0;
+  writeChangelogGenerated(rootDir, {
+    environment: hasPr ? "preview" : process.env.GITHUB_ACTIONS ? "production" : "local",
+    ...(hasPr ? { pullRequest: prNumber } : {}),
+    ...(process.env.GITHUB_SHA ? { commitSha: process.env.GITHUB_SHA } : {}),
+    ...(process.env.CONVEX_SITE_ORIGIN ? { origin: process.env.CONVEX_SITE_ORIGIN } : {}),
+  });
   const disposablConfig = await Bun.file(resolve(rootDir, "disposabl.json")).json();
   if (platform.plugins.length === 0 || resolvePluginOrigin(disposablConfig)) {
     writePlugins(rootDir);

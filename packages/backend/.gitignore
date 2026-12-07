@@ -15,4 +15,5 @@ temp
 TODOs.md
 .eslintcache
 platforms.generated.ts
+changelog.generated.ts
 /convex/app.ts
