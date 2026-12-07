@@ -13,8 +13,9 @@ import {
   renderChangelogDayHtml,
   renderChangelogHtml,
   renderInlineMarkdown,
+  resolveChangelogRequest,
+  selectChangelogFormat,
 } from "../../disposabl-kit/server/changelog-core";
-import { resolveChangelogRequest, selectChangelogFormat } from "../../disposabl-kit/server/changelog";
 
 describe("changelog grouping, rendering, and HTTP routing", () => {
   test("groups multiple same-day fragments cohesively by date and platform and hides empty platforms", () => {
