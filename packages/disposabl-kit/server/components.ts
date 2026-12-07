@@ -19,10 +19,6 @@ export const environment = {
   AUTH_GOOGLE_CLIENT_ID: googleCredential,
   AUTH_GOOGLE_CLIENT_SECRET: googleCredential,
   DISPOSABL_FEEDBACK_KEY: v.optional(v.string()),
-  DISPOSABL_FEEDBACK_ORIGIN: v.optional(v.string()),
-  GITHUB_FEEDBACK_TOKEN: v.optional(v.string()),
-  GITHUB_FEEDBACK_REPO: v.optional(v.string()),
-  FEEDBACK_AI_MODEL: v.optional(v.string()),
 };
 
 export const app = defineApp({ env: environment });
