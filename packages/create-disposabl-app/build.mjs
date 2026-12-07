@@ -8,7 +8,7 @@ const root = join(import.meta.dirname, "../..");
 const skillsRoot = "packages/skills";
 const templatePaths = [
   skillsRoot,
-  ".changelog/.gitkeep", ".gitignore", "package.json", "scripts/dev.mjs", "scripts/dev-web.mjs", "scripts/exact.mjs",
+  ".changelog/.gitkeep", ".gitignore", "AGENTS.md", "package.json", "scripts/dev.mjs", "scripts/dev-web.mjs", "scripts/exact.mjs",
   "README.md", "apps/apps", "packages/.gitignore", "packages/package.json", "packages/bun.lock",
   "packages/backend", "packages/disposabl-kit", "packages/sdk",
 ];
@@ -23,6 +23,7 @@ try {
     [".github/workflows/production.yml", join(import.meta.dirname, "templates/production.yml")],
     [".github/workflows/submit-plugins.yml", join(import.meta.dirname, "templates/submit-plugins.yml")],
     ["disposabl.json", join(import.meta.dirname, "disposabl.json")],
+    ["CLAUDE.md", join(root, "AGENTS.md")],
   ]);
   for (const file of sharedFiles) {
     const source = join(root, file);
