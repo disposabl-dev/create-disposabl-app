@@ -192,12 +192,14 @@ component Apps
   state username = ""
   state password = ""
   state creating = false
+  state showSignInForm = false
   state versionToast = false
   derive authChanging = pending(changedSession) or pending(googleBrowser)
   derive authBusy = authChanging or pending(checkedSession)
   derive activeAccentHex = accentColor(accentId)
-  derive versionTitle = `${t("app.name")} v${delivery.version != "" ? delivery.version : "0.1.0"}`
-  derive versionSubtitle = `(${delivery.buildNumber != "" ? delivery.buildNumber : "1"})`
+  derive versionNumber = delivery.version != "" ? delivery.version : "0.1.0"
+  derive versionLine = delivery.buildNumber != "" ? `v${versionNumber} (${delivery.buildNumber})` : `v${versionNumber}`
+  derive versionCopyText = `${t("app.name")} ${versionLine}`
   // An OTA starts a fresh data module. Wait for its socket before issuing a query.
   resource appFeatures = loadAppFeatures(live.rev) when live.status == "open" or live.status == "ready" as shape AppFeatures else empty()
   resource settingsBilling = loadBilling(signedIn) when appFeatures.payments and signedIn as shape Billing else empty()
@@ -255,11 +257,16 @@ component Apps
     pulse("selection")
   action openSettings
     revealIdentity = false
+    showSignInForm = false
     nav = push(nav, "settings")
     pulse("impact-light")
   action closeSettings
     revealIdentity = false
+    showSignInForm = false
     nav = back(nav)
+    pulse("selection")
+  action toggleSignInForm
+    showSignInForm = not showSignInForm
     pulse("selection")
   action toggleRevealIdentity
     revealIdentity = not revealIdentity
@@ -299,7 +306,7 @@ component Apps
         feedbackError = "submit-failed"
         pulse("error")
   action copyAppVersion
-    copyText(`${versionTitle} ${versionSubtitle}`)
+    copyText(versionCopyText)
     versionToast = true
     pulse("success")
   action hideVersionToast
@@ -373,6 +380,7 @@ component Apps
             usernameError = ""
             passwordError = ""
             creating = false
+            showSignInForm = false
             pulse("success")
           else
             pulse("error")
@@ -459,7 +467,7 @@ component Apps
     main testId="root" navigationKey=`${top(nav).id}` navigationBack=(feedbackOpen ? "feedback-dismiss" : "back") navigate=follow accent-color=activeAccentHex width="100%" height="100%" display="flex" flex-direction="column"
       for e in stack(nav) key=e.id
         if e.name == "settings"
-          column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll="settings-list" position="absolute" inset=0 display="flex" flex-direction="column" align-items="stretch"
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll="settings-list" position="absolute" inset=0 display="flex" flex-direction="column" align-items="stretch" background-color="light-dark(#f2f2f7, #000000)"
             header
               button id="back" press=closeSettings buttonStyle="glass" aria-label=t("settings.close") testId="settings-close"
                 image "symbol:close"
@@ -473,16 +481,18 @@ component Apps
               button press=openPrivacy popovertarget="settings-info-menu" popovertargetaction="hide" testId="info-privacy"
                 image "symbol:lock"
                 text t("settings.privacy")
+              button press=openFeedback popovertarget="settings-info-menu" popovertargetaction="hide" testId="open-feedback"
+                image "symbol:alert"
+                text t("settings.reportIssue")
               if signedIn
                 hr
                 button press=requestDeleteAccount destructive=true popovertarget="settings-info-menu" popovertargetaction="hide" testId="info-delete-account"
                   image "symbol:delete"
                   text t("settings.deleteAccount")
               hr
-              button press=copyAppVersion popovertarget="settings-info-menu" popovertargetaction="hide" flex-direction="column" testId="info-version"
+              button press=copyAppVersion popovertarget="settings-info-menu" popovertargetaction="hide" testId="info-version"
                 image "symbol:copy"
-                text versionTitle
-                text versionSubtitle
+                text versionLine line-clamp=1
             list id="settings-list" appearance="auto" listStyle="inset-grouped" width="100%" flex=1 min-height=0
               if appFeatures.authentication
                 if authReady and signedIn
@@ -495,66 +505,72 @@ component Apps
                           column width="3rem" height="3rem" border-radius="1.5rem" background-color="var(--avatar.bg)" align-items="center" justify-content="center" flex-shrink=0
                             text initialsOf(account) font="-exact-headline" color="var(--avatar.ink)"
                         column gap=2 flex=1 min-width=0 align-items="flex-start"
-                          text account font="-exact-headline" color="-exact-label" testId="account-name"
+                          text account font="-exact-headline" color="-exact-label" line-clamp=1 testId="account-name"
                           row filter=(revealIdentity ? "none" : "blur(6px)") testId="account-email"
-                            text (accountEmail != "" ? accountEmail : account) font="-exact-subheadline" color="-exact-secondary-label"
+                            text (accountEmail != "" ? accountEmail : account) font="-exact-subheadline" color="-exact-secondary-label" line-clamp=1
                   if appFeatures.payments
                     section
                       button press=openSubscription appearance="none" width="100%" testId="settings-subscription"
                         row align-items="center" justify-content="space-between" width="100%" gap=10
                           row align-items="center" gap=10
-                            image "symbol:sparkles" width=18 height=18
+                            image "symbol:sparkles" width=18 height=18 color=activeAccentHex
                             text t("billing.subscription") font="-exact-body" color="-exact-label"
                           row align-items="center" gap=6
                             text (settingsBilling.monthlyActive ? t("billing.planPro") : t("billing.planFree")) font="-exact-subheadline" color="-exact-secondary-label"
                             image "symbol:forward-chevron" width=12 height=12 color="-exact-tertiary-label"
                       button press=restorePurchases appearance="none" width="100%" disabled=pending(settingsBilling) testId="settings-restore-purchases"
                         row align-items="center" gap=10 width="100%"
-                          image "symbol:refresh" width=18 height=18
+                          image "symbol:refresh" width=18 height=18 color="-exact-secondary-label"
                           text (pending(settingsBilling) ? t("billing.restoring") : t("billing.restore")) font="-exact-body" color="-exact-label"
-                  section
-                    button press=logout disabled=authBusy appearance="none" width="100%" testId="logout"
-                      row align-items="center" width="100%"
-                        text (pending(changedSession) ? t("auth.signingOut") : t("auth.signOut")) font="-exact-body" color="-exact-system-red"
                 else if authReady
-                  if usernameError != ""
-                    section
-                      input id="username" value=username input=editUsername autocomplete="username" placeholder=t("auth.username") aria-label=t("auth.username") testId="username" disabled=authChanging
-                      footer
-                        text authErrorText(usernameError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="username-error"
-                  else
-                    section
-                      input id="username" value=username input=editUsername autocomplete="username" placeholder=t("auth.username") aria-label=t("auth.username") testId="username" disabled=authChanging
-                  if passwordError != ""
-                    section
-                      input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete=(creating ? "new-password" : "current-password") placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
-                      footer
-                        text authErrorText(passwordError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="password-error"
-                  else if authError != ""
-                    section
-                      input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete=(creating ? "new-password" : "current-password") placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
-                      footer
-                        text authErrorText(authError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="auth-error"
-                  else if creating
-                    section
-                      input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete="new-password" placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
-                      footer
-                        text t("auth.passwordHint") color="-exact-secondary-label" font="-exact-footnote"
-                  else
-                    section
-                      input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete="current-password" placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
                   section
-                    button press=submitPassword disabled=authBusy testId="password-submit" width="100%"
-                      text (creating ? t("auth.create") : t("auth.signIn"))
-                    button press=toggleCreate disabled=authChanging testId="toggle-create" width="100%"
-                      text (creating ? t("auth.backToSignIn") : t("auth.createTitle"))
-                    if googleAvailable
-                      if pending(googleBrowser)
-                        button press=cancelGoogle testId="cancel-google" width="100%"
-                          text t("auth.cancelGoogle")
-                      else
-                        button press=submitGoogle disabled=authBusy testId="google-sign-in" width="100%"
-                          text t("auth.google")
+                    button press=toggleSignInForm appearance="none" width="100%" testId="settings-sign-in"
+                      row align-items="center" gap=12 padding="6px 0" width="100%"
+                        column width="3rem" height="3rem" border-radius="1.5rem" background-color="light-dark(#ece9e2, #1c1c1e)" align-items="center" justify-content="center" flex-shrink=0
+                          image "symbol:person" width=20 height=20 color="-exact-secondary-label" aria-hidden=true
+                        column gap=2 flex=1 min-width=0 align-items="flex-start"
+                          text t("settings.signInTitle", name=t("app.name")) font="-exact-headline" color="-exact-label" line-clamp=1
+                          text t("settings.signInSubtitle") font="-exact-footnote" color="-exact-secondary-label" line-clamp=1
+                        text t("auth.signIn") font="-exact-subheadline" font-weight=600 padding="6px 12px" border-radius=999 background-color=activeAccentHex color="light-dark(#ffffff, #ffffff)" flex-shrink=0
+                  if showSignInForm
+                    if usernameError != ""
+                      section
+                        input id="username" value=username input=editUsername autocomplete="username" placeholder=t("auth.username") aria-label=t("auth.username") testId="username" disabled=authChanging
+                        footer
+                          text authErrorText(usernameError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="username-error"
+                    else
+                      section
+                        input id="username" value=username input=editUsername autocomplete="username" placeholder=t("auth.username") aria-label=t("auth.username") testId="username" disabled=authChanging
+                    if passwordError != ""
+                      section
+                        input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete=(creating ? "new-password" : "current-password") placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
+                        footer
+                          text authErrorText(passwordError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="password-error"
+                    else if authError != ""
+                      section
+                        input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete=(creating ? "new-password" : "current-password") placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
+                        footer
+                          text authErrorText(authError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="auth-error"
+                    else if creating
+                      section
+                        input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete="new-password" placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
+                        footer
+                          text t("auth.passwordHint") color="-exact-secondary-label" font="-exact-footnote"
+                    else
+                      section
+                        input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete="current-password" placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
+                    section
+                      button press=submitPassword disabled=authBusy testId="password-submit" width="100%"
+                        text (creating ? t("auth.create") : t("auth.signIn"))
+                      button press=toggleCreate disabled=authChanging testId="toggle-create" width="100%"
+                        text (creating ? t("auth.backToSignIn") : t("auth.createTitle"))
+                      if googleAvailable
+                        if pending(googleBrowser)
+                          button press=cancelGoogle testId="cancel-google" width="100%"
+                            text t("auth.cancelGoogle")
+                        else
+                          button press=submitGoogle disabled=authBusy testId="google-sign-in" width="100%"
+                            text t("auth.google")
                 else if authError == ""
                   section
                     text t("auth.checking") color="-exact-secondary-label" font="-exact-subheadline"
@@ -565,44 +581,51 @@ component Apps
                     footer
                       text authErrorText(authError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="auth-error"
               section
-                row justify-content="space-between" align-items="center" width="100%"
-                  text t("settings.appearance") font="-exact-body" color="-exact-label"
+                row justify-content="space-between" align-items="center" width="100%" gap=10
+                  row align-items="center" gap=10
+                    image "symbol:moon" width=18 height=18 color="-exact-secondary-label" aria-hidden=true
+                    text t("settings.appearance") font="-exact-body" color="-exact-label"
                   select value=appearance change=chooseAppearance field-sizing="content" aria-label=t("settings.appearance") testId="settings-appearance"
                     option t("settings.appearanceSystem") value="system"
                     option t("settings.appearanceLight") value="light"
                     option t("settings.appearanceDark") value="dark"
-                row justify-content="space-between" align-items="center" width="100%"
-                  text t("settings.accent") font="-exact-body" color="-exact-label"
-                  row align-items="center" gap=8
-                    view width=10 height=10 border-radius=5 background-color=activeAccentHex
-                    select value=accentId change=chooseAccent field-sizing="content" aria-label=t("settings.accent") testId="settings-accent"
-                      option t("settings.accentCobalt") value="cobalt"
-                      option t("settings.accentEmerald") value="emerald"
-                      option t("settings.accentCoral") value="coral"
-                      option t("settings.accentIris") value="iris"
-                      option t("settings.accentAmber") value="amber"
+                row justify-content="space-between" align-items="center" width="100%" gap=10
+                  row align-items="center" gap=10
+                    view width=14 height=14 border-radius=7 background-color=activeAccentHex
+                    text t("settings.accent") font="-exact-body" color="-exact-label"
+                  select value=accentId change=chooseAccent field-sizing="content" aria-label=t("settings.accent") testId="settings-accent"
+                    option t("settings.accentCobalt") value="cobalt"
+                    option t("settings.accentEmerald") value="emerald"
+                    option t("settings.accentCoral") value="coral"
+                    option t("settings.accentIris") value="iris"
+                    option t("settings.accentAmber") value="amber"
                 if languages.length > 1
-                  row justify-content="space-between" align-items="center" width="100%"
-                    text t("settings.language") font="-exact-body" color="-exact-label"
+                  row justify-content="space-between" align-items="center" width="100%" gap=10
+                    row align-items="center" gap=10
+                      image "symbol:globe" width=18 height=18 color="-exact-secondary-label" aria-hidden=true
+                      text t("settings.language") font="-exact-body" color="-exact-label"
                     select value=selectedLocale change=chooseLanguage field-sizing="content" aria-label=t("language.picker", name=languageName) testId="language-picker"
                       option t("language.system") value=""
                       for choice in languages key=choice.tag
                         option choice.label value=choice.tag
-                row justify-content="space-between" align-items="center" width="100%"
-                  text t("settings.haptics") font="-exact-body" color="-exact-label"
+                row justify-content="space-between" align-items="center" width="100%" gap=10
+                  row align-items="center" gap=10
+                    image "symbol:waveform" width=18 height=18 color="-exact-secondary-label" aria-hidden=true
+                    text t("settings.haptics") font="-exact-body" color="-exact-label"
                   input type="checkbox" switch checked=hapticsEnabled change=toggleHaptics aria-label=t("settings.haptics") testId="settings-haptics"
               if appFeatures.credentials and signedIn
                 section
                   link href=path("credentials") testId="credentials-link"
                     text t("keys.title")
-              section
-                button press=openFeedback appearance="none" width="100%" testId="open-feedback"
-                  row align-items="center" justify-content="space-between" width="100%" gap=10
-                    text t("feedback.trigger") font="-exact-body" color="-exact-label"
-                    image "symbol:forward-chevron" width=12 height=12 color="-exact-tertiary-label"
               if versionToast
                 section
                   text t("settings.versionCopied") font="-exact-footnote" color="-exact-secondary-label" role="status"
+              if appFeatures.authentication and authReady and signedIn
+                section
+                  button press=logout disabled=authBusy appearance="none" width="100%" testId="logout"
+                    row align-items="center" justify-content="center" gap=8 width="100%"
+                      image "symbol:sign-out" width=16 height=16 color="-exact-system-red" aria-hidden=true
+                      text (pending(changedSession) ? t("auth.signingOut") : t("auth.signOut")) font="-exact-body" font-weight=600 color="-exact-system-red"
             dialog id="cross-platform-billing" role="alertdialog"
               text t("billing.crossPlatformTitle") role="heading"
               text (settingsBilling.managedOnWeb ? t("billing.crossPlatformWebBody", url=`${siteInfo.host}/dashboard/billing`) : t("billing.crossPlatformAppBody"))
@@ -627,7 +650,10 @@ component Apps
                 button press=like aria-label=(liked ? t("app.unlike") : t("app.like")) testId="like"
                   image (liked ? "symbol:heart-fill" : "symbol:heart")
                 button press=openSettings aria-label=t("settings.title") testId="open-settings"
-                  image "symbol:person"
+                  if signedIn and accountImage != ""
+                    image accountImage width=28 height=28 border-radius=14 object-fit="cover"
+                  else
+                    image "symbol:settings"
             scroll id="content" flex=1 min-height=0 padding=16
               column gap=12 align-items="flex-start"
                 if e.name == "home"
