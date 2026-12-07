@@ -6,6 +6,7 @@ import { registerConnections } from "./connections";
 import { registerCliConsent } from "./cliConsent";
 import { registerBilling } from "./billing/http";
 import { registerChangelog } from "./changelog";
+import { registerFeedback } from "./feedback";
 import { authClient, cookieName, isAppRequest, privateHeaders, readBody, readSession, reply, sessionHeader, statePattern, tokenPattern } from "./requests";
 import { api, components, internal } from "../../backend/convex/_generated/api";
 import { env, httpAction } from "../../backend/convex/_generated/server";
@@ -234,6 +235,7 @@ export function createHttp(config: PlatformSelection = platform, authorizeSandbo
     http.route({ path: GOOGLE_NATIVE_RETURN, method: "GET", handler: nativeReturn });
   }
   if (config.payments) registerBilling(http, config.web, config.native);
+  registerFeedback(http, config.web, config.native);
   if (config.authentication) registerAppOperations(http, config.web, config.native);
   if (config.api) registerRest(http, config, authorizeSandbox);
   else http.route({ path: "/openapi.json", method: "GET", handler: notFound });

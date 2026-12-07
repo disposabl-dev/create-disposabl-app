@@ -1,7 +1,7 @@
 // Apps: the starter view. app.ts answers what it asks for.
 // Colours, fonts, sizes and safe areas follow each platform's own design language.
 use ConvexLive from "@exact/convex"
-use ChangelogView, ChangelogDocument from "@disposabl-kit/client"
+use ChangelogView, ChangelogDocument, FeedbackSheet from "@disposabl-kit/client"
 use MacUpdater from "./updates.contract"
 use storeUpdateStatus, openStorePage, StoreUpdateStatus from "@exact/store-update"
 use startStoreUpdate, completeStoreUpdate, StoreUpdateResult from "@exact/store-update/android"
@@ -29,8 +29,6 @@ shape SiteInfo
   origin: string
   host: string
 
-shape Viewport
-  width: number
 
 shape Ok
   ok: bool
@@ -45,6 +43,17 @@ shape AuthReply
 
 shape ActionReply
   error: string
+
+shape FeedbackReply
+  accepted: bool
+  reportId: string
+  error: string
+
+shape SurfaceInfo
+  platform: string
+
+shape ViewportInfo
+  width: number
 
 shape Billing
   mode: string
@@ -101,6 +110,13 @@ fn initialsOf(name: string): string = (
   name.trim() == "" ? "A" : name.trim().slice(0, 2).toUpperCase()
 )
 
+fn feedbackErrorText(code: string): string = (
+  code == "rate-limited" ? t("feedback.error.rateLimit") :
+  code == "attachment-too-large" ? t("feedback.error.attachmentTooLarge") :
+  code == "upload-failed" ? t("feedback.error.uploadFailed") :
+  code != "" ? t("feedback.error.submitFailed") : ""
+)
+
 routes nav
   home "/"
     changelog "/changelog"
@@ -139,7 +155,6 @@ component Apps
   resource localeList = locales() as shape Languages
   resource delivery = exactDelivery() as shape DeliveryInfo else empty(version="0.1.0", buildNumber="1")
   resource siteInfo = loadSiteInfo() as shape SiteInfo else empty(origin="http://127.0.0.1:3211", host="127.0.0.1:3211")
-  resource viewport = exactViewport() as shape Viewport
   resource changelog = loadChangelog() as shape ChangelogDocument else empty()
   resource storedPrefs = loadPrefs() as shape Prefs else empty(appearance="system", accent="cobalt", haptics=true)
   mutation savedPrefs as shape Prefs
@@ -149,9 +164,15 @@ component Apps
     case none => language.resolvedLocale
   }
   resource live = live() as shape ConvexLive else empty(status="connecting")
+  resource surface = exactPage() as shape SurfaceInfo else empty(platform="web")
+  resource viewport = exactViewport() as shape ViewportInfo else empty(width=0)
   mutation checkedSession as shape AuthReply then sessionChecked
   mutation changedSession as shape AuthReply then sessionChanged
   mutation googleBrowser as shape ActionReply then googleBrowserFinished
+  mutation feedbackSubmission as shape FeedbackReply then feedbackSubmitted
+  state feedbackOpen = false
+  state feedbackReportId = ""
+  state feedbackError = ""
   state prefsLoaded = false
   state appearance = "system"
   state accentId = "cobalt"
@@ -249,6 +270,34 @@ component Apps
   action openPrivacy
     openURL(`${siteInfo.origin}/privacy`)
     pulse("selection")
+  action openFeedback
+    feedbackError = ""
+    feedbackOpen = true
+    pulse("selection")
+  action closeFeedback
+    feedbackOpen = false
+    feedbackReportId = ""
+    feedbackError = ""
+  action resetFeedback
+    feedbackReportId = ""
+    feedbackError = ""
+  action sendFeedback(kind: string, description: string, attachments: string[], includeDiagnostics: bool)
+    if not pending(feedbackSubmission)
+      feedbackError = ""
+      send feedbackSubmission = submitFeedback(kind, description, attachments, includeDiagnostics, top(nav).name, surface.platform, `${viewport.width}px`)
+  action feedbackSubmitted
+    match feedbackSubmission
+      case some(result)
+        if result.accepted
+          feedbackReportId = result.reportId
+          feedbackError = ""
+          pulse("success")
+        else
+          feedbackError = result.error != "" ? result.error : "submit-failed"
+          pulse("error")
+      case none
+        feedbackError = "submit-failed"
+        pulse("error")
   action copyAppVersion
     copyText(`${versionTitle} ${versionSubtitle}`)
     versionToast = true
@@ -407,7 +456,7 @@ component Apps
     waited = 0
 
   view
-    main testId="root" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow accent-color=activeAccentHex width="100%" height="100%" display="flex" flex-direction="column"
+    main testId="root" navigationKey=`${top(nav).id}` navigationBack=(feedbackOpen ? "feedback-dismiss" : "back") navigate=follow accent-color=activeAccentHex width="100%" height="100%" display="flex" flex-direction="column"
       for e in stack(nav) key=e.id
         if e.name == "settings"
           column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll="settings-list" position="absolute" inset=0 display="flex" flex-direction="column" align-items="stretch"
@@ -546,6 +595,11 @@ component Apps
                 section
                   link href=path("credentials") testId="credentials-link"
                     text t("keys.title")
+              section
+                button press=openFeedback appearance="none" width="100%" testId="open-feedback"
+                  row align-items="center" justify-content="space-between" width="100%" gap=10
+                    text t("feedback.trigger") font="-exact-body" color="-exact-label"
+                    image "symbol:forward-chevron" width=12 height=12 color="-exact-tertiary-label"
               if versionToast
                 section
                   text t("settings.versionCopied") font="-exact-footnote" color="-exact-secondary-label" role="status"
@@ -606,6 +660,10 @@ component Apps
                     link href=path("pricing") testId="pricing-link"
                       text t("billing.title")
       MacUpdater(liveRev=live.rev, liveReady=(live.status == "open" or live.status == "ready"), autoUpdate=autoUpdate, onAutoUpdateChange=toggleAutoUpdate)
+      if surface.platform == "macos"
+        button press=openFeedback -exact-menu="help" aria-label=t("feedback.menuItem") position="absolute" bottom=0 right=0 opacity=0 tabindex=-1 testId="help-feedback-menu"
+          text t("feedback.menuItem")
+      FeedbackSheet(open=feedbackOpen, linux=(surface.platform == "linux"), submitting=pending(feedbackSubmission), submittedId=feedbackReportId, errorMessage=feedbackErrorText(feedbackError), titleText=t("feedback.title"), bugLabel=t("feedback.bug"), feedbackLabel=t("feedback.feedback"), bugPlaceholder=t("feedback.bugPlaceholder"), feedbackPlaceholder=t("feedback.feedbackPlaceholder"), attachLabel=t("feedback.attach"), removeAttachmentLabel=t("feedback.removeAttachment"), diagnosticsLabel=t("feedback.diagnostics"), privacyNote=t("feedback.privacyNote"), cancelLabel=t("settings.cancel"), submitLabel=t("feedback.submit"), submittingLabel=t("feedback.submitting"), sentTitle=t("feedback.sentTitle"), sentBody=t("feedback.sentBody"), sendAnotherLabel=t("feedback.sendAnother"), doneLabel=t("updates.done"), onSubmit=sendFeedback, onDismiss=closeFeedback, onReset=resetFeedback)
 
 component StoreUpdate
   resource store = storeUpdateStatus() as shape StoreUpdateStatus else empty()
