@@ -293,14 +293,24 @@ from pathlib import Path
 import sys
 p = Path(sys.argv[1])
 s = p.read_text()
-old = "function settleLock("
-new = "function settleLock_UNUSED("
-for pat in ("function settleLock(", "export function settleLock("):
+for pat in ("export function settleLock(", "function settleLock("):
     if pat in s:
         idx = s.index(pat)
-        brace = s.index("{", idx)
-        s = s[:brace+1] + " if (process.env.EXACT_REPACK_NO_RUST === '1') return; " + s[brace+1:]
-        p.write_text(s)
+        i = s.index("(", idx)
+        depth = 0
+        while i < len(s):
+            ch = s[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        brace = s.index("{", i)
+        if "EXACT_REPACK_NO_RUST" not in s[brace:brace+80]:
+            s = s[:brace+1] + " if (process.env.EXACT_REPACK_NO_RUST === '1') return; " + s[brace+1:]
+            p.write_text(s)
         break
 PY
 fi
