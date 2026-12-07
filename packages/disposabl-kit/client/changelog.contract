@@ -75,7 +75,7 @@ component ChangelogView
   }
   derive headingText = match activeDay {
     case some(day) => day.label,
-    case none => document.appName != "" ? `What’s new in ${document.appName}.` : "Changelog"
+    case none => "What’s new"
   }
   task resetCopied when copied
     after(1800, clearCopied)
