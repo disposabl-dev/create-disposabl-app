@@ -134,7 +134,7 @@ CLI
   log_done "prepare-android"
 
   install -m 755 "$0" "$root/boat-smoke.sh"
-  for file in native.sh apple-linux.sh apple-linux-compat.py swift-6-release.asc windows-linux.sh build-windows-release.mjs windows-custom-base.mjs game-cache.sh; do
+  for file in native.sh apple-linux.sh apple-linux-compat.py swift-6-release.asc windows-linux.sh app-icon-gen.mjs build-windows-release.mjs windows-custom-base.mjs game-cache.sh; do
     install -m 644 "$script_dir/$file" "$root/$file"
   done
   chmod +x "$root/game-cache.sh"
@@ -490,7 +490,7 @@ vm_boot_id() {
 
 common_files=()
 for file in boat.sh checkout.sh android-tools.sh native.sh apple-linux.sh apple-linux-compat.py swift-6-release.asc \
-  windows-linux.sh build-windows-release.mjs windows-custom-base.mjs game-cache.sh; do
+  windows-linux.sh app-icon-gen.mjs build-windows-release.mjs windows-custom-base.mjs game-cache.sh; do
   common_files+=(--file "/tmp/$file=$script_dir/$file")
 done
 

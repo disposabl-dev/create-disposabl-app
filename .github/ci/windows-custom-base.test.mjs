@@ -1,55 +1,120 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ensureAppIcons, extractMonogram, generateAppIconSet, writePersonalizedAppIcons } from './app-icon-gen.mjs';
 import { customWindowsBaseTag } from './windows-custom-base.mjs';
 
 const ciDir = resolve(fileURLToPath(new URL('.', import.meta.url)));
 
-test('customWindowsBaseTag keys icon-only apps without custom Rust packages', () => {
+test('generateAppIconSet produces deterministic, personalized 1024x1024 opaque RGB PNGs and SVGs', () => {
+  assert.equal(extractMonogram('exact-demo'), 'ED');
+  assert.equal(extractMonogram('Daily Notes'), 'DN');
+  assert.equal(extractMonogram('pomodoro'), 'P');
+  assert.equal(extractMonogram('StarCatch'), 'SC');
+  assert.equal(extractMonogram('3d-chess'), '3C');
+
+  const first = generateAppIconSet('exact-demo');
+  const again = generateAppIconSet('exact-demo');
+  const other = generateAppIconSet('star-catch');
+
+  assert.deepEqual(first.lightPng, again.lightPng, 'light PNG is deterministic');
+  assert.deepEqual(first.darkPng, again.darkPng, 'dark PNG is deterministic');
+  assert.equal(first.lightSvg, again.lightSvg, 'light SVG is deterministic');
+  assert.notDeepEqual(first.lightPng, other.lightPng, 'different apps get personalized icons');
+  assert.notDeepEqual(first.lightPng, first.darkPng, 'dark icon differs from light icon');
+
+  for (const png of [first.lightPng, first.darkPng, other.lightPng]) {
+    assert.equal(png.readUInt32BE(0), 0x89504e47, 'valid PNG signature');
+    assert.equal(png.toString('latin1', 12, 16), 'IHDR');
+    assert.equal(png.readUInt32BE(16), 1024);
+    assert.equal(png.readUInt32BE(20), 1024);
+    assert.equal(png[24], 8, '8-bit depth');
+    assert.equal(png[25], 2, 'opaque RGB colorType=2 (no alpha)');
+  }
+  assert.match(first.lightSvg, /^<svg\b[\s\S]*<\/svg>\n$/);
+  assert.match(first.darkSvg, /^<svg\b[\s\S]*<\/svg>\n$/);
+});
+
+test('ensureAppIcons preserves existing PNG icons and auto-generates personalized icons when missing', () => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'app-icon-ensure-'));
+  try {
+    // 1. Missing icons field -> generates personalized icon.png + icon-dark.png and updates app.json
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({ name: 'Pulse Studio', id: 'dev.disposabl.app.pulse' }, null, 2));
+    const gen = ensureAppIcons(dir);
+    assert.equal(gen.generated, true);
+    assert.equal(gen.lightSrc, 'assets/icon.png');
+    assert.equal(gen.monogram, 'PS');
+    assert.ok(existsSync(resolve(dir, 'assets/icon.png')));
+    assert.ok(existsSync(resolve(dir, 'assets/icon-dark.png')));
+    const updated = JSON.parse(readFileSync(resolve(dir, 'app.json'), 'utf8'));
+    assert.equal(updated.icons[0].src, 'assets/icon.png');
+    assert.equal(updated.color_scheme_dark.icons[0].src, 'assets/icon-dark.png');
+
+    // 2. Subsequent call is a no-op once a valid PNG icon is present
+    const beforeBytes = readFileSync(resolve(dir, 'assets/icon.png'));
+    const noop = ensureAppIcons(dir);
+    assert.equal(noop.generated, false);
+    assert.deepEqual(readFileSync(resolve(dir, 'assets/icon.png')), beforeBytes);
+
+    // 3. Unreferenced assets/icon.png on disk + manifest without icons -> writes assets/generated-icon.png without clobbering
+    const dir2 = mkdtempSync(resolve(tmpdir(), 'app-icon-preserve-'));
+    try {
+      mkdirSync(resolve(dir2, 'assets'), { recursive: true });
+      writeFileSync(resolve(dir2, 'assets/icon.png'), Buffer.from('custom-unreferenced'));
+      writeFileSync(resolve(dir2, 'app.json'), JSON.stringify({ name: 'Orbit', icons: [] }, null, 2));
+      const res = ensureAppIcons(dir2);
+      assert.equal(res.generated, true);
+      assert.equal(res.lightSrc, 'assets/generated-icon.png');
+      assert.deepEqual(readFileSync(resolve(dir2, 'assets/icon.png')), Buffer.from('custom-unreferenced'));
+      assert.ok(existsSync(resolve(dir2, 'assets/generated-icon.png')));
+    } finally {
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('customWindowsBaseTag keys apps from manifest-selected icons without null workarounds', () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'win-base-tag-'));
   try {
     const exactRef = 'd0d834631152a8351d7d505ce8d3013bf27aebc9';
+    const manifest = { name: 'Demo App' };
+    writePersonalizedAppIcons(dir, 'Demo App', { manifest });
+
+    // No blind on-disk fallback when icons array is omitted/empty
     assert.equal(customWindowsBaseTag(dir, exactRef, []), null);
 
-    mkdirSync(resolve(dir, 'assets'), { recursive: true });
-    writeFileSync(resolve(dir, 'assets/icon.png'), Buffer.from('icon-v1'));
-    const tag1 = customWindowsBaseTag(dir, exactRef, []);
+    const iconEntry = [{ side: 256, icon: { src: 'assets/icon.png' } }];
+    const tag1 = customWindowsBaseTag(dir, exactRef, [], iconEntry);
     assert.match(tag1, /^disposabl-windows-repack-base-[0-9a-f]{12}\.exe\.zst$/);
 
     // Same inputs produce identical tag
-    assert.equal(customWindowsBaseTag(dir, exactRef, []), tag1);
+    assert.equal(customWindowsBaseTag(dir, exactRef, [], iconEntry), tag1);
 
     // Changing icon bytes invalidates tag
     writeFileSync(resolve(dir, 'assets/icon.png'), Buffer.from('icon-v2'));
-    const tag2 = customWindowsBaseTag(dir, exactRef, []);
+    const tag2 = customWindowsBaseTag(dir, exactRef, [], iconEntry);
     assert.notEqual(tag2, tag1);
 
-    // Explicit multi-icon array (including non-default icon paths) hashes deterministically regardless of order
-    writeFileSync(resolve(dir, 'assets/icon-dark.png'), Buffer.from('dark-icon'));
-    const a = customWindowsBaseTag(dir, exactRef, [], [{ icon: { src: 'assets/icon.png' } }, { icon: { src: 'assets/icon-dark.png' } }]);
-    const b = customWindowsBaseTag(dir, exactRef, [], [{ icon: { src: 'assets/icon-dark.png' } }, { icon: { src: 'assets/icon.png' } }]);
+    // Multi-icon array hashes deterministically regardless of order
+    const a = customWindowsBaseTag(dir, exactRef, [], [
+      { side: 256, icon: { src: 'assets/icon.png' } },
+      { side: 48, icon: { src: 'assets/icon-dark.png' } },
+    ]);
+    const b = customWindowsBaseTag(dir, exactRef, [], [
+      { side: 48, icon: { src: 'assets/icon-dark.png' } },
+      { side: 256, icon: { src: 'assets/icon.png' } },
+    ]);
     assert.equal(a, b);
     assert.notEqual(a, tag2);
 
-    // Explicit null icons (manifest has no Windows icon even though assets/icon.png exists on disk)
-    assert.equal(customWindowsBaseTag(dir, exactRef, [], null), null);
-    const pkgDir = resolve(dir, 'packages/demo/windows');
-    mkdirSync(resolve(pkgDir, 'src'), { recursive: true });
-    const manifestPath = resolve(pkgDir, 'exact.json');
-    const rootRs = resolve(pkgDir, 'src/lib.rs');
-    writeFileSync(manifestPath, JSON.stringify({ class: 'Demo', sources: { rust: ['src/lib.rs'] } }));
-    writeFileSync(rootRs, 'pub struct Demo;\n');
-    const fakePkg = [{ dirName: 'demo', extension: 'demo', className: 'Demo', manifestPath, root: rootRs }];
-    const withIcon = customWindowsBaseTag(dir, exactRef, fakePkg, [{ side: 256, icon: { src: 'assets/icon.png' } }]);
-    const withoutIcon = customWindowsBaseTag(dir, exactRef, fakePkg, null);
-    assert.ok(withIcon && withoutIcon && withIcon !== withoutIcon, 'explicit null icons must not collide with on-disk icon.png');
-
     // Changing EXACT_REF invalidates tag
-    const tagRef2 = customWindowsBaseTag(dir, '1111111111111111111111111111111111111111', []);
+    const tagRef2 = customWindowsBaseTag(dir, '1111111111111111111111111111111111111111', [], iconEntry);
     assert.notEqual(tagRef2, tag2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -57,7 +122,7 @@ test('customWindowsBaseTag keys icon-only apps without custom Rust packages', ()
 });
 
 test('CI cache & fallback shell scripts pass syntax checks and keep key invariants', () => {
-  for (const name of ['cache-build.sh', 'macos-release-cache.sh', 'deploy-fallback.sh', 'windows-linux.sh']) {
+  for (const name of ['cache-build.sh', 'macos-release-cache.sh', 'deploy-fallback.sh', 'windows-linux.sh', 'native.sh', 'boat.sh']) {
     execFileSync('bash', ['-n', resolve(ciDir, name)], { stdio: 'pipe' });
   }
 
@@ -81,6 +146,9 @@ test('CI cache & fallback shell scripts pass syntax checks and keep key invarian
 
   const winLinux = readFileSync(resolve(ciDir, 'windows-linux.sh'), 'utf8');
   assert.match(winLinux, /mscoree,mshtml=/);
+
+  const nativeSh = readFileSync(resolve(ciDir, 'native.sh'), 'utf8');
+  assert.match(nativeSh, /app-icon-gen\.mjs" --ensure/);
 });
 
 test('macos-release-cache patch_cargo_profile injects Swift -num-threads into current Exact swiftArgs', () => {

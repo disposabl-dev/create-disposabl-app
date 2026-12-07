@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { ensureAppIcons } from './app-icon-gen.mjs';
 import { buildAndUploadCustomWindowsBase, downloadCachedReleaseAsset, windowsHelperTag } from './windows-custom-base.mjs';
 
 const EXACT = process.env.EXACT;
@@ -37,7 +38,9 @@ const [
 ]);
 
 async function main() {
-  const app = resolveApp(resolve(appArg));
+  const resolvedAppDir = resolve(appArg);
+  ensureAppIcons(resolvedAppDir);
+  const app = resolveApp(resolvedAppDir);
   const trust = process.env.EXACT_UPDATE_TRUST ?? 'production';
 
   if (process.env.EXACT_SKIP_BEFORE_BUILD !== '1' && Array.isArray(app.manifest?.before_build) && app.manifest.before_build.length) {

@@ -62,37 +62,30 @@ export function discoverCustomWindowsPackages(appDir) {
   return out;
 }
 
-function resolveWindowsIconEntries(appDir, icons = undefined) {
+function resolveWindowsIconEntries(appDir, icons) {
+  if (!Array.isArray(icons) || icons.length === 0) return [];
   const entries = [];
-  if (icons === null) return entries;
-  if (Array.isArray(icons)) {
-    const seen = new Set();
-    for (const item of icons) {
-      const src = typeof item === 'string'
-        ? item
-        : (typeof item?.icon?.src === 'string' ? item.icon.src : (typeof item?.src === 'string' ? item.src : ''));
-      if (!src) continue;
-      const side = Number.isFinite(item?.side) ? String(item.side) : '';
-      const key = `${side}:${src}`;
-      if (seen.has(key)) continue;
-      const fullPath = resolve(appDir, src);
-      if (!existsSync(fullPath)) continue;
-      seen.add(key);
-      entries.push({ key, src, fullPath });
-    }
-    entries.sort((a, b) => a.key.localeCompare(b.key));
-    return entries;
+  const seen = new Set();
+  for (const item of icons) {
+    const src = typeof item === 'string'
+      ? item
+      : (typeof item?.icon?.src === 'string' ? item.icon.src : (typeof item?.src === 'string' ? item.src : ''));
+    if (!src) continue;
+    const side = Number.isFinite(item?.side) ? String(item.side) : '';
+    const key = `${side}:${src}`;
+    if (seen.has(key)) continue;
+    const fullPath = resolve(appDir, src);
+    if (!existsSync(fullPath)) continue;
+    seen.add(key);
+    entries.push({ key, src, fullPath });
   }
-  const fallback = resolve(appDir, 'assets/icon.png');
-  if (existsSync(fallback)) {
-    entries.push({ key: ':assets/icon.png', src: 'assets/icon.png', fullPath: fallback });
-  }
+  entries.sort((a, b) => a.key.localeCompare(b.key));
   return entries;
 }
 
-export function customWindowsBaseTag(appDir, exactRef, customPkgs = discoverCustomWindowsPackages(appDir), icons = undefined) {
+export function customWindowsBaseTag(appDir, exactRef, customPkgs = discoverCustomWindowsPackages(appDir), icons = []) {
   const iconEntries = resolveWindowsIconEntries(appDir, icons);
-  if (!exactRef || (customPkgs.length === 0 && iconEntries.length === 0)) return null;
+  if (!exactRef || iconEntries.length === 0) return null;
   const hash = createHash('sha256');
   hash.update('windows-custom-base-v2\0');
   hash.update(String(exactRef));
@@ -112,14 +105,10 @@ export function customWindowsBaseTag(appDir, exactRef, customPkgs = discoverCust
       hash.update('\0');
     });
   }
-  if (iconEntries.length === 0) {
-    hash.update('icon:none\0');
-  } else {
-    for (const icon of iconEntries) {
-      hash.update(`icon:${icon.key}\0`);
-      hash.update(readFileSync(icon.fullPath));
-      hash.update('\0');
-    }
+  for (const icon of iconEntries) {
+    hash.update(`icon:${icon.key}\0`);
+    hash.update(readFileSync(icon.fullPath));
+    hash.update('\0');
   }
   return `disposabl-windows-repack-base-${hash.digest('hex').slice(0, 12)}.exe.zst`;
 }
@@ -163,7 +152,7 @@ export function downloadCachedReleaseAsset(assetName, destPath, env = process.en
   }
 }
 
-export function downloadCustomWindowsBase(appDir, exactRef, destExePath, env = process.env, icons = undefined) {
+export function downloadCustomWindowsBase(appDir, exactRef, destExePath, env = process.env, icons = []) {
   const customPkgs = discoverCustomWindowsPackages(appDir);
   const tag = customWindowsBaseTag(appDir, exactRef, customPkgs, icons);
   if (!tag) return null;
@@ -351,10 +340,9 @@ fn main() {
 }
 `;
 
-export async function buildAndUploadCustomWindowsBase({ appDir, exactDir, exactRef, iconRes, icons = undefined, peImports, env = process.env }) {
-  if (!exactRef || !env.GH_TOKEN || !env.GITHUB_REPOSITORY || env.GITHUB_EVENT_NAME !== 'push') return false;
+export async function buildAndUploadCustomWindowsBase({ appDir, exactDir, exactRef, iconRes, icons = [], peImports, env = process.env }) {
+  if (!exactRef || !iconRes || !env.GH_TOKEN || !env.GITHUB_REPOSITORY || env.GITHUB_EVENT_NAME !== 'push') return false;
   const customPkgs = discoverCustomWindowsPackages(appDir);
-  if (customPkgs.length === 0 && (!iconRes || icons === null)) return false;
   const tag = customWindowsBaseTag(appDir, exactRef, customPkgs, icons);
   if (!tag) return false;
 

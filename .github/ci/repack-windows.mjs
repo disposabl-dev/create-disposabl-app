@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { ensureAppIcons } from './app-icon-gen.mjs';
 import { downloadCachedReleaseAsset, downloadCustomWindowsBase, windowsHelperTag } from './windows-custom-base.mjs';
 
 class RepackRefused extends Error {
@@ -54,7 +55,9 @@ function appendPayload(basePath, destPath, { plan, compat, hbc, meta }) {
 
 async function main() {
   const t0 = Date.now(), times = {}, mark = (k) => { times[k] = ((Date.now() - t0) / 1000).toFixed(2); };
-  const app = resolveApp(resolve(appArg));
+  const resolvedAppDir = resolve(appArg);
+  ensureAppIcons(resolvedAppDir);
+  const app = resolveApp(resolvedAppDir);
 
   if (app.manifest.game) refuse('a game builds in full');
   if (app.hasGpu || gpuModules(app.manifest).length) refuse('GPU crates require a full Windows build');
@@ -110,20 +113,21 @@ async function main() {
       refuse('preloads or native module shims require a full Windows build');
     }
     const icons = pickWindowsIcons(app.manifest, app.dir);
-    if (unsupported.length > 0 || icons) {
-      const customBasePath = resolve(work, 'CustomBase-windows.exe');
-      const custom = !unsupported.includes('unknown')
-        ? downloadCustomWindowsBase(app.dir, process.env.EXACT_REF, customBasePath, process.env, icons)
-        : null;
-      if (custom && unsupported.every((ext) => custom.extensions.includes(ext))) {
-        selectedBaseExe = customBasePath;
-        customBaseUsed = custom.tag;
-        mark('customBase');
-      } else if (unsupported.length > 0) {
-        refuse(`native Windows @exact/* packages (${unsupported.join(', ')}) are not in the universal base; falling back to full Cargo build`);
-      } else {
-        refuse('no cached Windows repack base for this app’s icon yet; falling back to full build to seed it');
-      }
+    if (!icons?.length) {
+      throw new Error('Windows app icon missing after ensureAppIcons()');
+    }
+    const customBasePath = resolve(work, 'CustomBase-windows.exe');
+    const custom = !unsupported.includes('unknown')
+      ? downloadCustomWindowsBase(app.dir, process.env.EXACT_REF, customBasePath, process.env, icons)
+      : null;
+    if (custom && unsupported.every((ext) => custom.extensions.includes(ext))) {
+      selectedBaseExe = customBasePath;
+      customBaseUsed = custom.tag;
+      mark('customBase');
+    } else if (unsupported.length > 0) {
+      refuse(`native Windows @exact/* packages (${unsupported.join(', ')}) are not in the universal base; falling back to full Cargo build`);
+    } else {
+      refuse('no cached Windows repack base for this app’s icon yet; falling back to full build to seed it');
     }
 
     const plan = readFileSync(resolve(bakeOut, 'app.plan'));
