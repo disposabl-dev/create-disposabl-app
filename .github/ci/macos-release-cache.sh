@@ -49,6 +49,8 @@ if "'-num-threads'" not in bs:
     )
     if count == 1:
         bp.write_text(updated)
+    else:
+        print("Warning: swiftArgs pattern did not match host/apple/build.mjs; skipping -num-threads patch", file=sys.stderr)
 PY
 }
 

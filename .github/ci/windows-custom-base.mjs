@@ -62,31 +62,35 @@ export function discoverCustomWindowsPackages(appDir) {
   return out;
 }
 
-function resolveWindowsIconEntries(appDir, icons = null) {
+function resolveWindowsIconEntries(appDir, icons = undefined) {
   const entries = [];
-  if (Array.isArray(icons) && icons.length > 0) {
+  if (icons === null) return entries;
+  if (Array.isArray(icons)) {
     const seen = new Set();
     for (const item of icons) {
       const src = typeof item === 'string'
         ? item
         : (typeof item?.icon?.src === 'string' ? item.icon.src : (typeof item?.src === 'string' ? item.src : ''));
-      if (!src || seen.has(src)) continue;
+      if (!src) continue;
+      const side = Number.isFinite(item?.side) ? String(item.side) : '';
+      const key = `${side}:${src}`;
+      if (seen.has(key)) continue;
       const fullPath = resolve(appDir, src);
       if (!existsSync(fullPath)) continue;
-      seen.add(src);
-      entries.push({ src, fullPath });
+      seen.add(key);
+      entries.push({ key, src, fullPath });
     }
-    entries.sort((a, b) => a.src.localeCompare(b.src));
+    entries.sort((a, b) => a.key.localeCompare(b.key));
     return entries;
   }
   const fallback = resolve(appDir, 'assets/icon.png');
   if (existsSync(fallback)) {
-    entries.push({ src: 'assets/icon.png', fullPath: fallback });
+    entries.push({ key: ':assets/icon.png', src: 'assets/icon.png', fullPath: fallback });
   }
   return entries;
 }
 
-export function customWindowsBaseTag(appDir, exactRef, customPkgs = discoverCustomWindowsPackages(appDir), icons = null) {
+export function customWindowsBaseTag(appDir, exactRef, customPkgs = discoverCustomWindowsPackages(appDir), icons = undefined) {
   const iconEntries = resolveWindowsIconEntries(appDir, icons);
   if (!exactRef || (customPkgs.length === 0 && iconEntries.length === 0)) return null;
   const hash = createHash('sha256');
@@ -108,10 +112,14 @@ export function customWindowsBaseTag(appDir, exactRef, customPkgs = discoverCust
       hash.update('\0');
     });
   }
-  for (const icon of iconEntries) {
-    hash.update(`icon:${icon.src}\0`);
-    hash.update(readFileSync(icon.fullPath));
-    hash.update('\0');
+  if (iconEntries.length === 0) {
+    hash.update('icon:none\0');
+  } else {
+    for (const icon of iconEntries) {
+      hash.update(`icon:${icon.key}\0`);
+      hash.update(readFileSync(icon.fullPath));
+      hash.update('\0');
+    }
   }
   return `disposabl-windows-repack-base-${hash.digest('hex').slice(0, 12)}.exe.zst`;
 }
@@ -155,7 +163,7 @@ export function downloadCachedReleaseAsset(assetName, destPath, env = process.en
   }
 }
 
-export function downloadCustomWindowsBase(appDir, exactRef, destExePath, env = process.env, icons = null) {
+export function downloadCustomWindowsBase(appDir, exactRef, destExePath, env = process.env, icons = undefined) {
   const customPkgs = discoverCustomWindowsPackages(appDir);
   const tag = customWindowsBaseTag(appDir, exactRef, customPkgs, icons);
   if (!tag) return null;
@@ -343,10 +351,10 @@ fn main() {
 }
 `;
 
-export async function buildAndUploadCustomWindowsBase({ appDir, exactDir, exactRef, iconRes, icons = null, peImports, env = process.env }) {
+export async function buildAndUploadCustomWindowsBase({ appDir, exactDir, exactRef, iconRes, icons = undefined, peImports, env = process.env }) {
   if (!exactRef || !env.GH_TOKEN || !env.GITHUB_REPOSITORY || env.GITHUB_EVENT_NAME !== 'push') return false;
   const customPkgs = discoverCustomWindowsPackages(appDir);
-  if (customPkgs.length === 0 && !iconRes) return false;
+  if (customPkgs.length === 0 && (!iconRes || icons === null)) return false;
   const tag = customWindowsBaseTag(appDir, exactRef, customPkgs, icons);
   if (!tag) return false;
 
@@ -452,8 +460,11 @@ ${patchBlock}
     const built = spawnSync(
       'cargo',
       [`+${pin}`, 'build', '--release', '--manifest-path', resolve(sbDir, 'Cargo.toml'), '--target', TARGET],
-      { cwd: sbDir, env: buildEnv, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' },
+      { cwd: sbDir, env: buildEnv, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 15 * 60 * 1000 },
     );
+    if (built.error?.code === 'ETIMEDOUT') {
+      throw new Error('cargo build for custom Windows repack base timed out after 15m');
+    }
     if (built.status !== 0) {
       throw new Error(`cargo build for custom Windows repack base failed (exit ${built.status})`);
     }

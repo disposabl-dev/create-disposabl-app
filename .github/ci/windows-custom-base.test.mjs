@@ -35,6 +35,19 @@ test('customWindowsBaseTag keys icon-only apps without custom Rust packages', ()
     assert.equal(a, b);
     assert.notEqual(a, tag2);
 
+    // Explicit null icons (manifest has no Windows icon even though assets/icon.png exists on disk)
+    assert.equal(customWindowsBaseTag(dir, exactRef, [], null), null);
+    const pkgDir = resolve(dir, 'packages/demo/windows');
+    mkdirSync(resolve(pkgDir, 'src'), { recursive: true });
+    const manifestPath = resolve(pkgDir, 'exact.json');
+    const rootRs = resolve(pkgDir, 'src/lib.rs');
+    writeFileSync(manifestPath, JSON.stringify({ class: 'Demo', sources: { rust: ['src/lib.rs'] } }));
+    writeFileSync(rootRs, 'pub struct Demo;\n');
+    const fakePkg = [{ dirName: 'demo', extension: 'demo', className: 'Demo', manifestPath, root: rootRs }];
+    const withIcon = customWindowsBaseTag(dir, exactRef, fakePkg, [{ side: 256, icon: { src: 'assets/icon.png' } }]);
+    const withoutIcon = customWindowsBaseTag(dir, exactRef, fakePkg, null);
+    assert.ok(withIcon && withoutIcon && withIcon !== withoutIcon, 'explicit null icons must not collide with on-disk icon.png');
+
     // Changing EXACT_REF invalidates tag
     const tagRef2 = customWindowsBaseTag(dir, '1111111111111111111111111111111111111111', []);
     assert.notEqual(tagRef2, tag2);
@@ -60,9 +73,11 @@ test('CI cache & fallback shell scripts pass syntax checks and keep key invarian
   assert.match(macosCache, /EXACT_UPDATE_GENESIS=1/);
 
   const deployFallback = readFileSync(resolve(ciDir, 'deploy-fallback.sh'), 'utf8');
-  const firstCall = deployFallback.indexOf('ensure_mac_ios_ota_tools');
-  const configureCall = deployFallback.indexOf('updates.mjs" configure');
-  assert.ok(firstCall > 0 && configureCall > firstCall, 'ensure_mac_ios_ota_tools must run before updates.mjs configure');
+  const step3Start = deployFallback.indexOf('# 3. Configure manifest');
+  assert.ok(step3Start > 0, 'step 3 marker found');
+  const earlyCall = deployFallback.indexOf('ensure_mac_ios_ota_tools', step3Start);
+  const configureCall = deployFallback.indexOf('updates.mjs" configure', step3Start);
+  assert.ok(earlyCall > step3Start && configureCall > earlyCall, 'ensure_mac_ios_ota_tools must be called in step 3 before updates.mjs configure');
 
   const winLinux = readFileSync(resolve(ciDir, 'windows-linux.sh'), 'utf8');
   assert.match(winLinux, /mscoree,mshtml=/);
