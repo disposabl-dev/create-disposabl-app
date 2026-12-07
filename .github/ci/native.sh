@@ -88,6 +88,8 @@ if sys.argv[2] == "android":
 else:
     old = """profile === 'release' ? ['--config','profile.release.lto="fat"']"""
     new = """['release','balanced'].includes(profile) ? ['--config',`profile.${profile}.lto="off"`,'--config',`profile.${profile}.codegen-units=16`]"""
+if new in source:
+    sys.exit(0)
 if source.count(old) != 1:
     sys.exit("Exact's Cargo profile hook has changed")
 path.write_text(source.replace(old, new))

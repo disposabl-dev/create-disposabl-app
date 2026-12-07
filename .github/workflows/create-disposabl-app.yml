@@ -29,7 +29,7 @@ jobs:
           bun test packages/backend/tests/config.test.ts packages/backend/tests/platform-compat.test.ts packages/backend/tests/changelog.test.ts packages/backend/tests/feedback.test.ts
       - working-directory: packages/create-disposabl-app
         run: |
-          node --test ../../.github/ci/updates.test.mjs ../../.github/ci/plugins.test.mjs ../../.github/ci/game-cache.test.mjs ../../.github/ci/sparkle.test.mjs ../../.github/ci/windows-custom-base.test.mjs
+          node --test ../../.github/ci/updates.test.mjs ../../.github/ci/plugins.test.mjs ../../.github/ci/game-cache.test.mjs ../../.github/ci/sparkle.test.mjs ../../.github/ci/windows-custom-base.test.mjs ../../.github/ci/patch-exact-sdk.test.mjs
           bun install --frozen-lockfile && bun run test
       - if: github.event_name == 'push'
         uses: actions/upload-artifact@v7.0.2
