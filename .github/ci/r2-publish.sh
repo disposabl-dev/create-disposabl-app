@@ -130,20 +130,8 @@ case "$PART" in
     STAGE="$WORK/kit"
     mkdir -p "$STAGE/sdk" "$STAGE/tools" "$STAGE/hermes" "$STAGE/apple/bin"
     rsync -a --exclude='/.git' --exclude='/target' "$EXACT/" "$STAGE/sdk/"
-    # Enable multi-touch on web pointer controls (allow secondary touch fingers on sibling buttons/pads)
-    python3 - "$STAGE/sdk/host/web-js/pointer.js" "$STAGE/sdk/host/web/input-glue.js" <<'PY'
-from pathlib import Path
-import sys
-for fp, old, new in [
-    (sys.argv[1], "if (!ev.isPrimary || s.held !== null || !enabled()) return;", "if ((!ev.isPrimary && ev.pointerType !== \"touch\") || s.held !== null || !enabled()) return;"),
-    (sys.argv[2], "if (!e.isPrimary || held !== null || !el.isConnected || disabled()) return;", "if ((!e.isPrimary && e.pointerType !== \"touch\") || held !== null || !el.isConnected || disabled()) return;"),
-]:
-    p = Path(fp)
-    if p.exists():
-        s = p.read_text()
-        if old in s:
-            p.write_text(s.replace(old, new, 1))
-PY
+    # Optional legacy web multi-touch patch (idempotent, syntax-verified).
+    bun "$SCRIPT_DIR/patch-exact-sdk.mjs" "$STAGE/sdk" --web-only
     "$STAGE/sdk/node_modules/.bin/tsc" --version >/dev/null
     printf '%s\n' "$EXACT_REF" > "$STAGE/EXACT_REF"
 
@@ -218,6 +206,18 @@ fi
 CODESIGN
       chmod +x "$STAGE/apple/bin/codesign"
     fi
+    # Pre-publish qualification gate: verify every runtime r2-kit.sh and SuperBase patch
+    # matches, passes JS syntax validation, and smoke-imports cleanly against this Exact SDK
+    # BEFORE uploading or moving R2's current/common.json pointer.
+    VERIFY_SDK="$WORK/sdk-verify"
+    cp -a "$STAGE/sdk" "$VERIFY_SDK"
+    bun "$SCRIPT_DIR/patch-exact-sdk.mjs" "$VERIFY_SDK" \
+      --ios-base-extensions "$WORK/ios-base-extensions.json" \
+      --strict --smoke-import
+    bun "$SCRIPT_DIR/patch-exact-sdk.mjs" "$VERIFY_SDK" \
+      --superbase --strict --smoke-import
+    rm -rf "$VERIFY_SDK"
+
     (cd "$STAGE" && tar -cf - . | zstd -T0 -3 -o "$WORK/repack-kit-common.tar.zst")
     r2_upload "$WORK/repack-kit-common.tar.zst" "${VERSION_PREFIX}/repack-kit-common.tar.zst"
 
@@ -240,20 +240,7 @@ CODESIGN
     apple_root=${EXACT_APPLE_ROOT:-$RUNNER_TEMP/exact-apple}
     export EXACT_APPLE_SDK="$apple_root/ios" EXACT_APPLE_LLVM_BIN=/usr/lib/llvm-23/bin
     export PATH="$apple_root/bin:$apple_root/swift/usr/bin:$EXACT_APPLE_LLVM_BIN:$PATH"
-    python3 - "$EXACT/host/apple/native-extras.mjs" "$EXACT/host/apple/link.mjs" <<'PY'
-from pathlib import Path
-import sys
-p = Path(sys.argv[1])
-src = p.read_text()
-old = "export const repackBase = ({ ios, tv, device, ipa, developmentArchive, distribution = false }, env = process.env) =>\n  !!(ios && !tv && (device ? ipa && developmentArchive : !ipa) && !distribution && env.EXACT_UPDATE_TRUST !== 'production' && experimental(env));"
-new = "export const repackBase = ({ ios, tv, device, ipa, developmentArchive, distribution = false }, env = process.env) =>\n  env.EXACT_SUPERBASE_BUILD === '1' || !!(ios && !tv && (device ? ipa && developmentArchive : !ipa) && !distribution && env.EXACT_UPDATE_TRUST !== 'production' && experimental(env));"
-if old in src: p.write_text(src.replace(old, new, 1))
-lp = Path(sys.argv[2])
-lsrc = lp.read_text()
-lold = "export function linksByPlan(production, args) {\n  return production ||"
-lnew = "export function linksByPlan(production, args) {\n  if (process.env.EXACT_SUPERBASE_BUILD === '1') return false;\n  return production ||"
-if lold in lsrc: lp.write_text(lsrc.replace(lold, lnew, 1))
-PY
+    bun "$SCRIPT_DIR/patch-exact-sdk.mjs" "$EXACT" --superbase --strict
     make_superbase_app "$WORK/template-base" ios
     cd "$WORK/template-base"
     EXACT_SUPERBASE_BUILD=1 EXACT_SUPERBASE_ALL_EXTS=1 EXACT_EXPERIMENTAL=1 EXACT_UPDATE_TRUST=production EXACT_UPDATE_GENESIS=1 \
@@ -285,20 +272,7 @@ PY
     printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/shim-bin/codesign"
     chmod +x "$WORK/shim-bin/codesign"
     export PATH="$WORK/shim-bin:$PATH"
-    python3 - "$EXACT/host/apple/native-extras.mjs" "$EXACT/host/apple/link.mjs" <<'PY'
-from pathlib import Path
-import sys
-p = Path(sys.argv[1])
-src = p.read_text()
-old = "export const repackBase = ({ ios, tv, device, ipa, developmentArchive, distribution = false }, env = process.env) =>\n  !!(ios && !tv && (device ? ipa && developmentArchive : !ipa) && !distribution && env.EXACT_UPDATE_TRUST !== 'production' && experimental(env));"
-new = "export const repackBase = ({ ios, tv, device, ipa, developmentArchive, distribution = false }, env = process.env) =>\n  env.EXACT_SUPERBASE_BUILD === '1' || !!(ios && !tv && (device ? ipa && developmentArchive : !ipa) && !distribution && env.EXACT_UPDATE_TRUST !== 'production' && experimental(env));"
-if old in src: p.write_text(src.replace(old, new, 1))
-lp = Path(sys.argv[2])
-lsrc = lp.read_text()
-lold = "export function linksByPlan(production, args) {\n  return production ||"
-lnew = "export function linksByPlan(production, args) {\n  if (process.env.EXACT_SUPERBASE_BUILD === '1') return false;\n  return production ||"
-if lold in lsrc: lp.write_text(lsrc.replace(lold, lnew, 1))
-PY
+    bun "$SCRIPT_DIR/patch-exact-sdk.mjs" "$EXACT" --superbase --strict
     make_superbase_app "$WORK/template-base" macos
     cd "$WORK/template-base"
     if [[ -f "$GITHUB_WORKSPACE/apps/apps/macos/modules/Updates.swift" ]]; then

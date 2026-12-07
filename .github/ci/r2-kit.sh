@@ -7,6 +7,7 @@ set -euo pipefail
 TARGET=${1:?Expected all|web|android|ios|macos|linux|windows|game-web}
 KIT_DIR=${2:-${RUNNER_TEMP:-/tmp}/exact-r2-kit}
 R2_BASE=${EXACT_R2_BASE_URL:-https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2}
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 mkdir -p "$KIT_DIR" "$KIT_DIR/bases"
 
@@ -204,115 +205,16 @@ fi
 EXACT_EXPORT="$KIT_DIR/sdk"
 [[ -d "$EXACT_CANONICAL" && ! -d "$EXACT_CANONICAL/.git" ]] && EXACT_EXPORT="$EXACT_CANONICAL"
 
-# Enable multi-touch on web pointer controls (allow secondary touch fingers on sibling buttons/pads)
-python3 - "$KIT_DIR/sdk/host/web-js/pointer.js" "$KIT_DIR/sdk/host/web/input-glue.js" <<'PY'
-from pathlib import Path
-import sys
-for fp, old, new in [
-    (sys.argv[1], "if (!ev.isPrimary || s.held !== null || !enabled()) return;", "if ((!ev.isPrimary && ev.pointerType !== \"touch\") || s.held !== null || !enabled()) return;"),
-    (sys.argv[2], "if (!e.isPrimary || held !== null || !el.isConnected || disabled()) return;", "if ((!e.isPrimary && e.pointerType !== \"touch\") || held !== null || !el.isConnected || disabled()) return;"),
-]:
-    p = Path(fp)
-    if p.exists():
-        s = p.read_text()
-        if old in s:
-            p.write_text(s.replace(old, new, 1))
-PY
-
-# Allow apps with strings/*.json localizations AND apps whose @exact/* packages are a subset of our Universal SuperBase to repack cleanly!
-if [[ -f "$KIT_DIR/sdk/host/apple/repack.mjs" ]]; then
-  python3 - "$KIT_DIR/sdk/host/apple/repack.mjs" "$KIT_DIR/bases/ios-base-extensions.json" <<'PY'
-from pathlib import Path
-import sys
-p = Path(sys.argv[1])
-ext_file = sys.argv[2]
-s = p.read_text()
-old1 = "export const withoutApp = ({ app: _app, icons: _icons, grantCeiling: _c, rustGrants: _r, javascriptGrants: _j, ...inputs }) => inputs;"
-new1 = """export const withoutApp = ({ app: _app, icons: _icons, grantCeiling: _c, rustGrants: _r, javascriptGrants: _j, localizations: _loc, grantPurposes: _gp, keys: _k, typescriptModule: _tm, capabilities, ...inputs }) => {
-  if (!capabilities || typeof capabilities !== 'object') return { ...inputs, ...(capabilities === undefined ? {} : { capabilities }) };
-  // ExactAudioHost reads this preference from the Info.plist that repack regenerates.
-  const { audioSession: _audioSession, ...nativeCapabilities } = capabilities;
-  return { ...inputs, capabilities: nativeCapabilities };
-};"""
-if old1 in s:
-    s = s.replace(old1, new1, 1)
-old_binding = "  const fields = differs.includes('inputs') ? Object.keys(withoutApp({ ...baseCompat.inputs, ...compat.inputs })).filter(key => canonical(baseCompat.inputs?.[key] ?? null) !== canonical(compat.inputs?.[key] ?? null)).map(key => `inputs.${key}`) : [];"
-new_binding = """  const baseInputs = withoutApp(baseCompat.inputs ?? {}), nextInputs = withoutApp(compat.inputs ?? {});
-  const fields = differs.includes('inputs') ? Object.keys({ ...baseInputs, ...nextInputs }).filter(key => canonical(baseInputs[key] ?? null) !== canonical(nextInputs[key] ?? null)).map(key => `inputs.${key}`) : [];"""
-if old_binding in s:
-    s = s.replace(old_binding, new_binding, 1)
-old_env = "  let env = withHostDeployment({ ...process.env, ...developmentBuildEnv(), EXACT_WIDGET_GALLERY: '0', SDKROOT: sdk, MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET || HOST_MACOS, IPHONEOS_DEPLOYMENT_TARGET: compiledTargets(app, 'development').ios, EXACT_APPLE_LINK: 'all' });\n  if (env.EXACT_UPDATE_TRUST && env.EXACT_UPDATE_TRUST !== 'development') refuse('only a development archive repacks');"
-new_env = "  const _trust = process.env.EXACT_UPDATE_TRUST || 'development';\n  let env = withHostDeployment({ ...process.env, ...(_trust === 'production' ? {} : developmentBuildEnv()), EXACT_UPDATE_TRUST: _trust, EXACT_WIDGET_GALLERY: '0', SDKROOT: sdk, MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET || HOST_MACOS, IPHONEOS_DEPLOYMENT_TARGET: compiledTargets(app, _trust).ios, EXACT_APPLE_LINK: 'all' });\n  if (env.EXACT_UPDATE_TRUST && env.EXACT_UPDATE_TRUST !== 'development' && process.env.EXACT_REPACK_ALLOW_PRODUCTION !== '1') refuse('only a development archive repacks');"
-if old_env in s:
-    s = s.replace(old_env, new_env, 1)
-s = s.replace("trust: 'development' });", "trust: env.EXACT_UPDATE_TRUST || 'development' });")
-old_done = "    console.log(`host/apple: ${ipa}"
-new_done = "    if (env.EXACT_UPDATE_TRUST === 'production' && process.env.EXACT_REPACK_RECEIPT_HELPER) {\n      const { writeRepackBuildReceipt } = await import(process.env.EXACT_REPACK_RECEIPT_HELPER);\n      await writeRepackBuildReceipt({ app, platform: 'ios', target: TARGET, bakedDir: baked, artifactPath: resolve(ipa), env });\n    }\n    console.log(`host/apple: ${ipa}"
-if old_done in s:
-    s = s.replace(old_done, new_done, 1)
-old2 = "    if (baseReceipt.build.nativeExtras !== extras) refuse('the app\\'s Swift module inputs changed (a package use or import, data words, or the theme of an app with Swift)');"
-new2 = f"""    if (baseReceipt.build.nativeExtras !== extras) {{
-      const baseExts = existsSync({ext_file!r}) ? new Set(JSON.parse(readFileSync({ext_file!r}, 'utf8'))) : new Set();
-      const mods = app.modulesFor('ios');
-      const {{ appleImplementations }} = await import('../../js/bake/src/typescript.mjs');
-      const {{ nativePackageConfig }} = await import('../../js/bake/src/package-config.mjs');
-      const impls = appleImplementations(app.dir, 'ios', graph.extensions ?? {{}}, graph.contractSources ?? []);
-      const customNativeConfig = (mods.tags?.length ?? 0) > 0 ||
-        Object.keys(nativePackageConfig(app.manifest, 'ios', env, true)).length > 0 ||
-        impls.some(impl => impl.swiftPackages || impl.objc?.length || impl.objcModule);
-      // The stock StoreUpdate module has no app theme references. Require the SDK implementation
-      // itself before allowing a different forma file alongside a composed Swift module.
-      const stockStoreUpdate = new URL('../../packages/store-update/apple/StoreUpdate.swift', import.meta.url);
-      const usesNativeTheme = impls.some(impl => impl.swiftPackageInterface !== '@exact/store-update' ||
-        impl.sources.length !== 1 || !existsSync(stockStoreUpdate) ||
-        !readFileSync(impl.sources[0]).equals(readFileSync(stockStoreUpdate)));
-      const hasCustomSwift = (mods.apple?.length ?? 0) > 0 || (mods.frameworks?.length ?? 0) > 0 ||
-        (usesNativeTheme && existsSync(resolve(app.dir, 'app.forma'))) || Boolean(app.manifest?.data?.length);
-      const unknownExt = impls.find(x => !baseExts.has(x.extension))?.extension;
-      if (hasCustomSwift || customNativeConfig || unknownExt || baseExts.size === 0) {{
-        refuse(unknownExt ? `extension ${{unknownExt}} is not pre-compiled in the universal iOS base` : 'the app\\'s custom Swift/forma/data inputs require a full build');
-      }}
-    }}"""
-if old2 in s:
-    s = s.replace(old2, new2, 1)
-# Avoid `{ ...app }` eagerly triggering the `app.rust` getter (which runs `cargo metadata` / `rustup` toolchain download during zero-Rust repack!)
-s = s.replace("{ ...app, id: app.id, widgetTV: false, widgetHost: false }", "Object.assign(Object.create(app), { id: app.id, widgetTV: false, widgetHost: false })")
-s = s.replace("{ ...app, id: baseId }", "Object.assign(Object.create(app), { id: baseId })")
-old_rcpt_pat = r"const written = receipt\([^\n]+\n\s*writeFileSync\(resolve\(bundle, 'receipt\.json'\),[^\n]+;"
-new_rcpt = "if (process.env.EXACT_REPACK_FAST_RECEIPT === '1') { writeFileSync(resolve(bundle, 'receipt.json'), JSON.stringify({ exact: 1, compatibilityId: compat.id, repackedFrom: baseCompat.id }) + '\\n'); } else { const written = receipt(app, { compatibilityId: compat.id, build, composition: baseReceipt.composition, platform: 'ios', target: TARGET, sdk, identity: '-', profile: null, entitlements: readFileSync(ent, 'utf8'), gpu: null, development: null, repackedFrom: baseCompat.id }); writeFileSync(resolve(bundle, 'receipt.json'), whole ? written : shippedReceipt(written)); }"
-import re
-s = re.sub(old_rcpt_pat, lambda _m: new_rcpt, s, count=1)
-p.write_text(s)
-PY
-fi
-
-# Guard settleLock during zero-Rust repack so infoPlist/entitlements never trigger a 20s rustup toolchain download!
-if [[ -f "$KIT_DIR/sdk/scripts/app-shells.mjs" ]]; then
-  python3 - "$KIT_DIR/sdk/scripts/app-shells.mjs" <<'PY'
-from pathlib import Path
-import sys
-p = Path(sys.argv[1])
-s = p.read_text()
-for pat in ("export function settleLock(", "function settleLock("):
-    if pat in s:
-        idx = s.index(pat)
-        i = s.index("(", idx)
-        depth = 0
-        while i < len(s):
-            ch = s[i]
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        brace = s.index("{", i)
-        if "EXACT_REPACK_NO_RUST" not in s[brace:brace+80]:
-            s = s[:brace+1] + " if (process.env.EXACT_REPACK_NO_RUST === '1') return; " + s[brace+1:]
-            p.write_text(s)
-        break
-PY
+# Apply idempotent, syntax-verified Exact SDK patches (web multi-touch, Apple repack,
+# zero-Rust settleLock guard, and prebuilt exact-bake override).
+if [[ -d "$KIT_DIR/sdk" ]]; then
+  PATCH_ARGS=("$SCRIPT_DIR/patch-exact-sdk.mjs" "$KIT_DIR/sdk" --ios-base-extensions "$KIT_DIR/bases/ios-base-extensions.json")
+  [[ -x "$KIT_DIR/tools/exact-bake" ]] || PATCH_ARGS+=(--no-verify-heads)
+  if command -v bun >/dev/null 2>&1; then
+    bun "${PATCH_ARGS[@]}"
+  else
+    node "${PATCH_ARGS[@]}"
+  fi
 fi
 
 # Wire web tools & hermesc into standard Exact cache paths (fast symlinks)
@@ -375,18 +277,6 @@ if [[ -n "$EXACT_REF" && -x "$KIT_DIR/tools/exact-bake" && -x "$KIT_DIR/tools/ex
   mkdir -p "$HOME/.cache/exact/ota-tools/$EXACT_REF"
   ln -sfn "$KIT_DIR/tools/exact-bake" "$HOME/.cache/exact/ota-tools/$EXACT_REF/exact-bake"
   ln -sfn "$KIT_DIR/tools/exact-js-bake" "$HOME/.cache/exact/ota-tools/$EXACT_REF/exact-js-bake"
-fi
-if [[ -f "$KIT_DIR/sdk/scripts/verify-heads.mjs" && -x "$KIT_DIR/tools/exact-bake" ]]; then
-  python3 - "$KIT_DIR/sdk/scripts/verify-heads.mjs" <<'PY'
-from pathlib import Path
-import sys
-p = Path(sys.argv[1])
-s = p.read_text()
-marker = "if (process.env.EXACT_GRAPH_TOOL)"
-old = "function exactBake() {\n"
-if marker not in s and old in s:
-    p.write_text(s.replace(old, old + "  if (process.env.EXACT_GRAPH_TOOL) return process.env.EXACT_GRAPH_TOOL;\n", 1))
-PY
 fi
 HERMES_DIR=$(dirname "$(find "$KIT_DIR/hermes" -type f -name hermesc -print -quit 2>/dev/null || true)" 2>/dev/null || true)
 # hermesc is inside <bundle>/bin/hermesc -> HERMES_LEAN_SYS_DIR is <bundle>
