@@ -100,6 +100,16 @@ const sources: Sources = {
   },
   createKey: ([name, write]) => changeCredentials({ operation: 'create', name, write }),
   revokeConnection: ([id]) => changeCredentials({ operation: 'revoke', id }),
+  loadChangelog: async () => {
+    const empty = { appName: "", platforms: [], days: [], totalChanges: 0, markdown: "" };
+    if (exactHost() !== "web") return empty;
+    try {
+      const response = await fetch(new URL("/changelog.json", authCallback()).href);
+      return response.ok ? await response.json() : empty;
+    } catch {
+      return empty;
+    }
+  },
   locales: () => ({ choices: languages }),
   live: () => client.live(),
   loadAppFeatures: async ([rev]) => {

@@ -5,6 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { platform } from "./platform";
 import { detectBreakingChanges, extractContract } from "./platform-compat.mjs";
+import { writeChangelogGenerated } from "./changelog-build.mjs";
 import { resolvePluginOrigin, writePlugins } from "./plugins-build.mjs";
 
 const rootDir = fileURLToPath(new URL("../../..", import.meta.url));
@@ -148,6 +149,7 @@ async function generate({ acceptBreaking = false, interactive = true }: { accept
 
   await writeGenerated(registryPath, registry);
   await writeGenerated(contractPath, contractJson, false);
+  writeChangelogGenerated(rootDir);
   const disposablConfig = await Bun.file(resolve(rootDir, "disposabl.json")).json();
   if (platform.plugins.length === 0 || resolvePluginOrigin(disposablConfig)) {
     writePlugins(rootDir);

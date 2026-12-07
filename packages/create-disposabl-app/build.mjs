@@ -8,7 +8,7 @@ const root = join(import.meta.dirname, "../..");
 const skillsRoot = "packages/skills";
 const templatePaths = [
   skillsRoot,
-  ".gitignore", "package.json", "scripts/dev.mjs", "scripts/dev-web.mjs", "scripts/exact.mjs",
+  ".changelog/.gitkeep", ".gitignore", "package.json", "scripts/dev.mjs", "scripts/dev-web.mjs", "scripts/exact.mjs",
   "README.md", "apps/apps", "packages/.gitignore", "packages/package.json", "packages/bun.lock",
   "packages/backend", "packages/disposabl-kit", "packages/sdk",
 ];
