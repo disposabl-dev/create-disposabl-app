@@ -155,8 +155,17 @@ case "$PHASE" in
     gen="$EXACT/host/apple/Sources/ExactCore/GeneratedBatch.swift"
     [[ -f "$gen" ]] && cp -p "$gen" "$CARGO_TARGET_DIR/GeneratedBatch.swift"
 
+    # Prebuild & cache macOS OTA publisher binaries so `updates.mjs seed ios` runs in ~15s instead of ~15m.
+    if [[ "$PLATFORM" == ios ]]; then
+      pin=$(EXACT="$EXACT" bun -e 'console.log(Bun.TOML.parse(await Bun.file(process.env.EXACT + "/rust-toolchain.toml").text()).toolchain.channel)')
+      cargo +"$pin" build -q --release --locked --manifest-path "$EXACT/Cargo.toml" -p exact-bake -p exact-js-bake
+      ota_dir="$HOME/.cache/exact/ota-tools/$EXACT_REF"
+      mkdir -p "$ota_dir"
+      cp -f "$CARGO_TARGET_DIR/release/exact-bake" "$CARGO_TARGET_DIR/release/exact-js-bake" "$ota_dir/"
+    fi
+
     paths=()
-    for p in .cargo/registry/cache .cargo/registry/index .cargo/registry/src .cargo/git/db .cargo/hermes-lean-sys .cache/exact-release/cargo; do
+    for p in .cargo/registry/cache .cargo/registry/index .cargo/registry/src .cargo/git/db .cargo/hermes-lean-sys .cache/exact-release/cargo ".cache/exact/ota-tools/$EXACT_REF"; do
       [[ -e "$HOME/$p" ]] && paths+=("$p")
     done
 

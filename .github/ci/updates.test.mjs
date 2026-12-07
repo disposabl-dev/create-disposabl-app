@@ -189,19 +189,118 @@ test('restored publisher tools are passed to Exact without rebuilding', async ()
   assert.equal(state.preparations(), 0);
 });
 
-test('an upstream revision changes the source fingerprint without rotating the signing key', () => {
+test('an upstream SDK revision never rotates the signing key or forces rebuilds when app sources are unchanged', () => {
   const env = { ...process.env, GITHUB_REPOSITORY: 'owner/repo', CONVEX_ORIGIN: 'wss://example.invalid', CONVEX_SITE_ORIGIN: 'https://example.invalid' };
-  const first = appInputs(env, 'a'.repeat(40));
-  const second = appInputs(env, 'b'.repeat(40));
-  assert.notEqual(first.fingerprint, second.fingerprint);
-  assert.equal(appInputs(env, 'a'.repeat(40), { platform: 'android' }).fingerprint,
-    appInputs(env, 'b'.repeat(40), { platform: 'android' }).fingerprint);
-  assert.equal(appInputs(env, 'a'.repeat(40), { platform: 'windows' }).fingerprint,
-    appInputs(env, 'b'.repeat(40), { platform: 'windows' }).fingerprint);
+  for (const platform of ['android', 'ios', 'macos', 'linux', 'windows']) {
+    const first = appInputs(env, 'a'.repeat(40), { platform });
+    const second = appInputs(env, 'b'.repeat(40), { platform });
+    assert.equal(first.fingerprint, second.fingerprint);
+    assert.equal(first.binaryTag, second.binaryTag);
+    assert.deepEqual(first.native, second.native);
+    assert.equal(updateSigner(key, signerScope({ ...env, EXACT_REF: 'a'.repeat(40) }, platform), canonical).publicKey,
+      updateSigner(key, signerScope({ ...env, EXACT_REF: 'b'.repeat(40) }, platform), canonical).publicKey);
+  }
   assert.equal(windowsFingerprint(env, 'a'.repeat(40)), windowsFingerprint(env, 'b'.repeat(40)));
-  assert.deepEqual(first.native, second.native);
-  assert.equal(updateSigner(key, signerScope({ ...env, EXACT_REF: 'a'.repeat(40) }, 'ios', first.native), canonical).publicKey,
-    updateSigner(key, signerScope({ ...env, EXACT_REF: 'b'.repeat(40) }, 'ios', second.native), canonical).publicKey);
+});
+
+test('web-only assets, other-platform files, and OTA assets stay off native rebuilds while launcher icons and version bump binaryTag', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'exact-platform-inputs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+  const write = (rel, body) => {
+    const full = join(dir, rel);
+    execFileSync('mkdir', ['-p', join(full, '..')]);
+    writeFileSync(full, body);
+  };
+  const commit = msg => {
+    git('add', '-A');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', msg);
+  };
+  git('init', '--quiet');
+  const manifest = {
+    id: 'dev.example.app',
+    version: '1.0.0',
+    icons: [{ src: 'assets/icon.png', type: 'image/png', sizes: '1024x1024' }],
+    host: {
+      web: { head: [{ link: { rel: 'stylesheet', href: '/assets/landing/landing.css?v=1' } }] },
+      ios: { minimumOS: '17.0' },
+      macos: { minimumOS: '14.0', window: { width: 900, height: 700 } },
+    },
+  };
+  write('app.json', JSON.stringify(manifest, null, 2) + '\n');
+  write('app.contract', 'component App\n  view\n    text "Hi"\n');
+  write('assets/icon.png', 'png-v1');
+  write('assets/landing/landing.css', 'body { color: #000; }\n');
+  write('assets/platform-web.js', 'console.log(1);\n');
+  write('gradle.lockfile', 'lock-v1\n');
+  write('macos/modules/Updates.swift', 'let v = 1\n');
+  commit('initial');
+
+  const env = { ...process.env, GITHUB_REPOSITORY: 'owner/repo', CONVEX_ORIGIN: 'wss://example.invalid', CONVEX_SITE_ORIGIN: 'https://example.invalid' };
+  const exact = 'a'.repeat(40);
+  const snap = () => Object.fromEntries(['android', 'ios', 'macos', 'linux', 'windows'].map(p => [p, appInputs(env, exact, { dir, platform: p })]));
+  const base = snap();
+  const baseIosKey = updateSigner(key, signerScope(env, 'ios'), canonical).publicKey;
+
+  // 1. Web-only CSS, host.web.head cache buster, tests, and docs must not change ANY native fingerprint or binaryTag.
+  manifest.host.web.head[0].link.href = '/assets/landing/landing.css?v=2';
+  write('app.json', JSON.stringify(manifest, null, 2) + '\n');
+  write('assets/landing/landing.css', 'body { color: #111; }\n');
+  write('assets/platform-web.js', 'console.log(2);\n');
+  write('app.test.contract', 'test "ok"\n');
+  write('NOTES.md', 'docs\n');
+  commit('web-only tweak');
+  const afterWeb = snap();
+  for (const p of ['android', 'ios', 'macos', 'linux', 'windows']) {
+    assert.equal(afterWeb[p].fingerprint, base[p].fingerprint, `${p} should ignore web-only changes`);
+    assert.equal(afterWeb[p].binaryTag, base[p].binaryTag);
+  }
+
+  // 2. Non-icon assets (carried by Exact OTA) change fingerprint without changing native inputs, binaryTag, or signing key.
+  write('assets/convex-dashboard.html', '<html></html>\n');
+  commit('add ota asset');
+  const afterAsset = snap();
+  for (const p of ['android', 'ios', 'macos', 'linux', 'windows']) {
+    assert.notEqual(afterAsset[p].fingerprint, base[p].fingerprint);
+    assert.equal(afterAsset[p].binaryTag, base[p].binaryTag);
+    assert.deepEqual(afterAsset[p].native, base[p].native);
+  }
+  assert.equal(updateSigner(key, signerScope(env, 'ios'), canonical).publicKey, baseIosKey);
+
+  // 3. Platform-specific native edits only affect their own platform.
+  write('macos/modules/Updates.swift', 'let v = 2\n');
+  commit('macos swift edit');
+  const afterMac = snap();
+  assert.notEqual(afterMac.macos.fingerprint, afterAsset.macos.fingerprint);
+  for (const p of ['android', 'ios', 'linux', 'windows']) {
+    assert.equal(afterMac[p].fingerprint, afterAsset[p].fingerprint, `${p} should ignore macos Swift edits`);
+  }
+
+  write('gradle.lockfile', 'lock-v2\n');
+  commit('android gradle edit');
+  const afterGradle = snap();
+  assert.notEqual(afterGradle.android.fingerprint, afterMac.android.fingerprint);
+  for (const p of ['ios', 'macos', 'linux', 'windows']) {
+    assert.equal(afterGradle[p].fingerprint, afterMac[p].fingerprint, `${p} should ignore gradle.lockfile`);
+  }
+
+  // 4. Replacing launcher icon bytes or bumping version updates binaryTag and forces a new native binary via deliver().
+  write('assets/icon.png', 'png-v2');
+  commit('update launcher icon');
+  const afterIcon = snap();
+  assert.notEqual(afterIcon.ios.binaryTag, afterGradle.ios.binaryTag);
+  assert.equal(updateSigner(key, signerScope(env, 'ios'), canonical).publicKey, baseIosKey);
+
+  const state = fixture('ios');
+  state.found[0].head.release = `fixture-bin-${afterGradle.ios.binaryTag}-src-${afterGradle.ios.fingerprint}`;
+  const iconOutcome = await deliver({
+    sdk: state.sdk, app: { dir: '.', workspace: '.', target: '.', manifest: { deploy: releaseDelivery({}, 'ios', signer.publicKey) } },
+    origin: {}, platform: 'ios', channel: 'base-ios-1', signer,
+    fingerprint: afterIcon.ios.fingerprint, binaryTag: afterIcon.ios.binaryTag, seed: false,
+    env: { GITHUB_SHA: 'a'.repeat(40), EXACT_OTA_TOOLS_READY: '1' },
+  });
+  assert.equal(iconOutcome, 'native');
+  assert.deepEqual(state.counts(), [0, 0]);
 });
 
 test('native planning materializes an offline entry and fingerprints it consistently through seeding', t => {

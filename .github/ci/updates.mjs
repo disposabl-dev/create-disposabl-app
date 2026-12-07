@@ -37,29 +37,126 @@ export function ensureAppEntry(dir, manifest) {
   }
 }
 
-// Push carries static assets forward. Keep those files (including app icons),
-// build hooks, dependencies and native sources in the native signing scope.
-const docs = path => /^(?:AGENTS|CLAUDE|README)\.md$/i.test(path);
-const content = path => /^(?:[^/]+\.(?:ts|contract)|strings\/[^/]+\.json)$/.test(path);
+// Docs, tests, and editor files never affect built apps or OTAs.
+const ignored = path =>
+  /^(?:AGENTS|CLAUDE|README)\.md$/i.test(path) ||
+  /\.md$/i.test(path) ||
+  /\.test\.[^/]+$/.test(path) ||
+  path === '.gitignore' ||
+  path.startsWith('.vscode/');
 
-export function appInputs(env, exactRef, { dir = process.cwd(), generatedEntry = false, platform } = {}) {
+// Web-only stylesheets and host.web.head helper scripts are never executed by native hosts.
+const webOnly = path =>
+  path === 'assets/platform-web.js' ||
+  /^assets\/landing\/[^/]+\.(?:css|js)$/.test(path) ||
+  /\.css$/i.test(path);
+
+const nativePlatforms = new Set(['android', 'ios', 'macos', 'linux', 'windows']);
+
+function belongsToOtherPlatform(filePath, platform) {
+  if (!nativePlatforms.has(platform)) return false;
+  if (platform !== 'android' && (filePath === 'gradle.lockfile' || filePath === 'gradle-verification.xml' ||
+      filePath.startsWith('android/') || filePath.startsWith('modules/android/'))) return true;
+  if (platform !== 'ios' && (filePath.startsWith('ios/') || filePath.startsWith('modules/ios/'))) return true;
+  if (platform !== 'macos' && (filePath.startsWith('macos/') || filePath.startsWith('modules/macos/'))) return true;
+  if (platform !== 'ios' && platform !== 'macos' && filePath.startsWith('modules/apple/')) return true;
+  if (platform !== 'linux' && (filePath.startsWith('linux/') || filePath.startsWith('modules/linux/'))) return true;
+  if (platform !== 'windows' && (filePath.startsWith('windows/') || filePath.startsWith('modules/windows/'))) return true;
+  return false;
+}
+
+// OTA carries contracts, TypeScript modules, localization catalogs, and non-icon assets/deck files.
+const otaDelivered = path =>
+  /^(?:[^/]+\.(?:ts|contract)|strings\/[^/]+\.json|(?:assets|deck)\/.+)$/.test(path);
+
+function normalizeNativeManifest(raw, platform) {
+  try {
+    const manifest = JSON.parse(raw);
+    if (!manifest || typeof manifest !== 'object') return raw;
+    const normalized = { ...manifest };
+    delete normalized.deploy;
+    if (normalized.host && typeof normalized.host === 'object') {
+      if (nativePlatforms.has(platform)) {
+        normalized.host = normalized.host[platform] !== undefined ? { [platform]: normalized.host[platform] } : {};
+      } else {
+        const { web: _web, ...rest } = normalized.host;
+        normalized.host = rest;
+      }
+    }
+    return JSON.stringify(normalized);
+  } catch {
+    return raw;
+  }
+}
+
+function launcherIconPaths(manifest, platform) {
+  const paths = new Set();
+  const add = src => { if (typeof src === 'string' && src) paths.add(src.replace(/^\.?\//, '')); };
+  for (const icon of manifest?.icons ?? []) add(icon?.src);
+  for (const icon of manifest?.color_scheme_dark?.icons ?? []) add(icon?.src);
+  for (const alt of manifest?.alternate_icons ?? []) {
+    for (const icon of alt?.icons ?? []) add(icon?.src);
+  }
+  const launch = platform === 'android' ? manifest?.host?.android?.launchImage : manifest?.host?.ios?.launchImage;
+  add(launch?.src);
+  add(launch?.color_scheme_dark?.src);
+  return paths;
+}
+
+export function appInputs(env, _exactRef, { dir = process.cwd(), generatedEntry = false, platform } = {}) {
   const rows = execFileSync('git', ['ls-tree', '-rz', 'HEAD', '--', '.'], { cwd: dir, env, encoding: 'utf8' })
     .split('\0').filter(Boolean);
   const path = row => row.slice(row.indexOf('\t') + 1);
-  const sources = rows.filter(row => !docs(path(row)));
-  // A refreshed SDK does not justify replacing the installed APK or Windows zip if the app itself is unchanged.
-  const fingerprintInputs = (platform === 'android' || platform === 'windows') ? [sources] : [exactRef, sources];
-  if (generatedEntry && !sources.some(row => path(row) === 'app.ts')) {
+  const isNative = nativePlatforms.has(platform);
+
+  let committedManifest = null;
+  let committedManifestRaw = null;
+  if (rows.some(row => path(row) === 'app.json')) {
+    try {
+      committedManifestRaw = execFileSync('git', ['show', 'HEAD:app.json'], { cwd: dir, env, encoding: 'utf8' });
+      committedManifest = JSON.parse(committedManifestRaw);
+    } catch {}
+  }
+
+  const iconPaths = launcherIconPaths(committedManifest, platform);
+  const sources = [];
+  const iconRows = [];
+  for (const row of rows) {
+    const filePath = path(row);
+    if (ignored(filePath)) continue;
+    if (isNative && (webOnly(filePath) || belongsToOtherPlatform(filePath, platform))) continue;
+    if (iconPaths.has(filePath)) iconRows.push(row);
+    if (filePath === 'app.json' && committedManifestRaw !== null) {
+      sources.push(`app.json\t${sha256(normalizeNativeManifest(committedManifestRaw, platform))}`);
+    } else {
+      sources.push(row);
+    }
+  }
+
+  // Never include exactRef in the source fingerprint: a 6-hour SDK cache refresh must not
+  // trigger rebuilds or no-op OTAs when the app's own platform-relevant sources are unchanged.
+  const fingerprintInputs = [sources];
+  if (generatedEntry && !rows.some(row => path(row) === 'app.ts')) {
     fingerprintInputs.push(['app.ts', sha256(offlineEntry)]);
   }
+  const binaryTag = committedManifest
+    ? sha256(JSON.stringify([committedManifest.version ?? '', iconRows])).slice(0, 12)
+    : null;
   return {
-    native: sources.filter(row => !content(path(row))),
+    native: sources.filter(row => {
+      const filePath = row.startsWith('app.json\t') ? 'app.json' : path(row);
+      return iconPaths.has(filePath) || !otaDelivered(filePath);
+    }),
     fingerprint: sha256(JSON.stringify(fingerprintInputs)),
+    binaryTag,
   };
 }
 
-export function signerScope(env, platform, nativeInputs) {
-  const scope = [env.GITHUB_REPOSITORY, platform, env.CONVEX_ORIGIN, env.CONVEX_SITE_ORIGIN, nativeInputs];
+// Keep the Ed25519 signing key permanent per (repository, platform, Convex origins) so installed
+// binaries stay on the same AppDrop OTA origin across releases. Exact's signed binary-inputs
+// evidence and binaryTag decide when a new native base channel (base-<platform>-N) is needed.
+export function signerScope(env, platform) {
+  const scope = [env.GITHUB_REPOSITORY, platform, env.CONVEX_ORIGIN, env.CONVEX_SITE_ORIGIN];
   // Portable iOS asset catalogs are incompatible with App Store validation.
   if (platform === 'ios') scope.push('xcode-asset-catalog');
   return scope;
@@ -150,7 +247,7 @@ export function cachedPublisherTools(env) {
   }
 }
 
-export async function deliver({ origin, sdk, app, platform, channel, signer, env, fingerprint, seed, beforePublish }) {
+export async function deliver({ origin, sdk, app, platform, channel, signer, env, fingerprint, binaryTag = null, seed, beforePublish }) {
   const builds = seed ? sdk.readBuilds(app, env).filter(build =>
     build.trust === 'production' && build.compat.inputs.platform === platform &&
     build.compat.inputs.keys?.[keyId] === signer.publicKey && build.compat.inputs.store?.L === 'A') : [];
@@ -183,7 +280,15 @@ export async function deliver({ origin, sdk, app, platform, channel, signer, env
       console.log(platform, 'update requires a new binary for the configured activation and check interval');
       return 'native';
     }
-    if (found[0].head.release?.endsWith(`-src-${fingerprint}`)) {
+    if (binaryTag) {
+      const match = /-bin-([a-f0-9]{12})-src-/.exec(found[0].head.release ?? '');
+      if (match && match[1] !== binaryTag) {
+        console.log(platform, 'update requires a new binary for changed version or launcher icons');
+        return 'native';
+      }
+    }
+    const expectedSuffix = binaryTag ? `-bin-${binaryTag}-src-${fingerprint}` : `-src-${fingerprint}`;
+    if (found[0].head.release?.endsWith(expectedSuffix) || (!binaryTag && found[0].head.release?.endsWith(`-src-${fingerprint}`))) {
       console.log(platform, 'already serves this source and update policy');
       return 'current';
     }
@@ -228,9 +333,10 @@ export async function deliver({ origin, sdk, app, platform, channel, signer, env
     return 'native';
   }
   await beforePublish?.();
+  const releaseSuffix = binaryTag ? `-bin-${binaryTag}-src-${fingerprint}` : `-src-${fingerprint}`;
   const result = await sdk.publishStream({
     origin, ...candidate, app, signer,
-    release: `${sdk.defaultRelease(env.GITHUB_SHA)}-src-${fingerprint}`,
+    release: `${sdk.defaultRelease(env.GITHUB_SHA)}${releaseSuffix}`,
     snapshot: { id: env.GITHUB_SHA, commit: env.GITHUB_SHA, dirty: false },
     opts: {}, log: console.log,
   });
@@ -287,7 +393,7 @@ async function main() {
   const inputs = appInputs(env, EXACT_REF, { generatedEntry: ensureAppEntry(process.cwd(), manifest), platform });
   const [appApi, publisher, { openOrigin, appdropOrigin }, { canonicalBytes }] = await Promise.all(
     ['app', 'publisher', 'origin', 'deploy-signing'].map(name => import(resolve(EXACT, 'scripts', name + '.mjs'))));
-  const signer = updateSigner(seed, signerScope(env, platform, inputs.native), canonicalBytes);
+  const signer = updateSigner(seed, signerScope(env, platform), canonicalBytes);
   manifest.deploy = releaseDelivery(manifest.deploy, platform, signer.publicKey);
   if (platform === 'macos' && existsSync(resolve('macos/modules/Updates.swift'))) {
     applySparkleManifest(manifest, { seed, repository: GITHUB_REPOSITORY, siteOrigin: CONVEX_SITE_ORIGIN });
@@ -312,7 +418,7 @@ async function main() {
     }
     const app = appApi.resolveApp(process.cwd());
     return deliver({ origin, sdk: { ...appApi, ...publisher, preparePublisher, cachedPublisherTools }, app, platform, channel, signer,
-      env: candidateEnv, fingerprint: inputs.fingerprint, seed: phase === 'seed', beforePublish });
+      env: candidateEnv, fingerprint: inputs.fingerprint, binaryTag: inputs.binaryTag, seed: phase === 'seed', beforePublish });
   };
 
   if (phase === 'configure') {
@@ -354,7 +460,7 @@ async function main() {
     }
     retry = outcome === 'retry';
     if (outcome !== 'native' && !retry) {
-      appendFileSync(env.GITHUB_OUTPUT, 'tools=false\nnative=false\n');
+      appendFileSync(env.GITHUB_OUTPUT, `tools=false\nnative=false\n${outcome === 'current' ? 'mode=current\n' : ''}`);
       return;
     }
   }

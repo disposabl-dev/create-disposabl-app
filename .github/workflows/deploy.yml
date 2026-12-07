@@ -12,9 +12,6 @@ on:
     paths-ignore: *generator-only
 permissions:
   contents: read
-concurrency:
-  group: deploy-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   EXACT_FEEDBACK: '0'
   EXACT_FAST_REPACK: '1'
@@ -24,6 +21,9 @@ jobs:
   deploy:
     if: github.repository != 'disposabl-dev/create-disposabl-app'
     runs-on: ubuntu-24.04
+    concurrency:
+      group: deploy-fast-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions: { contents: write, id-token: write }
     outputs:
       build_number: ${{ steps.platforms.outputs.build_number }}
@@ -34,6 +34,7 @@ jobs:
       fallback_cache_tags: ${{ steps.run.outputs.fallback_cache_tags }}
       convex_origin: ${{ steps.run.outputs.convex_origin }}
       convex_site_origin: ${{ steps.run.outputs.convex_site_origin }}
+      r2_common_prefix: ${{ steps.run.outputs.r2_common_prefix }}
     steps:
       - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
@@ -239,6 +240,9 @@ jobs:
     needs: deploy
     if: ${{ github.event_name == 'push' && needs.deploy.outputs.fallback_platforms != '' && needs.deploy.outputs.fallback_platforms != '[]' }}
     runs-on: ${{ matrix.platform == 'ios' && 'xcode-27' || 'ubuntu-24.04' }}
+    concurrency:
+      group: deploy-native-${{ github.ref }}-${{ matrix.platform }}
+      cancel-in-progress: false
     permissions: { contents: write, id-token: write }
     strategy:
       fail-fast: false
