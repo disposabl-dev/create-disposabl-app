@@ -1,51 +1,58 @@
 ---
 name: disposabl-cicd
-description: Concise CI/CD guide for Disposabl apps across local development, automatic GitHub Actions PR/preview environments, and production main releases across web, API/MCP, mobile, desktop, CLI, SDK, and agent plugins.
+description: CI/CD and release workflow for Disposabl apps — local-first dev with optional cloud emulators, first push to main, preview PRs thereafter, OTA-first deploys, low-impact auto-publish, lite multi-agent council review, and app.live gating.
 ---
 
-# Disposabl CI/CD — Local, Preview (PR), and Production
+# Disposabl CI/CD — Local Dev, Previews, Council Review & Production
 
-**PR and preview are interchangeable.** Any exploratory change, bug fix, or preview request belongs on a branch in an isolated git worktree and a same-repository pull request — never directly on `main`. GitHub Actions manages building, deploying, and syncing URLs and build statuses to Disposabl's database automatically with no manual involvement.
+## 1. Flexible Development Modes
 
-## 1. Environments at a Glance
+Disposabl decouples coding, previews, and mobile emulators so you can mix only what you need:
+- **Local dev + Cloud emulators (recommended):** Code locally in your editor/agent, deploy hosted previews via GitHub PRs (`disposabl previews`), and run cloud iOS/Android/Duo emulators on demand (`disposabl devices start` + `agent-device`) with zero remote coding agent required.
+- **Local dev + Local/no emulators:** Code and verify fully locally.
+- **Disposabl Cloud AI + Emulators:** Optional hosted remote agent workspace when explicitly requested.
 
-| Environment | Trigger | How it runs | Database & status sync |
+## 2. Environments
+
+| Environment | Trigger | What runs | Status sync |
 | --- | --- | --- | --- |
-| **Local** | Dev / fast verification | `bun run dev`, `./exact.mjs contract build`, `./exact.mjs test web`, `bun run typecheck` | Local backend only (`.env.local`); does not publish to Disposabl |
-| **Preview / PR** | Same-repo pull request | GitHub Actions (`deploy.yml`) builds & deploys enabled **Web, API, and MCP** automatically | Automatic — GitHub Actions reports live status and URLs under `<appSlug>-<branchSlug>-<number>` to Disposabl's `previews` table via GitHub OIDC (no manual `disposabl previews create` needed) |
-| **Production (`main`)** | Push or merge to `main` | GitHub Actions (`deploy.yml`) deploys **Web, API, MCP**, builds enabled **native** apps, and publishes **agent plugins** | Automatic — GitHub Actions updates Disposabl's production records via `DISPOSABL_PUBLISH_KEY` |
+| **Local** | Fast iteration | `bun run dev`, `./exact.mjs contract build`, `./exact.mjs test web`, `bun run typecheck` | Local only |
+| **Preview / PR** | Same-repo PR | GitHub Actions (`deploy.yml`) builds & deploys enabled **Web, API, MCP** | Automatic via OIDC under `<appSlug>-<branchSlug>-<pr>` (`disposabl previews get`) |
+| **Production (`main`)** | Push / merge to `main` | Fast lane (~90s): **Web, API, MCP, signed Exact OTA**. Separate fallback lane: native builds only when native code/manifests/icons/deps change. Agent plugins published automatically. | Automatic via `DISPOSABL_PUBLISH_KEY` |
 
-## 2. Preview / PR Workflow (Default for Exploration & Fixes)
+## 3. Publishing Lifecycle & Review Policy
 
-1. **Always sync latest before starting**: run `git fetch --prune origin` (clone the app repository first if it is missing) and prune/remove any clean worktrees whose branches are already merged into `origin/main` or deleted upstream so you never work on a stale checkout or accumulate old worktrees.
-2. **Create an isolated worktree & branch** from fresh `origin/main` (e.g. `preview/<topic>` or `fix/<topic>`) so `main` stays untouched.
-3. **Keep local checks fast**: run lightweight checks (`./exact.mjs contract build app.contract`, `./exact.mjs test web`, `bun run typecheck`) when Exact is already installed locally. Do **not** block a preview on a cold local `disposabl build web` or native build — GitHub Actions builds and deploys the preview automatically.
-4. **Push, open a same-repo PR, and start verification immediately** (do **not** wait for CI to finish before starting verification or provisioning emulators):
-   - For user-visible changes, add a concise `.changelog/<YYYY-MM-DD>-<slug>.md` fragment per [disposabl-changelog](../disposabl-changelog/SKILL.md) so `/changelog` updates cohesively without merge conflicts.
-   - Every push to the PR branch automatically rebuilds, redeploys, and updates the preview record in Disposabl.
-   - Provisioning/warming cloud emulators takes ~2–3 minutes — run `disposabl devices start` right away (in parallel with CI) when mobile platforms are enabled, and start capturing local/mobile verification evidence immediately while CI deploys the hosted web preview.
-5. **Read the live preview URL** from Disposabl once CI completes (to attach the live link or run any hosted-preview check):
-   - CLI: `disposabl previews get --previewSlug <appSlug>-<branchSlug>-<number>` (or `disposabl previews list --appSlug <appSlug> --paginationOpts '{"cursor":null,"numItems":20}'`)
-   - MCP: `previews_internal_get` / `previews_internal_list`
-   - Example slug for `preview/mode-toggle` on Disposabl PR #29 is `disposabl-preview-mode-toggle-29`. Use the returned `platforms.*.url` for live links.
-   - Fork and Dependabot PRs run build-only checks.
-6. **Publish the verification video** with [disposabl-verify-preview](../disposabl-verify-preview/SKILL.md) (comparing base vs PR across all affected platforms and attaching the composed video to the PR body).
-7. **Triage & batch-publish previews cleanly:** Use [disposabl-triage](../disposabl-triage/SKILL.md) to cluster incoming GitHub Issues into live previews, auto-ship low-impact verified fixes, and selectively compose/publish multiple approved previews in a single atomic release to `main` (while excluding and rebasing unchosen previews).
-8. **Clean up merged or superseded worktrees**: once a preview PR is merged or closed (or when starting a fresh task after changes were published elsewhere), remove the old worktree and local branch (`git worktree remove <path>` + `git worktree prune` + `git branch -D <branch>`) and refresh the primary checkout to `origin/main` to avoid stale state and keep sandbox disk usage low across multiple apps.
+### First Push (`main` directly)
 
-## 3. Production (`main`) Workflow
+When a repository has no published code yet (initial build / `app.prod === null && app.live === null`), **push directly to `main`** so GitHub Actions provisions the backend, web hosting, OTA signing keys, and initial native bases right away.
 
-Merge the verified PR into `main` (or push directly only when explicitly shipping to production). GitHub Actions automatically:
-1. Runs `generate:platforms`, deploys the production backend, builds and uploads static web hosting, and updates Disposabl's production `web`, `api`, and `mcp` URLs.
-2. Builds enabled native installers (with dedicated fallback runners when fast repack is not enough) and publishes agent plugins to `agent-plugins` + GitHub Releases, syncing every platform status and download URL to Disposabl's database automatically.
+### All Subsequent Changes (Preview PR by Default)
 
-## 4. Platform Matrix
+Once initial code is on `main`, **PR = Preview**. Use an isolated git worktree and same-repo PR for almost everything:
 
-| Platform | Local | Preview / PR | Production (`main`) |
-| --- | --- | --- | --- |
-| **Web** | `bun run dev` / `./exact.mjs test web` | Auto-deployed at the returned `platforms.web.url` | Auto-deployed to production origin |
-| **API & MCP** | Local backend HTTP origin | Auto-deployed at preview `/openapi.json` and `/mcp` | Auto-deployed at production `/openapi.json` and `/mcp` |
-| **Android** | `./exact.mjs android --write-locks --no-install` (when native deps change) | Skipped (fast PR previews) | Auto-built APK & published to AppDrop / GitHub Release |
-| **iOS (TestFlight)** | Local simulator / `verify ios` when available | Skipped | Auto-built IPA on macOS runner & uploaded to TestFlight when Apple is connected |
-| **macOS / Windows / Linux** | Optional local smoke build when native modules change | Skipped | Auto-built installers & notarized macOS archive published automatically |
-| **CLI / SDK / Agent Plugins** | `bun packages/disposabl-kit/server/plugins-build.mjs --check` | Built & validated in CI | Published to `agent-plugins` branch & GitHub Releases, synced to Disposabl |
+1. **Sync fresh base:** Run `git fetch --prune origin`, prune merged worktrees, and branch from fresh `origin/main` (`preview/<topic>` or `fix/<topic>`).
+2. **Run fast local checks:** Run contract build/web tests/typecheck, update any affected `packages/preview-e2e/tests/*.e2e.ts` assertions before pushing, and smoke-test any changed CLI/OpenAPI command.
+3. **Push & open PR early; parallelize verification:** Add a `.changelog/<YYYY-MM-DD>-<slug>.md` fragment for user-visible changes ([disposabl-changelog](../disposabl-changelog/SKILL.md)). Do **not** wait for CI before starting mobile checks — kick off `disposabl devices start` (or local simulators/emulators) and build iOS + Android in parallel with CI.
+4. **Attach clear PR verification:** Embed one clean 5–30s verification video in the PR body's `## Verification` block ([disposabl-verify-preview](../disposabl-verify-preview/SKILL.md)) and read the live preview URL via `disposabl previews get --previewSlug <appSlug>-<branchSlug>-<pr>` (or MCP `previews_internal_get`).
+
+### Auto-Publish vs. Lite Council of Reviewers vs. Human Review
+
+Once CI checks and `## Verification` are green:
+
+1. **Low-impact preview → Auto-publish automatically**
+   - Bug fix, copy/locale/layout polish, docs/changelog, or small isolated refactor (`≤ 5` files, `≤ 150` changed lines, zero edits to `schema.ts`, `convex.config.ts`, `auth*`, `billing*`, `.github/**`, `disposabl.json`, or dependencies/lockfiles) with green CI and verification → squash-merge to `main` automatically.
+2. **High-impact preview → Lite Council of Reviewers**
+   - Larger features, multi-file refactors, or schema/auth/billing/CI/config/dependency/native changes.
+   - Run **2–3 parallel read-only reviews** using the most diverse frontier models available on the machine — maximize distinct harnesses first (Codex, Claude Code, Antigravity), and if only one harness is installed, use distinct frontier models within it (e.g., via `orchestrator_capabilities` + `delegate_task` `role: "review"`, or installed CLIs `codex` / `claude` / `agy` against `git diff origin/main...HEAD`).
+   - Keep it lite: pass only the diff, changed files, and verification summary. Each reviewer checks **(a) correctness & regressions** (including platform differences like Android vs. iOS), **(b) code quality** (no dead code or unnecessary env vars), and **(c) verdict (`APPROVE` / `REQUEST_CHANGES`) + whether human review is needed**. Fix valid findings and re-verify before merging.
+3. **Live-user gate (`app.live`)**
+   - Check `app.live` via `disposabl apps get --appSlug <slug>` (CLI) or `apps_internal_get` (MCP):
+     - **`app.live` is `null` / absent:** Not a live user-facing app yet — if the council gives sufficient confidence and checks are green, **publish to `main` automatically**.
+     - **`app.live` exists:** Live app with real users — **publish automatically** when the council confirms human review is not required; **pause for human review** when the change impacts many live users (breaking UX, risky migration, auth/billing/security risk, or council uncertainty).
+4. **Clean up:** After merge/close, remove the worktree and branch (`git worktree remove` + `git worktree prune` + `git branch -D`) and refresh `main`.
+
+## 4. CI Hygiene
+
+- **OTA-first:** Contract, TypeScript, strings, web CSS, and non-icon asset changes ship in ~90s via Web/Convex + signed Exact OTA without native rebuilds.
+- **No sleep-polling:** Use event-driven PR watching (`watch_pull_request`) rather than timed sleep loops. Cancel superseded queued `main` runs if an older run blocks a newer deploy unnecessarily.
+- **Batch releases:** Use [disposabl-triage](../disposabl-triage/SKILL.md) to selectively combine approved previews into one atomic release.
