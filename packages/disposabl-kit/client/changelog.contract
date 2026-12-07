@@ -75,7 +75,7 @@ component ChangelogView
   }
   derive headingText = match activeDay {
     case some(day) => day.label,
-    case none => document.appName != "" ? `What’s new in ${document.appName}.` : "Changelog"
+    case none => "What’s new"
   }
   task resetCopied when copied
     after(1800, clearCopied)
@@ -104,8 +104,8 @@ component ChangelogView
           column gap=10 padding-bottom=14 border-bottom="1px solid -exact-separator" testId="changelog-controls"
             row align-items="center" gap=8 width="100%"
               input type="search" class=ChangelogSearch flex=1 height=36 font-size=16 value=query input=onSearch placeholder="Search updates…" aria-label="Search changelog" testId="changelog-search"
-              button class=ChangelogPill press=copyMarkdown color="-exact-label" height=36 testId="changelog-copy-markdown"
-                image "symbol:copy" width=14 height=14 aria-hidden=true
+              button class=ChangelogPill press=copyMarkdown width=136 justify-content="center" color="-exact-label" height=36 testId="changelog-copy-markdown"
+                image (copied ? "symbol:checkmark" : "symbol:copy") width=14 height=14 aria-hidden=true
                 text (copied ? "Copied" : "Copy Markdown")
             if document.platforms.length > 0
               row gap=6 overflow-x="auto" width="100%" padding="2px 0" testId="changelog-filters"
@@ -128,8 +128,8 @@ component ChangelogView
                   text `${p.label} ${p.count}`
             row align-items="center" gap=8 flex-shrink=0
               input type="search" class=ChangelogSearch width=196 value=query input=onSearch placeholder="Search updates…" aria-label="Search changelog" testId="changelog-search"
-              button class=ChangelogPill press=copyMarkdown color="-exact-label" testId="changelog-copy-markdown"
-                image "symbol:copy" width=14 height=14 aria-hidden=true
+              button class=ChangelogPill press=copyMarkdown width=136 justify-content="center" color="-exact-label" testId="changelog-copy-markdown"
+                image (copied ? "symbol:checkmark" : "symbol:copy") width=14 height=14 aria-hidden=true
                 text (copied ? "Copied" : "Copy Markdown")
       if document.days.length == 0
         column padding="28px 0" gap=4 testId="changelog-empty"
