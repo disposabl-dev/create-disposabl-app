@@ -1,5 +1,6 @@
 "use node";
 
+import { createSign } from "node:crypto";
 import { deflateSync, inflateSync } from "node:zlib";
 import { getServiceToken, getServiceUrl } from "convex/server";
 import { v, type Infer } from "convex/values";
@@ -115,11 +116,10 @@ async function callHaiku(messages: Array<Record<string, unknown>>): Promise<Reco
   try {
     const [baseUrl, token] = await Promise.all([getServiceUrl("ai-gateway"), getServiceToken("ai-gateway")]);
     if (!baseUrl || !token) return null;
-    const model = env.FEEDBACK_AI_MODEL?.trim() || DEFAULT_FEEDBACK_MODEL;
     const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1/chat/completions`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model, temperature: 0, response_format: { type: "json_object" }, messages }),
+      body: JSON.stringify({ model: DEFAULT_FEEDBACK_MODEL, temperature: 0, response_format: { type: "json_object" }, messages }),
       signal: AbortSignal.timeout(18_000),
     });
     if (!res.ok) return null;
@@ -139,6 +139,22 @@ async function gh(token: string, path: string, method = "GET", body?: unknown) {
     body: body ? JSON.stringify(body) : undefined,
   });
   return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) as Record<string, any> | null };
+}
+
+async function mintGitHubAppToken(appId: string, privateKey: string, owner: string, repo: string, withContents: boolean): Promise<string | null> {
+  const now = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const claims = Buffer.from(JSON.stringify({ iss: appId, iat: now - 60, exp: now + 9 * 60 })).toString("base64url");
+  const data = `${header}.${claims}`;
+  const jwt = `${data}.${createSign("RSA-SHA256").update(data).sign(privateKey.replaceAll("\\n", "\n"), "base64url")}`;
+  const inst = await gh(jwt, `/repos/${owner}/${repo}/installation`);
+  const id = Number(inst.data?.id);
+  if (!inst.ok || !Number.isSafeInteger(id)) return null;
+  const tok = await gh(jwt, `/app/installations/${id}/access_tokens`, "POST", {
+    repositories: [repo],
+    permissions: withContents ? { issues: "write", contents: "write" } : { issues: "write" },
+  });
+  return tok.ok && typeof tok.data?.token === "string" ? tok.data.token : null;
 }
 
 export async function publishToGitHub(token: string, owner: string, repo: string, p: Infer<typeof relayFeedbackPayload>) {
@@ -229,8 +245,7 @@ export const process = internalAction({
 
       const payload = { reportId: args.reportId, title, body, labels: [...labelSet].sort(), attachments };
       if (env.DISPOSABL_FEEDBACK_KEY?.trim()) {
-        const origin = (env.DISPOSABL_FEEDBACK_ORIGIN?.trim() || "https://www.disposabl.dev").replace(/\/+$/, "");
-        const res = await fetch(`${origin}/github/feedback`, {
+        const res = await fetch("https://www.disposabl.dev/github/feedback", {
           method: "POST",
           headers: { Authorization: `Bearer ${env.DISPOSABL_FEEDBACK_KEY.trim()}`, "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -238,9 +253,10 @@ export const process = internalAction({
         if (!res.ok) throw new Error(`Relay failed (HTTP ${res.status})`);
         return { delivered: true, aiProcessed: Boolean(ai) };
       }
-      const [owner, repo] = (env.GITHUB_FEEDBACK_REPO ?? "").trim().split("/");
-      if (env.GITHUB_FEEDBACK_TOKEN?.trim() && owner && repo) {
-        await publishToGitHub(env.GITHUB_FEEDBACK_TOKEN.trim(), owner, repo, payload);
+      if (env.DISPOSABL_GITHUB_APP_ID?.trim() && env.DISPOSABL_GITHUB_APP_PRIVATE_KEY?.trim()) {
+        const token = await mintGitHubAppToken(env.DISPOSABL_GITHUB_APP_ID.trim(), env.DISPOSABL_GITHUB_APP_PRIVATE_KEY.trim(), "disposabl-dev", "disposabl", attachments.length > 0);
+        if (!token) throw new Error("GitHub App token failed for disposabl-dev/disposabl");
+        await publishToGitHub(token, "disposabl-dev", "disposabl", payload);
         return { delivered: true, aiProcessed: Boolean(ai) };
       }
       return { delivered: false, aiProcessed: Boolean(ai) };
