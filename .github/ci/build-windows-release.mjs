@@ -26,10 +26,12 @@ const TARGET = 'x86_64-pc-windows-msvc';
 
 const [
   { bakeWatchEnv, buildBake, copyShaders, resolveApp, windowsFile },
+  { pickWindowsIcons },
   { assertNoVcRuntimeImports, peImports, prepareShaders, prepareWindowsIcon, windowsRuntime, writeAtomic, writePackagedReceipt },
   { syncStaticTree },
 ] = await Promise.all([
   import(resolve(EXACT, 'scripts/app.mjs')),
+  import(resolve(EXACT, 'scripts/app-icons.mjs')),
   import(resolve(EXACT, 'host/windows/build.mjs')),
   import(resolve(EXACT, 'host/web/serve.mjs')),
 ]);
@@ -145,6 +147,7 @@ async function main() {
         exactDir: EXACT,
         exactRef: process.env.EXACT_REF,
         iconRes,
+        icons: pickWindowsIcons(app.manifest, app.dir),
         peImports,
       });
     } catch (err) {

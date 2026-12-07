@@ -80,7 +80,8 @@ set -euo pipefail
 win_root="${EXACT_WINDOWS_ROOT:?}"
 export WINEDEBUG="${WINEDEBUG:--all}"
 export WINEARCH=win64
-export WINEDLLOVERRIDES="d3dcompiler_47=n,b"
+export DISPLAY=""
+export WINEDLLOVERRIDES="mscoree,mshtml=;d3dcompiler_47=n,b"
 export WINEPREFIX="${EXACT_WINDOWS_WINEPREFIX:-$win_root/wineprefix}"
 mkdir -p "$WINEPREFIX"
 wine_bin=$(command -v wine64 || command -v wine || { [[ -x /usr/lib/wine/wine64 ]] && echo /usr/lib/wine/wine64; })

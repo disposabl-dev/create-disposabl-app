@@ -27,19 +27,28 @@ ensure_tool() {
 patch_cargo_profile() {
   python3 - "$EXACT/scripts/cargo-check.mjs" "$EXACT/host/apple/build.mjs" <<'PY'
 from pathlib import Path
-import sys
+import re, sys
+
 p = Path(sys.argv[1])
 s = p.read_text()
 old = "export function wholeProgram(kind, profile) {\n"
 inject = "  if (['apple','ios','macos','tvos'].includes(kind) && ['release','balanced'].includes(profile)) return ['--config', `profile.${profile}.lto=\"off\"`, '--config', `profile.${profile}.codegen-units=16`];\n"
 if inject not in s and old in s:
     p.write_text(s.replace(old, old + inject, 1))
+
 bp = Path(sys.argv[2])
 bs = bp.read_text()
-bold = "const swiftArgs = ['build', '-c', swiftWhole ? 'release' : 'debug', '--scratch-path', swiftBuildRoot, ...(swiftWhole ? [] : ['-Xswiftc', '-O', ...appleDeadStrip])"
-bnew = "const swiftArgs = ['build', '-c', swiftWhole ? 'release' : 'debug', '--scratch-path', swiftBuildRoot, ...(swiftWhole ? ['-Xswiftc', '-num-threads', '-Xswiftc', '4'] : ['-Xswiftc', '-O', ...appleDeadStrip])"
-if bold in bs:
-    bp.write_text(bs.replace(bold, bnew, 1))
+if "'-num-threads'" not in bs:
+    updated, count = re.subn(
+        r"(const swiftArgs = \['build', '-c', swiftWhole \? 'release' : 'debug',[^\n]*?\.\.\.\(swiftWhole \? \[)([^\]]*)(\])",
+        lambda m: (
+            f"{m.group(1)}{m.group(2)}{', ' if m.group(2).strip() else ''}'-Xswiftc', '-num-threads', '-Xswiftc', '4'{m.group(3)}"
+        ),
+        bs,
+        count=1,
+    )
+    if count == 1:
+        bp.write_text(updated)
 PY
 }
 
@@ -129,13 +138,22 @@ case "$PHASE" in
     work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/macos-cache-pub.XXXXXX")
     trap 'rm -rf "$work"' EXIT
 
-    # Seed the starter fixture under a neutral identity with store="0" (matching default Store release builds)
-    app="$work/seed-app"
+    # Seed the starter fixture under a neutral identity with store="A" (matching production
+    # updatable deploys so ExactUpdates, exact-svg-raster, and exact-canvas-vello warm the cache)
+    # and preserve repo-relative `file:../../packages/...` workspace links.
+    seed_root="$work/seed-repo"
+    app="$seed_root/apps/apps"
     mkdir -p "$app"
+    [[ -d "$GITHUB_WORKSPACE/packages" ]] && ln -sfn "$GITHUB_WORKSPACE/packages" "$seed_root/packages"
     git -C "$GITHUB_WORKSPACE" archive HEAD:apps/apps | tar -x -C "$app"
+    seed_key=$(node -p 'require("node:crypto").generateKeyPairSync("ed25519").publicKey.export({format:"der", type:"spki"}).subarray(-32).toString("base64")')
     (
       cd "$app"
-      jq '.id="dev.disposabl.exactcacheseed" | .app.id=.id | .app.name="ExactCacheSeed" | .name=.app.name | .short_name=.name | .deploy.store.ios="0" | .deploy.store.macos="0"' app.json > manifest.tmp
+      jq --arg platform "$PLATFORM" --arg key "$seed_key" '
+        .id="dev.disposabl.exactcacheseed" | .app.id=.id | .app.name="ExactCacheSeed" | .name=.app.name | .short_name=.name |
+        .deploy.store[$platform]="A" | .deploy.signing={key:"ci",keys:{ci:$key}} |
+        .deploy.channel=("base-"+$platform+"-1") | .deploy.channels={(.deploy.channel):"appdrop"}
+      ' app.json > manifest.tmp
       mv manifest.tmp app.json
       [[ -f auth.ts ]] && sed -i '' 's|dev\.disposabl\.exact:/oauth/google|dev.disposabl.exactcacheseed:/oauth/google|g' auth.ts
       mkdir -p .exact
@@ -144,7 +162,7 @@ case "$PHASE" in
     )
 
     export CONVEX_ORIGIN=wss://cache-check.invalid CONVEX_SITE_ORIGIN=https://cache-check.invalid
-    export EXACT_UPDATE_TRUST=production EXACT_NON_EXEMPT_ENCRYPTION=false EXACT_VERSION=0.1.0 EXACT_BUILD_NUMBER=1
+    export EXACT_UPDATE_TRUST=production EXACT_UPDATE_GENESIS=1 EXACT_UPDATE_CHANNEL="base-${PLATFORM}-1" EXACT_NON_EXEMPT_ENCRYPTION=false EXACT_VERSION=0.1.0 EXACT_BUILD_NUMBER=1
     cd "$app"
     if [[ "$PLATFORM" == ios ]]; then
       bun exact.mjs ios --device --release --unsigned --archive "$work/seed.ipa" --json > "$work/build.json"

@@ -182,6 +182,38 @@ else
   bash "$ci_dir/native.sh" prepare "$plat" restore
 fi
 
+# Wire cached (or just-built) macOS OTA publisher binaries into $HOME/.cache/exact/ota-tools/$EXACT_REF
+# before `updates.mjs configure`/`plan`/`seed` so Exact never recompiles exact-bake/exact-js-bake from scratch.
+ensure_mac_ios_ota_tools() {
+  [[ "$MAC_IOS" == true ]] || return 0
+  local ota_dir="$HOME/.cache/exact/ota-tools/$EXACT_REF"
+  mkdir -p "$ota_dir"
+  local tool cand
+  for tool in exact-bake exact-js-bake; do
+    if [[ ! -x "$ota_dir/$tool" ]]; then
+      for cand in "$CARGO_TARGET_DIR/release/$tool" "$CARGO_TARGET_DIR/balanced/$tool" "$CARGO_TARGET_DIR/host-dev/$tool" "$CARGO_TARGET_DIR/debug/$tool"; do
+        if [[ -x "$cand" ]]; then
+          ln -sfn "$cand" "$ota_dir/$tool"
+          break
+        fi
+      done
+    fi
+  done
+  local missing_tools=()
+  for tool in exact-bake exact-js-bake; do
+    [[ -x "$ota_dir/$tool" ]] || missing_tools+=(-p "$tool")
+  done
+  if (( ${#missing_tools[@]} > 0 )); then
+    local pin
+    pin=$(bun -e 'console.log(Bun.TOML.parse(await Bun.file(process.env.EXACT + "/rust-toolchain.toml").text()).toolchain.channel)')
+    cargo +"$pin" build -q --release --locked --manifest-path "$EXACT/Cargo.toml" "${missing_tools[@]}"
+    for tool in exact-bake exact-js-bake; do
+      [[ -x "$ota_dir/$tool" ]] || [[ ! -x "$CARGO_TARGET_DIR/release/$tool" ]] || ln -sfn "$CARGO_TARGET_DIR/release/$tool" "$ota_dir/$tool"
+    done
+  fi
+  export EXACT_OTA_TOOLS_READY=1
+}
+
 # 3. Configure manifest and build env for this platform
 plans_raw=${FALLBACK_PLANS_JSON:-'{}'}
 plan_json=$(jq -c --arg p "$plat" '.[$p] // {}' <<< "$plans_raw")
@@ -210,6 +242,7 @@ elif [[ "$plat" == windows ]]; then
     ensureAppEntry(process.cwd(), JSON.parse(readFileSync("app.json", "utf8")));
   '
 else
+  ensure_mac_ios_ota_tools
   if [[ -n "$plan_channel" ]]; then
     CFG_ENV="$RUNNER_TEMP/cfg-$plat.env"; : > "$CFG_ENV"
     GITHUB_ENV="$CFG_ENV" bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED \
@@ -247,34 +280,7 @@ else
   pid_env=$!
 fi
 if [[ "$IS_PR" != true && "$IS_GAME" != true && "$plat" != windows ]]; then
-  if [[ "$MAC_IOS" == true ]]; then
-    # Reuse cached or just-built macOS baker tools in $CARGO_TARGET_DIR instead of letting
-    # Exact's publishTools compile exact-bake/exact-js-bake from scratch into an empty target dir (~15m).
-    ota_dir="$HOME/.cache/exact/ota-tools/$EXACT_REF"
-    mkdir -p "$ota_dir"
-    for tool in exact-bake exact-js-bake; do
-      if [[ ! -x "$ota_dir/$tool" ]]; then
-        for cand in "$CARGO_TARGET_DIR/release/$tool" "$CARGO_TARGET_DIR/balanced/$tool" "$CARGO_TARGET_DIR/host-dev/$tool" "$CARGO_TARGET_DIR/debug/$tool"; do
-          if [[ -x "$cand" ]]; then
-            ln -sfn "$cand" "$ota_dir/$tool"
-            break
-          fi
-        done
-      fi
-    done
-    missing_tools=()
-    for tool in exact-bake exact-js-bake; do
-      [[ -x "$ota_dir/$tool" ]] || missing_tools+=(-p "$tool")
-    done
-    if (( ${#missing_tools[@]} > 0 )); then
-      pin=$(bun -e 'console.log(Bun.TOML.parse(await Bun.file(process.env.EXACT + "/rust-toolchain.toml").text()).toolchain.channel)')
-      cargo +"$pin" build -q --release --locked --manifest-path "$EXACT/Cargo.toml" "${missing_tools[@]}"
-      for tool in exact-bake exact-js-bake; do
-        [[ -x "$ota_dir/$tool" ]] || [[ ! -x "$CARGO_TARGET_DIR/release/$tool" ]] || ln -sfn "$CARGO_TARGET_DIR/release/$tool" "$ota_dir/$tool"
-      done
-    fi
-    export EXACT_OTA_TOOLS_READY=1
-  fi
+  ensure_mac_ios_ota_tools
   bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/updates.mjs" seed "$plat" &
   pid_seed=$!
 fi

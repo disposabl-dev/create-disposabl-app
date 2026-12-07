@@ -94,6 +94,7 @@ async function main() {
     const packagesRs = existsSync(resolve(bakeOut, 'packages.rs')) ? readFileSync(resolve(bakeOut, 'packages.rs'), 'utf8') : '';
     const hatchesRs = existsSync(resolve(bakeOut, 'hatches.rs')) ? readFileSync(resolve(bakeOut, 'hatches.rs'), 'utf8') : '';
     const moduleRs = existsSync(resolve(bakeOut, 'module.rs')) ? readFileSync(resolve(bakeOut, 'module.rs'), 'utf8') : '';
+    let unsupported = [];
     if (packagesRs && !/vec!\[\s*\]/.test(packagesRs)) {
       const extPaths = [
         resolve(baseDir, 'windows-base-extensions.json'),
@@ -102,28 +103,27 @@ async function main() {
       const extFile = extPaths.find(p => existsSync(p));
       const baseExts = extFile ? new Set(JSON.parse(readFileSync(extFile, 'utf8'))) : new Set();
       const needed = [...packagesRs.matchAll(/Entry::of::<[^>]+>\("([^"]+)"\)/g)].map(m => m[1]);
-      const unsupported = needed.filter(ext => !baseExts.has(ext));
-      if (needed.length === 0 || unsupported.length > 0) {
-        const customBasePath = resolve(work, 'CustomBase-windows.exe');
-        const custom = unsupported.length > 0
-          ? downloadCustomWindowsBase(app.dir, process.env.EXACT_REF, customBasePath)
-          : null;
-        if (custom && unsupported.every((ext) => custom.extensions.includes(ext))) {
-          selectedBaseExe = customBasePath;
-          customBaseUsed = custom.tag;
-          mark('customBase');
-        } else {
-          refuse(`native Windows @exact/* packages (${(unsupported.length ? unsupported : ['unknown']).join(', ')}) are not in the universal base; falling back to full Cargo build`);
-        }
-      }
+      unsupported = needed.length === 0 ? ['unknown'] : needed.filter(ext => !baseExts.has(ext));
     }
     if (hatchesRs && !hatchesRs.includes('None')) refuse('custom Windows hatches require a full build');
     if (moduleRs.includes('pub const PRELOAD') || moduleRs.includes('exact_native_shim')) {
       refuse('preloads or native module shims require a full Windows build');
     }
     const icons = pickWindowsIcons(app.manifest, app.dir);
-    if (icons && (!customBaseUsed || icons.some(({ icon }) => icon.src !== 'assets/icon.png'))) {
-      refuse('the Windows base is not keyed to the app’s icon; a full build is needed to embed it');
+    if (unsupported.length > 0 || icons) {
+      const customBasePath = resolve(work, 'CustomBase-windows.exe');
+      const custom = !unsupported.includes('unknown')
+        ? downloadCustomWindowsBase(app.dir, process.env.EXACT_REF, customBasePath, process.env, icons)
+        : null;
+      if (custom && unsupported.every((ext) => custom.extensions.includes(ext))) {
+        selectedBaseExe = customBasePath;
+        customBaseUsed = custom.tag;
+        mark('customBase');
+      } else if (unsupported.length > 0) {
+        refuse(`native Windows @exact/* packages (${unsupported.join(', ')}) are not in the universal base; falling back to full Cargo build`);
+      } else {
+        refuse('no cached Windows repack base for this app’s icon yet; falling back to full build to seed it');
+      }
     }
 
     const plan = readFileSync(resolve(bakeOut, 'app.plan'));

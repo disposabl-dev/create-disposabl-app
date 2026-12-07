@@ -1,8 +1,8 @@
-// Shared custom Windows SuperBase + iOS helper caching for repos with local Windows packages
-// (e.g. Disposabl's @disposabl/desktop-ios-installer).
+// Shared app-specific Windows SuperBase + iOS helper caching for repos with Windows icons
+// and/or local Windows packages (e.g. Disposabl's @disposabl/desktop-ios-installer).
 // Allows `repack-windows.mjs` to repack in ~4 seconds with zero Cargo/xwin/Wine whenever
 // only TypeScript/contract/strings/UI changed, while automatically rebuilding & uploading
-// a new custom base when EXACT_REF or local Windows Rust package sources change.
+// a new cached base when EXACT_REF, Windows icons, or local Windows Rust package sources change.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -62,10 +62,35 @@ export function discoverCustomWindowsPackages(appDir) {
   return out;
 }
 
-export function customWindowsBaseTag(appDir, exactRef, customPkgs = discoverCustomWindowsPackages(appDir)) {
-  if (!exactRef || customPkgs.length === 0) return null;
+function resolveWindowsIconEntries(appDir, icons = null) {
+  const entries = [];
+  if (Array.isArray(icons) && icons.length > 0) {
+    const seen = new Set();
+    for (const item of icons) {
+      const src = typeof item === 'string'
+        ? item
+        : (typeof item?.icon?.src === 'string' ? item.icon.src : (typeof item?.src === 'string' ? item.src : ''));
+      if (!src || seen.has(src)) continue;
+      const fullPath = resolve(appDir, src);
+      if (!existsSync(fullPath)) continue;
+      seen.add(src);
+      entries.push({ src, fullPath });
+    }
+    entries.sort((a, b) => a.src.localeCompare(b.src));
+    return entries;
+  }
+  const fallback = resolve(appDir, 'assets/icon.png');
+  if (existsSync(fallback)) {
+    entries.push({ src: 'assets/icon.png', fullPath: fallback });
+  }
+  return entries;
+}
+
+export function customWindowsBaseTag(appDir, exactRef, customPkgs = discoverCustomWindowsPackages(appDir), icons = null) {
+  const iconEntries = resolveWindowsIconEntries(appDir, icons);
+  if (!exactRef || (customPkgs.length === 0 && iconEntries.length === 0)) return null;
   const hash = createHash('sha256');
-  hash.update('windows-custom-base-v1\0');
+  hash.update('windows-custom-base-v2\0');
   hash.update(String(exactRef));
   hash.update('\0');
   for (const pkg of [...customPkgs].sort((a, b) => a.extension.localeCompare(b.extension))) {
@@ -83,10 +108,10 @@ export function customWindowsBaseTag(appDir, exactRef, customPkgs = discoverCust
       hash.update('\0');
     });
   }
-  const iconPng = resolve(appDir, 'assets/icon.png');
-  if (existsSync(iconPng)) {
-    hash.update('icon.png\0');
-    hash.update(readFileSync(iconPng));
+  for (const icon of iconEntries) {
+    hash.update(`icon:${icon.src}\0`);
+    hash.update(readFileSync(icon.fullPath));
+    hash.update('\0');
   }
   return `disposabl-windows-repack-base-${hash.digest('hex').slice(0, 12)}.exe.zst`;
 }
@@ -130,9 +155,9 @@ export function downloadCachedReleaseAsset(assetName, destPath, env = process.en
   }
 }
 
-export function downloadCustomWindowsBase(appDir, exactRef, destExePath, env = process.env) {
+export function downloadCustomWindowsBase(appDir, exactRef, destExePath, env = process.env, icons = null) {
   const customPkgs = discoverCustomWindowsPackages(appDir);
-  const tag = customWindowsBaseTag(appDir, exactRef, customPkgs);
+  const tag = customWindowsBaseTag(appDir, exactRef, customPkgs, icons);
   if (!tag) return null;
   const releaseTag = cacheReleaseTag(appDir);
   const work = mkdtempSync(resolve(tmpdir(), 'win-custom-base-dl-'));
@@ -318,11 +343,11 @@ fn main() {
 }
 `;
 
-export async function buildAndUploadCustomWindowsBase({ appDir, exactDir, exactRef, iconRes, peImports, env = process.env }) {
+export async function buildAndUploadCustomWindowsBase({ appDir, exactDir, exactRef, iconRes, icons = null, peImports, env = process.env }) {
   if (!exactRef || !env.GH_TOKEN || !env.GITHUB_REPOSITORY || env.GITHUB_EVENT_NAME !== 'push') return false;
   const customPkgs = discoverCustomWindowsPackages(appDir);
-  if (customPkgs.length === 0) return false;
-  const tag = customWindowsBaseTag(appDir, exactRef, customPkgs);
+  if (customPkgs.length === 0 && !iconRes) return false;
+  const tag = customWindowsBaseTag(appDir, exactRef, customPkgs, icons);
   if (!tag) return false;
 
   const releaseTag = cacheReleaseTag(appDir);
@@ -422,7 +447,8 @@ ${patchBlock}
       HERMES_LEAN_SYS_OFFLINE: '1',
       ...(iconRes ? { EXACT_WINDOWS_ICON_RES: iconRes } : {}),
     };
-    console.error(`Building custom Windows repack base ${tag} (${customPkgs.map((p) => p.extension).join(', ')})...`);
+    const scopeLabel = customPkgs.length > 0 ? customPkgs.map((p) => p.extension).join(', ') : 'icon-keyed base';
+    console.error(`Building custom Windows repack base ${tag} (${scopeLabel})...`);
     const built = spawnSync(
       'cargo',
       [`+${pin}`, 'build', '--release', '--manifest-path', resolve(sbDir, 'Cargo.toml'), '--target', TARGET],
