@@ -2,6 +2,7 @@
 import type { Answer, Result, Sources, Store } from './app.contract.d.ts';
 import { authGrants, authSources, webOrigin } from './auth';
 import { billingSources } from './billing';
+import { feedbackSources } from './feedback';
 import { languages } from './locales.generated';
 import { convex } from '@exact/convex';
 import { getFunctionName, makeFunctionReference } from 'convex/server';
@@ -15,7 +16,7 @@ declare global {
   function submitMcpConsent(id: string, decision: string, userCode: string): void;
 }
 
-export const grants = `net.websocket ${origin}\n${authGrants}\nsecret.keep ${prefsKey}
+export const grants = `net.websocket ${origin}\nnet.fetch ${origin}\n${authGrants}\nsecret.keep ${prefsKey}
 net.fetch https://itunes.apple.com`;
 
 const client = convex(origin, { getFunctionName, convexToJson, jsonToConvex });
@@ -70,6 +71,7 @@ function displaySiteHost(url: string): string {
 const sources: Sources = {
   ...authSources,
   ...billingSources,
+  ...feedbackSources,
   loadPrefs: (_args, store) => readPrefs(store),
   savePrefs: ([appearance, accent, haptics], store) => {
     const next = { appearance, accent, haptics };

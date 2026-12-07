@@ -199,6 +199,20 @@ test("the packed generator defaults to web and CLI and preserves selections thro
 
   const generatedSchema = await read("packages/backend/convex/schema.ts");
   assert.deepEqual([...generatedSchema.matchAll(/^\s*(\w+): defineTable\(/gm)].map(match => match[1]), ["users"]);
+  for (const feedbackFile of [
+    "packages/backend/convex/feedback.ts",
+    "packages/backend/convex/feedbackNode.ts",
+    "packages/disposabl-kit/server/feedback.ts",
+    "packages/disposabl-kit/server/feedbackNode.ts",
+    "packages/disposabl-kit/client/feedback.contract",
+    "apps/apps/feedback.ts",
+    ".agents/skills/disposabl-feedback/SKILL.md",
+    ".agents/skills/disposabl-triage/SKILL.md",
+    ".claude/skills/disposabl-feedback/SKILL.md",
+    ".claude/skills/disposabl-triage/SKILL.md",
+  ]) {
+    await access(join(directory, feedbackFile));
+  }
   assert.doesNotMatch(await read("apps/apps/app.contract"), /counter|convex-count|convex-increment/);
   assert.doesNotMatch(await read("apps/apps/app.ts"), /counter:/);
   assert.match(await read("apps/apps/app.contract"), /mcpConsent\.userCode/);

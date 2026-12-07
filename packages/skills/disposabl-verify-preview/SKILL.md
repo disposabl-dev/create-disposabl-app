@@ -106,3 +106,4 @@ disposabl-proof-video publish --pr <PR_NUMBER> --dir /tmp/proof-out --preview-ur
 
 - **PR body:** Keep the PR description to a crisp 2–4 line summary of the change plus the `## Verification` video block. Do not add multi-paragraph verification essays, long platform checklists, or GitHub Actions `.zip` links.
 - **Chat reply:** Share the PR URL, preview URL, and embed the video directly (`![Verification video](/abs/path/verify.mp4)` or the published URL) with 1–2 crisp sentences.
+- **Out-of-scope bugs discovered during QA:** If verification uncovers a pre-existing bug or friction unrelated to the current PR, do not silently drop it or mix it into the PR diff — report it immediately via [disposabl-feedback](../disposabl-feedback/SKILL.md) (`feedback_submit` / `disposabl feedback submit --attach <capture>`) so it enters triage cleanly.
