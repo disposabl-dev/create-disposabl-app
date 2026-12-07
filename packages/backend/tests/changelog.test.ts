@@ -62,7 +62,7 @@ describe("changelog grouping, rendering, and HTTP routing", () => {
         ].join("\n"),
       );
 
-      const doc = collectChangelog(dir, { origin: "https://acme.example", environment: "production" });
+      const doc = collectChangelog(dir, { origin: "https://acme.example" });
       expect(doc.appName).toBe("Acme");
       expect(doc.days.map(day => day.date)).toEqual(["2026-12-07", "2026-12-05"]);
 
@@ -76,6 +76,12 @@ describe("changelog grouping, rendering, and HTTP routing", () => {
 
       const html = renderChangelogHtml(doc);
       expect(html).toContain("What’s new in Acme.");
+      expect(html).not.toContain("Daily product updates grouped by platform");
+      expect(html).not.toContain("Preview · PR");
+      expect(html).not.toContain("cl-day-iso");
+      expect(html).toContain('type="search"');
+      expect(html).toContain("Copy Markdown");
+      expect(html).toContain('<svg class="cl-icon"');
       expect(html).toContain('data-filter-platform="web"');
       expect(html).toContain('data-filter-platform="ios"');
       expect(html).toContain('data-filter-platform="api"');
@@ -87,6 +93,9 @@ describe("changelog grouping, rendering, and HTTP routing", () => {
       expect(dayHtml).toContain('id="web"');
       expect(dayHtml).toContain('id="ios"');
       expect(dayHtml).toContain('id="api"');
+      expect(dayHtml).not.toContain("cl-day-iso");
+      expect(dayHtml).toContain('type="search"');
+      expect(dayHtml).toContain("Copy Markdown");
       expect(dayHtml).toContain('href="/changelog/2026-12-05"');
       expect(dayHtml).toContain('<link rel="canonical" href="https://acme.example/changelog/2026-12-07">');
     } finally {
@@ -125,7 +134,18 @@ describe("changelog grouping, rendering, and HTTP routing", () => {
       mkdirSync(join(dir, ".changelog"), { recursive: true });
       mkdirSync(join(dir, "apps/apps"), { recursive: true });
       mkdirSync(join(dir, "packages/backend"), { recursive: true });
-      writeFileSync(join(dir, "apps/apps/app.json"), JSON.stringify({ name: "StaticApp" }));
+      writeFileSync(
+        join(dir, "apps/apps/app.json"),
+        JSON.stringify({
+          name: "StaticApp",
+          icons: [{ src: "assets/logo-light.svg" }],
+          color_scheme_dark: { icons: [{ src: "assets/logo-dark.svg" }] },
+        }),
+      );
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ platforms: ["web", "macos"], features: ["authentication"] }),
+      );
       writeFileSync(
         join(dir, ".changelog/2026-12-07-hello.md"),
         "---\ndate: 2026-12-07\nplatforms: [web, macos]\n---\n- Shipped static changelog.\n",
@@ -134,10 +154,11 @@ describe("changelog grouping, rendering, and HTTP routing", () => {
       const distDir = join(dir, "dist");
       const doc = writeChangelogStatic(dir, distDir, {
         origin: "https://static.example",
-        environment: "preview",
-        pullRequest: 77,
       });
-      expect(doc.pullRequest).toBe(77);
+      expect(doc.header?.brandIconLight).toBe("/assets/logo-light.svg");
+      expect(doc.header?.brandIconDark).toBe("/assets/logo-dark.svg");
+      expect(doc.header?.hasDownloads).toBe(true);
+      expect(doc.header?.hasAuthentication).toBe(true);
       expect(existsSync(join(distDir, ".disposabl/changelog/index.html"))).toBe(true);
       expect(existsSync(join(distDir, ".disposabl/changelog/changelog.md"))).toBe(true);
       expect(existsSync(join(distDir, ".disposabl/changelog/changelog.json"))).toBe(true);
@@ -145,7 +166,10 @@ describe("changelog grouping, rendering, and HTTP routing", () => {
       expect(existsSync(join(distDir, ".disposabl/changelog/days/2026-12-07.md"))).toBe(true);
 
       const indexHtml = readFileSync(join(distDir, ".disposabl/changelog/index.html"), "utf8");
-      expect(indexHtml).toContain("Preview · PR #77");
+      expect(indexHtml).toContain('src="/assets/logo-light.svg"');
+      expect(indexHtml).toContain('href="/downloads"');
+      expect(indexHtml).toContain('href="/sign-in"');
+      expect(indexHtml).not.toContain("Preview · PR");
 
       const genPath = join(dir, "packages/backend/changelog.generated.ts");
       writeChangelogGenerated(dir, { outputPath: genPath });

@@ -149,12 +149,7 @@ async function generate({ acceptBreaking = false, interactive = true }: { accept
 
   await writeGenerated(registryPath, registry);
   await writeGenerated(contractPath, contractJson, false);
-  const prNumber = process.env.PR_NUMBER ? Number(process.env.PR_NUMBER) : NaN;
-  const hasPr = Number.isSafeInteger(prNumber) && prNumber > 0;
   writeChangelogGenerated(rootDir, {
-    environment: hasPr ? "preview" : process.env.GITHUB_ACTIONS ? "production" : "local",
-    ...(hasPr ? { pullRequest: prNumber } : {}),
-    ...(process.env.GITHUB_SHA ? { commitSha: process.env.GITHUB_SHA } : {}),
     ...(process.env.CONVEX_SITE_ORIGIN ? { origin: process.env.CONVEX_SITE_ORIGIN } : {}),
   });
   const disposablConfig = await Bun.file(resolve(rootDir, "disposabl.json")).json();

@@ -221,14 +221,7 @@ if [[ "$WEB" == true ]]; then
   changelog_script="$root/packages/disposabl-kit/server/changelog-build.mjs"
   [[ -f "$changelog_script" ]] || changelog_script="$ci_dir/../packages/disposabl-kit/server/changelog-build.mjs"
   if [[ -f "$changelog_script" ]]; then
-    changelog_env=production
-    changelog_args=(--root "$root" --dist "$root/apps/apps/dist/convex" --origin "${public_site:-$site}")
-    if [[ -n "${PR_NUMBER:-}" ]]; then
-      changelog_env=preview
-      changelog_args+=(--pr "$PR_NUMBER")
-    fi
-    [[ -n "${GITHUB_SHA:-}" ]] && changelog_args+=(--sha "$GITHUB_SHA")
-    bun --no-env-file "$changelog_script" --environment "$changelog_env" "${changelog_args[@]}"
+    bun --no-env-file "$changelog_script" --root "$root" --dist "$root/apps/apps/dist/convex" --origin "${public_site:-$site}"
   fi
   if [[ "${PREVIEW_BUILD_ONLY:-false}" != true ]]; then bun run static-hosting upload --dist ../../apps/apps/dist/convex "$upload_mode"; fi
 fi

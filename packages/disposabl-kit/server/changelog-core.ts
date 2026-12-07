@@ -97,13 +97,18 @@ export interface ChangelogPlatformSummary {
   count: number;
 }
 
+export interface ChangelogHeaderMeta {
+  brandIconLight?: string;
+  brandIconDark?: string;
+  hasDownloads?: boolean;
+  hasAuthentication?: boolean;
+}
+
 export interface ChangelogDocument {
   appName: string;
   appVersion?: string;
   origin?: string;
-  environment?: "production" | "preview" | "local";
-  pullRequest?: number;
-  commitSha?: string;
+  header?: ChangelogHeaderMeta;
   platforms: ChangelogPlatformSummary[];
   days: ChangelogDay[];
   totalChanges: number;
@@ -150,9 +155,7 @@ export function buildChangelogDocument(
     appName: string;
     appVersion?: string;
     origin?: string;
-    environment?: "production" | "preview" | "local";
-    pullRequest?: number;
-    commitSha?: string;
+    header?: ChangelogHeaderMeta;
   },
 ): ChangelogDocument {
   const dayMap = new Map<string, Map<ChangelogPlatformId, ChangelogItem[]>>();
@@ -260,9 +263,7 @@ export function buildChangelogDocument(
     appName: meta.appName.trim() || "App",
     ...(meta.appVersion ? { appVersion: meta.appVersion } : {}),
     ...(meta.origin ? { origin: meta.origin.replace(/\/+$/, "") } : {}),
-    ...(meta.environment ? { environment: meta.environment } : {}),
-    ...(meta.pullRequest !== undefined ? { pullRequest: meta.pullRequest } : {}),
-    ...(meta.commitSha ? { commitSha: meta.commitSha } : {}),
+    ...(meta.header ? { header: meta.header } : {}),
     platforms,
     days,
     totalChanges,
@@ -294,7 +295,6 @@ export function renderInlineMarkdown(text: string): string {
   let out = "";
   let i = 0;
   while (i < text.length) {
-    // Inline code: `code`
     if (text[i] === "`") {
       const end = text.indexOf("`", i + 1);
       if (end > i + 1) {
@@ -303,7 +303,6 @@ export function renderInlineMarkdown(text: string): string {
         continue;
       }
     }
-    // Bold: **text**
     if (text[i] === "*" && text[i + 1] === "*") {
       const end = text.indexOf("**", i + 2);
       if (end > i + 2) {
@@ -312,7 +311,6 @@ export function renderInlineMarkdown(text: string): string {
         continue;
       }
     }
-    // Markdown link: [label](url)
     if (text[i] === "[") {
       const closeBracket = text.indexOf("]", i + 1);
       if (closeBracket > i + 1 && text[closeBracket + 1] === "(") {
@@ -338,14 +336,47 @@ export function renderInlineMarkdown(text: string): string {
   return out;
 }
 
+export function platformIconSvg(platform: ChangelogPlatformId): string {
+  const open = '<svg class="cl-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+  const close = "</svg>";
+  switch (platform) {
+    case "web":
+      return `${open}<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a9.5 9.5 0 0 1 0 12M8 2a9.5 9.5 0 0 0 0 12"/>${close}`;
+    case "ios":
+      return `${open}<rect x="4.25" y="1.75" width="7.5" height="12.5" rx="1.75"/><path d="M7 11.75h2"/>${close}`;
+    case "android":
+      return `${open}<path d="M4 9.5v3a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-3"/><path d="M3.5 9.5h9a4.5 4.5 0 0 0-9 0Z"/><path d="M5.5 3.25 4.5 2M10.5 3.25 11.5 2"/>${close}`;
+    case "macos":
+      return `${open}<rect x="2" y="2.75" width="12" height="8.25" rx="1.5"/><path d="M1.25 13.25h13.5"/>${close}`;
+    case "linux":
+      return `${open}<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="m5 6.25 2 1.75-2 1.75M8.5 9.75H11"/>${close}`;
+    case "windows":
+      return `${open}<rect x="2.25" y="2.25" width="4.75" height="4.75" rx=".75"/><rect x="9" y="2.25" width="4.75" height="4.75" rx=".75"/><rect x="2.25" y="9" width="4.75" height="4.75" rx=".75"/><rect x="9" y="9" width="4.75" height="4.75" rx=".75"/>${close}`;
+    case "api":
+      return `${open}<path d="M5.5 4.25 2 8l3.5 3.75M10.5 4.25 14 8l-3.5 3.75M9 3.25 7 12.75"/>${close}`;
+    case "mcp":
+      return `${open}<circle cx="4" cy="4.5" r="1.75"/><circle cx="12" cy="4.5" r="1.75"/><circle cx="8" cy="11.75" r="1.75"/><path d="M5.5 5.5 7.1 10.2M10.5 5.5 8.9 10.2M5.75 4.5h4.5"/>${close}`;
+    case "cli":
+      return `${open}<path d="m3 4.5 3.75 3.5L3 11.5M8 11.5h5"/>${close}`;
+    case "typescript-sdk":
+      return `${open}<path d="m8 1.75 5.25 3v6.5L8 14.25l-5.25-3v-6.5L8 1.75Z"/><path d="M2.75 4.75 8 7.75l5.25-3M8 7.75v6.5"/>${close}`;
+    case "claude-plugin":
+      return `${open}<path d="M8 2v2.25M8 11.75V14M2 8h2.25M11.75 8H14M3.75 3.75l1.6 1.6M10.65 10.65l1.6 1.6M12.25 3.75l-1.6 1.6M5.35 10.65l-1.6 1.6"/>${close}`;
+    case "codex-plugin":
+      return `${open}<rect x="2.25" y="3" width="11.5" height="10" rx="2"/><path d="M5.75 7.25v1.5M10.25 7.25v1.5M6.25 10.75h3.5"/>${close}`;
+    default:
+      return `${open}<path d="m8 2 5.5 3L8 8 2.5 5 8 2Z"/><path d="m2.5 8 5.5 3 5.5-3M2.5 11l5.5 3 5.5-3"/>${close}`;
+  }
+}
+
+const COPY_ICON_SVG = '<svg class="cl-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.75"/><path d="M3.75 10.75H3.5a1.5 1.5 0 0 1-1.5-1.5v-6a1.5 1.5 0 0 1 1.5-1.5h6a1.5 1.5 0 0 1 1.5 1.5v.25"/></svg>';
+const SEARCH_ICON_SVG = '<svg class="cl-search-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.25" cy="7.25" r="4.75"/><path d="m13.5 13.5-2.75-2.75"/></svg>';
+
 export function renderChangelogMarkdown(doc: ChangelogDocument): string {
   const lines: string[] = [
     `# ${doc.appName} Changelog`,
     "",
   ];
-  if (doc.environment === "preview" && doc.pullRequest !== undefined) {
-    lines.push(`> Preview build · PR #${doc.pullRequest}${doc.commitSha ? ` · \`${doc.commitSha.slice(0, 7)}\`` : ""}`, "");
-  }
   if (doc.days.length === 0) {
     lines.push("No updates published yet.", "");
     return lines.join("\n");
@@ -398,11 +429,13 @@ function renderPlatformSectionHtml(
   const sectionId = mode === "day" ? group.platform : `${day.date}-${group.platform}`;
   const directPath = `/changelog/${day.date}#${group.platform}`;
 
-  // Flatten into renderable units while keeping item titles attached
   type RenderLine = { title?: string; bullet: string; isFirstOfTitle: boolean };
   const rows: RenderLine[] = [];
+  const searchParts: string[] = [day.label, day.date, group.label, group.platform];
   for (const item of group.items) {
+    if (item.title) searchParts.push(item.title);
     item.bullets.forEach((bullet, index) => {
+      searchParts.push(bullet);
       rows.push({
         title: item.title,
         bullet,
@@ -443,88 +476,96 @@ function renderPlatformSectionHtml(
     bodyHtml = renderRows(rows);
   }
 
+  const searchText = searchParts.join(" ").toLowerCase();
+
   return [
-    `<section class="cl-card" id="${escapeHtml(sectionId)}" data-platform="${escapeHtml(group.platform)}">`,
-    `<div class="cl-card-head">`,
-    `<div class="cl-platform-tag">`,
-    `<span class="cl-dot cl-dot-${escapeHtml(group.platform)}" aria-hidden="true"></span>`,
+    `<section class="cl-card" id="${escapeHtml(sectionId)}" data-platform="${escapeHtml(group.platform)}" data-search="${escapeHtml(searchText)}">`,
+    '<div class="cl-card-head">',
+    '<div class="cl-platform-tag">',
+    `<span class="cl-platform-icon cl-platform-icon-${escapeHtml(group.platform)}">${platformIconSvg(group.platform)}</span>`,
     `<span class="cl-platform-name">${escapeHtml(group.label)}</span>`,
     `<span class="cl-platform-count">${group.changeCount}</span>`,
-    `</div>`,
-    `<a class="cl-anchor" href="${escapeHtml(directPath)}" data-copy-link="${escapeHtml(directPath)}" title="Direct link to ${escapeHtml(group.label)} on ${escapeHtml(day.date)}" aria-label="Direct link to ${escapeHtml(group.label)} on ${escapeHtml(day.date)}">#${escapeHtml(group.platform)}</a>`,
-    `</div>`,
+    "</div>",
+    `<a class="cl-anchor" href="${escapeHtml(directPath)}" title="Direct link to ${escapeHtml(group.label)} on ${escapeHtml(day.label)}" aria-label="Direct link to ${escapeHtml(group.label)} on ${escapeHtml(day.label)}">#${escapeHtml(group.platform)}</a>`,
+    "</div>",
     `<div class="cl-card-body">${bodyHtml}</div>`,
-    `</section>`,
+    "</section>",
   ].join("");
 }
 
 const CHANGELOG_CSS = `
 :root {
   color-scheme: light dark;
+  --paper: #f8f5ef;
   --bg: #fafafa;
   --bg-elev: #ffffff;
-  --bg-subtle: #f4f4f5;
-  --fg: #09090b;
-  --fg-muted: #52525b;
-  --fg-faint: #71717a;
-  --border: #e4e4e7;
-  --border-strong: #d4d4d8;
-  --accent: #09090b;
-  --accent-fg: #fafafa;
+  --bg-subtle: #f1efe9;
+  --fg: #101a32;
+  --fg-muted: #565d6c;
+  --fg-faint: #7b8291;
+  --border: #dcd5ca;
+  --border-strong: #c5bdb0;
+  --accent: #101a32;
+  --accent-fg: #f8f5ef;
   --highlight: #2563eb;
   --highlight-bg: rgba(37, 99, 235, 0.08);
-  --code-bg: #f4f4f5;
-  --header-bg: rgba(250, 250, 250, 0.84);
-  --radius: 12px;
-  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  --code-bg: #f1efe9;
+  --header-bg: rgba(248, 245, 239, 0.88);
+  --radius: 14px;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Geist Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #08080a;
-    --bg-elev: #111114;
-    --bg-subtle: #18181d;
-    --fg: #f4f4f6;
-    --fg-muted: #a1a1aa;
-    --fg-faint: #71717a;
-    --border: #222228;
-    --border-strong: #32323b;
-    --accent: #f4f4f6;
-    --accent-fg: #09090b;
+    --paper: #0a0c12;
+    --bg: #0a0c12;
+    --bg-elev: #12151f;
+    --bg-subtle: #1a1f2e;
+    --fg: #f8f5ef;
+    --fg-muted: #b6bfd2;
+    --fg-faint: #7d889e;
+    --border: #252c3f;
+    --border-strong: #37415c;
+    --accent: #f8f5ef;
+    --accent-fg: #101a32;
     --highlight: #3b82f6;
-    --highlight-bg: rgba(59, 130, 246, 0.14);
-    --code-bg: #1b1b21;
-    --header-bg: rgba(8, 8, 10, 0.82);
+    --highlight-bg: rgba(59, 130, 246, 0.16);
+    --code-bg: #1c2233;
+    --header-bg: rgba(10, 12, 18, 0.84);
   }
 }
 :root[data-theme="dark"] {
-  --bg: #08080a;
-  --bg-elev: #111114;
-  --bg-subtle: #18181d;
-  --fg: #f4f4f6;
-  --fg-muted: #a1a1aa;
-  --fg-faint: #71717a;
-  --border: #222228;
-  --border-strong: #32323b;
-  --accent: #f4f4f6;
-  --accent-fg: #09090b;
+  --paper: #0a0c12;
+  --bg: #0a0c12;
+  --bg-elev: #12151f;
+  --bg-subtle: #1a1f2e;
+  --fg: #f8f5ef;
+  --fg-muted: #b6bfd2;
+  --fg-faint: #7d889e;
+  --border: #252c3f;
+  --border-strong: #37415c;
+  --accent: #f8f5ef;
+  --accent-fg: #101a32;
   --highlight: #3b82f6;
-  --highlight-bg: rgba(59, 130, 246, 0.14);
-  --code-bg: #1b1b21;
-  --header-bg: rgba(8, 8, 10, 0.82);
+  --highlight-bg: rgba(59, 130, 246, 0.16);
+  --code-bg: #1c2233;
+  --header-bg: rgba(10, 12, 18, 0.84);
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
-  background: var(--bg);
+  background: var(--paper);
   color: var(--fg);
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
 }
 a { color: inherit; }
+
+/* Landing-matched header */
 .cl-topbar {
   position: sticky;
   top: 0;
@@ -535,86 +576,123 @@ a { color: inherit; }
   border-bottom: 1px solid var(--border);
 }
 .cl-topbar-inner {
-  max-width: 980px;
-  margin: 0 auto;
-  padding: 0 20px;
-  height: 56px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-height: 58px;
+  width: min(100%, 1280px);
+  padding: 12px clamp(16px, 4vw, 48px);
+  margin: 0 auto;
 }
-.cl-crumb {
+.cl-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--fg);
+}
+.cl-brand:hover { opacity: 0.8; }
+.cl-brand img {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.cl-brand-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cl-brand-light.has-dark { display: none; }
+  :root:not([data-theme="light"]) .cl-brand-dark { display: inline-block; }
+}
+:root[data-theme="dark"] .cl-brand-light.has-dark { display: none; }
+:root[data-theme="dark"] .cl-brand-dark { display: inline-block; }
+
+.cl-nav {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  font-size: 14px;
-}
-.cl-brand {
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  text-decoration: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.cl-brand:hover { opacity: 0.78; }
-.cl-sep { color: var(--fg-faint); user-select: none; }
-.cl-crumb-current { color: var(--fg-muted); text-decoration: none; white-space: nowrap; }
-.cl-crumb-current:hover { color: var(--fg); }
-.cl-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   flex-shrink: 0;
 }
-.cl-meta-link, .cl-theme-btn {
+.cl-nav-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 30px;
+  min-height: 36px;
   padding: 0 10px;
+  border-radius: 8px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.15s, background 0.15s;
+}
+.cl-nav-link:hover {
+  color: var(--fg);
+  background: var(--bg-subtle);
+}
+.cl-theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: transparent;
+  background: var(--bg-elev);
   color: var(--fg-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  text-decoration: none;
+  font-size: 14px;
   cursor: pointer;
   transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
-.cl-meta-link:hover, .cl-theme-btn:hover {
+.cl-theme-btn:hover {
   color: var(--fg);
   border-color: var(--border-strong);
-  background: var(--bg-subtle);
 }
-.cl-theme-btn { width: 32px; padding: 0; font-family: var(--font-sans); font-size: 14px; }
+.cl-nav-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 15px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: opacity 0.15s;
+}
+.cl-nav-cta:hover { opacity: 0.88; }
+
 .cl-main {
   max-width: 980px;
   margin: 0 auto;
-  padding: 48px 20px 88px;
+  padding: 44px 20px 88px;
 }
 .cl-hero {
-  margin-bottom: 32px;
+  margin-bottom: 24px;
 }
 .cl-back {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
   font-size: 13px;
   color: var(--fg-muted);
   text-decoration: none;
 }
 .cl-back:hover { color: var(--fg); }
-.cl-title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-}
 .cl-title {
   margin: 0;
   font-size: clamp(28px, 5vw, 40px);
@@ -622,23 +700,17 @@ a { color: inherit; }
   letter-spacing: -0.035em;
   line-height: 1.12;
 }
-.cl-preview-badge {
-  display: inline-flex;
+
+/* Controls row: Platform pills (left) + Search & Copy Markdown (right) */
+.cl-controls {
+  display: flex;
   align-items: center;
-  padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--highlight);
-  background: var(--highlight-bg);
-  color: var(--highlight);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 500;
-}
-.cl-subtitle {
-  margin: 10px 0 0;
-  color: var(--fg-muted);
-  font-size: 15px;
-  max-width: 56ch;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 4px 0 20px;
+  margin-bottom: 28px;
+  border-bottom: 1px solid var(--border);
 }
 .cl-filters {
   display: flex;
@@ -646,19 +718,83 @@ a { color: inherit; }
   gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 4px 0 20px;
-  margin-bottom: 24px;
-  border-bottom: 1px solid var(--border);
   -webkit-overflow-scrolling: touch;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
 }
 .cl-filters::-webkit-scrollbar { display: none; }
+.cl-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.cl-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.cl-search-icon {
+  position: absolute;
+  left: 11px;
+  color: var(--fg-faint);
+  pointer-events: none;
+}
+.cl-search {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 34px;
+  width: 210px;
+  padding: 0 12px 0 32px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s, width 0.15s;
+}
+.cl-search::placeholder { color: var(--fg-faint); }
+.cl-search:focus {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px var(--highlight-bg);
+}
+.cl-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.cl-copy-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+.cl-copy-btn.is-copied {
+  border-color: var(--highlight);
+  color: var(--highlight);
+}
 .cl-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  height: 32px;
-  padding: 0 13px;
+  height: 34px;
+  padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg-elev);
@@ -668,6 +804,7 @@ a { color: inherit; }
   font-weight: 500;
   text-decoration: none;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .cl-pill:hover {
@@ -684,28 +821,30 @@ a { color: inherit; }
   font-size: 11px;
   opacity: 0.72;
 }
+.cl-icon { flex-shrink: 0; display: inline-block; }
+
 .cl-timeline {
   display: flex;
   flex-direction: column;
-  gap: 44px;
+  gap: 40px;
 }
 .cl-day {
   display: grid;
-  grid-template-columns: 184px minmax(0, 1fr);
+  grid-template-columns: 168px minmax(0, 1fr);
   gap: 28px;
   align-items: start;
 }
 .cl-day + .cl-day {
-  padding-top: 40px;
+  padding-top: 36px;
   border-top: 1px solid var(--border);
 }
-.cl-day[hidden], .cl-card[hidden] { display: none !important; }
+.cl-day[hidden], .cl-card[hidden], .cl-no-results[hidden] { display: none !important; }
 .cl-day-rail {
   position: sticky;
-  top: 76px;
+  top: 78px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 .cl-day-link {
   font-size: 15px;
@@ -714,15 +853,9 @@ a { color: inherit; }
   text-decoration: none;
 }
 .cl-day-link:hover { text-decoration: underline; text-underline-offset: 3px; }
-.cl-day-iso {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--fg-faint);
-}
 .cl-day-count {
   font-size: 12px;
   color: var(--fg-muted);
-  margin-top: 2px;
 }
 .cl-day-groups {
   display: flex;
@@ -754,25 +887,56 @@ a { color: inherit; }
   align-items: center;
   gap: 8px;
 }
-.cl-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--fg-faint);
+.cl-platform-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  color: var(--fg);
   flex-shrink: 0;
 }
-.cl-dot-web { background: #3b82f6; }
-.cl-dot-ios { background: #a855f7; }
-.cl-dot-android { background: #22c55e; }
-.cl-dot-macos { background: #6366f1; }
-.cl-dot-linux { background: #f59e0b; }
-.cl-dot-windows { background: #06b6d4; }
-.cl-dot-api { background: #ec4899; }
-.cl-dot-mcp { background: #14b8a6; }
-.cl-dot-cli { background: #eab308; }
-.cl-dot-typescript-sdk { background: #0ea5e9; }
-.cl-dot-claude-plugin { background: #f97316; }
-.cl-dot-codex-plugin { background: #10b981; }
+.cl-platform-icon-web { color: #2563eb; }
+.cl-platform-icon-ios { color: #9333ea; }
+.cl-platform-icon-android { color: #16a34a; }
+.cl-platform-icon-macos { color: #4f46e5; }
+.cl-platform-icon-linux { color: #d97706; }
+.cl-platform-icon-windows { color: #0891b2; }
+.cl-platform-icon-api { color: #db2777; }
+.cl-platform-icon-mcp { color: #0d9488; }
+.cl-platform-icon-cli { color: #ca8a04; }
+.cl-platform-icon-typescript-sdk { color: #0284c7; }
+.cl-platform-icon-claude-plugin { color: #ea580c; }
+.cl-platform-icon-codex-plugin { color: #059669; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cl-platform-icon-web { color: #60a5fa; }
+  :root:not([data-theme="light"]) .cl-platform-icon-ios { color: #c084fc; }
+  :root:not([data-theme="light"]) .cl-platform-icon-android { color: #4ade80; }
+  :root:not([data-theme="light"]) .cl-platform-icon-macos { color: #818cf8; }
+  :root:not([data-theme="light"]) .cl-platform-icon-linux { color: #fbbf24; }
+  :root:not([data-theme="light"]) .cl-platform-icon-windows { color: #22d3ee; }
+  :root:not([data-theme="light"]) .cl-platform-icon-api { color: #f472b6; }
+  :root:not([data-theme="light"]) .cl-platform-icon-mcp { color: #2dd4bf; }
+  :root:not([data-theme="light"]) .cl-platform-icon-cli { color: #facc15; }
+  :root:not([data-theme="light"]) .cl-platform-icon-typescript-sdk { color: #38bdf8; }
+  :root:not([data-theme="light"]) .cl-platform-icon-claude-plugin { color: #fb923c; }
+  :root:not([data-theme="light"]) .cl-platform-icon-codex-plugin { color: #34d399; }
+}
+:root[data-theme="dark"] .cl-platform-icon-web { color: #60a5fa; }
+:root[data-theme="dark"] .cl-platform-icon-ios { color: #c084fc; }
+:root[data-theme="dark"] .cl-platform-icon-android { color: #4ade80; }
+:root[data-theme="dark"] .cl-platform-icon-macos { color: #818cf8; }
+:root[data-theme="dark"] .cl-platform-icon-linux { color: #fbbf24; }
+:root[data-theme="dark"] .cl-platform-icon-windows { color: #22d3ee; }
+:root[data-theme="dark"] .cl-platform-icon-api { color: #f472b6; }
+:root[data-theme="dark"] .cl-platform-icon-mcp { color: #2dd4bf; }
+:root[data-theme="dark"] .cl-platform-icon-cli { color: #facc15; }
+:root[data-theme="dark"] .cl-platform-icon-typescript-sdk { color: #38bdf8; }
+:root[data-theme="dark"] .cl-platform-icon-claude-plugin { color: #fb923c; }
+:root[data-theme="dark"] .cl-platform-icon-codex-plugin { color: #34d399; }
+
 .cl-platform-name {
   font-size: 14px;
   font-weight: 600;
@@ -849,23 +1013,36 @@ a { color: inherit; }
 .cl-more summary::-webkit-details-marker { display: none; }
 .cl-more summary:hover { color: var(--fg); }
 .cl-more-body { margin-top: 10px; }
-.cl-empty {
+.cl-empty, .cl-no-results {
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius);
-  padding: 40px 24px;
+  padding: 36px 20px;
   text-align: center;
   color: var(--fg-muted);
 }
-.cl-empty h2 {
+.cl-empty h2, .cl-no-results h2 {
   margin: 0 0 6px;
   font-size: 16px;
   font-weight: 600;
   color: var(--fg);
 }
-.cl-empty p { margin: 0; font-size: 14px; }
+.cl-empty p, .cl-no-results p { margin: 0; font-size: 14px; }
+.cl-clear-btn {
+  margin-top: 14px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
 .cl-pager {
-  margin-top: 40px;
-  padding-top: 24px;
+  margin-top: 36px;
+  padding-top: 22px;
   border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -890,24 +1067,54 @@ a { color: inherit; }
   border-color: var(--border-strong);
   background: var(--bg-subtle);
 }
+
 @media (max-width: 760px) {
-  .cl-main { padding: 28px 16px 64px; }
-  .cl-topbar-inner { padding: 0 16px; }
+  .cl-topbar-inner { padding: 10px 16px; }
+  .cl-nav-link { display: none; }
+  .cl-main { padding: 24px 16px 64px; }
+  .cl-hero { margin-bottom: 18px; }
+  .cl-controls {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding-bottom: 16px;
+    margin-bottom: 22px;
+  }
+  .cl-tools {
+    order: -1;
+    width: 100%;
+  }
+  .cl-search-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .cl-search {
+    width: 100%;
+    height: 38px;
+    font-size: 16px;
+  }
+  .cl-copy-btn {
+    height: 38px;
+    padding: 0 12px;
+  }
+  .cl-filters {
+    width: 100%;
+    padding-bottom: 2px;
+  }
+  .cl-pill { height: 36px; }
   .cl-day {
     grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
+    gap: 12px;
   }
-  .cl-day + .cl-day { padding-top: 28px; }
-  .cl-timeline { gap: 28px; }
+  .cl-day + .cl-day { padding-top: 26px; }
+  .cl-timeline { gap: 26px; }
   .cl-day-rail {
     position: static;
     flex-direction: row;
     align-items: baseline;
     justify-content: space-between;
-    flex-wrap: wrap;
     gap: 8px;
   }
-  .cl-day-count { margin-top: 0; }
   .cl-card { padding: 15px 16px; }
 }
 `;
@@ -933,51 +1140,201 @@ const CHANGELOG_SCRIPT = `
     updateThemeIcon();
   });
 
-  const filterButtons = [...document.querySelectorAll("[data-filter-platform]")];
-  if (filterButtons.length > 0) {
-    const days = [...document.querySelectorAll(".cl-day")];
-    const applyFilter = (platform, pushUrl) => {
-      const active = platform && filterButtons.some(b => b.dataset.filterPlatform === platform) ? platform : "all";
-      for (const btn of filterButtons) {
-        const selected = btn.dataset.filterPlatform === active;
-        btn.setAttribute("aria-pressed", String(selected));
-      }
-      for (const day of days) {
-        let visibleCards = 0;
-        for (const card of day.querySelectorAll(".cl-card")) {
-          const match = active === "all" || card.dataset.platform === active;
-          card.hidden = !match;
-          if (match) visibleCards++;
+  const copyBtn = document.querySelector("[data-copy-markdown]");
+  if (copyBtn) {
+    const mdEl = document.getElementById("cl-markdown-source");
+    const labelEl = copyBtn.querySelector("[data-copy-label]");
+    let timer;
+    copyBtn.addEventListener("click", async () => {
+      const text = mdEl ? mdEl.textContent || "" : "";
+      if (!text) return;
+      let ok = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          ok = true;
         }
-        day.hidden = visibleCards === 0;
+      } catch {}
+      if (!ok) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { ok = document.execCommand("copy"); } catch {}
+        ta.remove();
       }
-      if (pushUrl) {
-        const url = new URL(location.href);
-        if (active === "all") url.searchParams.delete("platform");
-        else url.searchParams.set("platform", active);
-        history.replaceState(null, "", url.pathname + url.search + url.hash);
+      if (ok && labelEl) {
+        clearTimeout(timer);
+        const orig = labelEl.dataset.original || labelEl.textContent || "Copy Markdown";
+        labelEl.dataset.original = orig;
+        labelEl.textContent = "Copied";
+        copyBtn.classList.add("is-copied");
+        timer = setTimeout(() => {
+          labelEl.textContent = orig;
+          copyBtn.classList.remove("is-copied");
+        }, 1800);
       }
-    };
+    });
+  }
+
+  const filterButtons = [...document.querySelectorAll("[data-filter-platform]")];
+  const searchInput = document.querySelector("[data-changelog-search]");
+  const clearBtn = document.querySelector("[data-clear-search]");
+  const noResults = document.querySelector("[data-no-results]");
+  const days = [...document.querySelectorAll(".cl-day")];
+  const standaloneCards = days.length === 0 ? [...document.querySelectorAll(".cl-card")] : [];
+
+  let activePlatform = "all";
+  let query = "";
+
+  const applyView = (pushUrl) => {
+    const q = query.trim().toLowerCase();
+    const tokens = q ? q.split(/\\s+/).filter(Boolean) : [];
+    let visibleTotal = 0;
+
     for (const btn of filterButtons) {
-      btn.addEventListener("click", () => applyFilter(btn.dataset.filterPlatform, true));
+      btn.setAttribute("aria-pressed", String(btn.dataset.filterPlatform === activePlatform));
     }
-    const initial = new URLSearchParams(location.search).get("platform") || "all";
-    if (initial !== "all") applyFilter(initial, false);
+
+    const matchesCard = (card) => {
+      const platformOk = activePlatform === "all" || card.dataset.platform === activePlatform;
+      if (!platformOk) return false;
+      if (tokens.length === 0) return true;
+      const hay = card.dataset.search || "";
+      return tokens.every(token => hay.includes(token));
+    };
+
+    for (const day of days) {
+      let visibleCards = 0;
+      for (const card of day.querySelectorAll(".cl-card")) {
+        const ok = matchesCard(card);
+        card.hidden = !ok;
+        if (ok) {
+          visibleCards++;
+          visibleTotal++;
+          if (tokens.length > 0) {
+            const more = card.querySelector("details.cl-more");
+            if (more) more.open = true;
+          }
+        }
+      }
+      day.hidden = visibleCards === 0;
+    }
+
+    for (const card of standaloneCards) {
+      const ok = matchesCard(card);
+      card.hidden = !ok;
+      if (ok) visibleTotal++;
+    }
+
+    if (noResults) noResults.hidden = visibleTotal > 0;
+
+    if (pushUrl) {
+      const url = new URL(location.href);
+      if (activePlatform === "all") url.searchParams.delete("platform");
+      else url.searchParams.set("platform", activePlatform);
+      if (!q) url.searchParams.delete("q");
+      else url.searchParams.set("q", query.trim());
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
+    }
+  };
+
+  for (const btn of filterButtons) {
+    btn.addEventListener("click", () => {
+      activePlatform = btn.dataset.filterPlatform || "all";
+      applyView(true);
+    });
+  }
+
+  searchInput?.addEventListener("input", () => {
+    query = searchInput.value || "";
+    applyView(true);
+  });
+
+  clearBtn?.addEventListener("click", () => {
+    activePlatform = "all";
+    query = "";
+    if (searchInput) {
+      searchInput.value = "";
+      searchInput.focus();
+    }
+    applyView(true);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (!searchInput) return;
+    const target = event.target;
+    const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+    if ((event.key === "k" && (event.metaKey || event.ctrlKey)) || (event.key === "/" && !typing)) {
+      event.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+    }
+  });
+
+  if (filterButtons.length > 0 || searchInput) {
+    const params = new URLSearchParams(location.search);
+    const initPlatform = params.get("platform");
+    if (initPlatform && filterButtons.some(b => b.dataset.filterPlatform === initPlatform)) {
+      activePlatform = initPlatform;
+    }
+    const initQuery = params.get("q");
+    if (initQuery && searchInput) {
+      query = initQuery;
+      searchInput.value = initQuery;
+    }
+    if (activePlatform !== "all" || query) applyView(false);
   }
 })();
 `;
+
+function renderLandingHeader(doc: ChangelogDocument): string {
+  const lightIcon = doc.header?.brandIconLight;
+  const darkIcon = doc.header?.brandIconDark;
+  const hasDark = Boolean(darkIcon);
+  const iconHtml = [
+    lightIcon
+      ? `<img class="cl-brand-light${hasDark ? " has-dark" : ""}" src="${escapeHtml(lightIcon)}" alt="" aria-hidden="true">`
+      : "",
+    darkIcon
+      ? `<img class="cl-brand-dark" src="${escapeHtml(darkIcon)}" alt="" aria-hidden="true">`
+      : "",
+  ].join("");
+
+  const downloadLink = doc.header?.hasDownloads
+    ? '<a class="cl-nav-link" href="/downloads">Download</a>'
+    : "";
+  const ctaLink = doc.header?.hasAuthentication
+    ? '<a class="cl-nav-cta" href="/sign-in">Sign in</a>'
+    : '<a class="cl-nav-cta" href="/">Open app</a>';
+
+  return [
+    '<header class="cl-topbar"><div class="cl-topbar-inner">',
+    `<a class="cl-brand" href="/">${iconHtml}<span>${escapeHtml(doc.appName)}</span></a>`,
+    '<nav class="cl-nav" aria-label="Primary">',
+    downloadLink,
+    '<button type="button" class="cl-theme-btn" data-theme-toggle aria-label="Toggle theme">☾</button>',
+    ctaLink,
+    "</nav>",
+    "</div></header>",
+  ].join("");
+}
 
 function renderDocumentShell(options: {
   title: string;
   description: string;
   canonical?: string;
   markdownHref: string;
-  appName: string;
+  markdownText: string;
+  doc: ChangelogDocument;
   bodyHtml: string;
 }): string {
   const canonicalTag = options.canonical
     ? `<link rel="canonical" href="${escapeHtml(options.canonical)}">`
     : "";
+  const safeEmbeddedMarkdown = options.markdownText.replaceAll("</script", "<\\/script");
   return [
     "<!doctype html>",
     '<html lang="en">',
@@ -995,71 +1352,72 @@ function renderDocumentShell(options: {
     `<style>${CHANGELOG_CSS}</style>`,
     "</head>",
     "<body>",
-    '<header class="cl-topbar"><div class="cl-topbar-inner">',
-    '<nav class="cl-crumb" aria-label="Breadcrumb">',
-    `<a class="cl-brand" href="/">${escapeHtml(options.appName)}</a>`,
-    '<span class="cl-sep" aria-hidden="true">/</span>',
-    '<a class="cl-crumb-current" href="/changelog">Changelog</a>',
-    "</nav>",
-    '<div class="cl-actions">',
-    `<a class="cl-meta-link" href="${escapeHtml(options.markdownHref)}" title="Plain Markdown for agents">MD</a>`,
-    '<a class="cl-meta-link" href="/changelog.json" title="Structured JSON">JSON</a>',
-    '<button type="button" class="cl-theme-btn" data-theme-toggle aria-label="Toggle theme">☾</button>',
-    "</div>",
-    "</div></header>",
+    renderLandingHeader(options.doc),
     `<main class="cl-main">${options.bodyHtml}</main>`,
+    `<script type="text/plain" id="cl-markdown-source">${safeEmbeddedMarkdown}</script>`,
     `<script>${CHANGELOG_SCRIPT}</script>`,
     "</body>",
     "</html>",
   ].join("");
 }
 
-export function renderChangelogHtml(doc: ChangelogDocument): string {
-  const previewBadge = doc.environment === "preview" && doc.pullRequest !== undefined
-    ? `<span class="cl-preview-badge">Preview · PR #${doc.pullRequest}</span>`
-    : "";
+function renderToolsHtml(): string {
+  return [
+    '<div class="cl-tools">',
+    `<div class="cl-search-wrap">${SEARCH_ICON_SVG}<input type="search" class="cl-search" data-changelog-search placeholder="Search updates…" aria-label="Search changelog" autocomplete="off" spellcheck="false"></div>`,
+    `<button type="button" class="cl-copy-btn" data-copy-markdown>${COPY_ICON_SVG}<span data-copy-label>Copy Markdown</span></button>`,
+    "</div>",
+  ].join("");
+}
 
-  const filterBar = doc.platforms.length > 1
+export function renderChangelogHtml(doc: ChangelogDocument): string {
+  const filterPills = doc.platforms.length > 0
     ? [
       '<div class="cl-filters" role="toolbar" aria-label="Filter updates by platform">',
       `<button type="button" class="cl-pill" data-filter-platform="all" aria-pressed="true">All <span class="cl-pill-count">${doc.totalChanges}</span></button>`,
       ...doc.platforms.map(
-        p => `<button type="button" class="cl-pill" data-filter-platform="${escapeHtml(p.platform)}" aria-pressed="false">${escapeHtml(p.label)} <span class="cl-pill-count">${p.count}</span></button>`,
+        p => `<button type="button" class="cl-pill" data-filter-platform="${escapeHtml(p.platform)}" aria-pressed="false">${platformIconSvg(p.platform)}<span>${escapeHtml(p.label)}</span> <span class="cl-pill-count">${p.count}</span></button>`,
       ),
       "</div>",
     ].join("")
+    : '<div class="cl-filters"></div>';
+
+  const controlsHtml = doc.days.length > 0
+    ? `<div class="cl-controls">${filterPills}${renderToolsHtml()}</div>`
     : "";
 
   const timelineHtml = doc.days.length === 0
-    ? '<div class="cl-empty"><h2>No updates published yet</h2><p>Daily platform updates will appear here as new changes ship.</p></div>'
-    : `<div class="cl-timeline">${doc.days
-      .map(day => [
-        `<article class="cl-day" data-date="${escapeHtml(day.date)}">`,
-        '<div class="cl-day-rail">',
-        `<a class="cl-day-link" href="/changelog/${escapeHtml(day.date)}">${escapeHtml(day.label)}</a>`,
-        `<span class="cl-day-iso">${escapeHtml(day.date)}</span>`,
-        `<span class="cl-day-count">${day.changeCount} update${day.changeCount === 1 ? "" : "s"}</span>`,
-        "</div>",
-        `<div class="cl-day-groups">${day.platforms.map(g => renderPlatformSectionHtml(day, g, "index")).join("")}</div>`,
-        "</article>",
-      ].join(""))
-      .join("")}</div>`;
+    ? '<div class="cl-empty"><h2>No updates published yet</h2><p>Updates will appear here as new changes ship.</p></div>'
+    : [
+      `<div class="cl-timeline">${doc.days
+        .map(day => [
+          `<article class="cl-day" data-date="${escapeHtml(day.date)}">`,
+          '<div class="cl-day-rail">',
+          `<a class="cl-day-link" href="/changelog/${escapeHtml(day.date)}">${escapeHtml(day.label)}</a>`,
+          `<span class="cl-day-count">${day.changeCount} update${day.changeCount === 1 ? "" : "s"}</span>`,
+          "</div>",
+          `<div class="cl-day-groups">${day.platforms.map(g => renderPlatformSectionHtml(day, g, "index")).join("")}</div>`,
+          "</article>",
+        ].join(""))
+        .join("")}</div>`,
+      '<div class="cl-no-results" data-no-results hidden><h2>No matching updates</h2><p>Try a different keyword or clear the platform filter.</p><button type="button" class="cl-clear-btn" data-clear-search>Clear filters</button></div>',
+    ].join("");
 
   const bodyHtml = [
     '<section class="cl-hero">',
-    `<div class="cl-title-row"><h1 class="cl-title">What\u2019s new in ${escapeHtml(doc.appName)}.</h1>${previewBadge}</div>`,
-    '<p class="cl-subtitle">Daily product updates grouped by platform.</p>',
+    `<h1 class="cl-title">What\u2019s new in ${escapeHtml(doc.appName)}.</h1>`,
     "</section>",
-    filterBar,
+    controlsHtml,
     timelineHtml,
   ].join("");
 
   return renderDocumentShell({
     title: `${doc.appName} Changelog`,
-    description: `Daily product updates and release notes for ${doc.appName}, grouped by platform.`,
+    description: `Product updates and release notes for ${doc.appName}.`,
     canonical: doc.origin ? `${doc.origin}/changelog` : undefined,
     markdownHref: "/changelog.md",
-    appName: doc.appName,
+    markdownText: renderChangelogMarkdown(doc),
+    doc,
     bodyHtml,
   });
 }
@@ -1069,15 +1427,17 @@ export function renderChangelogDayHtml(
   day: ChangelogDay,
   neighbors?: { newer?: string; older?: string },
 ): string {
-  const jumpBar = day.platforms.length > 1
+  const jumpPills = day.platforms.length > 0
     ? [
       '<div class="cl-filters" aria-label="Jump to platform">',
       ...day.platforms.map(
-        g => `<a class="cl-pill" href="#${escapeHtml(g.platform)}">${escapeHtml(g.label)} <span class="cl-pill-count">${g.changeCount}</span></a>`,
+        g => `<a class="cl-pill" href="#${escapeHtml(g.platform)}">${platformIconSvg(g.platform)}<span>${escapeHtml(g.label)}</span> <span class="cl-pill-count">${g.changeCount}</span></a>`,
       ),
       "</div>",
     ].join("")
-    : "";
+    : '<div class="cl-filters"></div>';
+
+  const controlsHtml = `<div class="cl-controls">${jumpPills}${renderToolsHtml()}</div>`;
 
   const pager = neighbors?.newer || neighbors?.older
     ? [
@@ -1095,20 +1455,21 @@ export function renderChangelogDayHtml(
   const bodyHtml = [
     '<section class="cl-hero">',
     '<a class="cl-back" href="/changelog">\u2190 All updates</a>',
-    `<div class="cl-title-row"><h1 class="cl-title">${escapeHtml(day.label)}</h1><span class="cl-day-iso">${escapeHtml(day.date)}</span></div>`,
-    `<p class="cl-subtitle">${day.changeCount} update${day.changeCount === 1 ? "" : "s"} across ${day.platforms.map(g => g.label).join(", ")}.</p>`,
+    `<h1 class="cl-title">${escapeHtml(day.label)}</h1>`,
     "</section>",
-    jumpBar,
+    controlsHtml,
     `<div class="cl-day-groups">${day.platforms.map(g => renderPlatformSectionHtml(day, g, "day")).join("")}</div>`,
+    '<div class="cl-no-results" data-no-results hidden><h2>No matching updates</h2><p>Try a different keyword.</p><button type="button" class="cl-clear-btn" data-clear-search>Clear search</button></div>',
     pager,
   ].join("");
 
   return renderDocumentShell({
     title: `${day.label} — ${doc.appName} Changelog`,
-    description: `${day.changeCount} product update${day.changeCount === 1 ? "" : "s"} for ${doc.appName} on ${day.label} (${day.platforms.map(g => g.label).join(", ")}).`,
+    description: `${day.changeCount} product update${day.changeCount === 1 ? "" : "s"} for ${doc.appName} on ${day.label}.`,
     canonical: doc.origin ? `${doc.origin}/changelog/${day.date}` : undefined,
     markdownHref: `/changelog/${day.date}.md`,
-    appName: doc.appName,
+    markdownText: renderChangelogDayMarkdown(doc, day),
+    doc,
     bodyHtml,
   });
 }

@@ -244,11 +244,28 @@ export function parseRootChangelog(source, options = {}) {
   return entries;
 }
 
+const NATIVE_DOWNLOAD_PLATFORMS = new Set(["ios", "android", "macos", "linux", "windows"]);
+
+/** @param {unknown} icons */
+function pickBrandIcon(icons) {
+  if (!Array.isArray(icons)) return undefined;
+  const srcs = icons
+    .map(entry => (entry && typeof entry === "object" && typeof entry.src === "string" ? entry.src.trim() : ""))
+    .filter(Boolean);
+  const chosen = srcs.find(src => src.toLowerCase().endsWith(".svg")) ?? srcs[0];
+  if (!chosen) return undefined;
+  return chosen.startsWith("/") ? chosen : `/${chosen}`;
+}
+
 /** @param {string} rootDir */
 function readAppMeta(rootDir) {
   let appName = "App";
   let appVersion = undefined;
   let defaultPlatforms = [];
+  let brandIconLight = undefined;
+  let brandIconDark = undefined;
+  let hasDownloads = false;
+  let hasAuthentication = false;
 
   const appJsonPath = join(rootDir, "apps/apps/app.json");
   if (existsSync(appJsonPath)) {
@@ -257,6 +274,8 @@ function readAppMeta(rootDir) {
       if (typeof manifest.name === "string" && manifest.name.trim()) appName = manifest.name.trim();
       else if (typeof manifest.short_name === "string" && manifest.short_name.trim()) appName = manifest.short_name.trim();
       if (typeof manifest.version === "string" && manifest.version.trim()) appVersion = manifest.version.trim();
+      brandIconLight = pickBrandIcon(manifest.icons);
+      brandIconDark = pickBrandIcon(manifest.color_scheme_dark?.icons);
     } catch {
       // Ignore malformed manifest when reading display metadata.
     }
@@ -270,21 +289,31 @@ function readAppMeta(rootDir) {
         defaultPlatforms = cfg.platforms
           .map(item => (typeof item === "string" ? normalizeChangelogPlatform(item) : null))
           .filter(Boolean);
+        hasDownloads = defaultPlatforms.some(item => NATIVE_DOWNLOAD_PLATFORMS.has(item));
+      }
+      if (Array.isArray(cfg.features)) {
+        hasAuthentication = cfg.features.includes("authentication");
       }
     } catch {
       // Ignore malformed config.
     }
   }
-  return { appName, appVersion, defaultPlatforms };
+  const header = {
+    ...(brandIconLight ? { brandIconLight } : {}),
+    ...(brandIconDark ? { brandIconDark } : {}),
+    hasDownloads,
+    hasAuthentication,
+  };
+  return { appName, appVersion, defaultPlatforms, header };
 }
 
 /**
  * Collect and build the full ChangelogDocument for a project root.
  * @param {string} rootDir
- * @param {{ origin?: string; environment?: "production" | "preview" | "local"; pullRequest?: number; commitSha?: string }} [options]
+ * @param {{ origin?: string }} [options]
  */
 export function collectChangelog(rootDir, options = {}) {
-  const { appName, appVersion, defaultPlatforms } = readAppMeta(rootDir);
+  const { appName, appVersion, defaultPlatforms, header } = readAppMeta(rootDir);
   const rawEntries = [];
   let order = 0;
 
@@ -320,9 +349,7 @@ export function collectChangelog(rootDir, options = {}) {
     appName,
     appVersion,
     origin: options.origin,
-    environment: options.environment,
-    pullRequest: options.pullRequest,
-    commitSha: options.commitSha,
+    header,
   });
 }
 
