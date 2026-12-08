@@ -28,8 +28,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, relative, resolve } from "node:path";
 
 const PLACEHOLDER_SDK_NAMES = new Set(["@disposabl/exact-sdk"]);
 
@@ -174,17 +173,6 @@ async function fetchPublishedHash(tarballUrl) {
   }
 }
 
-function reportStatus(platform, url, status, mode) {
-  if (!process.env.DISPOSABL_PUBLISH_KEY) return;
-  const ciDir = dirname(fileURLToPath(import.meta.url));
-  const reportScript = join(ciDir, "report-publish.mjs");
-  if (!existsSync(reportScript)) return;
-  spawnSync("bun", ["--no-env-file", reportScript, platform, url, status, mode], {
-    stdio: "inherit",
-    timeout: 30_000,
-  });
-}
-
 function repositoryMatchesCurrentRepo(pkg) {
   const currentRepo = (process.env.GITHUB_REPOSITORY || "").toLowerCase();
   if (!currentRepo) return false;
@@ -217,6 +205,9 @@ async function publishTarget({ target, repoRoot, origin, strict, dryRun }) {
   if (target === "cli") {
     const testFiles = readdirSync(pkgDir).filter((f) => f.endsWith(".test.mjs")).map((f) => join(pkgDir, f));
     if (testFiles.length > 0) {
+      if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0 && !existsSync(join(pkgDir, "node_modules"))) {
+        run("bun", ["install"], { cwd: pkgDir, stdio: "inherit" });
+      }
       run("node", ["--test", ...testFiles], { cwd: repoRoot, stdio: "inherit" });
     }
   } else {
@@ -261,7 +252,6 @@ async function publishTarget({ target, repoRoot, origin, strict, dryRun }) {
     const prevHash = published?.tarball ? await fetchPublishedHash(published.tarball) : null;
     if (prevHash && prevHash === localHash) {
       console.log(`Skipping ${pkg.name}: packed content is identical to published v${published.version}.`);
-      reportStatus(platformKey, `https://www.npmjs.com/package/${pkg.name}`, "done", "update");
       return { target, package: pkg.name, skipped: true, reason: "unchanged", version: published.version };
     }
 
@@ -278,7 +268,6 @@ async function publishTarget({ target, repoRoot, origin, strict, dryRun }) {
 
     const useProvenance = pkg.publishConfig?.provenance !== false && repositoryMatchesCurrentRepo(pkg);
     const publishArgs = ["publish", "--access", "public", useProvenance ? "--provenance" : "--provenance=false"];
-    reportStatus(platformKey, "", "building", published ? "update" : "build");
     const pub = spawnSync("npm", publishArgs, { cwd: stageDir, encoding: "utf8", timeout: 120_000 });
     if (pub.status !== 0) {
       const combined = `${pub.stdout || ""}\n${pub.stderr || ""}`.trim();
@@ -291,12 +280,10 @@ async function publishTarget({ target, repoRoot, origin, strict, dryRun }) {
         );
         return { target, package: pkg.name, skipped: true, reason: "trusted_publishing_unconfigured", nextVersion };
       }
-      reportStatus(platformKey, "", "error", published ? "update" : "build");
       throw new Error(`npm publish failed for ${pkg.name}@${nextVersion}:\n${combined.slice(-1500)}`);
     }
 
     const pkgUrl = `https://www.npmjs.com/package/${pkg.name}`;
-    reportStatus(platformKey, pkgUrl, "done", published ? "update" : "build");
     return {
       target,
       package: pkg.name,
