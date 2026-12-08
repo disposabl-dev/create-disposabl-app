@@ -287,8 +287,12 @@ export async function deliver({ origin, sdk, app, platform, channel, signer, env
         return 'native';
       }
     }
-    const expectedSuffix = binaryTag ? `-bin-${binaryTag}-src-${fingerprint}` : `-src-${fingerprint}`;
-    if (found[0].head.release?.endsWith(expectedSuffix) || (!binaryTag && found[0].head.release?.endsWith(`-src-${fingerprint}`))) {
+    const srcTag = fingerprint.slice(0, 32);
+    const expectedSuffix = binaryTag ? `-bin-${binaryTag}-src-${srcTag}` : `-src-${srcTag}`;
+    const legacySuffix = binaryTag ? `-bin-${binaryTag}-src-${fingerprint}` : `-src-${fingerprint}`;
+    if (found[0].head.release?.endsWith(expectedSuffix) ||
+        found[0].head.release?.endsWith(legacySuffix) ||
+        (!binaryTag && found[0].head.release?.endsWith(`-src-${fingerprint}`))) {
       console.log(platform, 'already serves this source and update policy');
       return 'current';
     }
@@ -333,7 +337,10 @@ export async function deliver({ origin, sdk, app, platform, channel, signer, env
     return 'native';
   }
   await beforePublish?.();
-  const releaseSuffix = binaryTag ? `-bin-${binaryTag}-src-${fingerprint}` : `-src-${fingerprint}`;
+  // Keep release filename under AppDrop's 128-char exact2 origin path segment limit
+  // (defaultRelease ~47 + -bin- (5) + 12 + -src- (5) + 32 = ~101 chars, + .json = ~106 chars).
+  const srcTag = fingerprint.slice(0, 32);
+  const releaseSuffix = binaryTag ? `-bin-${binaryTag}-src-${srcTag}` : `-src-${srcTag}`;
   const result = await sdk.publishStream({
     origin, ...candidate, app, signer,
     release: `${sdk.defaultRelease(env.GITHUB_SHA)}${releaseSuffix}`,
