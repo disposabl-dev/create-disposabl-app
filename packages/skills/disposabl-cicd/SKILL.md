@@ -41,6 +41,7 @@ Once CI checks and `## Verification` are green:
 
 1. **Low-impact preview → Auto-publish automatically**
    - Bug fix, copy/locale/layout polish, docs/changelog, or small isolated refactor (`≤ 5` files, `≤ 150` changed lines, zero edits to `schema.ts`, `convex.config.ts`, `auth*`, `billing*`, `.github/**`, `disposabl.json`, or dependencies/lockfiles) with green CI and verification → squash-merge to `main` automatically.
+   - **Auto-publish low-impact previews automatically once green unless the user explicitly asks to keep the PR open / wait for approval** (even when the prompt starts with *"Create a disposabl preview..."*).
 2. **High-impact preview → Lite Council of Reviewers**
    - Larger features, multi-file refactors, or schema/auth/billing/CI/config/dependency/native changes.
    - Run **2–3 parallel read-only reviews** using the most diverse frontier models available on the machine — maximize distinct harnesses first (Codex, Claude Code, Antigravity), and if only one harness is installed, use distinct frontier models within it (e.g., via `orchestrator_capabilities` + `delegate_task` `role: "review"`, or installed CLIs `codex` / `claude` / `agy` against `git diff origin/main...HEAD`).

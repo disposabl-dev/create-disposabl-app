@@ -28,12 +28,16 @@ jobs:
     outputs:
       build_number: ${{ steps.platforms.outputs.build_number }}
       report_origin: ${{ steps.platforms.outputs.report_origin }}
+      ui_changed: ${{ steps.platforms.outputs.ui_changed }}
       fallback_platforms: ${{ steps.run.outputs.fallback_platforms || '[]' }}
       fallback_plans: ${{ steps.run.outputs.fallback_plans || '{}' }}
       fallback_exact_ref: ${{ steps.run.outputs.fallback_exact_ref }}
       fallback_cache_tags: ${{ steps.run.outputs.fallback_cache_tags }}
       convex_origin: ${{ steps.run.outputs.convex_origin }}
       convex_site_origin: ${{ steps.run.outputs.convex_site_origin }}
+      web_url: ${{ steps.run.outputs.web_url }}
+      preview_origin: ${{ steps.run.outputs.preview_origin }}
+      exact_ref: ${{ steps.run.outputs.exact_ref }}
       r2_common_prefix: ${{ steps.run.outputs.r2_common_prefix }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -53,6 +57,8 @@ jobs:
 
       - id: platforms
         name: Resolve enabled platforms & build number
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           offset=0
@@ -71,10 +77,16 @@ jobs:
             console.log(`report_origin=${origin}\nweb=${platform.web}\nweb_platforms=${JSON.stringify(web)}\nnative=${JSON.stringify(native)}\nplugins=${JSON.stringify(plugins)}`);
           ' >> "$GITHUB_OUTPUT"
           report=false
+          ui_changed=false
           if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.event.pull_request.head.repo.full_name }}" == "${{ github.repository }}" && "${{ github.actor }}" != "dependabot[bot]" ]]; then
             report=true
+            pr_files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${{ github.event.pull_request.number }}/files?per_page=100" --paginate --jq '.[].filename' 2>/dev/null || true)
+            if [[ -z "$pr_files" ]] || grep -Eq '^(apps/apps/|packages/disposabl-kit/client/|packages/preview-e2e/)' <<< "$pr_files"; then
+              ui_changed=true
+            fi
           fi
           echo "report=$report" >> "$GITHUB_OUTPUT"
+          echo "ui_changed=$ui_changed" >> "$GITHUB_OUTPUT"
 
       - id: run
         name: Build and deploy enabled platforms
@@ -264,7 +276,8 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2.2.0
         with: { bun-version: '1.4.5' }
-      - name: Build & publish ${{ matrix.platform }} on dedicated runner
+      - id: build
+        name: Build & publish ${{ matrix.platform }} on dedicated runner
         env:
           GH_TOKEN: ${{ github.token }}
           PLATFORM: ${{ matrix.platform }}
@@ -280,7 +293,7 @@ jobs:
         run: bash "$CI_SCRIPTS/deploy-fallback.sh" "$PLATFORM"
 
       - name: Stage new Mac build for Apple production delivery
-        if: github.event_name == 'push' && matrix.platform == 'macos'
+        if: github.event_name == 'push' && matrix.platform == 'macos' && steps.build.outputs.macos_built == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: exact-macos-candidate-${{ github.run_id }}-${{ github.run_attempt }}

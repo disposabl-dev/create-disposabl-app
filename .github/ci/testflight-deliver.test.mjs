@@ -137,3 +137,122 @@ printf 200
     assert.match(result, new RegExp(`digest=${digest}`));
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
+
+test('retries transient App Store Connect TimeoutError instead of failing after upload', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apple-retry-test-'));
+  try {
+    const preload = join(dir, 'mock.mjs');
+    writeFileSync(preload, `
+      import { generateKeyPairSync } from 'node:crypto';
+      const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      let appsCalls = 0;
+      globalThis.fetch = async (url, options) => {
+        const { hostname, pathname } = new URL(url);
+        if (hostname === 'oidc.example') return Response.json({ value: 'oidc-fixture' });
+        if (hostname === 'www.disposabl.dev') {
+          return Response.json({
+            status: 'ready', bundleId: 'example.app', retry: true,
+            keyId: 'KEY0000001', issuerId: '00000000-0000-0000-0000-000000000001',
+            privateKey: privateKey.export({ format: 'pem', type: 'pkcs8' }),
+            p12: 'test', password: 'test', profile: 'test', internalGroupId: 'group',
+          });
+        }
+        if (pathname === '/v1/apps') {
+          appsCalls++;
+          if (appsCalls === 1) throw new DOMException('The operation timed out.', 'TimeoutError');
+          return Response.json({ data: [{ id: 'app', attributes: { bundleId: 'example.app' } }] });
+        }
+        if (pathname === '/v1/apps/app/betaGroups') return Response.json({ data: [{ id: 'group', attributes: { isInternalGroup: true, hasAccessToAllBuilds: true } }] });
+        if (pathname === '/v1/builds') {
+          return Response.json({
+            data: [{ id: 'build-1', attributes: { version: '56', processingState: 'VALID', expired: false }, relationships: { preReleaseVersion: { data: { id: 'rel-1' } } } }],
+            included: [{ id: 'rel-1', attributes: { version: '1.2.3', platform: 'IOS' } }],
+          });
+        }
+        if (pathname === '/v1/builds/build-1/buildBetaDetail') {
+          return Response.json({ data: { attributes: { internalBuildState: 'IN_BETA_TESTING' } } });
+        }
+        throw Error('Unexpected path: ' + pathname);
+      };
+    `);
+    const run = spawnSync('bun', ['--preload', preload, resolve('.github/ci/testflight-deliver.mjs')], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, CI_RETRY_DELAY_MS: '0', GITHUB_REPOSITORY: 'owner/repo', TESTFLIGHT_BUNDLE: 'example.app',
+        TESTFLIGHT_HEAD: 'a'.repeat(40), TESTFLIGHT_VERSION: '1.2.3', TESTFLIGHT_BUILD: '56',
+        TESTFLIGHT_ASSET_ID: '34', TESTFLIGHT_ASSET_DIGEST: 'sha256:' + 'a'.repeat(64),
+        DEPLOY_RUN_ID: '12', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example/token', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'test',
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /Internal TestFlight confirmed for iOS 1\.2\.3 \(56\)/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('skips cleanly when HTTP 409 latest-native mismatch is superseded by a newer verified iOS release', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apple-superseded-test-'));
+  try {
+    const preload = join(dir, 'mock.mjs');
+    writeFileSync(preload, `
+      globalThis.fetch = async (url) => {
+        if (new URL(url).hostname === 'oidc.example') return Response.json({ value: 'oidc-fixture' });
+        return Response.json({ message: 'The binary does not match this app’s latest native deployment.' }, { status: 409 });
+      };
+    `);
+    const gh = `#!/bin/sh
+case "$2" in
+  */actions/runs/12) printf '%s' '{"id":12,"run_number":56}' ;;
+  */workflows/deploy.yml/runs*) printf '%s' '{"workflow_runs":[{"id":13,"run_number":57,"conclusion":"success"}]}' ;;
+  */releases*) printf '%s' '[{"tag_name":"exact-ios-v1.2.3-b57","draft":false,"prerelease":false,"assets":[{"name":"app.ipa","state":"uploaded"}]}]' ;;
+  *) exit 1 ;;
+esac
+`;
+    writeFileSync(join(dir, 'gh'), gh, { mode: 0o755 });
+    const run = spawnSync('bun', ['--preload', preload, resolve('.github/ci/testflight-deliver.mjs')], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, PATH: `${dir}:${process.env.PATH}`, CI_RETRY_DELAY_MS: '0',
+        GITHUB_REPOSITORY: 'owner/repo', TESTFLIGHT_BUNDLE: 'example.app',
+        TESTFLIGHT_HEAD: 'a'.repeat(40), TESTFLIGHT_VERSION: '1.2.3', TESTFLIGHT_BUILD: '56',
+        TESTFLIGHT_ASSET_ID: '34', TESTFLIGHT_ASSET_DIGEST: 'sha256:' + 'a'.repeat(64),
+        DEPLOY_RUN_ID: '12', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example/token', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'test',
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /superseded by newer verified iOS release build #57/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('fails loudly on HTTP 409 when newer main deploy did not publish a newer iOS binary', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apple-not-superseded-test-'));
+  try {
+    const preload = join(dir, 'mock.mjs');
+    writeFileSync(preload, `
+      globalThis.fetch = async (url) => {
+        if (new URL(url).hostname === 'oidc.example') return Response.json({ value: 'oidc-fixture' });
+        return Response.json({ message: 'The binary does not match this app’s latest native deployment.' }, { status: 409 });
+      };
+    `);
+    const gh = `#!/bin/sh
+case "$2" in
+  */actions/runs/12) printf '%s' '{"id":12,"run_number":56}' ;;
+  */workflows/deploy.yml/runs*) printf '%s' '{"workflow_runs":[{"id":13,"run_number":57,"conclusion":"success"}]}' ;;
+  */releases*) printf '%s' '[{"tag_name":"exact-ios-v1.2.3-b56","draft":false,"prerelease":false,"assets":[{"name":"app.ipa","state":"uploaded"}]}]' ;;
+  *) exit 1 ;;
+esac
+`;
+    writeFileSync(join(dir, 'gh'), gh, { mode: 0o755 });
+    const run = spawnSync('bun', ['--preload', preload, resolve('.github/ci/testflight-deliver.mjs')], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, PATH: `${dir}:${process.env.PATH}`, CI_RETRY_DELAY_MS: '0',
+        GITHUB_REPOSITORY: 'owner/repo', TESTFLIGHT_BUNDLE: 'example.app',
+        TESTFLIGHT_HEAD: 'a'.repeat(40), TESTFLIGHT_VERSION: '1.2.3', TESTFLIGHT_BUILD: '56',
+        TESTFLIGHT_ASSET_ID: '34', TESTFLIGHT_ASSET_DIGEST: 'sha256:' + 'a'.repeat(64),
+        DEPLOY_RUN_ID: '12', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example/token', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'test',
+      },
+    });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /HTTP 409/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -23,6 +23,63 @@ function run(command, args, options = {}) {
   return child.status;
 }
 
+const retryBaseMs = Number.isFinite(Number(process.env.CI_RETRY_DELAY_MS)) ? Math.max(0, Number(process.env.CI_RETRY_DELAY_MS)) : 1500;
+const retryableStatuses = new Set([408, 429, 500, 502, 503, 504]);
+
+async function fetchWithRetry(url, init, { attempts = 3, timeoutMs = 45_000, label = "Request" } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      if (retryableStatuses.has(response.status) && attempt < attempts) {
+        const waitMs = retryBaseMs * attempt;
+        console.warn(`${label} returned HTTP ${response.status} (attempt ${attempt}/${attempts}); retrying in ${waitMs}ms...`);
+        await Bun.sleep(waitMs);
+        continue;
+      }
+      return response;
+    } catch (error) {
+      lastError = error;
+      const transient = error?.name === "TimeoutError" || error?.name === "AbortError" || error instanceof TypeError;
+      if (!transient || attempt >= attempts) throw error;
+      const waitMs = retryBaseMs * attempt;
+      console.warn(`${label} failed (${error?.name || "network error"}, attempt ${attempt}/${attempts}); retrying in ${waitMs}ms...`);
+      await Bun.sleep(waitMs);
+    }
+  }
+  throw lastError;
+}
+
+function isSupersededMainDeploy(repo, runId, currentBuildNumber) {
+  const currentRes = spawnSync("gh", ["api", `repos/${repo}/actions/runs/${runId}`], { encoding: "utf8" });
+  if (currentRes.status !== 0) return null;
+  const current = JSON.parse(currentRes.stdout);
+  if (!Number.isSafeInteger(current?.run_number)) return null;
+  const listRes = spawnSync("gh", ["api", `repos/${repo}/actions/workflows/deploy.yml/runs?branch=main&event=push&status=completed&per_page=15`], { encoding: "utf8" });
+  if (listRes.status !== 0) return null;
+  const offset = repo === "disposabl-dev/disposabl" ? 200 : 0;
+  const newerSuccessBuilds = new Set(
+    (JSON.parse(listRes.stdout)?.workflow_runs ?? [])
+      .filter(r => r && r.id !== current.id && r.conclusion === "success" && Number(r.run_number) > Number(current.run_number))
+      .map(r => Number(r.run_number) + offset),
+  );
+  if (newerSuccessBuilds.size === 0) return null;
+  // Require concrete evidence that a newer successful main deploy actually published a newer iOS release IPA.
+  const relRes = spawnSync("gh", ["api", `repos/${repo}/releases?per_page=20`], { encoding: "utf8" });
+  if (relRes.status !== 0) return null;
+  const releases = JSON.parse(relRes.stdout) ?? [];
+  for (const rel of releases) {
+    if (!rel || rel.draft || rel.prerelease) continue;
+    const m = /^exact-ios-v\d+\.\d+\.\d+-b(\d+)$/.exec(rel.tag_name ?? "");
+    if (!m) continue;
+    const relBuild = Number(m[1]);
+    if (relBuild <= Number(currentBuildNumber) || !newerSuccessBuilds.has(relBuild)) continue;
+    const hasIpa = (rel.assets ?? []).some(a => a?.name === "app.ipa" && a?.state === "uploaded");
+    if (hasIpa) return relBuild;
+  }
+  return null;
+}
+
 function appStoreApi({ keyId, issuerId, privateKey }) {
   return async (path, body) => {
     const url = new URL(path, appleOrigin);
@@ -34,12 +91,11 @@ function appStoreApi({ keyId, issuerId, privateKey }) {
     const token = input + "." + sign("sha256", Buffer.from(input), {
       key: privateKey, dsaEncoding: "ieee-p1363",
     }).toString("base64url");
-    const response = await fetch(url, {
+    const response = await fetchWithRetry(url, {
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       method: body ? "POST" : "GET",
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(30_000),
-    });
+    }, { attempts: 3, timeoutMs: 45_000, label: `App Store Connect ${url.pathname}` });
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
       throw new Error(`App Store Connect ${url.pathname}: HTTP ${response.status} ${error.errors?.[0]?.code ?? ""}`);
@@ -149,15 +205,22 @@ const endpoint = "https://www.disposabl.dev/github/apple-production";
 async function handoff(operation) {
   const oidcUrl = new URL(required("ACTIONS_ID_TOKEN_REQUEST_URL"));
   oidcUrl.searchParams.set("audience", endpoint);
-  const oidcResponse = await fetch(oidcUrl, { headers: { Authorization: `Bearer ${required("ACTIONS_ID_TOKEN_REQUEST_TOKEN")}` }, redirect: "error", signal: AbortSignal.timeout(30000) });
+  const oidcResponse = await fetchWithRetry(oidcUrl, { headers: { Authorization: `Bearer ${required("ACTIONS_ID_TOKEN_REQUEST_TOKEN")}` }, redirect: "error" }, { attempts: 3, timeoutMs: 30_000, label: "GitHub OIDC token" });
   if (!oidcResponse.ok) throw new Error("GitHub OIDC token request failed");
   const oidc = await oidcResponse.json();
   if (typeof oidc.value !== "string" || !oidc.value) throw new Error("GitHub OIDC response missing token");
   const body = { deploymentRunId, releaseAssetId: assetId, assetDigest: digest, bundleId: bundle, version, buildNumber: number, ...(operation ? { operation } : {}) };
-  const response = await fetch(endpoint, { method: "POST", headers: { Authorization: `Bearer ${oidc.value}`, "Content-Type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(30000), body: JSON.stringify(body) });
+  const response = await fetchWithRetry(endpoint, { method: "POST", headers: { Authorization: `Bearer ${oidc.value}`, "Content-Type": "application/json" }, redirect: "error", body: JSON.stringify(body) }, { attempts: 3, timeoutMs: 30_000, label: "Apple production handoff" });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const message = typeof body?.message === "string" ? body.message.replace(/[\r\n]/g, " ").slice(0, 240) : "";
+    if (response.status === 409 && /does not match this app.s latest native deployment/i.test(message)) {
+      const newerBuild = isSupersededMainDeploy(repository, deploymentRunId, number);
+      if (newerBuild !== null) {
+        console.log(`Deployment run ${deploymentRunId} (build ${number}) was superseded by newer verified iOS release build #${newerBuild}; skipping stale TestFlight delivery.`);
+        process.exit(0);
+      }
+    }
     throw new Error(`Apple production credential request failed (HTTP ${response.status})${message ? `: ${message}` : ""}`);
   }
   return response.json();

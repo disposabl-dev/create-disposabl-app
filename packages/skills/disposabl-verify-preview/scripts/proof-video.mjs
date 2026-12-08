@@ -9,9 +9,11 @@
  *   - backend      : Animated visual summary of architecture, before/after behavior, and checks
  *
  * Subcommands:
- *   compose   --manifest <json> --out-dir <dir>
- *   from-e2e  --before-dir <dir> --after-dir <dir> --out-dir <dir> [--title <t>] [--subtitle <s>]
- *   publish   --pr <num> --dir <dir> [--preview-url <url>] [--repo <owner/repo>] [--sha <sha>] [--only-if-missing] [--dry-run]
+ *   cirro-status
+ *   walkthrough --url <url> [--before-url <url>] --out-dir <dir> [--title <t>] [--subtitle <s>] [--actions <json>] [--desktop-only]
+ *   compose     --manifest <json> --out-dir <dir>
+ *   from-e2e    --before-dir <dir> --after-dir <dir> --out-dir <dir> [--title <t>] [--subtitle <s>]
+ *   publish     --pr <num> (--dir <dir> | --video <file> | --before-video <file> --after-video <file>) [--preview-url <url>] [--repo <owner/repo>] [--sha <sha>] [--only-if-missing] [--dry-run]
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -26,8 +28,9 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const WIDTH = 1280;
 const HEIGHT = 720;
@@ -870,6 +873,49 @@ function buildManifestFromE2e(beforeDir, afterDir, opts) {
   };
 }
 
+function findCirroLauncher() {
+  const envLauncher = process.env.CAPTURE_CIRRO_BIN || process.env.CIRRO_LAUNCHER;
+  const scriptName = process.platform === "win32" ? "cirro.cmd" : "cirro.sh";
+  const candidates = [];
+  if (envLauncher && existsSync(envLauncher)) candidates.push(envLauncher);
+
+  const codexHomes = [process.env.CODEX_HOME, join(homedir(), ".codex")].filter(Boolean);
+  for (const home of codexHomes) {
+    for (const root of [
+      join(home, "plugins/cache/openai-curated-remote/capture"),
+      join(home, "plugins/cache/openai-bundled/capture"),
+      join(home, "plugins/cache/openai-curated/capture"),
+    ]) {
+      if (!existsSync(root)) continue;
+      for (const ver of readdirSync(root).sort().reverse()) {
+        const launcher = join(root, ver, "skills/cirro-setup/scripts", scriptName);
+        if (existsSync(launcher)) candidates.push(launcher);
+      }
+    }
+  }
+
+  for (const launcher of candidates) {
+    const res = process.platform === "win32"
+      ? spawnSync(launcher, ["--version"], { encoding: "utf8", timeout: 10_000 })
+      : spawnSync("sh", [launcher, "--version"], { encoding: "utf8", timeout: 10_000 });
+    if (res.status === 0 && (res.stdout || "").trim()) {
+      return {
+        available: true,
+        launcher,
+        version: (res.stdout || "").trim(),
+        codexInstalled: Boolean(which("codex")),
+      };
+    }
+  }
+  return {
+    available: false,
+    launcher: null,
+    version: null,
+    codexInstalled: Boolean(which("codex")),
+    installHint: "codex plugin add capture@openai-curated-remote",
+  };
+}
+
 function resolveRepoSlug(explicitRepo) {
   if (explicitRepo) return explicitRepo;
   if (process.env.GITHUB_REPOSITORY) return process.env.GITHUB_REPOSITORY;
@@ -877,6 +923,72 @@ function resolveRepoSlug(explicitRepo) {
   const m = remote.match(/github\.com[:/]([^/]+\/[^/.]+?)(?:\.git)?$/);
   if (!m) throw new Error(`Could not determine GitHub repository from origin (${remote}). Pass --repo owner/name.`);
   return m[1];
+}
+
+function videoMimeType(filePath) {
+  const ext = extname(filePath || "").toLowerCase();
+  if (ext === ".webm") return "video/webm";
+  if (ext === ".mov") return "video/quicktime";
+  return "video/mp4";
+}
+
+function uploadGitHubAttachment({ repo, filePath, name }) {
+  const abs = resolve(filePath);
+  if (!existsSync(abs)) throw new Error(`Missing video file: ${abs}`);
+  const bytes = statSync(abs).size;
+  if (bytes <= 0) throw new Error(`Empty video file: ${abs}`);
+  const repoIdRes = spawnSync("gh", ["api", `repos/${repo}`, "--jq", ".id"], { encoding: "utf8" });
+  if (repoIdRes.status !== 0) return null;
+  const repoId = (repoIdRes.stdout || "").trim();
+  if (!/^\d+$/.test(repoId)) return null;
+  const fileName = name || basename(abs);
+  const contentType = videoMimeType(abs);
+  const res = spawnSync("gh", [
+    "api", "https://uploads.github.com/user-attachments/assets",
+    "--method", "POST",
+    "--input", abs,
+    "-f", `name=${fileName}`,
+    "-f", `content_type=${contentType}`,
+    "-F", `repository_id=${repoId}`,
+    "-H", "Content-Type: application/octet-stream",
+    "-H", `Content-Length: ${bytes}`,
+    "-H", "Accept: application/vnd.github+json",
+    "-H", "X-GitHub-Api-Version: 2022-11-28",
+    "--jq", ".url",
+  ], { encoding: "utf8", timeout: 120_000 });
+  if (res.status !== 0) return null;
+  const url = (res.stdout || "").trim();
+  return /^https:\/\/github\.com\/user-attachments\/assets\//.test(url) ? url : null;
+}
+
+function buildNativeVideoBlock({ sha, videoUrl, beforeUrl, afterUrl, beforeCaption, afterCaption, caption, previewUrl, platforms, durationSec }) {
+  const metaParts = [];
+  if (Number.isFinite(durationSec) && durationSec > 0) metaParts.push(`${Math.round(durationSec)}s`);
+  if (previewUrl) metaParts.push(`[Live preview](${previewUrl})`);
+  if (platforms?.length) metaParts.push(platforms.join(" · "));
+
+  const lines = [
+    "<!-- disposabl:verification:start -->",
+    `<!-- disposabl:verification:sha=${sha} -->`,
+    "## Verification",
+    "",
+  ];
+  if (beforeUrl && afterUrl) {
+    lines.push("| Before | After |");
+    lines.push("| --- | --- |");
+    if (beforeCaption || afterCaption) {
+      lines.push(`| ${beforeCaption || "Baseline"} | ${afterCaption || "Updated"} |`);
+    }
+    lines.push(`| [Watch before](${beforeUrl}) | [Watch after](${afterUrl}) |`);
+  } else {
+    if (caption) lines.push(caption, "");
+    lines.push(videoUrl);
+  }
+  if (metaParts.length) {
+    lines.push("", metaParts.join(" · "));
+  }
+  lines.push("<!-- disposabl:verification:end -->");
+  return lines.join("\n");
 }
 
 function buildVerificationBlock({ repo, pr, sha, meta, previewUrl, mp4Url }) {
@@ -922,16 +1034,23 @@ function pushProofBranch({ repo, pr, sha, dir, meta }) {
   const stage = mkdtempSync(join(tmpdir(), "disposabl-proof-git-"));
   try {
     const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "";
-    const remoteUrl = (process.env.GITHUB_ACTIONS === "true" && token)
-      ? `https://x-access-token:${token}@github.com/${repo}.git`
-      : `https://github.com/${repo}.git`;
+    const remoteUrl = `https://github.com/${repo}.git`;
+    // Pass GitHub Actions credentials via GIT_CONFIG_* env vars so tokens never appear in URLs, .git/config, or error text.
+    const gitAuthEnv = (process.env.GITHUB_ACTIONS === "true" && token)
+      ? {
+          ...process.env,
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+          GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+        }
+      : process.env;
     run("git", ["init", "-q"], { cwd: stage });
     run("git", ["config", "user.name", "Disposabl Verification"], { cwd: stage });
     run("git", ["config", "user.email", "disposabl-agent@users.noreply.github.com"], { cwd: stage });
     run("git", ["remote", "add", "origin", remoteUrl], { cwd: stage });
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const fetchRes = spawnSync("git", ["fetch", "--depth=1", "origin", "refs/heads/disposabl-proof"], { cwd: stage, encoding: "utf8" });
+      const fetchRes = spawnSync("git", ["fetch", "--depth=1", "origin", "refs/heads/disposabl-proof"], { cwd: stage, env: gitAuthEnv, encoding: "utf8" });
       if (fetchRes.status === 0) {
         run("git", ["checkout", "-B", "disposabl-proof", "FETCH_HEAD"], { cwd: stage });
       } else {
@@ -942,14 +1061,14 @@ function pushProofBranch({ repo, pr, sha, dir, meta }) {
       mkdirSync(targetDir, { recursive: true });
       copyFileSync(join(dir, meta.inlineFile), join(targetDir, meta.inlineFile));
       copyFileSync(join(dir, meta.mp4File), join(targetDir, meta.mp4File));
-      if (existsSync(join(dir, meta.posterFile))) {
+      if (meta.posterFile && existsSync(join(dir, meta.posterFile))) {
         copyFileSync(join(dir, meta.posterFile), join(targetDir, meta.posterFile));
       }
       run("git", ["add", `pr-${pr}/${sha}`], { cwd: stage });
       const status = run("git", ["status", "--porcelain"], { cwd: stage });
       if (!status) return;
       run("git", ["commit", "-m", `proof: PR #${pr} (${sha})`], { cwd: stage });
-      const pushRes = spawnSync("git", ["push", "origin", "HEAD:refs/heads/disposabl-proof"], { cwd: stage, encoding: "utf8" });
+      const pushRes = spawnSync("git", ["push", "origin", "HEAD:refs/heads/disposabl-proof"], { cwd: stage, env: gitAuthEnv, encoding: "utf8" });
       if (pushRes.status === 0) return;
       if (attempt === 1) {
         throw new Error(`Failed to push disposabl-proof branch: ${(pushRes.stderr || pushRes.stdout || "").trim()}`);
@@ -980,10 +1099,47 @@ function uploadReleaseMp4({ repo, pr, sha, dir, meta }) {
   }
 }
 
-function publish({ pr, dir, previewUrl, repoArg, shaArg, onlyIfMissing, dryRun }) {
-  const metaPath = join(dir, "verify.json");
-  if (!existsSync(metaPath)) throw new Error(`Missing ${metaPath}. Run compose first.`);
-  const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+function ensureBranchFallbackAssets(videoPath, workDir) {
+  const ffmpeg = ensureFfmpeg();
+  const outMp4 = join(workDir, "verify.mp4");
+  if (extname(videoPath).toLowerCase() === ".mp4") {
+    copyFileSync(videoPath, outMp4);
+  } else {
+    run(ffmpeg, [
+      "-y", "-hide_banner", "-loglevel", "error",
+      "-i", videoPath,
+      "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+      "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an",
+      outMp4,
+    ]);
+  }
+  const inline = exportInlineAnimation(ffmpeg, outMp4, workDir, workDir);
+  const dur = probeDuration(outMp4) || 8;
+  return {
+    durationSec: Number(dur.toFixed(1)),
+    mp4File: "verify.mp4",
+    inlineFile: inline.file,
+    posterFile: null,
+    platforms: [],
+  };
+}
+
+function publish({
+  pr,
+  dir,
+  videoPath,
+  beforeVideoPath,
+  afterVideoPath,
+  beforeCaption,
+  afterCaption,
+  caption,
+  previewUrl,
+  repoArg,
+  shaArg,
+  onlyIfMissing,
+  dryRun,
+  noNativeUpload,
+}) {
   const repo = resolveRepoSlug(repoArg);
   const prData = dryRun ? { body: "", headRefOid: shaArg || "0000000" }
     : JSON.parse(run("gh", ["pr", "view", String(pr), "-R", repo, "--json", "body,headRefOid"]));
@@ -994,51 +1150,267 @@ function publish({ pr, dir, previewUrl, repoArg, shaArg, onlyIfMissing, dryRun }
     return;
   }
 
+  let meta = null;
+  let primaryVideo = videoPath ? resolve(videoPath) : null;
+  if (dir) {
+    const metaPath = join(dir, "verify.json");
+    if (!existsSync(metaPath)) throw new Error(`Missing ${metaPath}. Run compose or walkthrough first.`);
+    meta = JSON.parse(readFileSync(metaPath, "utf8"));
+    primaryVideo = primaryVideo || join(dir, meta.mp4File);
+  }
+  const effectivePreview = previewUrl || meta?.previewUrl || "";
+  const effectivePlatforms = meta?.platforms || [];
+
+  // Mode A: Side-by-side Before / After native video attachments
+  if (beforeVideoPath && afterVideoPath) {
+    const bAbs = resolve(beforeVideoPath);
+    const aAbs = resolve(afterVideoPath);
+    if (dryRun) {
+      const block = buildNativeVideoBlock({
+        sha,
+        beforeUrl: `https://github.com/user-attachments/assets/dry-run-before`,
+        afterUrl: `https://github.com/user-attachments/assets/dry-run-after`,
+        beforeCaption,
+        afterCaption,
+        previewUrl: effectivePreview,
+        platforms: effectivePlatforms,
+      });
+      console.log(mergePrBody(prData.body, block));
+      return;
+    }
+    const bUrl = noNativeUpload ? null : uploadGitHubAttachment({ repo, filePath: bAbs, name: `pr-${pr}-${sha}-before${extname(bAbs) || ".mp4"}` });
+    const aUrl = noNativeUpload ? null : uploadGitHubAttachment({ repo, filePath: aAbs, name: `pr-${pr}-${sha}-after${extname(aAbs) || ".mp4"}` });
+    if (bUrl && aUrl) {
+      const block = buildNativeVideoBlock({
+        sha,
+        beforeUrl: bUrl,
+        afterUrl: aUrl,
+        beforeCaption,
+        afterCaption,
+        previewUrl: effectivePreview,
+        platforms: effectivePlatforms,
+      });
+      const updatedBody = mergePrBody(prData.body, block);
+      const bodyFile = join(tmpdir(), `disposabl-pr-${pr}-${sha}-body.md`);
+      writeFileSync(bodyFile, updatedBody, "utf8");
+      run("gh", ["pr", "edit", String(pr), "-R", repo, "--body-file", bodyFile]);
+      rmSync(bodyFile, { force: true });
+      console.log(JSON.stringify({ published: true, transport: "github-attachment-pair", repo, pr: Number(pr), sha, beforeUrl: bUrl, afterUrl: aUrl }, null, 2));
+      return;
+    }
+    // Fall back to composing a side-by-side clip if native upload is unavailable (e.g. GITHUB_TOKEN in CI)
+    const fallbackDir = mkdtempSync(join(tmpdir(), "disposabl-proof-pair-"));
+    try {
+      const composed = compose({
+        mode: "before-after",
+        title: caption || "Before vs After",
+        subtitle: effectivePreview || "Verification",
+        previewUrl: effectivePreview,
+        scenes: [{ platform: "Before vs After", caption: afterCaption || caption || "", before: bAbs, after: aAbs }],
+      }, fallbackDir);
+      publish({ pr, dir: fallbackDir, previewUrl: effectivePreview, repoArg: repo, shaArg: sha, onlyIfMissing: false, dryRun: false, noNativeUpload: true });
+      return;
+    } finally {
+      rmSync(fallbackDir, { recursive: true, force: true });
+    }
+  }
+
+  if (!primaryVideo || !existsSync(primaryVideo)) {
+    throw new Error("Provide --dir <out-dir>, --video <file>, or --before-video + --after-video.");
+  }
+
   if (dryRun) {
-    const block = buildVerificationBlock({
-      repo,
-      pr,
+    const block = buildNativeVideoBlock({
       sha,
-      meta,
-      previewUrl: previewUrl || meta.previewUrl || "",
+      videoUrl: "https://github.com/user-attachments/assets/dry-run-video",
+      caption,
+      previewUrl: effectivePreview,
+      platforms: effectivePlatforms,
+      durationSec: meta?.durationSec ?? probeDuration(primaryVideo) ?? 0,
     });
     console.log(mergePrBody(prData.body, block));
     return;
   }
 
-  pushProofBranch({ repo, pr, sha, dir, meta });
-  let mp4Url = `https://github.com/${repo}/releases/download/disposabl-proof/pr-${pr}-${sha}-verify.mp4`;
-  try {
-    uploadReleaseMp4({ repo, pr, sha, dir, meta });
-  } catch (err) {
-    console.error("Release upload failed, falling back to disposabl-proof branch raw MP4:", err instanceof Error ? err.message : String(err));
-    mp4Url = `https://github.com/${repo}/blob/disposabl-proof/pr-${pr}/${sha}/${meta.mp4File}?raw=true`;
-  }
-  const block = buildVerificationBlock({
+  // Prefer native GitHub PR video attachment (renders real HTML5 <video> player directly in the PR!)
+  const attachedUrl = noNativeUpload ? null : uploadGitHubAttachment({
     repo,
-    pr,
-    sha,
-    meta,
-    previewUrl: previewUrl || meta.previewUrl || "",
-    mp4Url,
+    filePath: primaryVideo,
+    name: `pr-${pr}-${sha}-verify${extname(primaryVideo) || ".mp4"}`,
   });
-  const updatedBody = mergePrBody(prData.body, block);
-  const bodyFile = join(dir, "pr-body.md");
-  writeFileSync(bodyFile, updatedBody, "utf8");
-  run("gh", ["pr", "edit", String(pr), "-R", repo, "--body-file", bodyFile]);
-  console.log(JSON.stringify({
-    published: true,
-    repo,
-    pr: Number(pr),
-    sha,
-    durationSec: meta.durationSec,
-    inlineUrl: `https://github.com/${repo}/blob/disposabl-proof/pr-${pr}/${sha}/${meta.inlineFile}?raw=true`,
-    mp4Url,
-  }, null, 2));
+  if (attachedUrl) {
+    const durationSec = meta?.durationSec ?? Number((probeDuration(primaryVideo) || 0).toFixed(1));
+    const block = buildNativeVideoBlock({
+      sha,
+      videoUrl: attachedUrl,
+      caption,
+      previewUrl: effectivePreview,
+      platforms: effectivePlatforms,
+      durationSec,
+    });
+    const updatedBody = mergePrBody(prData.body, block);
+    const bodyFile = join(tmpdir(), `disposabl-pr-${pr}-${sha}-body.md`);
+    writeFileSync(bodyFile, updatedBody, "utf8");
+    run("gh", ["pr", "edit", String(pr), "-R", repo, "--body-file", bodyFile]);
+    rmSync(bodyFile, { force: true });
+    console.log(JSON.stringify({
+      published: true,
+      transport: "github-attachment",
+      repo,
+      pr: Number(pr),
+      sha,
+      durationSec,
+      videoUrl: attachedUrl,
+    }, null, 2));
+    return;
+  }
+
+  // Fallback for CI tokens without user-attachments scope: push inline WebP/GIF to disposabl-proof branch + HD MP4 release
+  let workDir = dir;
+  let cleanupWork = false;
+  if (!meta) {
+    workDir = mkdtempSync(join(tmpdir(), "disposabl-proof-fb-"));
+    cleanupWork = true;
+    meta = ensureBranchFallbackAssets(primaryVideo, workDir);
+  }
+  try {
+    pushProofBranch({ repo, pr, sha, dir: workDir, meta });
+    let mp4Url = `https://github.com/${repo}/releases/download/disposabl-proof/pr-${pr}-${sha}-verify.mp4`;
+    try {
+      uploadReleaseMp4({ repo, pr, sha, dir: workDir, meta });
+    } catch (err) {
+      console.error("Release upload failed, falling back to disposabl-proof branch raw MP4:", err instanceof Error ? err.message : String(err));
+      mp4Url = `https://github.com/${repo}/blob/disposabl-proof/pr-${pr}/${sha}/${meta.mp4File}?raw=true`;
+    }
+    const block = buildVerificationBlock({
+      repo,
+      pr,
+      sha,
+      meta,
+      previewUrl: effectivePreview,
+      mp4Url,
+    });
+    const updatedBody = mergePrBody(prData.body, block);
+    const bodyFile = join(workDir, "pr-body.md");
+    writeFileSync(bodyFile, updatedBody, "utf8");
+    run("gh", ["pr", "edit", String(pr), "-R", repo, "--body-file", bodyFile]);
+    console.log(JSON.stringify({
+      published: true,
+      transport: "disposabl-proof-branch",
+      repo,
+      pr: Number(pr),
+      sha,
+      durationSec: meta.durationSec,
+      inlineUrl: `https://github.com/${repo}/blob/disposabl-proof/pr-${pr}/${sha}/${meta.inlineFile}?raw=true`,
+      mp4Url,
+    }, null, 2));
+  } finally {
+    if (cleanupWork) rmSync(workDir, { recursive: true, force: true });
+  }
 }
 
-function main() {
+async function runWalkthrough(opts, flags) {
+  const url = opts.url;
+  const outDir = resolve(opts["out-dir"] || opts.out || "");
+  if (!url || !opts["out-dir"] && !opts.out) {
+    throw new Error("Usage: proof-video.mjs walkthrough --url <url> [--before-url <url>] --out-dir <dir> [--title <t>] [--subtitle <s>] [--actions <json>] [--desktop-only]");
+  }
+  mkdirSync(outDir, { recursive: true });
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  const recorderMod = await import(join(scriptDir, "capture-walkthrough.mjs"));
+  const actions = opts.actions ? JSON.parse(readFileSync(resolve(opts.actions), "utf8")) : null;
+  const rawDir = mkdtempSync(join(tmpdir(), "disposabl-wt-"));
+  try {
+    const scenes = [];
+    const beforeUrl = opts["before-url"] || "";
+    const desktopAfter = await recorderMod.recordWalkthrough({
+      url,
+      outDir: join(rawDir, "desktop-after"),
+      width: 1280,
+      height: 800,
+      actions,
+      colorScheme: opts["color-scheme"] || null,
+    });
+    if (beforeUrl) {
+      const desktopBefore = await recorderMod.recordWalkthrough({
+        url: beforeUrl,
+        outDir: join(rawDir, "desktop-before"),
+        width: 1280,
+        height: 800,
+        actions,
+        colorScheme: opts["color-scheme"] || null,
+      });
+      scenes.push({
+        platform: "Desktop Web (1280×800)",
+        caption: opts["desktop-caption"] || "Before vs After · Desktop walkthrough",
+        before: desktopBefore.mp4Path,
+        after: desktopAfter.mp4Path,
+      });
+    } else {
+      scenes.push({
+        platform: "Desktop Web (1280×800)",
+        caption: opts["desktop-caption"] || "Interactive desktop preview walkthrough",
+        clip: desktopAfter.mp4Path,
+      });
+    }
+
+    if (!flags.has("desktop-only")) {
+      const mobileAfter = await recorderMod.recordWalkthrough({
+        url,
+        outDir: join(rawDir, "mobile-after"),
+        width: 390,
+        height: 844,
+        actions,
+        colorScheme: opts["color-scheme"] || null,
+      });
+      if (beforeUrl) {
+        const mobileBefore = await recorderMod.recordWalkthrough({
+          url: beforeUrl,
+          outDir: join(rawDir, "mobile-before"),
+          width: 390,
+          height: 844,
+          actions,
+          colorScheme: opts["color-scheme"] || null,
+        });
+        scenes.push({
+          platform: "Mobile Web (390×844)",
+          caption: opts["mobile-caption"] || "Before vs After · Mobile walkthrough",
+          before: mobileBefore.mp4Path,
+          after: mobileAfter.mp4Path,
+        });
+      } else {
+        scenes.push({
+          platform: "Mobile Web (390×844)",
+          caption: opts["mobile-caption"] || "Interactive mobile preview walkthrough",
+          clip: mobileAfter.mp4Path,
+        });
+      }
+    }
+
+    const composed = compose({
+      mode: beforeUrl ? "before-after" : "feature",
+      title: opts.title || "Preview Walkthrough",
+      subtitle: opts.subtitle || (beforeUrl ? "Before vs After · Live Preview" : "Live Interactive Preview"),
+      previewUrl: opts["preview-url"] || url,
+      scenes,
+    }, outDir);
+    console.log(JSON.stringify(composed, null, 2));
+    return composed;
+  } finally {
+    rmSync(rawDir, { recursive: true, force: true });
+  }
+}
+
+async function main() {
   const { cmd, opts, flags } = parseArgs(process.argv.slice(2));
+  if (cmd === "cirro-status") {
+    console.log(JSON.stringify(findCirroLauncher(), null, 2));
+    return;
+  }
+  if (cmd === "walkthrough") {
+    await runWalkthrough(opts, flags);
+    return;
+  }
   if (cmd === "compose") {
     const manifestPath = opts.manifest;
     const outDir = opts["out-dir"] || opts.out;
@@ -1065,32 +1437,39 @@ function main() {
   if (cmd === "publish") {
     const pr = opts.pr;
     const dir = opts.dir || opts["out-dir"];
-    if (!pr || !dir) {
-      throw new Error("Usage: proof-video.mjs publish --pr <number> --dir <out-dir> [--preview-url <url>]");
+    if (!pr || (!dir && !opts.video && !(opts["before-video"] && opts["after-video"]))) {
+      throw new Error("Usage: proof-video.mjs publish --pr <number> (--dir <out-dir> | --video <file> | --before-video <file> --after-video <file>) [--preview-url <url>]");
     }
     publish({
       pr,
-      dir: resolve(dir),
+      dir: dir ? resolve(dir) : null,
+      videoPath: opts.video || null,
+      beforeVideoPath: opts["before-video"] || null,
+      afterVideoPath: opts["after-video"] || null,
+      beforeCaption: opts["before-caption"] || "",
+      afterCaption: opts["after-caption"] || "",
+      caption: opts.caption || "",
       previewUrl: opts["preview-url"] || "",
       repoArg: opts.repo || "",
       shaArg: opts.sha || "",
       onlyIfMissing: flags.has("only-if-missing"),
       dryRun: flags.has("dry-run"),
+      noNativeUpload: flags.has("no-native-upload"),
     });
     return;
   }
-  console.error("Usage: proof-video.mjs <compose|from-e2e|publish> [options]");
+  console.error("Usage: proof-video.mjs <cirro-status|walkthrough|compose|from-e2e|publish> [options]");
   process.exit(1);
 }
 
 const isMain = import.meta.url === `file://${resolve(process.argv[1] || "")}`;
 if (isMain) {
   try {
-    main();
+    await main();
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
 }
 
-export { buildVerificationBlock, compose, mergePrBody };
+export { buildNativeVideoBlock, buildVerificationBlock, compose, findCirroLauncher, mergePrBody };

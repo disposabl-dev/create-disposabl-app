@@ -626,18 +626,6 @@ component Apps
                     row align-items="center" justify-content="center" gap=8 width="100%"
                       image "symbol:sign-out" width=16 height=16 color="-exact-system-red" aria-hidden=true
                       text (pending(changedSession) ? t("auth.signingOut") : t("auth.signOut")) font="-exact-body" font-weight=600 color="-exact-system-red"
-            dialog id="cross-platform-billing" role="alertdialog"
-              text t("billing.crossPlatformTitle") role="heading"
-              text (settingsBilling.managedOnWeb ? t("billing.crossPlatformWebBody", url=`${siteInfo.host}/dashboard/billing`) : t("billing.crossPlatformAppBody"))
-              button commandfor="cross-platform-billing" command="close" buttonStyle="filled" testId="cross-platform-ok"
-                text t("settings.ok")
-            dialog id="delete-account-dialog" role="alertdialog"
-              text t("settings.deleteTitle") role="heading"
-              text t("settings.deleteBody")
-              button commandfor="delete-account-dialog" command="close"
-                text t("settings.cancel")
-              button press=confirmDeleteAccount commandfor="delete-account-dialog" command="close" destructive=true testId="confirm-delete-account"
-                text t("settings.deleteAccount")
         else
           // Keep the cover display's physical side controls clear in either direction.
           column navigationKey=`${e.id}` navigationScroll="content" position="absolute" inset=0 display="flex" flex-direction="column" padding-left="var(--exact-safe-area-inset-left)" padding-right="var(--exact-safe-area-inset-right)"
@@ -690,6 +678,18 @@ component Apps
         button press=openFeedback -exact-menu="help" aria-label=t("feedback.menuItem") position="absolute" bottom=0 right=0 opacity=0 tabindex=-1 testId="help-feedback-menu"
           text t("feedback.menuItem")
       FeedbackSheet(open=feedbackOpen, linux=(surface.platform == "linux"), submitting=pending(feedbackSubmission), submittedId=feedbackReportId, errorMessage=feedbackErrorText(feedbackError), titleText=t("feedback.title"), bugLabel=t("feedback.bug"), feedbackLabel=t("feedback.feedback"), bugPlaceholder=t("feedback.bugPlaceholder"), feedbackPlaceholder=t("feedback.feedbackPlaceholder"), attachLabel=t("feedback.attach"), removeAttachmentLabel=t("feedback.removeAttachment"), diagnosticsLabel=t("feedback.diagnostics"), privacyNote=t("feedback.privacyNote"), cancelLabel=t("settings.cancel"), submitLabel=t("feedback.submit"), submittingLabel=t("feedback.submitting"), sentTitle=t("feedback.sentTitle"), sentBody=t("feedback.sentBody"), sendAnotherLabel=t("feedback.sendAnother"), doneLabel=t("updates.done"), onSubmit=sendFeedback, onDismiss=closeFeedback, onReset=resetFeedback)
+      dialog id="cross-platform-billing" role="alertdialog"
+        text t("billing.crossPlatformTitle") role="heading"
+        text (settingsBilling.managedOnWeb ? t("billing.crossPlatformWebBody", url=`${siteInfo.host}/dashboard/billing`) : t("billing.crossPlatformAppBody"))
+        button commandfor="cross-platform-billing" command="close" buttonStyle="filled" testId="cross-platform-ok"
+          text t("settings.ok")
+      dialog id="delete-account-dialog" role="alertdialog"
+        text t("settings.deleteTitle") role="heading"
+        text t("settings.deleteBody")
+        button commandfor="delete-account-dialog" command="close"
+          text t("settings.cancel")
+        button press=confirmDeleteAccount commandfor="delete-account-dialog" command="close" destructive=true testId="confirm-delete-account"
+          text t("settings.deleteAccount")
 
 component StoreUpdate
   resource store = storeUpdateStatus() as shape StoreUpdateStatus else empty()

@@ -22,8 +22,9 @@ on:
       - '.github/ci/android-tools.sh'
       - '.github/ci/native.sh'
   schedule:
-    # Check for a new Exact revision every six hours.
-    - cron: '17 */6 * * *'
+    # Qualify a new Exact revision weekly (Monday 06:17 UTC) so upstream SDK churn
+    # does not break OTA-first deploys every 6 hours. Trigger workflow_dispatch anytime to roll sooner.
+    - cron: '17 6 * * 1'
   workflow_dispatch:
     inputs:
       platform:
@@ -144,7 +145,7 @@ jobs:
       exact: ${{ needs.resolve.outputs.ref }}
   boat:
     needs: [resolve, r2-repack-kit]
-    if: ${{ always() && needs.resolve.result == 'success' && github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.r2_benchmark && (!inputs.platform || inputs.platform == 'all') && (needs.r2-repack-kit.result == 'success' || needs.r2-repack-kit.result == 'skipped'))) }}
+    if: ${{ always() && needs.resolve.result == 'success' && github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.r2_benchmark && (!inputs.platform || inputs.platform == 'all') && ((needs.resolve.outputs.needed == 'true' && needs.r2-repack-kit.result == 'success') || (needs.resolve.outputs.needed == 'false' && needs.r2-repack-kit.result == 'skipped')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     concurrency: { group: 'boat-exact-snapshot-publisher', cancel-in-progress: false }
