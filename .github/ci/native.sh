@@ -373,14 +373,31 @@ PYCODE
     installer="$RUNNER_TEMP/installer-$platform.json"
     appdrop_args=(--origin https://appdrop.app --json)
     unset APPDROP_MANAGE_KEY
+    expected_bundle_id=""
+    if [[ "$platform" == android ]]; then
+      expected_bundle_id=$(jq -er '.host.android.id // .app.id // .id' app.json 2>/dev/null || true)
+    elif [[ "$platform" == ios || "$platform" == macos ]]; then
+      expected_bundle_id=$(jq -er '.app.id // .id' app.json 2>/dev/null || true)
+    fi
     if [[ -n "$drop" ]]; then
       url=$(jq -er "$url_filter" <<< "$drop")
       key=$(jq -er "$key_filter" <<< "$drop")
-      version=$(curl -fsS --max-time 15 "https://appdrop.app/api/drops/${url##*/}" |
-        jq -er '.version | select(test("^[1-9][0-9]{0,9}$"))')
+      drop_meta=$(curl -fsS --max-time 15 "https://appdrop.app/api/drops/${url##*/}")
+      version=$(jq -er '.version | select(test("^[1-9][0-9]{0,9}$"))' <<< "$drop_meta")
+      live_bundle=$(jq -r '.bundleId // empty' <<< "$drop_meta")
+      live_label=$(jq -r '.label // empty' <<< "$drop_meta")
       # A rerun can resume after the binary upload without creating another version.
       if (( version >= EXACT_BUILD_NUMBER )); then
-        [[ "$version" == "$EXACT_BUILD_NUMBER" ]] || { echo '::error::AppDrop already has a newer build'; exit 1; }
+        if (( version > EXACT_BUILD_NUMBER )); then
+          if [[ "${GITHUB_EVENT_NAME:-}" == push && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" && -n "$expected_bundle_id" && "$live_bundle" == "$expected_bundle_id" ]] && \
+             newer_build=$(bun --no-env-file "$ci_dir/superseded-deploy.mjs" appdrop "$EXACT_BUILD_NUMBER" "$version" "$expected_bundle_id" "$live_bundle" "$platform" "$live_label" 2>/dev/null) && \
+             [[ "$newer_build" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::notice::AppDrop for $platform ($expected_bundle_id) already has newer verified main build #${newer_build} (superseded build #${EXACT_BUILD_NUMBER}); skipping stale publish."
+            jq -cn --arg url "$url" --argjson live "$version" '{url: $url, superseded: true, liveVersion: $live}' > "$installer"
+            exit 0
+          fi
+          echo '::error::AppDrop already has a newer build'; exit 1
+        fi
         published="$url"
         appdrop_skipped=1
       fi
@@ -404,13 +421,22 @@ PYCODE
         fi
         # Attempt 1 can commit the new build on AppDrop before returning an error; avoid a 409 on retry.
         if [[ -n "$drop" ]]; then
-          retry_version=$(curl -fsS --max-time 15 "https://appdrop.app/api/drops/${url##*/}" 2>/dev/null |
-            jq -er '.version | select(test("^[1-9][0-9]{0,9}$"))' 2>/dev/null || true)
+          retry_meta=$(curl -fsS --max-time 15 "https://appdrop.app/api/drops/${url##*/}" 2>/dev/null || true)
+          retry_version=$(jq -er '.version | select(test("^[1-9][0-9]{0,9}$"))' <<< "$retry_meta" 2>/dev/null || true)
+          retry_bundle=$(jq -r '.bundleId // empty' <<< "$retry_meta" 2>/dev/null || true)
+          retry_label=$(jq -r '.label // empty' <<< "$retry_meta" 2>/dev/null || true)
           if [[ "$retry_version" == "$EXACT_BUILD_NUMBER" ]]; then
             published="$url"
             appdrop_ok=1
             appdrop_skipped=1
             break
+          elif [[ -n "$retry_version" ]] && (( retry_version > EXACT_BUILD_NUMBER )) && \
+               [[ "${GITHUB_EVENT_NAME:-}" == push && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" && -n "$expected_bundle_id" && "$retry_bundle" == "$expected_bundle_id" ]] && \
+               newer_build=$(bun --no-env-file "$ci_dir/superseded-deploy.mjs" appdrop "$EXACT_BUILD_NUMBER" "$retry_version" "$expected_bundle_id" "$retry_bundle" "$platform" "$retry_label" 2>/dev/null) && \
+               [[ "$newer_build" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::notice::AppDrop for $platform ($expected_bundle_id) was updated to newer verified main build #${newer_build} during upload (superseded build #${EXACT_BUILD_NUMBER}); skipping stale publish."
+            jq -cn --arg url "$url" --argjson live "$retry_version" '{url: $url, superseded: true, liveVersion: $live}' > "$installer"
+            exit 0
           fi
         fi
         (( attempt == 1 )) && sleep 3

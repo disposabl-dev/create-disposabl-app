@@ -47,6 +47,7 @@ jobs:
           path: ${{ runner.temp }}/verified-mac
       - name: Update the stable AppDrop download
         env:
+          GH_TOKEN: ${{ github.token }}
           DEPLOY_RUN_ID: ${{ inputs.deploy_run_id }}
           RELEASE_BUILD: ${{ inputs.build }}
           RELEASE_BUNDLE: ${{ inputs.bundle }}

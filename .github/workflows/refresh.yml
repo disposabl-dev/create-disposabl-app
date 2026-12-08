@@ -13,6 +13,7 @@ on:
       - '.github/ci/game-cache.sh'
       - '.github/ci/r2-prune.sh'
       - '.github/ci/macos-release-cache.sh'
+      - '.github/ci/sparkle.mjs'
       - '.github/ci/checkout.sh'
       - '.github/ci/apple-linux.sh'
       - '.github/ci/apple-linux-compat.py'
@@ -70,6 +71,8 @@ jobs:
     outputs:
       ref: '${{ steps.version.outputs.ref }}'
       needed: '${{ steps.version.outputs.needed }}'
+      r2_needed: '${{ steps.version.outputs.r2_needed }}'
+      r2_macos_needed: '${{ steps.version.outputs.r2_macos_needed }}'
       boat_needed: '${{ steps.version.outputs.boat_needed }}'
     steps:
       - uses: actions/checkout@v7.0.1
@@ -83,47 +86,87 @@ jobs:
           EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2'
         run: |
           set -euo pipefail
-          ref=$(git ls-remote https://github.com/expo/exact.git refs/heads/main | cut -f1)
+          releases_json=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          latest=$(jq -f .github/ci/cache-sets.jq <<< "$releases_json" | jq -c 'first // empty')
+          latest_exact=$(jq -r '.exact // empty' <<< "$latest")
+          # On push to main (CI script maintenance), stay pinned to the latest already-qualified Exact revision
+          # so unrelated upstream expo/exact commits never ambush a CI fix. Only schedule and workflow_dispatch
+          # roll forward to floating expo/exact@main (or when no qualified release exists yet).
+          if [[ "$EVENT_NAME" == push && "$latest_exact" =~ ^[0-9a-f]{40}$ ]]; then
+            ref="$latest_exact"
+            echo "::notice::Using already-qualified Exact revision ${ref:0:10} for push maintenance refresh."
+          else
+            ref=$(git ls-remote https://github.com/expo/exact.git refs/heads/main | cut -f1)
+          fi
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+          release_stamp=$(jq -r '(.published // "") | gsub("[^0-9]"; "")' <<< "$latest" 2>/dev/null || true)
+          slot_current() {
+            local slot=$1 pointer
+            pointer=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/$slot.json" 2>/dev/null || true)
+            jq -e --arg ref "$ref" --arg release "$release_stamp" \
+              '.ref == $ref and ($release == "" or (.version | split("-")[0] | test("^[0-9]{14}$") and . >= $release))' \
+              <<< "$pointer" >/dev/null 2>&1
+          }
+
           needed=true
+          r2_needed=true
+          r2_macos_needed=true
           if [[ "$EVENT_NAME" == schedule || "$EVENT_NAME" == push ]]; then
-            latest=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -c 'first // empty' 2>/dev/null || true)
-            latest_exact=$(jq -r '.exact' <<< "$latest")
-            r2_ref=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/common.json" 2>/dev/null | jq -r '.ref // empty' 2>/dev/null || true)
-            if [[ "$latest_exact" == "$ref" && "$r2_ref" == "$ref" ]]; then
+            if [[ "$latest_exact" == "$ref" ]]; then
+              r2_current=true
+              for slot in common ios macos android linux windows \
+                game-web game-ios game-macos game-android game-linux game-windows; do
+                if ! slot_current "$slot"; then
+                  r2_current=false
+                  break
+                fi
+              done
+              r2_macos_current=true
+              for slot in macos-cache-ios macos-cache-macos macos-game-cache-ios macos-game-cache-macos; do
+                if ! slot_current "$slot"; then
+                  r2_macos_current=false
+                  break
+                fi
+              done
+
               if [[ "$EVENT_NAME" == schedule ]]; then
                 # Releases can be published in one run and repacked by a later run.
-                # Read the published pointers so Boat retries do not trigger cache rebuilds.
-                release_stamp=$(jq -r '.published | gsub("[^0-9]"; "")' <<< "$latest")
-                caches_current=true
-                for slot in common ios macos android linux windows macos-cache-ios macos-cache-macos \
-                  game-web game-ios game-macos game-android game-linux game-windows macos-game-cache-ios macos-game-cache-macos; do
-                  pointer=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/$slot.json" 2>/dev/null || true)
-                  if ! jq -e --arg ref "$ref" --arg release "$release_stamp" \
-                    '.ref == $ref and (.version | split("-")[0] | test("^[0-9]{14}$") and . >= $release)' \
-                    <<< "$pointer" >/dev/null 2>&1; then
-                    caches_current=false
-                    break
-                  fi
-                done
-                if [[ "$caches_current" == true ]]; then
-                  needed=false
+                # Read the published pointers so Boat/R2 retries do not trigger cache rebuilds.
+                needed=false
+                [[ "$r2_current" == true ]] && r2_needed=false
+                [[ "$r2_macos_current" == true ]] && r2_macos_needed=false
+                if [[ "$r2_current" == true && "$r2_macos_current" == true ]]; then
                   echo "::notice::Exact $ref is already qualified in GitHub releases and R2; skipping scheduled rebuild."
                 fi
               else
                 changed=$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --jq '.files[].filename' 2>/dev/null || true)
-                if [[ -n "$changed" ]] && ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|r2-publish\.sh|split-android-base\.sh|game-cache\.sh|r2-prune\.sh|macos-release-cache\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
-                  needed=false
-                  echo "::notice::Exact $ref is already qualified and no cache-builder scripts changed; skipping full refresh."
+                if [[ -n "$changed" ]]; then
+                  if ! grep -Eq '^\.github/(workflows/cache-platform\.yml|ci/(cache-build\.sh|checkout\.sh|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|android-tools\.sh|native\.sh))$' <<< "$changed"; then
+                    needed=false
+                  fi
+                  if [[ "$needed" == false && "$r2_current" == true ]] && \
+                     ! grep -Eq '^\.github/ci/(r2-publish\.sh|split-android-base\.sh|game-cache\.sh|r2-prune\.sh|sparkle\.mjs|apple-linux\.sh|apple-linux-compat\.py|windows-linux\.sh|build-windows-release\.mjs|windows-custom-base\.mjs|native\.sh)$' <<< "$changed"; then
+                    r2_needed=false
+                  fi
+                  if [[ "$needed" == false && "$r2_macos_current" == true ]] && \
+                     ! grep -Eq '^\.github/ci/(macos-release-cache\.sh|game-cache\.sh|r2-prune\.sh|apple-linux-compat\.py)$' <<< "$changed"; then
+                    r2_macos_needed=false
+                  fi
+                  if [[ "$needed" == false ]]; then
+                    echo "::notice::Exact ${ref:0:10} cache releases are already qualified (r2_needed=$r2_needed, r2_macos_needed=$r2_macos_needed); skipping full 6-platform cache rebuild."
+                  fi
                 fi
               fi
             fi
           fi
           echo "needed=$needed" >> "$GITHUB_OUTPUT"
+          echo "r2_needed=$r2_needed" >> "$GITHUB_OUTPUT"
+          echo "r2_macos_needed=$r2_macos_needed" >> "$GITHUB_OUTPUT"
 
           boat_needed=true
-          if [[ "$EVENT_NAME" == schedule || ( "$EVENT_NAME" == push && "$needed" == false ) ]]; then
+          if [[ "$EVENT_NAME" == schedule || ( "$EVENT_NAME" == push && "$needed" == false && "$r2_needed" == false ) ]]; then
             boat_recipe=$(git rev-parse HEAD:.github/ci)
             boat_receipt=$(curl -fsSL --max-time 5 "$EXACT_R2_BASE_URL/current/boat-disposabl-dev-environment.json" 2>/dev/null || true)
             if jq -e --arg ref "$ref" --arg recipe "$boat_recipe" \
@@ -145,7 +188,7 @@ jobs:
       exact: ${{ needs.resolve.outputs.ref }}
   boat:
     needs: [resolve, r2-repack-kit]
-    if: ${{ always() && needs.resolve.result == 'success' && github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.r2_benchmark && (!inputs.platform || inputs.platform == 'all') && ((needs.resolve.outputs.needed == 'true' && needs.r2-repack-kit.result == 'success') || (needs.resolve.outputs.needed == 'false' && needs.r2-repack-kit.result == 'skipped')))) }}
+    if: ${{ always() && needs.resolve.result == 'success' && github.repository == 'disposabl-dev/create-disposabl-app' && (inputs.boat_benchmark || inputs.boat_only || (github.ref == 'refs/heads/main' && needs.resolve.outputs.boat_needed == 'true' && !inputs.r2_only && !inputs.r2_macos_only && !inputs.r2_prune_only && !inputs.r2_benchmark && (!inputs.platform || inputs.platform == 'all') && ((needs.resolve.outputs.r2_needed == 'true' && needs.r2-repack-kit.result == 'success') || (needs.resolve.outputs.r2_needed == 'false' && needs.r2-repack-kit.result == 'skipped')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     concurrency: { group: 'boat-exact-snapshot-publisher', cancel-in-progress: false }
@@ -243,12 +286,13 @@ jobs:
 
   r2-repack-kit:
     needs: [resolve, publish]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_only || (!inputs.r2_macos_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
+    if: ${{ always() && needs.resolve.result == 'success' && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_only || (!inputs.r2_macos_only && !inputs.boat_only && (!inputs.platform || inputs.platform == 'all') && (needs.publish.result == 'success' || (needs.resolve.outputs.needed == 'false' && needs.resolve.outputs.r2_needed == 'true')))) }}
     strategy:
       fail-fast: false
       matrix:
         part: ${{ fromJSON(inputs.r2_only && inputs.platform == 'desktop' && '["linux","windows"]' || inputs.r2_only && inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform == 'web' && 'common' || inputs.platform) || '["common","ios","macos","android","linux","windows"]') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     env:
       EXACT_REF: ${{ needs.resolve.outputs.ref }}
       EXACT_FEEDBACK: '0'
@@ -274,11 +318,21 @@ jobs:
       - if: steps.check-r2.outputs.enabled == 'true'
         run: sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends rclone zstd rsync jq unzip zip >/dev/null
       - if: steps.check-r2.outputs.enabled == 'true'
-        env: { GH_TOKEN: '${{ github.token }}' }
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          ALLOW_LATEST_FALLBACK: '${{ inputs.r2_only && ''1'' || ''0'' }}'
         run: |
           set -euo pipefail
           platform=$([[ "${{ matrix.part }}" == common ]] && echo web || echo "${{ matrix.part }}")
-          meta=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -er 'first')
+          sets=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq)
+          if [[ -n "${EXACT_REF:-}" ]] && jq -e --arg ref "$EXACT_REF" 'any(.[]; .exact == $ref)' <<< "$sets" >/dev/null; then
+            meta=$(jq -er --arg ref "$EXACT_REF" 'first(.[] | select(.exact == $ref))' <<< "$sets")
+          elif [[ "$ALLOW_LATEST_FALLBACK" == 1 ]]; then
+            meta=$(jq -er 'first' <<< "$sets")
+          else
+            echo "::error::No qualified GitHub release cache set found matching resolved EXACT_REF ${EXACT_REF:-unset}."
+            exit 1
+          fi
           tags=$(jq -er '.tags | tojson' <<< "$meta")
           ref=$(jq -er '.exact' <<< "$meta")
           echo "EXACT_CACHE_TAGS=$tags" >> "$GITHUB_ENV"
@@ -296,12 +350,13 @@ jobs:
 
   r2-macos-cache:
     needs: [resolve, publish]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_macos_only || (!inputs.r2_only && !inputs.boat_only && needs.publish.result == 'success' && (!inputs.platform || inputs.platform == 'all'))) }}
+    if: ${{ always() && needs.resolve.result == 'success' && github.ref == 'refs/heads/main' && !inputs.r2_prune_only && !inputs.boat_benchmark && !inputs.r2_benchmark && (inputs.r2_macos_only || (!inputs.r2_only && !inputs.boat_only && (!inputs.platform || inputs.platform == 'all') && (needs.publish.result == 'success' || (needs.resolve.outputs.needed == 'false' && needs.resolve.outputs.r2_macos_needed == 'true')))) }}
     strategy:
       fail-fast: false
       matrix:
         platform: [ios, macos]
     runs-on: xcode-27
+    timeout-minutes: 120
     env:
       EXACT_FEEDBACK: '0'
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -324,12 +379,23 @@ jobs:
         with: { bun-version: '1.4.5' }
       - if: steps.check-r2.outputs.enabled == 'true'
         name: Select Xcode 27 & resolve qualified Exact ref
-        env: { GH_TOKEN: '${{ github.token }}' }
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          RESOLVED_EXACT_REF: '${{ needs.resolve.outputs.ref }}'
+          ALLOW_LATEST_FALLBACK: '${{ inputs.r2_macos_only && ''1'' || ''0'' }}'
         run: |
           set -euo pipefail
           xcode=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
           [[ -n "$xcode" ]] && echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-          ref=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq | jq -er 'first.exact')
+          sets=$(gh api --paginate --slurp "repos/${{ github.repository }}/releases?per_page=100" | jq -f .github/ci/cache-sets.jq)
+          if [[ -n "${RESOLVED_EXACT_REF:-}" ]] && jq -e --arg ref "$RESOLVED_EXACT_REF" 'any(.[]; .exact == $ref)' <<< "$sets" >/dev/null; then
+            ref="$RESOLVED_EXACT_REF"
+          elif [[ "$ALLOW_LATEST_FALLBACK" == 1 ]]; then
+            ref=$(jq -er 'first.exact' <<< "$sets")
+          else
+            echo "::error::No qualified GitHub release cache set found matching resolved EXACT_REF ${RESOLVED_EXACT_REF:-unset}."
+            exit 1
+          fi
           echo "EXACT_REF=$ref" >> "$GITHUB_ENV"
       - if: steps.check-r2.outputs.enabled == 'true'
         run: bash .github/ci/macos-release-cache.sh publish "${{ matrix.platform }}"

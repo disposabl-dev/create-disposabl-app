@@ -4,6 +4,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findSupersedingIosRelease } from "./superseded-deploy.mjs";
 
 const repository = process.env.GITHUB_REPOSITORY;
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? "")) throw new Error("Invalid repository");
@@ -26,6 +27,10 @@ function run(command, args, options = {}) {
 const retryBaseMs = Number.isFinite(Number(process.env.CI_RETRY_DELAY_MS)) ? Math.max(0, Number(process.env.CI_RETRY_DELAY_MS)) : 1500;
 const retryableStatuses = new Set([408, 429, 500, 502, 503, 504]);
 
+function isTransientError(error) {
+  return error?.name === "TimeoutError" || error?.name === "AbortError" || error instanceof TypeError;
+}
+
 async function fetchWithRetry(url, init, { attempts = 3, timeoutMs = 45_000, label = "Request" } = {}) {
   let lastError;
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -40,44 +45,13 @@ async function fetchWithRetry(url, init, { attempts = 3, timeoutMs = 45_000, lab
       return response;
     } catch (error) {
       lastError = error;
-      const transient = error?.name === "TimeoutError" || error?.name === "AbortError" || error instanceof TypeError;
-      if (!transient || attempt >= attempts) throw error;
+      if (!isTransientError(error) || attempt >= attempts) throw error;
       const waitMs = retryBaseMs * attempt;
       console.warn(`${label} failed (${error?.name || "network error"}, attempt ${attempt}/${attempts}); retrying in ${waitMs}ms...`);
       await Bun.sleep(waitMs);
     }
   }
   throw lastError;
-}
-
-function isSupersededMainDeploy(repo, runId, currentBuildNumber) {
-  const currentRes = spawnSync("gh", ["api", `repos/${repo}/actions/runs/${runId}`], { encoding: "utf8" });
-  if (currentRes.status !== 0) return null;
-  const current = JSON.parse(currentRes.stdout);
-  if (!Number.isSafeInteger(current?.run_number)) return null;
-  const listRes = spawnSync("gh", ["api", `repos/${repo}/actions/workflows/deploy.yml/runs?branch=main&event=push&status=completed&per_page=15`], { encoding: "utf8" });
-  if (listRes.status !== 0) return null;
-  const offset = repo === "disposabl-dev/disposabl" ? 200 : 0;
-  const newerSuccessBuilds = new Set(
-    (JSON.parse(listRes.stdout)?.workflow_runs ?? [])
-      .filter(r => r && r.id !== current.id && r.conclusion === "success" && Number(r.run_number) > Number(current.run_number))
-      .map(r => Number(r.run_number) + offset),
-  );
-  if (newerSuccessBuilds.size === 0) return null;
-  // Require concrete evidence that a newer successful main deploy actually published a newer iOS release IPA.
-  const relRes = spawnSync("gh", ["api", `repos/${repo}/releases?per_page=20`], { encoding: "utf8" });
-  if (relRes.status !== 0) return null;
-  const releases = JSON.parse(relRes.stdout) ?? [];
-  for (const rel of releases) {
-    if (!rel || rel.draft || rel.prerelease) continue;
-    const m = /^exact-ios-v\d+\.\d+\.\d+-b(\d+)$/.exec(rel.tag_name ?? "");
-    if (!m) continue;
-    const relBuild = Number(m[1]);
-    if (relBuild <= Number(currentBuildNumber) || !newerSuccessBuilds.has(relBuild)) continue;
-    const hasIpa = (rel.assets ?? []).some(a => a?.name === "app.ipa" && a?.state === "uploaded");
-    if (hasIpa) return relBuild;
-  }
-  return null;
 }
 
 function appStoreApi({ keyId, issuerId, privateKey }) {
@@ -134,12 +108,19 @@ async function findBuild(api, app, version, number) {
 }
 
 async function waitForBuild(api, app, version, number) {
+  let consecutiveErrors = 0;
   for (let attempt = 0; attempt < 48; attempt++) {
-    const build = await findBuild(api, app, version, number);
-    if (build?.attributes.expired) throw new Error("The uploaded iOS build has expired in TestFlight");
-    if (build?.attributes.processingState === "VALID") return build;
-    if (["FAILED", "INVALID"].includes(build?.attributes.processingState)) {
-      throw new Error(`Apple rejected iOS build ${number} during processing`);
+    try {
+      const build = await findBuild(api, app, version, number);
+      consecutiveErrors = 0;
+      if (build?.attributes.expired) throw new Error("The uploaded iOS build has expired in TestFlight");
+      if (build?.attributes.processingState === "VALID") return build;
+      if (["FAILED", "INVALID"].includes(build?.attributes.processingState)) {
+        throw new Error(`Apple rejected iOS build ${number} during processing`);
+      }
+    } catch (error) {
+      if (!isTransientError(error) || ++consecutiveErrors >= 3) throw error;
+      console.warn(`Transient App Store Connect poll error while waiting for build ${number} (${error?.name || "network error"}); retrying...`);
     }
     await Bun.sleep(15_000);
   }
@@ -155,13 +136,20 @@ async function assignBuild(api, group, build) {
       if (!(await groups()).some(item => item.id === group.id)) throw error;
     }
   }
+  let consecutiveErrors = 0;
   for (let attempt = 0; attempt < 20; attempt++) {
-    const result = await api(`/v1/builds/${build}/buildBetaDetail`);
-    const state = result.data.attributes.internalBuildState;
-    if (state === "IN_BETA_TESTING" &&
-        (group.attributes.hasAccessToAllBuilds || (await groups()).some(item => item.id === group.id))) return;
-    if (["MISSING_EXPORT_COMPLIANCE", "EXPIRED", "PROCESSING_EXCEPTION"].includes(state)) {
-      throw new Error(`TestFlight cannot distribute this build internally: ${state}`);
+    try {
+      const result = await api(`/v1/builds/${build}/buildBetaDetail`);
+      consecutiveErrors = 0;
+      const state = result.data.attributes.internalBuildState;
+      if (state === "IN_BETA_TESTING" &&
+          (group.attributes.hasAccessToAllBuilds || (await groups()).some(item => item.id === group.id))) return;
+      if (["MISSING_EXPORT_COMPLIANCE", "EXPIRED", "PROCESSING_EXCEPTION"].includes(state)) {
+        throw new Error(`TestFlight cannot distribute this build internally: ${state}`);
+      }
+    } catch (error) {
+      if (!isTransientError(error) || ++consecutiveErrors >= 3) throw error;
+      console.warn(`Transient App Store Connect poll error while confirming beta detail (${error?.name || "network error"}); retrying...`);
     }
     await Bun.sleep(15_000);
   }
@@ -214,8 +202,9 @@ async function handoff(operation) {
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const message = typeof body?.message === "string" ? body.message.replace(/[\r\n]/g, " ").slice(0, 240) : "";
-    if (response.status === 409 && /does not match this app.s latest native deployment/i.test(message)) {
-      const newerBuild = isSupersededMainDeploy(repository, deploymentRunId, number);
+    if (response.status === 409 && body?.code !== "bundle_id_mismatch" &&
+        (body?.status === "superseded" || /^The binary does not match this app.s latest native deployment\.?$/i.test(message))) {
+      const newerBuild = findSupersedingIosRelease(repository, deploymentRunId, number);
       if (newerBuild !== null) {
         console.log(`Deployment run ${deploymentRunId} (build ${number}) was superseded by newer verified iOS release build #${newerBuild}; skipping stale TestFlight delivery.`);
         process.exit(0);

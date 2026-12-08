@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, existsSync, openSync, closeSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { findSupersedingMacosCandidate } from "./superseded-deploy.mjs";
 
 const recover = process.env.RECOVER_EXISTING_MACOS === "true";
 const endpoint = new URL(recover ? "/github/macos-appdrop" : "/github/apple-production", "https://www.disposabl.dev").href;
@@ -69,26 +70,6 @@ async function fetchWithRetry(url, init, { attempts = 3, timeoutMs = 45_000, lab
   throw lastError;
 }
 
-function findNewerMainDeploy() {
-  try {
-    const res = get(`actions/workflows/deploy.yml/runs?branch=main&event=push&status=completed&per_page=15`);
-    const newerSuccess = (res?.workflow_runs ?? [])
-      .filter(r => r && r.id !== run.id && r.conclusion === "success" && Number(r.run_number) > Number(run.run_number))
-      .slice(0, 5);
-    // Require concrete evidence that a newer successful main deploy actually built a newer Mac candidate artifact.
-    for (const r of newerSuccess) {
-      const artifactName = `exact-macos-candidate-${r.id}-${r.run_attempt}`;
-      const found = get(`actions/runs/${r.id}/artifacts?name=${artifactName}`);
-      if ((found?.artifacts ?? []).some(a => a && a.name === artifactName && !a.expired)) {
-        return Number(r.run_number);
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 async function credentials(payload) {
   const oidcUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
   oidcUrl.searchParams.set("audience", endpoint);
@@ -104,10 +85,11 @@ async function credentials(payload) {
   const signing = await handoff.json().catch(() => null);
   if (!handoff.ok) {
     const message = typeof signing?.message === "string" ? signing.message.replace(/[\r\n]/g, " ").slice(0, 180) : "";
-    if (handoff.status === 409 && /does not match this app.s latest native deployment/i.test(message)) {
-      const newer = findNewerMainDeploy();
+    if (handoff.status === 409 && signing?.code !== "bundle_id_mismatch" &&
+        (signing?.status === "superseded" || /^The binary does not match this app.s latest native deployment\.?$/i.test(message))) {
+      const newer = findSupersedingMacosCandidate(repo, runId, build);
       if (newer !== null) {
-        console.log(`Deployment run ${runId} (build ${build}) was superseded by newer main deployment #${newer}; skipping stale macOS notarization.`);
+        console.log(`Deployment run ${runId} (build ${build}) was superseded by newer main deployment build #${newer}; skipping stale macOS notarization.`);
         return { status: "superseded" };
       }
     }

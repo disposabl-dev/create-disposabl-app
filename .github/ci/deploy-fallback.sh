@@ -257,6 +257,34 @@ else
     fi
     rm -rf "$xcfw_dl"
   fi
+  # Fast pre-flight BEFORE OTA re-plan: if a newer verified main deploy already uploaded a higher
+  # build number to the same AppDrop link while this fallback job was queued, skip both stale OTA
+  # publication and wasting 15-30m compiling a stale binary.
+  if [[ "$EVENT_NAME" == push && ( "$plat" == android || "$plat" == ios || "$plat" == macos ) && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
+    expected_bundle_id=""
+    if [[ "$plat" == android ]]; then
+      expected_bundle_id=$(jq -er '.host.android.id // .app.id // .id' app.json 2>/dev/null || true)
+    else
+      expected_bundle_id=$(jq -er '.app.id // .id' app.json 2>/dev/null || true)
+    fi
+    appdrop_name="APPDROP_$(tr '[:lower:]' '[:upper:]' <<< "$plat")"
+    appdrop_drop=$(source "$ci_dir/convex-env.sh" && convex_env get "$appdrop_name" 2>/dev/null || true)
+    appdrop_url=$(jq -r '.url // empty' <<< "$appdrop_drop" 2>/dev/null || true)
+    appdrop_key_ok=$(jq -e '.manageKey | type == "string" and test("^[!-~]+$")' <<< "$appdrop_drop" >/dev/null 2>&1 && echo 1 || echo 0)
+    if [[ "$appdrop_key_ok" == 1 && "$appdrop_url" =~ ^https://appdrop\.app/d/[A-Za-z0-9]+$ && -n "$expected_bundle_id" ]]; then
+      appdrop_meta=$(curl -fsS --max-time 10 "https://appdrop.app/api/drops/${appdrop_url##*/}" 2>/dev/null || true)
+      appdrop_ver=$(jq -er '.version | select(test("^[1-9][0-9]{0,9}$"))' <<< "$appdrop_meta" 2>/dev/null || true)
+      appdrop_bundle=$(jq -r '.bundleId // empty' <<< "$appdrop_meta" 2>/dev/null || true)
+      appdrop_label=$(jq -r '.label // empty' <<< "$appdrop_meta" 2>/dev/null || true)
+      if [[ -n "$appdrop_ver" && "$appdrop_bundle" == "$expected_bundle_id" ]] && (( appdrop_ver > EXACT_BUILD_NUMBER )) && \
+         newer_build=$(bun --no-env-file "$ci_dir/superseded-deploy.mjs" appdrop "$EXACT_BUILD_NUMBER" "$appdrop_ver" "$expected_bundle_id" "$appdrop_bundle" "$plat" "$appdrop_label" 2>/dev/null) && \
+         [[ "$newer_build" =~ ^[1-9][0-9]*$ ]]; then
+        echo "::notice::$plat fallback build #${EXACT_BUILD_NUMBER} ($expected_bundle_id) was already superseded by verified main build #${newer_build} on AppDrop; skipping stale OTA and build."
+        echo "superseded" > "$STATUS_DIR/$plat.reported"
+        exit 0
+      fi
+    fi
+  fi
   # Always re-plan under the serialized per-platform concurrency lock rather than reusing a
   # stale channel planned by the unserialized fast-lane job. If a preceding build already seeded
   # a compatible native base, this ships via fast OTA and avoids both a 25-minute rebuild and
@@ -295,6 +323,30 @@ else
 fi
 
 bash "$ci_dir/native.sh" publish "$plat"
+if jq -e '.superseded == true' "$RUNNER_TEMP/installer-$plat.json" >/dev/null 2>&1; then
+  echo "$plat: superseded by a newer verified main deployment; leaving live deployment status untouched."
+  echo "superseded" > "$STATUS_DIR/$plat.reported"
+  exit 0
+fi
+# Monotonic post-upload guard: if a newer verified main build superseded AppDrop right after our upload,
+# skip overwriting EXACT_INSTALL_* and skip seeding this older base.
+if [[ "$EVENT_NAME" == push && ( "$plat" == android || "$plat" == ios || "$plat" == macos ) && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
+  post_url=$(jq -r '.url // empty' "$RUNNER_TEMP/installer-$plat.json" 2>/dev/null || true)
+  post_pkg=$(jq -r '.packageId // empty' "$RUNNER_TEMP/installer-$plat.json" 2>/dev/null || true)
+  if [[ "$post_url" =~ ^https://appdrop\.app/d/[A-Za-z0-9]+$ && -n "$post_pkg" ]]; then
+    post_meta=$(curl -fsS --max-time 10 "https://appdrop.app/api/drops/${post_url##*/}" 2>/dev/null || true)
+    post_ver=$(jq -er '.version | select(test("^[1-9][0-9]{0,9}$"))' <<< "$post_meta" 2>/dev/null || true)
+    post_bundle=$(jq -r '.bundleId // empty' <<< "$post_meta" 2>/dev/null || true)
+    post_label=$(jq -r '.label // empty' <<< "$post_meta" 2>/dev/null || true)
+    if [[ -n "$post_ver" && "$post_bundle" == "$post_pkg" ]] && (( post_ver > EXACT_BUILD_NUMBER )) && \
+       newer_build=$(bun --no-env-file "$ci_dir/superseded-deploy.mjs" appdrop "$EXACT_BUILD_NUMBER" "$post_ver" "$post_pkg" "$post_bundle" "$plat" "$post_label" 2>/dev/null) && \
+       [[ "$newer_build" =~ ^[1-9][0-9]*$ ]]; then
+      echo "::notice::$plat build #${EXACT_BUILD_NUMBER} was superseded by build #${newer_build} after upload; skipping stale installer/OTA write."
+      echo "superseded" > "$STATUS_DIR/$plat.reported"
+      exit 0
+    fi
+  fi
+fi
 url=""
 pid_env="" pid_seed="" rc_env=0 rc_seed=0
 if jq -e '.notarizationPending == true' "$RUNNER_TEMP/installer-$plat.json" >/dev/null; then

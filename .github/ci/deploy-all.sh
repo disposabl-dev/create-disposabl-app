@@ -85,6 +85,28 @@ load_env() {
 publish_and_seed() {
   local plat=$1 upper url label pid_env="" pid_seed="" rc_env=0 rc_seed=0
   bash "$ci_dir/native.sh" publish "$plat"
+  if jq -e '.superseded == true' "$RUNNER_TEMP/installer-$plat.json" >/dev/null 2>&1; then
+    echo "superseded" > "$STATUS_DIR/$plat.reported"
+    return 0
+  fi
+  if [[ "$EVENT_NAME" == push && ( "$plat" == android || "$plat" == ios || "$plat" == macos ) && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
+    local post_url post_pkg post_meta post_ver post_bundle post_label newer_build
+    post_url=$(jq -r '.url // empty' "$RUNNER_TEMP/installer-$plat.json" 2>/dev/null || true)
+    post_pkg=$(jq -r '.packageId // empty' "$RUNNER_TEMP/installer-$plat.json" 2>/dev/null || true)
+    if [[ "$post_url" =~ ^https://appdrop\.app/d/[A-Za-z0-9]+$ && -n "$post_pkg" ]]; then
+      post_meta=$(curl -fsS --max-time 10 "https://appdrop.app/api/drops/${post_url##*/}" 2>/dev/null || true)
+      post_ver=$(jq -er '.version | select(test("^[1-9][0-9]{0,9}$"))' <<< "$post_meta" 2>/dev/null || true)
+      post_bundle=$(jq -r '.bundleId // empty' <<< "$post_meta" 2>/dev/null || true)
+      post_label=$(jq -r '.label // empty' <<< "$post_meta" 2>/dev/null || true)
+      if [[ -n "$post_ver" && "$post_bundle" == "$post_pkg" ]] && (( post_ver > EXACT_BUILD_NUMBER )) && \
+         newer_build=$(bun --no-env-file "$ci_dir/superseded-deploy.mjs" appdrop "$EXACT_BUILD_NUMBER" "$post_ver" "$post_pkg" "$post_bundle" "$plat" "$post_label" 2>/dev/null) && \
+         [[ "$newer_build" =~ ^[1-9][0-9]*$ ]]; then
+        echo "::notice::$plat build #${EXACT_BUILD_NUMBER} was superseded by build #${newer_build} after upload; skipping stale installer/OTA write."
+        echo "superseded" > "$STATUS_DIR/$plat.reported"
+        return 0
+      fi
+    fi
+  fi
   if jq -e '.notarizationPending == true' "$RUNNER_TEMP/installer-$plat.json" >/dev/null; then
     printf 'macOS package is ready for signing and notarization.\n' >> "$STATUS_DIR/summary-$plat.md"
   else
@@ -412,7 +434,9 @@ run_native_platform() {
         report_platform "$plat" '' building build
       fi
       publish_and_seed "$plat"
-      report_platform "$plat" '' done build
+      if [[ "$(cat "$STATUS_DIR/$plat.reported" 2>/dev/null || true)" != superseded ]]; then
+        report_platform "$plat" '' done build
+      fi
       echo "ok" > "$STATUS_DIR/$plat.result"
       return 0
     elif (( rc == 3 )); then

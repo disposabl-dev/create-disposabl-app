@@ -586,7 +586,7 @@ launch producer prepare boat new --type "$machine_type" "${env_args[@]}" --ttl 1
 if ! wait_for "$producer" '.sandbox.hydrated == true'; then
   if (( ${#source_args[@]} > 0 )); then
     echo "::warning::Warm Boat snapshot '$name' failed to hydrate on $producer; deleting and retrying from a clean VM." >&2
-    boat delete "$producer" >/dev/null 2>&1 || true
+    boat delete --yes "$producer" >/dev/null 2>&1 || true
     producer=
     launch producer prepare-fresh boat new --type "$machine_type" "${env_args[@]}" --ttl 10800 --name "$name-builder" --json \
       "${common_files[@]}"
@@ -596,8 +596,10 @@ if ! wait_for "$producer" '.sandbox.hydrated == true'; then
   fi
 fi
 if [[ -n "$boat_env" ]]; then
-  boat info "$producer" --json | jq -e --arg env "$boat_env" '.sandbox.environment == $env and .sandbox.holdsCreatorLogins == true' >/dev/null || {
-    echo "Boat builder $producer did not keep environment=$boat_env with holdsCreatorLogins=true:" >&2
+  # Verify the configured environment stayed attached (disposabl-exact-production disables GitHub/sandbox/secret
+  # passthrough so Boat reports holdsCreatorLogins=false even when the environment is properly bound).
+  boat info "$producer" --json | jq -e --arg env "$boat_env" '.sandbox.environment == $env' >/dev/null || {
+    echo "Boat builder $producer did not keep environment=$boat_env:" >&2
     boat info "$producer" --json | jq -c '.sandbox | {id, environment, holdsCreatorLogins, state}' >&2 || true
     exit 1
   }
