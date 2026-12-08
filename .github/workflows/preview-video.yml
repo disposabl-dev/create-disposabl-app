@@ -1,0 +1,133 @@
+name: Preview walkthrough video
+on:
+  workflow_call:
+permissions:
+  contents: write
+  pull-requests: write
+env:
+  EXACT_FEEDBACK: '0'
+  EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2'
+jobs:
+  walkthrough:
+    name: Preview walkthrough video
+    if: github.repository != 'disposabl-dev/create-disposabl-app' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: preview-walkthrough-video-${{ github.ref }}
+      cancel-in-progress: true
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - id: check
+        name: Check UI diff and existing verification video
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          short_sha="${HEAD_SHA:0:7}"
+          body=$(gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json body --jq '.body // ""' 2>/dev/null || true)
+          if grep -Fq "<!-- disposabl:verification:sha=${short_sha} -->" <<< "$body"; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "Verification video already attached for ${short_sha}; preserving agent video."
+            exit 0
+          fi
+          pr_files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" --paginate --jq '.[].filename' 2>/dev/null || true)
+          if [[ -z "$pr_files" ]] || grep -Eq '^(apps/apps/|packages/disposabl-kit/client/)' <<< "$pr_files"; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.needed == 'true'
+        uses: actions/checkout@v7.0.1
+        with: { persist-credentials: false }
+      - if: steps.check.outputs.needed == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: disposabl-dev/create-disposabl-app
+          ref: main
+          path: .disposabl-ci
+          sparse-checkout: .github/ci
+          persist-credentials: false
+      - if: steps.check.outputs.needed == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .proof-base
+          persist-credentials: false
+      - if: steps.check.outputs.needed == 'true'
+        uses: oven-sh/setup-bun@v2.2.0
+        with: { bun-version: '1.4.5' }
+      - if: steps.check.outputs.needed == 'true'
+        name: Build PR head and base web bundles
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          CONVEX_ORIGIN: wss://example.convex.cloud
+          CONVEX_SITE_ORIGIN: https://example.convex.site
+        run: |
+          set -euo pipefail
+          [[ -f apps/apps/app.json ]] || exit 0
+          bash .disposabl-ci/.github/ci/r2-kit.sh web
+          source "$RUNNER_TEMP/exact-r2-kit/env.sh"
+          (
+            cd apps/apps
+            mkdir -p .exact
+            ln -sfn "$EXACT" .exact/checkout
+            bun install --frozen-lockfile --silent
+            bun exact.mjs web-build --out "$RUNNER_TEMP/after-web"
+          )
+          if [[ -f .proof-base/apps/apps/app.json ]]; then
+            (
+              cd .proof-base/apps/apps
+              mkdir -p .exact
+              ln -sfn "$EXACT" .exact/checkout
+              bun install --frozen-lockfile --silent
+              bun exact.mjs web-build --out "$RUNNER_TEMP/before-web"
+            ) || true
+          fi
+      - if: steps.check.outputs.needed == 'true'
+        name: Record & publish preview walkthrough video
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          [[ -s "$RUNNER_TEMP/after-web/shell.html" ]] || exit 0
+          pkgs=()
+          command -v ffmpeg >/dev/null 2>&1 || pkgs+=(ffmpeg)
+          command -v google-chrome >/dev/null 2>&1 || command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1 || pkgs+=(chromium-browser)
+          if (( ${#pkgs[@]} > 0 )); then
+            sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${pkgs[@]}"
+          fi
+          (cd "$RUNNER_TEMP/after-web" && exec python3 -m http.server 4174 --bind 127.0.0.1 >/dev/null 2>&1) &
+          after_pid=$!
+          before_pid=""
+          before_args=()
+          trap 'kill "$after_pid" 2>/dev/null || true; [[ -n "$before_pid" ]] && kill "$before_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4174/ >/dev/null
+          if [[ -s "$RUNNER_TEMP/before-web/shell.html" ]]; then
+            (cd "$RUNNER_TEMP/before-web" && exec python3 -m http.server 4173 --bind 127.0.0.1 >/dev/null 2>&1) &
+            before_pid=$!
+            if curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ >/dev/null 2>&1; then
+              before_args=(--before-url "http://127.0.0.1:4173")
+            fi
+          fi
+          mkdir -p "$RUNNER_TEMP/proof-video"
+          bun .disposabl-ci/.github/ci/proof-video.mjs walkthrough \
+            --url "http://127.0.0.1:4174" \
+            "${before_args[@]}" \
+            --out-dir "$RUNNER_TEMP/proof-video" \
+            --title "${PR_TITLE:-Preview Walkthrough}"
+          bun .disposabl-ci/.github/ci/proof-video.mjs publish \
+            --pr "$PR_NUMBER" \
+            --dir "$RUNNER_TEMP/proof-video" \
+            --sha "$HEAD_SHA" \
+            --only-if-missing

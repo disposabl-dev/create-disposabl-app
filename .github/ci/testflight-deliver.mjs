@@ -50,16 +50,34 @@ async function fetchWithRetry(url, init, { attempts = 3, timeoutMs = 45_000, lab
   throw lastError;
 }
 
-function isSupersededMainDeploy(repo, runId) {
+function isSupersededMainDeploy(repo, runId, currentBuildNumber) {
   const currentRes = spawnSync("gh", ["api", `repos/${repo}/actions/runs/${runId}`], { encoding: "utf8" });
   if (currentRes.status !== 0) return null;
   const current = JSON.parse(currentRes.stdout);
   if (!Number.isSafeInteger(current?.run_number)) return null;
-  const listRes = spawnSync("gh", ["api", `repos/${repo}/actions/workflows/deploy.yml/runs?branch=main&event=push&per_page=10`], { encoding: "utf8" });
+  const listRes = spawnSync("gh", ["api", `repos/${repo}/actions/workflows/deploy.yml/runs?branch=main&event=push&status=completed&per_page=15`], { encoding: "utf8" });
   if (listRes.status !== 0) return null;
-  const runs = JSON.parse(listRes.stdout)?.workflow_runs ?? [];
-  const newer = runs.find(r => r && r.id !== current.id && Number(r.run_number) > Number(current.run_number) && r.conclusion !== "cancelled");
-  return newer ? Number(newer.run_number) : null;
+  const offset = repo === "disposabl-dev/disposabl" ? 200 : 0;
+  const newerSuccessBuilds = new Set(
+    (JSON.parse(listRes.stdout)?.workflow_runs ?? [])
+      .filter(r => r && r.id !== current.id && r.conclusion === "success" && Number(r.run_number) > Number(current.run_number))
+      .map(r => Number(r.run_number) + offset),
+  );
+  if (newerSuccessBuilds.size === 0) return null;
+  // Require concrete evidence that a newer successful main deploy actually published a newer iOS release IPA.
+  const relRes = spawnSync("gh", ["api", `repos/${repo}/releases?per_page=20`], { encoding: "utf8" });
+  if (relRes.status !== 0) return null;
+  const releases = JSON.parse(relRes.stdout) ?? [];
+  for (const rel of releases) {
+    if (!rel || rel.draft || rel.prerelease) continue;
+    const m = /^exact-ios-v\d+\.\d+\.\d+-b(\d+)$/.exec(rel.tag_name ?? "");
+    if (!m) continue;
+    const relBuild = Number(m[1]);
+    if (relBuild <= Number(currentBuildNumber) || !newerSuccessBuilds.has(relBuild)) continue;
+    const hasIpa = (rel.assets ?? []).some(a => a?.name === "app.ipa" && a?.state === "uploaded");
+    if (hasIpa) return relBuild;
+  }
+  return null;
 }
 
 function appStoreApi({ keyId, issuerId, privateKey }) {
@@ -197,9 +215,9 @@ async function handoff(operation) {
     const body = await response.json().catch(() => null);
     const message = typeof body?.message === "string" ? body.message.replace(/[\r\n]/g, " ").slice(0, 240) : "";
     if (response.status === 409 && /does not match this app.s latest native deployment/i.test(message)) {
-      const newer = isSupersededMainDeploy(repository, deploymentRunId);
-      if (newer !== null) {
-        console.log(`Deployment run ${deploymentRunId} (build ${number}) was superseded by newer main deployment #${newer}; skipping stale TestFlight delivery.`);
+      const newerBuild = isSupersededMainDeploy(repository, deploymentRunId, number);
+      if (newerBuild !== null) {
+        console.log(`Deployment run ${deploymentRunId} (build ${number}) was superseded by newer verified iOS release build #${newerBuild}; skipping stale TestFlight delivery.`);
         process.exit(0);
       }
     }

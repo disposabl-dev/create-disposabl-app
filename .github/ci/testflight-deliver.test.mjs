@@ -189,7 +189,7 @@ test('retries transient App Store Connect TimeoutError instead of failing after 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('skips cleanly when HTTP 409 latest-native mismatch is superseded by a newer main deploy', () => {
+test('skips cleanly when HTTP 409 latest-native mismatch is superseded by a newer verified iOS release', () => {
   const dir = mkdtempSync(join(tmpdir(), 'apple-superseded-test-'));
   try {
     const preload = join(dir, 'mock.mjs');
@@ -203,6 +203,7 @@ test('skips cleanly when HTTP 409 latest-native mismatch is superseded by a newe
 case "$2" in
   */actions/runs/12) printf '%s' '{"id":12,"run_number":56}' ;;
   */workflows/deploy.yml/runs*) printf '%s' '{"workflow_runs":[{"id":13,"run_number":57,"conclusion":"success"}]}' ;;
+  */releases*) printf '%s' '[{"tag_name":"exact-ios-v1.2.3-b57","draft":false,"prerelease":false,"assets":[{"name":"app.ipa","state":"uploaded"}]}]' ;;
   *) exit 1 ;;
 esac
 `;
@@ -218,6 +219,40 @@ esac
       },
     });
     assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /superseded by newer main deployment #57/);
+    assert.match(run.stdout, /superseded by newer verified iOS release build #57/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('fails loudly on HTTP 409 when newer main deploy did not publish a newer iOS binary', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apple-not-superseded-test-'));
+  try {
+    const preload = join(dir, 'mock.mjs');
+    writeFileSync(preload, `
+      globalThis.fetch = async (url) => {
+        if (new URL(url).hostname === 'oidc.example') return Response.json({ value: 'oidc-fixture' });
+        return Response.json({ message: 'The binary does not match this app’s latest native deployment.' }, { status: 409 });
+      };
+    `);
+    const gh = `#!/bin/sh
+case "$2" in
+  */actions/runs/12) printf '%s' '{"id":12,"run_number":56}' ;;
+  */workflows/deploy.yml/runs*) printf '%s' '{"workflow_runs":[{"id":13,"run_number":57,"conclusion":"success"}]}' ;;
+  */releases*) printf '%s' '[{"tag_name":"exact-ios-v1.2.3-b56","draft":false,"prerelease":false,"assets":[{"name":"app.ipa","state":"uploaded"}]}]' ;;
+  *) exit 1 ;;
+esac
+`;
+    writeFileSync(join(dir, 'gh'), gh, { mode: 0o755 });
+    const run = spawnSync('bun', ['--preload', preload, resolve('.github/ci/testflight-deliver.mjs')], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, PATH: `${dir}:${process.env.PATH}`, CI_RETRY_DELAY_MS: '0',
+        GITHUB_REPOSITORY: 'owner/repo', TESTFLIGHT_BUNDLE: 'example.app',
+        TESTFLIGHT_HEAD: 'a'.repeat(40), TESTFLIGHT_VERSION: '1.2.3', TESTFLIGHT_BUILD: '56',
+        TESTFLIGHT_ASSET_ID: '34', TESTFLIGHT_ASSET_DIGEST: 'sha256:' + 'a'.repeat(64),
+        DEPLOY_RUN_ID: '12', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example/token', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'test',
+      },
+    });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /HTTP 409/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

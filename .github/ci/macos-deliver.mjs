@@ -71,9 +71,19 @@ async function fetchWithRetry(url, init, { attempts = 3, timeoutMs = 45_000, lab
 
 function findNewerMainDeploy() {
   try {
-    const res = get(`actions/workflows/deploy.yml/runs?branch=main&event=push&per_page=10`);
-    const newer = (res?.workflow_runs ?? []).find(r => r && r.id !== run.id && Number(r.run_number) > Number(run.run_number) && r.conclusion !== "cancelled");
-    return newer ? Number(newer.run_number) : null;
+    const res = get(`actions/workflows/deploy.yml/runs?branch=main&event=push&status=completed&per_page=15`);
+    const newerSuccess = (res?.workflow_runs ?? [])
+      .filter(r => r && r.id !== run.id && r.conclusion === "success" && Number(r.run_number) > Number(run.run_number))
+      .slice(0, 5);
+    // Require concrete evidence that a newer successful main deploy actually built a newer Mac candidate artifact.
+    for (const r of newerSuccess) {
+      const artifactName = `exact-macos-candidate-${r.id}-${r.run_attempt}`;
+      const found = get(`actions/runs/${r.id}/artifacts?name=${artifactName}`);
+      if ((found?.artifacts ?? []).some(a => a && a.name === artifactName && !a.expired)) {
+        return Number(r.run_number);
+      }
+    }
+    return null;
   } catch {
     return null;
   }

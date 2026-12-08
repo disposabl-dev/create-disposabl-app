@@ -267,7 +267,12 @@ else
     bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED \
     bun --no-env-file "$ci_dir/updates.mjs" plan "$plat"
   need_native=$(kv native "$PLAN_OUT")
+  need_tools=$(kv tools "$PLAN_OUT")
   mode=$(kv mode "$PLAN_OUT")
+  if [[ "$need_tools" == true ]]; then
+    echo "$plat: fallback OTA re-plan unexpectedly requested tools=true; aborting instead of silently skipping." >&2
+    exit 1
+  fi
   if [[ "$need_native" != true ]]; then
     if [[ "$mode" == update ]]; then
       report_platform '' done update

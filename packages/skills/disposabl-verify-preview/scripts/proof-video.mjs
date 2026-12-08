@@ -1034,16 +1034,23 @@ function pushProofBranch({ repo, pr, sha, dir, meta }) {
   const stage = mkdtempSync(join(tmpdir(), "disposabl-proof-git-"));
   try {
     const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "";
-    const remoteUrl = (process.env.GITHUB_ACTIONS === "true" && token)
-      ? `https://x-access-token:${token}@github.com/${repo}.git`
-      : `https://github.com/${repo}.git`;
+    const remoteUrl = `https://github.com/${repo}.git`;
+    // Pass GitHub Actions credentials via GIT_CONFIG_* env vars so tokens never appear in URLs, .git/config, or error text.
+    const gitAuthEnv = (process.env.GITHUB_ACTIONS === "true" && token)
+      ? {
+          ...process.env,
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+          GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+        }
+      : process.env;
     run("git", ["init", "-q"], { cwd: stage });
     run("git", ["config", "user.name", "Disposabl Verification"], { cwd: stage });
     run("git", ["config", "user.email", "disposabl-agent@users.noreply.github.com"], { cwd: stage });
     run("git", ["remote", "add", "origin", remoteUrl], { cwd: stage });
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const fetchRes = spawnSync("git", ["fetch", "--depth=1", "origin", "refs/heads/disposabl-proof"], { cwd: stage, encoding: "utf8" });
+      const fetchRes = spawnSync("git", ["fetch", "--depth=1", "origin", "refs/heads/disposabl-proof"], { cwd: stage, env: gitAuthEnv, encoding: "utf8" });
       if (fetchRes.status === 0) {
         run("git", ["checkout", "-B", "disposabl-proof", "FETCH_HEAD"], { cwd: stage });
       } else {
@@ -1061,7 +1068,7 @@ function pushProofBranch({ repo, pr, sha, dir, meta }) {
       const status = run("git", ["status", "--porcelain"], { cwd: stage });
       if (!status) return;
       run("git", ["commit", "-m", `proof: PR #${pr} (${sha})`], { cwd: stage });
-      const pushRes = spawnSync("git", ["push", "origin", "HEAD:refs/heads/disposabl-proof"], { cwd: stage, encoding: "utf8" });
+      const pushRes = spawnSync("git", ["push", "origin", "HEAD:refs/heads/disposabl-proof"], { cwd: stage, env: gitAuthEnv, encoding: "utf8" });
       if (pushRes.status === 0) return;
       if (attempt === 1) {
         throw new Error(`Failed to push disposabl-proof branch: ${(pushRes.stderr || pushRes.stdout || "").trim()}`);
