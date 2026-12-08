@@ -67,6 +67,30 @@ test('unlinked handoff sends exact deploy identity and skips Apple', () => {
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
+test('app_not_created handoff skips TestFlight cleanly while keeping IPA fallback', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apple-not-created-test-'));
+  try {
+    const preload = join(dir, 'mock.mjs');
+    writeFileSync(preload, `
+      globalThis.fetch = async (url) => {
+        if (new URL(url).hostname === 'oidc.example') return Response.json({ value: 'oidc-fixture' });
+        return Response.json({ status: 'app_not_created', message: 'Create an App Store Connect app.' });
+      };
+    `);
+    const run = spawnSync('bun', ['--preload', preload, resolve('.github/ci/testflight-deliver.mjs')], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, GITHUB_REPOSITORY: 'owner/repo', TESTFLIGHT_BUNDLE: 'example.newapp',
+        TESTFLIGHT_HEAD: 'a'.repeat(40), TESTFLIGHT_VERSION: '1.0.0', TESTFLIGHT_BUILD: '1',
+        TESTFLIGHT_ASSET_ID: '34', TESTFLIGHT_ASSET_DIGEST: 'sha256:' + 'a'.repeat(64),
+        DEPLOY_RUN_ID: '12', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example/token', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'test',
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /keeping IPA\/AppDrop install/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('detects an existing iOS build on a later Apple results page before uploading', () => {
   const dir = mkdtempSync(join(tmpdir(), 'apple-collision-test-'));
   try {

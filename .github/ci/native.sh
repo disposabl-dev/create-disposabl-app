@@ -346,10 +346,10 @@ PYCODE
       fi
     fi
     if [[ "$platform" == android && "${GITHUB_EVENT_NAME:-}" == push && "${REPORT_ORIGIN:-}" == https://www.disposabl.dev && -s "$out/app.aab" && -f "$ci_dir/play-deliver.mjs" ]]; then
-      play_enabled=$(bun --no-env-file "$ci_dir/play-deliver.mjs" policy 2>/dev/null || echo false)
+      package_id=$(jq -er '.host.android.id // .app.id // .id' app.json)
+      play_enabled=$(bun --no-env-file "$ci_dir/play-deliver.mjs" policy "$package_id" 2>/dev/null || echo false)
       if [[ "$play_enabled" == true ]]; then
         : "${GH_TOKEN:?Missing GH_TOKEN for Google Play release publish}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
-        package_id=$(jq -er '.host.android.id // .app.id // .id' app.json)
         app_ver="${EXACT_VERSION:-$(jq -er '.version // "0.1.0"' app.json)}"
         tag="exact-android-v${app_ver}-b${EXACT_BUILD_NUMBER}"
         title="Android v${app_ver} (#${EXACT_BUILD_NUMBER})"

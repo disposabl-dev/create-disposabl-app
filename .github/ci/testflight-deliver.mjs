@@ -216,6 +216,7 @@ async function handoff(operation) {
 }
 const credentials = await handoff();
 if (credentials.status === "unlinked") { console.log("Apple production is not linked; skipping TestFlight delivery."); process.exit(0); }
+if (credentials.status === "app_not_created") { console.log(`App Store Connect app for ${bundle} is not created yet; keeping IPA/AppDrop install and skipping TestFlight delivery.`); process.exit(0); }
 if (credentials.status !== "ready" || credentials.bundleId !== bundle || typeof credentials.retry !== "boolean" || !["keyId", "issuerId", "privateKey", "p12", "password", "profile", "internalGroupId"].every(k => typeof credentials[k] === "string" && credentials[k])) throw new Error("Invalid Apple production credential response");
 const { keyId, issuerId, privateKey, internalGroupId: groupId } = credentials;
 if (!/^[A-Z0-9]+$/.test(keyId) || !/^[0-9a-f-]{36}$/i.test(issuerId)) throw new Error("Invalid App Store Connect identity");

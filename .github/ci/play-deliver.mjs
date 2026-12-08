@@ -64,17 +64,21 @@ async function fetchOidcToken() {
 }
 
 if (process.argv[2] === "policy") {
+  const pkg = process.argv[3];
+  if (!pkg || !/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(pkg)) {
+    throw new Error("Missing or invalid Android package name for Google Play policy");
+  }
   const token = await fetchOidcToken();
   const response = await fetchWithRetry(endpoint, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     redirect: "error",
-    body: JSON.stringify({ operation: "policy" }),
+    body: JSON.stringify({ operation: "policy", packageName: pkg }),
   }, { attempts: 3, timeoutMs: 30_000, label: "Google Play policy" });
   if (!response.ok) throw new Error(`Google Play policy request failed (HTTP ${response.status})`);
   const data = await response.json();
   if (typeof data?.enabled !== "boolean") throw new Error("Invalid Google Play policy response");
-  console.log(data.enabled);
+  console.log(data.enabled && data.state === "ready");
   process.exit(0);
 }
 
@@ -88,7 +92,7 @@ const assetId = required("PLAY_ASSET_ID", /^[1-9]\d*$/);
 const digest = required("PLAY_ASSET_DIGEST", /^sha256:[0-9a-f]{64}$/);
 const deploymentRunId = required("DEPLOY_RUN_ID", /^[1-9]\d*$/);
 
-async function handoff(operation) {
+async function handoff(operation, extra = {}) {
   const token = await fetchOidcToken();
   const body = {
     deploymentRunId,
@@ -98,6 +102,7 @@ async function handoff(operation) {
     version,
     versionCode,
     ...(operation ? { operation } : {}),
+    ...extra,
   };
   const response = await fetchWithRetry(endpoint, {
     method: "POST",
@@ -179,8 +184,18 @@ if (credentials.status !== "ready" || credentials.packageName !== packageName ||
   throw new Error("Invalid Google Play production credential response");
 }
 
+const hasApkFallback = credentials.hasApkFallback === true;
 const api = playApi(credentials.accessToken);
-const edit = await api("POST", "/edits", { body: {} });
+let edit;
+try {
+  edit = await api("POST", "/edits", { body: {} });
+} catch (error) {
+  if (hasApkFallback && (error?.status === 404 || error?.status === 403)) {
+    console.log(`Google Play app ${packageName} is not created or accessible yet (HTTP ${error.status}); keeping APK/AppDrop install.`);
+    process.exit(0);
+  }
+  throw error;
+}
 const editId = edit?.id;
 if (typeof editId !== "string" || !editId) throw new Error("Google Play did not return an edit ID");
 
@@ -229,18 +244,23 @@ try {
   try {
     await assignAndCommit("completed");
   } catch (error) {
-    if (!isDraftAppError(error)) throw error;
+    if (!isDraftAppError(error) || !hasApkFallback) throw error;
     console.warn("Google Play app is still in draft state; uploading to internal testing track as a draft release.");
     releaseStatus = "draft";
     await assignAndCommit("draft");
   }
   committed = true;
 
-  const finished = await handoff("finish").catch(() => null);
-  const playUrl = finished?.url || `https://play.google.com/apps/testing/${packageName}`;
-  const summary = releaseStatus === "draft"
-    ? `Google Play internal testing draft uploaded for Android ${version} (${versionCode}) from ${head.slice(0, 12)} (complete first rollout in Play Console to auto-publish future builds). Link: ${playUrl}. Bundle: ${digest}.`
-    : `Google Play internal testing confirmed for Android ${version} (${versionCode}) from ${head.slice(0, 12)}. Link: ${playUrl}. Bundle: ${digest}.`;
+  let summary;
+  if (releaseStatus === "completed") {
+    const finished = await handoff("finish", { releaseStatus: "completed" });
+    if (finished?.status !== "recorded" || typeof finished?.url !== "string" || !finished.url) {
+      throw new Error("Google Play delivery succeeded, but Disposabl could not record the Play testing URL.");
+    }
+    summary = `Google Play internal testing confirmed for Android ${version} (${versionCode}) from ${head.slice(0, 12)}. Link: ${finished.url}. Bundle: ${digest}.`;
+  } else {
+    summary = `Google Play internal testing draft uploaded for Android ${version} (${versionCode}) from ${head.slice(0, 12)} (complete first rollout in Play Console to switch from APK fallback to Google Play internal testing link). Bundle: ${digest}.`;
+  }
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) await Bun.write(process.env.GITHUB_STEP_SUMMARY, summary + "\n");
 } finally {
