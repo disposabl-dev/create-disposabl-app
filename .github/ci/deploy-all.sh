@@ -332,8 +332,10 @@ if [[ "$RUN_NATIVE" == true ]]; then
         if jq -e '(.deploy.store // {}) | to_entries | any(.value != "0")' app.json >/dev/null 2>&1; then
           jq '.deploy.store |= with_entries(.value = "0")' app.json > app.json.tmp && mv app.json.tmp app.json
         fi
-        echo "build" > "$STATUS_DIR/$plat.started"
-        report_platform "$plat" '' building build
+        if [[ "${EXACT_DEFER_FALLBACKS:-0}" != 1 ]]; then
+          echo "build" > "$STATUS_DIR/$plat.started"
+          report_platform "$plat" '' building build
+        fi
         echo "$plat: game app skips repack; queued for full native build"
         echo "fallback" > "$STATUS_DIR/$plat.result"
         exit 0
@@ -380,10 +382,9 @@ if [[ "$RUN_NATIVE" == true ]]; then
         load_env "$PLAN_ENV"
       fi
 
-      # Step B: Native build needed -> report building and run fast R2 repack
-      echo "build" > "$STATUS_DIR/$plat.started"
-      report_platform "$plat" '' building build
-
+      # Step B: Native build needed -> run fast R2 repack (deferring "building" status to
+      # deploy-fallback.sh when a dedicated serialized runner will handle the build so concurrent
+      # pushes never clobber an in-flight native build's run number).
       if [[ "$IS_PR" != true && "$plat" == ios && "${EXACT_DEFER_FALLBACKS:-0}" == 1 ]]; then
         # Store uploads require an AppIcon compiled by Apple's actool.
         echo "fallback" > "$STATUS_DIR/$plat.result"
@@ -391,6 +392,10 @@ if [[ "$RUN_NATIVE" == true ]]; then
       fi
 
       if [[ "$KIT_READY" == true ]]; then
+        if [[ "${EXACT_DEFER_FALLBACKS:-0}" != 1 ]]; then
+          echo "build" > "$STATUS_DIR/$plat.started"
+          report_platform "$plat" '' building build
+        fi
         rc=0
         if [[ "$plat" == android ]]; then
           bash "$ci_dir/with-signing.sh" ANDROID_APK_SIGNING bash "$ci_dir/native.sh" repack "$plat" || rc=$?
@@ -399,6 +404,10 @@ if [[ "$RUN_NATIVE" == true ]]; then
             bash "$ci_dir/native.sh" repack "$plat" || rc=$?
         fi
         if (( rc == 0 )); then
+          if [[ ! -f "$STATUS_DIR/$plat.started" ]]; then
+            echo "build" > "$STATUS_DIR/$plat.started"
+            report_platform "$plat" '' building build
+          fi
           publish_and_seed "$plat"
           report_platform "$plat" '' done build
           echo "ok" > "$STATUS_DIR/$plat.result"
@@ -407,11 +416,16 @@ if [[ "$RUN_NATIVE" == true ]]; then
           echo "fallback" > "$STATUS_DIR/$plat.result"
           exit 0
         else
+          echo "build" > "$STATUS_DIR/$plat.started"
           report_platform "$plat" '' error build
           echo "fail" > "$STATUS_DIR/$plat.result"
           exit "$rc"
         fi
       else
+        if [[ "${EXACT_DEFER_FALLBACKS:-0}" != 1 ]]; then
+          echo "build" > "$STATUS_DIR/$plat.started"
+          report_platform "$plat" '' building build
+        fi
         echo "fallback" > "$STATUS_DIR/$plat.result"
       fi
     ) >"$STATUS_DIR/$plat.log" 2>&1 &

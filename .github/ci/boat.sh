@@ -125,6 +125,11 @@ CLI
   chmod +x "$bin/exact"
   cd "$EXACT"
 
+  if [[ "$(cat "$root/prepared" 2>/dev/null || true)" != "$ref" ]]; then
+    # Wipe stale Cargo target/cache bloat from previous Exact commits so warm snapshots never grow unbounded.
+    rm -rf "$CARGO_TARGET_DIR" "$CARGO_HOME/registry/src" "$CARGO_HOME/git/checkouts" 2>/dev/null || true
+  fi
+
   log_step "exact setup --platform web"
   exact setup --platform web
   log_done "exact setup --platform web"
@@ -139,18 +144,24 @@ CLI
   done
   chmod +x "$root/game-cache.sh"
 
-  log_step "prepare Apple Linux cross-SDKs (ios, macos)"
-  for platform in ios macos; do bash "$root/native.sh" prepare "$platform"; done
-  bash "$0" register-apple
-  # The first source runs before the shared Darwin SDK exists on a fresh VM.
-  # Refresh this shell's Apple tool paths for the game builds below.
-  source "$root/env.sh"
-  test -x "$EXACT_APPLE_LLVM_BIN/llvm-otool" || { echo 'Apple cross-build setup did not provide llvm-otool.' >&2; exit 1; }
-  log_done "Apple Linux cross-SDKs"
+  if [[ ${BOAT_INCLUDE_CROSS_SDKS:-0} == 1 ]]; then
+    log_step "prepare Apple Linux cross-SDKs (ios, macos)"
+    for platform in ios macos; do bash "$root/native.sh" prepare "$platform"; done
+    bash "$0" register-apple
+    # The first source runs before the shared Darwin SDK exists on a fresh VM.
+    # Refresh this shell's Apple tool paths for the game builds below.
+    source "$root/env.sh"
+    test -x "$EXACT_APPLE_LLVM_BIN/llvm-otool" || { echo 'Apple cross-build setup did not provide llvm-otool.' >&2; exit 1; }
+    log_done "Apple Linux cross-SDKs"
 
-  log_step "prepare Windows cross-SDK"
-  bash "$root/native.sh" prepare windows
-  log_done "Windows cross-SDK"
+    log_step "prepare Windows cross-SDK"
+    bash "$root/native.sh" prepare windows
+    log_done "Windows cross-SDK"
+  else
+    # Production/PR iOS, macOS, and Windows builds run in GitHub Actions (and user sandboxes
+    # override EXACT_APPLE_ROOT with $HOME/.cache/exact-r2-kit/apple for fast R2 repacks).
+    rm -rf "$root/apple" "$root/windows" 2>/dev/null || true
+  fi
 
   restore_r2_game_cache() (
     local game_plat=$1 expected_ref=$2 stage_home
@@ -191,7 +202,11 @@ CLI
     log_done "hydrate from R2 game-web"
   fi
   if (( $(nproc) > 4 )); then
-    for game_plat in web android ios macos; do
+    game_plats=(web android)
+    if [[ ${BOAT_INCLUDE_CROSS_SDKS:-0} == 1 ]]; then
+      game_plats=(web android ios macos)
+    fi
+    for game_plat in "${game_plats[@]}"; do
       log_step "game-cache $game_plat"
       if restore_r2_game_cache "$game_plat" "$ref"; then
         bash "$root/game-cache.sh" toolchains "$game_plat"
@@ -212,6 +227,28 @@ CLI
     log_done "prepare game toolchains"
   fi
   rm -rf "$RUNNER_TEMP"/exact-game-seed.* "$RUNNER_TEMP"/game-cache-* "$RUNNER_TEMP"/wasm-bindgen.* "$RUNNER_TEMP"/boat-r2-game.* "$HOME/.cache/exact-native" 2>/dev/null || true
+  # Reclaim snapshot storage: user sandboxes use $HOME/.cache/exact-r2-kit (and R2 game-web) rather than exact-boat/target.
+  if [[ ${BOAT_KEEP_TARGET:-0} != 1 ]]; then
+    rm -rf "$CARGO_TARGET_DIR" 2>/dev/null || true
+  fi
+  rm -rf "$CARGO_HOME/registry/src" "$CARGO_HOME/git/checkouts" \
+         "$GRADLE_USER_HOME/daemon" "$GRADLE_USER_HOME/caches/build-cache-1" \
+         "$GRADLE_USER_HOME/caches/journal-"* "$GRADLE_USER_HOME/caches/transforms-"* \
+         "$EXACT_WINDOWS_ROOT/wineprefix" 2>/dev/null || true
+  if [[ ${BOAT_INCLUDE_CROSS_SDKS:-0} != 1 ]]; then
+    rm -rf "$root/apple" "$root/windows" 2>/dev/null || true
+  elif [[ -x /opt/disposabl-devices/bin/xtool && -e "$EXACT_APPLE_ROOT/bin/xtool" && ! -L "$EXACT_APPLE_ROOT/bin/xtool" ]]; then
+    ln -sfn /opt/disposabl-devices/bin/xtool "$EXACT_APPLE_ROOT/bin/xtool"
+  fi
+  # Remove unused base-image Rust toolchains shadowed by $HOME/.local/share/exact-boat/rustup (-3.4 GB).
+  if [[ -d "$RUSTUP_HOME/toolchains" ]]; then
+    sudo -n rm -rf /usr/local/rustup /usr/local/cargo 2>/dev/null || true
+  fi
+  sudo -n apt-get clean >/dev/null 2>&1 || true
+  sudo -n rm -rf /var/lib/apt/lists/* 2>/dev/null || true
+  # Drop /swapfile before snapshotting (-6 GB image); disposabl-device recreates it via fallocate on boot.
+  sudo -n swapoff /swapfile 2>/dev/null || true
+  sudo -n rm -f /swapfile 2>/dev/null || true
   printf '%s\n' "$ref" > "$root/prepared"
   printf '==> Boat snapshot disk summary (total prepare %ds, CARGO_BUILD_JOBS=%s):\n' "$((SECONDS - prep_started))" "${CARGO_BUILD_JOBS:-unset}"
   df -h "$HOME" || true
@@ -287,6 +324,16 @@ if [[ ${1:-} == prepare-android ]]; then
     sudo -n apt-get -q -o Acquire::Retries=3 update
     sudo -n apt-get -qy -o Acquire::Retries=3 install --no-install-recommends openjdk-21-jdk-headless
   fi
+  dev_sdk=/opt/disposabl-devices/android/sdk
+  if [[ -d "$dev_sdk" ]]; then
+    mkdir -p "$ANDROID_HOME/ndk" "$ANDROID_HOME/platforms" "$ANDROID_HOME/cmdline-tools"
+    for sub in ndk/27.3.13750724 platforms/android-37.2 platform-tools build-tools cmdline-tools/latest; do
+      if [[ -d "$dev_sdk/$sub" && ! -L "$dev_sdk/$sub" ]]; then
+        rm -rf -- "$ANDROID_HOME/$sub"
+        ln -sfnT "$dev_sdk/$sub" "$ANDROID_HOME/$sub"
+      fi
+    done
+  fi
   tools="$ANDROID_HOME/cmdline-tools/latest"
   if [[ ! -x "$tools/bin/sdkmanager" ]]; then
     mkdir -p "$(dirname "$tools")"
@@ -331,7 +378,7 @@ if [[ ${1:-} == smoke ]]; then
     test -x /opt/disposabl-devices/android/sdk/emulator/emulator
     test -s /opt/disposabl-devices/android/sdk/system-images/android-37.0/google_apis/x86_64/system.img
     test -s /opt/disposabl-devices/android/avd/disposabl_android.avd/snapshots/default_boot/ram-parts/part-0000
-    for ios_asset in ios-pool1-seed.sqsh ios-pool2-seed.sqsh ios-duo1-seed.sqsh ios-duo2-seed.sqsh darling.sqsh seed.sqsh runtime-parts/part-0000; do
+    for ios_asset in ios-pool1-seed.sqsh ios-pool2-seed.sqsh ios-duo1-seed.sqsh ios-duo2-seed.sqsh ios-duo-seed.sqsh darling.sqsh seed.sqsh runtime-parts/part-0000 duo-runtime-parts/part-0000; do
       test -s "/opt/disposabl-devices/$ios_asset"
     done
   fi
@@ -356,7 +403,7 @@ if [[ ${1:-} == smoke ]]; then
   fi
   export RUNNER_TEMP="$fixture/runner"
   mkdir -p "$RUNNER_TEMP"
-  if [[ ${3:-} == ios || ${3:-} == all ]]; then
+  if [[ (${3:-} == ios || ${3:-} == all) && -r "${EXACT_APPLE_SDK:-}/ios/swift-sdk.json" ]]; then
     time bun exact.mjs ios --device --release --unsigned --archive "$fixture/app.ipa" --json > "$fixture/ios.json"
     unzip -tq "$fixture/app.ipa" >/dev/null
     unzip -q "$fixture/app.ipa" 'Payload/*' -d "$fixture/ios"
@@ -366,12 +413,16 @@ if [[ ${1:-} == smoke ]]; then
     apple_verify_bundle "${bundles[0]}" ios "$fixture"
   fi
   if [[ ${3:-} == desktop || ${3:-} == all ]]; then
-    source "$script_dir/apple-linux.sh"
-    time EXACT_IDENTITY=- bun exact.mjs mac --release --json > "$fixture/mac.json"
-    bundle=$(jq -er '.path | select(endswith(".app"))' "$fixture/mac.json")
-    test -d "$bundle"
-    apple_verify_bundle "$bundle" macos "$fixture"
-    time bash "$script_dir/native.sh" build windows
+    if [[ -r "${EXACT_APPLE_SDK:-}/macos/swift-sdk.json" ]]; then
+      source "$script_dir/apple-linux.sh"
+      time EXACT_IDENTITY=- bun exact.mjs mac --release --json > "$fixture/mac.json"
+      bundle=$(jq -er '.path | select(endswith(".app"))' "$fixture/mac.json")
+      test -d "$bundle"
+      apple_verify_bundle "$bundle" macos "$fixture"
+    fi
+    if [[ -x "${EXACT_WINDOWS_ROOT:-}/bin/fxc.exe" && -d "${EXACT_WINDOWS_ROOT:-}/xwin/sdk" ]]; then
+      time bash "$script_dir/native.sh" build windows
+    fi
     time bun exact.mjs web-build --out dist
     test -s dist/shell.html
   fi
@@ -439,12 +490,14 @@ smoke() {
     test "$RUSTUP_HOME" = "$root/rustup"
     test "$(cat "$root/prepared")" = "$1"
     test -x "$CARGO_HOME/bin/wasm-bindgen"
-    test "$(command -v xcrun)" = "$EXACT_APPLE_ROOT/bin/xcrun"
-    test -r "$EXACT_APPLE_SDK/ios/swift-sdk.json" && test -r "$EXACT_APPLE_SDK/macos/swift-sdk.json"
-    test -x "$EXACT_WINDOWS_ROOT/bin/fxc.exe" && test -d "$EXACT_WINDOWS_ROOT/xwin/sdk" || {
-      echo "The restored Boat image is missing the Windows cross-SDK." >&2
-      exit 1
-    }
+    if [[ ${BOAT_INCLUDE_CROSS_SDKS:-0} == 1 ]]; then
+      test "$(command -v xcrun)" = "$EXACT_APPLE_ROOT/bin/xcrun"
+      test -r "$EXACT_APPLE_SDK/ios/swift-sdk.json" && test -r "$EXACT_APPLE_SDK/macos/swift-sdk.json"
+      test -x "$EXACT_WINDOWS_ROOT/bin/fxc.exe" && test -d "$EXACT_WINDOWS_ROOT/xwin/sdk" || {
+        echo "The restored Boat image is missing the Windows cross-SDK." >&2
+        exit 1
+      }
+    fi
     exec env BOAT_EXPECTED_CPUS="$2" BOAT_EXPECTED_MEM_MIN_KB="$3" BOAT_EXPECTED_MEM_MAX_KB="$4" \
       BOAT_ALLOW_CODEX_AUTH="$6" \
       bash "$root/boat-smoke.sh" smoke "$1" "$5"
@@ -458,7 +511,7 @@ measure() {
     set -e
     test "$(cat "$HOME/.local/share/exact-boat/prepared")" = "$1"
     exact --help >/dev/null
-    xtool --version
+    if command -v xtool >/dev/null 2>&1; then xtool --version; fi
   '
   if ! boat exec --timeout 180 "$sandbox" -- bash -lc "$ready_check" boat-ready "$ref"; then
     printf '%s: shell %ss. Exact and xTool did not answer in %ss from request. Retrying after hydration.\n' \
@@ -514,7 +567,18 @@ if [[ ${BOAT_FRESH:-0} != 1 ]]; then
 fi
 launch producer prepare boat new --type "$machine_type" "${env_args[@]}" --ttl 10800 --name "$name-builder" --json \
   "${source_args[@]}" "${common_files[@]}"
-wait_for "$producer" '.sandbox.hydrated == true'
+if ! wait_for "$producer" '.sandbox.hydrated == true'; then
+  if (( ${#source_args[@]} > 0 )); then
+    echo "::warning::Warm Boat snapshot '$name' failed to hydrate on $producer; deleting and retrying from a clean VM." >&2
+    boat delete "$producer" >/dev/null 2>&1 || true
+    producer=
+    launch producer prepare-fresh boat new --type "$machine_type" "${env_args[@]}" --ttl 10800 --name "$name-builder" --json \
+      "${common_files[@]}"
+    wait_for "$producer" '.sandbox.hydrated == true'
+  else
+    exit 1
+  fi
+fi
 if [[ -n "$boat_env" ]]; then
   boat info "$producer" --json | jq -e --arg env "$boat_env" '.sandbox.environment == $env and .sandbox.holdsCreatorLogins == true' >/dev/null || {
     echo "Boat builder $producer did not keep environment=$boat_env with holdsCreatorLogins=true:" >&2

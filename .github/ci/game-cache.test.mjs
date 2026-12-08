@@ -159,7 +159,9 @@ test('Boat workspace bootstrap always pulls game-web cache and sets CARGO_BUILD_
   const boatSh = readFileSync(join(ciDir, 'boat.sh'), 'utf8');
   assert.match(boatSh, /CARGO_BUILD_BUILD_DIR=/);
   assert.match(boatSh, /game-cache\.sh" restore web/);
-  assert.match(boatSh, /for game_plat in web android ios macos;/);
+  assert.match(boatSh, /game_plats=\(web android\)/);
+  assert.match(boatSh, /game_plats=\(web android ios macos\)/);
+  assert.match(boatSh, /for game_plat in "\$\{game_plats\[@\]\}"; do/);
   assert.match(boatSh, /game-cache\.sh" warm "\$game_plat"/);
   assert.match(boatSh, /machine_type=\$\{BOAT_MACHINE_TYPE:-large\}/);
   assert.match(boatSh, /boat_env=\$\{BOAT_ENVIRONMENT:-disposabl-exact-production\}/);

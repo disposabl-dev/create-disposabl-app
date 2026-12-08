@@ -141,8 +141,9 @@ test('CI cache & fallback shell scripts pass syntax checks and keep key invarian
   const step3Start = deployFallback.indexOf('# 3. Configure manifest');
   assert.ok(step3Start > 0, 'step 3 marker found');
   const earlyCall = deployFallback.indexOf('ensure_mac_ios_ota_tools', step3Start);
-  const configureCall = deployFallback.indexOf('updates.mjs" configure', step3Start);
-  assert.ok(earlyCall > step3Start && configureCall > earlyCall, 'ensure_mac_ios_ota_tools must be called in step 3 before updates.mjs configure');
+  const planCall = deployFallback.indexOf('updates.mjs" plan', step3Start);
+  assert.ok(earlyCall > step3Start && planCall > earlyCall, 'ensure_mac_ios_ota_tools must be called in step 3 before serialized updates.mjs plan');
+  assert.equal(deployFallback.indexOf('updates.mjs" configure', step3Start), -1, 'deploy-fallback.sh must re-plan under the serialized lock instead of reusing stale configure channels');
 
   const winLinux = readFileSync(resolve(ciDir, 'windows-linux.sh'), 'utf8');
   assert.match(winLinux, /mscoree,mshtml=/);

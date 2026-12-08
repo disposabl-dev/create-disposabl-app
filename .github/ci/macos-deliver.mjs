@@ -42,21 +42,65 @@ const build = String(run.run_number + (repo === "disposabl-dev/disposabl" ? 200 
 if (!/^\d+\.\d+\.\d+$/.test(version ?? "") || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId ?? "") ||
     !/^[1-9]\d*$/.test(build)) throw new Error("Invalid version or bundle ID for the Mac release");
 
+const retryBaseMs = Number.isFinite(Number(process.env.CI_RETRY_DELAY_MS)) ? Math.max(0, Number(process.env.CI_RETRY_DELAY_MS)) : 1500;
+const retryableStatuses = new Set([408, 429, 500, 502, 503, 504]);
+
+async function fetchWithRetry(url, init, { attempts = 3, timeoutMs = 45_000, label = "Request" } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      if (retryableStatuses.has(response.status) && attempt < attempts) {
+        const waitMs = retryBaseMs * attempt;
+        console.warn(`${label} returned HTTP ${response.status} (attempt ${attempt}/${attempts}); retrying in ${waitMs}ms...`);
+        await Bun.sleep(waitMs);
+        continue;
+      }
+      return response;
+    } catch (error) {
+      lastError = error;
+      const transient = error?.name === "TimeoutError" || error?.name === "AbortError" || error instanceof TypeError;
+      if (!transient || attempt >= attempts) throw error;
+      const waitMs = retryBaseMs * attempt;
+      console.warn(`${label} failed (${error?.name || "network error"}, attempt ${attempt}/${attempts}); retrying in ${waitMs}ms...`);
+      await Bun.sleep(waitMs);
+    }
+  }
+  throw lastError;
+}
+
+function findNewerMainDeploy() {
+  try {
+    const res = get(`actions/workflows/deploy.yml/runs?branch=main&event=push&per_page=10`);
+    const newer = (res?.workflow_runs ?? []).find(r => r && r.id !== run.id && Number(r.run_number) > Number(run.run_number) && r.conclusion !== "cancelled");
+    return newer ? Number(newer.run_number) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function credentials(payload) {
   const oidcUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
   oidcUrl.searchParams.set("audience", endpoint);
-  const oidc = await fetch(oidcUrl, { redirect: "error", signal: AbortSignal.timeout(30_000),
-    headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` } });
+  const oidc = await fetchWithRetry(oidcUrl, { redirect: "error",
+    headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` } }, { attempts: 3, timeoutMs: 30_000, label: "GitHub OIDC token" });
   if (!oidc.ok) throw new Error("GitHub OIDC token request failed");
   const { value } = await oidc.json();
-  const handoff = await fetch(endpoint, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+  const handoff = await fetchWithRetry(endpoint, {
+    method: "POST", redirect: "error",
     headers: { Authorization: `Bearer ${value}`, "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-  });
+  }, { attempts: 3, timeoutMs: 30_000, label: "Mac signing credential request" });
   const signing = await handoff.json().catch(() => null);
   if (!handoff.ok) {
     const message = typeof signing?.message === "string" ? signing.message.replace(/[\r\n]/g, " ").slice(0, 180) : "";
+    if (handoff.status === 409 && /does not match this app.s latest native deployment/i.test(message)) {
+      const newer = findNewerMainDeploy();
+      if (newer !== null) {
+        console.log(`Deployment run ${runId} (build ${build}) was superseded by newer main deployment #${newer}; skipping stale macOS notarization.`);
+        return { status: "superseded" };
+      }
+    }
     throw new Error(`Mac signing credential request failed (HTTP ${handoff.status})${message ? `: ${message}` : ""}`);
   }
   return signing;
@@ -127,8 +171,8 @@ try {
 
   if (!recover) signing = await credentials({ platform: "macos", deploymentRunId: runId,
     releaseAssetId: String(artifact.id), assetDigest: artifact.digest, bundleId, version, buildNumber: build });
-  if (signing?.status === "unlinked") {
-    console.log("No macOS Developer ID certificate is connected for this app.");
+  if (signing?.status === "unlinked" || signing?.status === "superseded") {
+    if (signing.status === "unlinked") console.log("No macOS Developer ID certificate is connected for this app.");
     process.exitCode = 0;
   } else {
     if (signing?.status !== "ready" || signing.bundleId !== bundleId || !/^[A-F0-9]{40}$/.test(signing.identity ?? "") ||

@@ -23,16 +23,18 @@ STATUS_DIR="$RUNNER_TEMP/fallback-status"
 mkdir -p "$STATUS_DIR"
 
 report_platform() {
-  local url=${1:-} status=$2
+  local url=${1:-} status=$2 mode=${3:-build}
   [[ "$EVENT_NAME" == push ]] || return 0
   if [[ "$status" == done ]]; then
-    bun --no-env-file "$ci_dir/report-publish.mjs" "$plat" "$url" "$status" build
+    bun --no-env-file "$ci_dir/report-publish.mjs" "$plat" "$url" "$status" "$mode"
     echo "done" > "$STATUS_DIR/$plat.reported"
   else
-    bun --no-env-file "$ci_dir/report-publish.mjs" "$plat" "$url" "$status" build || true
+    bun --no-env-file "$ci_dir/report-publish.mjs" "$plat" "$url" "$status" "$mode" || true
     if [[ "$status" == error ]]; then echo "error" > "$STATUS_DIR/$plat.reported"; fi
   fi
 }
+
+kv() { awk -F= -v k="$1" '$1==k{sub(/^[^=]*=/,""); v=$0} END{print v}' "$2"; }
 
 report_pr_result() {
   local res=$1 url=${2:-}
@@ -232,6 +234,7 @@ elif [[ "$IS_GAME" == true ]]; then
   if jq -e '(.deploy.store // {}) | to_entries | any(.value != "0")' app.json >/dev/null 2>&1; then
     jq '.deploy.store |= with_entries(.value = "0")' app.json > app.json.tmp && mv app.json.tmp app.json
   fi
+  report_platform '' building build
 elif [[ "$plat" == windows ]]; then
   export EXACT_UPDATE_TRUST="$plan_trust"
   export EXACT_VERSION="${plan_version:-$(jq -er '.version // "0.1.0"' app.json)}"
@@ -241,21 +244,41 @@ elif [[ "$plat" == windows ]]; then
     const { ensureAppEntry } = await import(process.env.UPDATES_MJS);
     ensureAppEntry(process.cwd(), JSON.parse(readFileSync("app.json", "utf8")));
   '
+  report_platform '' building build
 else
   ensure_mac_ios_ota_tools
-  if [[ -n "$plan_channel" ]]; then
-    CFG_ENV="$RUNNER_TEMP/cfg-$plat.env"; : > "$CFG_ENV"
-    GITHUB_ENV="$CFG_ENV" bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED \
-      bun --no-env-file "$ci_dir/updates.mjs" configure "$plat" "$plan_channel"
-    load_env "$CFG_ENV"
-  else
-    PLAN_OUT="$RUNNER_TEMP/plan-$plat.out"; PLAN_ENV="$RUNNER_TEMP/plan-$plat.env"
-    : > "$PLAN_OUT"; : > "$PLAN_ENV"
-    GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
-      bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED \
-      bun --no-env-file "$ci_dir/updates.mjs" plan "$plat"
-    load_env "$PLAN_ENV"
+  if [[ "$plat" == macos && -f macos/modules/Updates.swift && ! -d macos/modules/Sparkle.xcframework ]]; then
+    bun --no-env-file "$ci_dir/sparkle.mjs" ensure-xcframework macos/modules >/dev/null
   fi
+  if [[ "$plat" == macos && -f macos/modules/DesktopIosInstaller.swift && ! -d macos/modules/DesktopSigningEngine.xcframework && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
+    xcfw_dl=$(mktemp -d "$RUNNER_TEMP/xcfw-fb.XXXXXX")
+    if gh release download desktop-signing-engine-v1 -p DesktopSigningEngine.xcframework.tar.gz -D "$xcfw_dl" -R "$GITHUB_REPOSITORY" --clobber >/dev/null 2>&1; then
+      tar -xzf "$xcfw_dl/DesktopSigningEngine.xcframework.tar.gz" -C macos/modules
+    fi
+    rm -rf "$xcfw_dl"
+  fi
+  # Always re-plan under the serialized per-platform concurrency lock rather than reusing a
+  # stale channel planned by the unserialized fast-lane job. If a preceding build already seeded
+  # a compatible native base, this ships via fast OTA and avoids both a 25-minute rebuild and
+  # channel collisions in updates.mjs seed.
+  PLAN_OUT="$RUNNER_TEMP/plan-$plat.out"; PLAN_ENV="$RUNNER_TEMP/plan-$plat.env"
+  : > "$PLAN_OUT"; : > "$PLAN_ENV"
+  GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
+    bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED \
+    bun --no-env-file "$ci_dir/updates.mjs" plan "$plat"
+  need_native=$(kv native "$PLAN_OUT")
+  mode=$(kv mode "$PLAN_OUT")
+  if [[ "$need_native" != true ]]; then
+    if [[ "$mode" == update ]]; then
+      report_platform '' done update
+    else
+      echo "done" > "$STATUS_DIR/$plat.reported"
+    fi
+    echo "$plat: resolved cleanly via OTA (${mode:-current}) under serialized lock; skipping native rebuild."
+    exit 0
+  fi
+  load_env "$PLAN_ENV"
+  report_platform '' building build
 fi
 
 # 4. Build, publish, and seed OTA
@@ -291,3 +314,6 @@ if (( rc_seed != 0 )); then exit "$rc_seed"; fi
 
 report_platform '' done
 report_pr_result ok "$url"
+if [[ "$plat" == macos && -s "$RUNNER_TEMP/macos-artifacts/app.zip" && -n "${GITHUB_OUTPUT:-}" ]]; then
+  echo "macos_built=true" >> "$GITHUB_OUTPUT"
+fi
