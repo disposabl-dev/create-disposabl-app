@@ -260,8 +260,12 @@ export async function recordWalkthrough({
 
   const { proc, cdp } = await launchChromeCdp(chrome, width, height, profileDir);
   const events = [];
+  const cirroEvents = [];
+  const highlights = [];
+  const beats = [];
   const frames = [];
   let startTimeMs = 0;
+  let firstFrameTimeMs = 0;
 
   try {
     await cdp.send("Page.enable");
@@ -287,11 +291,33 @@ export async function recordWalkthrough({
     }
     await sleep(900);
 
+    const hideCursorScript = `(() => {
+      if (document.getElementById("__disposabl_hide_cursor")) return;
+      const s = document.createElement("style");
+      s.id = "__disposabl_hide_cursor";
+      s.textContent = "* { cursor: none !important; }";
+      (document.head || document.documentElement).appendChild(s);
+    })()`;
     if (rawForCirro) {
-      await evalJs(cdp, `(() => { const s = document.createElement("style"); s.textContent = "* { cursor: none !important; }"; document.head.appendChild(s); })()`);
+      await evalJs(cdp, hideCursorScript).catch(() => {});
     } else {
       await evalJs(cdp, CURSOR_OVERLAY_SCRIPT);
     }
+
+    const clampX = (v) => Math.max(0, Math.min(width - 1, Math.round(v)));
+    const clampY = (v) => Math.max(0, Math.min(height - 1, Math.round(v)));
+    const clampRect = (r) => {
+      if (!r || !(r.width > 0) || !(r.height > 0)) return null;
+      const pad = 8;
+      const x = Math.max(0, Math.floor(r.left - pad));
+      const y = Math.max(0, Math.floor(r.top - pad));
+      const maxW = width - x;
+      const maxH = height - y;
+      const w = Math.min(maxW, Math.ceil(r.width + pad * 2));
+      const h = Math.min(maxH, Math.ceil(r.height + pad * 2));
+      return w >= 12 && h >= 12 ? { x, y, width: w, height: h } : null;
+    };
+    const nowSourceMs = () => Math.max(0, Date.now() - (firstFrameTimeMs || startTimeMs));
 
     // Frame sampling loop via Page.captureScreenshot at steady cadence (deterministic even on static frames)
     let recording = true;
@@ -303,7 +329,9 @@ export async function recordWalkthrough({
         const t0 = Date.now();
         try {
           const shot = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true });
-          const tsMs = Date.now() - startTimeMs;
+          const capturedAt = Date.now();
+          if (idx === 0) firstFrameTimeMs = capturedAt;
+          const tsMs = capturedAt - firstFrameTimeMs;
           const file = `frame-${String(idx).padStart(5, "0")}.png`;
           writeFileSync(join(framesDir, file), Buffer.from(shot.data, "base64"));
           frames.push({ file, tsMs });
@@ -316,41 +344,60 @@ export async function recordWalkthrough({
       }
     })();
 
-    let curX = Math.round(width * 0.5);
-    let curY = Math.round(height * 0.45);
+    // Wait for frame 0 before dispatching pointer/keyboard events so Cirro source_ms aligns with frame 0.
+    for (let i = 0; i < 60 && frames.length === 0; i++) await sleep(50);
+
+    let curX = clampX(width * 0.5);
+    let curY = clampY(height * 0.45);
+    cirroEvents.push({ type: "move", source_ms: nowSourceMs(), position: { x: curX, y: curY } });
+
     const moveCursorSmooth = async (targetX, targetY, steps = 10) => {
       const startX = curX;
       const startY = curY;
       for (let s = 1; s <= steps; s++) {
         const p = s / steps;
         const ease = 1 - Math.pow(1 - p, 3);
-        curX = Math.round(startX + (targetX - startX) * ease);
-        curY = Math.round(startY + (targetY - startY) * ease);
+        curX = clampX(startX + (targetX - startX) * ease);
+        curY = clampY(startY + (targetY - startY) * ease);
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: curX, y: curY });
         if (!rawForCirro) {
           await evalJs(cdp, `window.__disposablCursor?.move(${curX}, ${curY})`).catch(() => {});
         }
-        events.push({ type: "pointermove", tMs: Date.now() - startTimeMs, x: curX, y: curY });
+        const tMs = nowSourceMs();
+        events.push({ type: "pointermove", tMs, x: curX, y: curY });
+        if (s === steps || s % 2 === 0) {
+          cirroEvents.push({ type: "move", source_ms: tMs, position: { x: curX, y: curY } });
+        }
         await sleep(32);
       }
     };
 
-    const clickAt = async (x, y) => {
-      await moveCursorSmooth(x, y, 10);
+    const clickAt = async (x, y, rect = null) => {
+      const cx = clampX(x);
+      const cy = clampY(y);
+      await moveCursorSmooth(cx, cy, 10);
       if (!rawForCirro) {
-        await evalJs(cdp, `window.__disposablCursor?.click(${x}, ${y})`).catch(() => {});
+        await evalJs(cdp, `window.__disposablCursor?.click(${cx}, ${cy})`).catch(() => {});
       }
-      events.push({ type: "pointerdown", tMs: Date.now() - startTimeMs, x, y, button: 0 });
-      await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+      const clickStart = nowSourceMs();
+      events.push({ type: "pointerdown", tMs: clickStart, x: cx, y: cy, button: 0 });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: cx, y: cy, button: "left", clickCount: 1 });
       await sleep(70);
-      await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
-      events.push({ type: "pointerup", tMs: Date.now() - startTimeMs, x, y, button: 0 });
-      events.push({ type: "click", tMs: Date.now() - startTimeMs, x, y, button: 0 });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: cx, y: cy, button: "left", clickCount: 1 });
+      const clickEnd = nowSourceMs();
+      events.push({ type: "pointerup", tMs: clickEnd, x: cx, y: cy, button: 0 });
+      events.push({ type: "click", tMs: clickEnd, x: cx, y: cy, button: 0 });
+      cirroEvents.push({ type: "click", source_ms: clickEnd, position: { x: cx, y: cy }, button: "left" });
+      const clamped = clampRect(rect);
+      if (clamped) {
+        highlights.push({ startMs: Math.max(0, clickStart - 250), endMs: clickEnd + 1150, rect: clamped });
+      }
       await sleep(450);
     };
 
     const smoothScrollTo = async (targetY, steps = 14) => {
       const startY = Number(await evalJs(cdp, "window.scrollY || 0").catch(() => 0)) || 0;
+      cirroEvents.push({ type: "scroll", source_ms: nowSourceMs(), position: { x: curX, y: curY } });
       for (let s = 1; s <= steps; s++) {
         const p = s / steps;
         const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
@@ -360,44 +407,73 @@ export async function recordWalkthrough({
       }
     };
 
+    const queryElementTarget = async (selector) => evalJs(cdp, `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      el.scrollIntoView({ block: "center", behavior: "instant" });
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0
+        ? {
+            x: Math.round(r.left + r.width / 2),
+            y: Math.round(r.top + r.height / 2),
+            rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+          }
+        : null;
+    })()`).catch(() => null);
+
     // Establish initial state cleanly (~1.1s)
+    const introStart = nowSourceMs();
     await sleep(1100);
+    if (!Array.isArray(actions) || actions.length === 0) {
+      beats.push({ startMs: introStart, endMs: nowSourceMs() + 300, caption: "Open the preview page" });
+    }
 
     if (Array.isArray(actions) && actions.length > 0) {
       for (const act of actions) {
+        const beatStart = nowSourceMs();
         if (act.type === "wait") {
           await sleep(Number(act.ms) || 800);
         } else if (act.type === "scroll") {
           await smoothScrollTo(Number(act.y) || 400);
           await sleep(450);
+        } else if (act.type === "hover" && act.selector) {
+          const pt = await queryElementTarget(act.selector);
+          if (pt) {
+            await moveCursorSmooth(pt.x, pt.y, 10);
+            const clamped = clampRect(pt.rect);
+            if (clamped) highlights.push({ startMs: Math.max(0, nowSourceMs() - 150), endMs: nowSourceMs() + 1200, rect: clamped });
+            await sleep(Number(act.ms) || 700);
+          }
         } else if (act.type === "click" && act.selector) {
-          const pt = await evalJs(cdp, `(() => {
-            const el = document.querySelector(${JSON.stringify(act.selector)});
-            if (!el) return null;
-            el.scrollIntoView({ block: "center", behavior: "instant" });
-            const r = el.getBoundingClientRect();
-            return r.width > 0 && r.height > 0 ? { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } : null;
-          })()`).catch(() => null);
-          if (pt) await clickAt(pt.x, pt.y);
+          const pt = await queryElementTarget(act.selector);
+          if (pt) await clickAt(pt.x, pt.y, pt.rect);
         } else if (act.type === "fill" && act.selector) {
-          const pt = await evalJs(cdp, `(() => {
-            const el = document.querySelector(${JSON.stringify(act.selector)});
-            if (!el) return null;
-            el.focus();
-            const r = el.getBoundingClientRect();
-            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-          })()`).catch(() => null);
-          if (pt) await clickAt(pt.x, pt.y);
-          for (const ch of String(act.text || "")) {
-            await cdp.send("Input.dispatchKeyEvent", { type: "char", text: ch });
-            events.push({ type: "keydown", tMs: Date.now() - startTimeMs, key: "char" });
-            await sleep(45);
+          const pt = await queryElementTarget(act.selector);
+          if (pt) await clickAt(pt.x, pt.y, pt.rect);
+          const text = String(act.text || "");
+          if (text.length > 0) {
+            const typingStart = nowSourceMs();
+            for (const ch of text) {
+              await cdp.send("Input.dispatchKeyEvent", { type: "char", text: ch });
+              events.push({ type: "keydown", tMs: nowSourceMs(), key: "char" });
+              await sleep(45);
+            }
+            const display = act.protected
+              ? { mode: "protected" }
+              : act.safeText
+                ? { mode: "text", text }
+                : { mode: "count", characters: text.length };
+            cirroEvents.push({ type: "typing", source_ms: typingStart, display });
           }
           await sleep(300);
         } else if (act.type === "navigate" && act.url) {
           await cdp.send("Page.navigate", { url: act.url });
           await sleep(1200);
-          if (!rawForCirro) await evalJs(cdp, CURSOR_OVERLAY_SCRIPT).catch(() => {});
+          if (rawForCirro) await evalJs(cdp, hideCursorScript).catch(() => {});
+          else await evalJs(cdp, CURSOR_OVERLAY_SCRIPT).catch(() => {});
+        }
+        if (act.caption) {
+          beats.push({ startMs: beatStart, endMs: Math.max(beatStart + 900, nowSourceMs()), caption: String(act.caption) });
         }
       }
     } else {
@@ -410,30 +486,59 @@ export async function recordWalkthrough({
             const style = getComputedStyle(el);
             const visible = style.visibility !== "hidden" && style.opacity !== "0" && r.width >= 24 && r.height >= 20 && r.top >= 12 && r.bottom <= window.innerHeight - 12 && r.left >= 0 && r.right <= window.innerWidth;
             const text = (el.innerText || el.getAttribute("aria-label") || "").trim().slice(0, 40);
-            return visible ? { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), text, tag: el.tagName } : null;
+            return visible
+              ? {
+                  x: Math.round(r.left + r.width / 2),
+                  y: Math.round(r.top + r.height / 2),
+                  rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+                  text,
+                  tag: el.tagName,
+                }
+              : null;
           })
           .filter(Boolean);
         return { maxScroll, first: candidates[0] || null, second: candidates[1] || null };
       })()`).catch(() => ({ maxScroll: 0, first: null, second: null }));
 
       if (layout?.first) {
+        const bStart = nowSourceMs();
         await moveCursorSmooth(layout.first.x, layout.first.y, 10);
-        await sleep(550);
+        const clamped = clampRect(layout.first.rect);
+        if (clamped) highlights.push({ startMs: Math.max(0, bStart), endMs: nowSourceMs() + 900, rect: clamped });
+        await sleep(650);
+        beats.push({
+          startMs: bStart,
+          endMs: nowSourceMs(),
+          caption: layout.first.text ? `Inspect ${layout.first.text}` : "Inspect the primary control",
+        });
       }
       if (layout?.maxScroll > 120) {
+        const sStart = nowSourceMs();
         await smoothScrollTo(Math.min(layout.maxScroll, Math.round(height * 0.72)), 14);
         await sleep(950);
         if (layout.maxScroll > height * 1.1) {
           await smoothScrollTo(Math.min(layout.maxScroll, Math.round(height * 1.45)), 12);
           await sleep(850);
         }
+        beats.push({ startMs: sStart, endMs: nowSourceMs(), caption: "Scroll through the updated layout" });
+        const rStart = nowSourceMs();
         await smoothScrollTo(0, 12);
         await sleep(750);
+        beats.push({ startMs: rStart, endMs: nowSourceMs(), caption: "Return to the top view" });
       } else {
         if (layout?.second) {
+          const b2Start = nowSourceMs();
           await moveCursorSmooth(layout.second.x, layout.second.y, 10);
+          const clamped = clampRect(layout.second.rect);
+          if (clamped) highlights.push({ startMs: Math.max(0, b2Start), endMs: nowSourceMs() + 900, rect: clamped });
+          await sleep(800);
+          beats.push({
+            startMs: b2Start,
+            endMs: nowSourceMs(),
+            caption: layout.second.text ? `Check ${layout.second.text}` : "Inspect secondary view",
+          });
         }
-        await sleep(1600);
+        await sleep(1200);
       }
     }
 
@@ -480,10 +585,15 @@ export async function recordWalkthrough({
     width,
     height,
     fps,
+    rawForCirro: Boolean(rawForCirro),
+    platform: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux",
     frameCount: frames.length,
-    durationMs: frames[frames.length - 1].tsMs,
+    durationMs: frames[frames.length - 1].tsMs + 400,
     mp4Path,
     events,
+    cirroEvents,
+    highlights,
+    beats,
   };
   writeFileSync(join(outDir, "events.json"), JSON.stringify(journal, null, 2) + "\n", "utf8");
   return journal;

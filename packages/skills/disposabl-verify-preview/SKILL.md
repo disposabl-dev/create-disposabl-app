@@ -32,52 +32,68 @@ Check `disposabl.json` for enabled platforms. **Any PR changing mobile UI or `ap
 - **Desktop (`macos` / `linux` / `windows`):** Capture native windows on a matching host (`bun exact.mjs agent macos --chrome platform` on macOS, `bun exact.mjs linux` on Linux); label honestly if a host cannot run a desktop binary natively.
 - **Checks:** Run contract tests, backend lint/tests, affected `packages/preview-e2e/tests/*.e2e.ts` specs (updating intentional selector changes before push), and real CLI smoke tests for changed CLI/OpenAPI endpoints.
 
-## 3. Record, Edit & Publish (Universal Across Codex, Claude Code & Antigravity)
+## 3. Record, Edit & Publish (Universal Across Antigravity, Claude Code, Codex & Boat)
 
-Use the bundled `proof-video.mjs` CLI (`bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs`, `.claude/skills/disposabl-verify-preview/scripts/proof-video.mjs`, or `$HOME/.local/bin/disposabl-proof-video`):
+Use the bundled `proof-video.mjs` CLI (`bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs`, `.claude/skills/disposabl-verify-preview/scripts/proof-video.mjs`, or `$HOME/.local/bin/disposabl-proof-video` in Boat sandboxes).
 
-### Option A — Codex Capture (`cirro`) Studio Polish (when installed on host)
+OpenAI's **Capture** plugin (`capture@openai-curated-remote`) ships the `cirro` studio video engine (curved animated cursor, click ripples, deliberate camera zooms, keystroke badges, ASD-STE100 captions, privacy masks, and cover frames). It is pre-baked into Boat snapshots (and auto-installed lazily in older Boat workspaces) and works locally on macOS/Linux via `codex plugin add capture@openai-curated-remote`.
 
-OpenAI's **Capture** plugin (`capture@openai-curated-remote`) ships the `cirro` video editor (smooth cursor animations, click ripples, deliberate zooms, ASD-STE100 captions, privacy masks, and cover frames). It works from **Codex, Claude Code, and Antigravity** once installed (`codex plugin add capture@openai-curated-remote`):
+### Option A — Direct Cirro Rendering (Default in Antigravity, Claude Code, Codex & Boat)
 
-```bash
-# Check if Cirro is installed on this machine (returns launcher path & version)
-bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs cirro-status
-
-# Record cursor-free raw footage + synchronized event journal for Cirro
-bun .agents/skills/disposabl-verify-preview/scripts/capture-walkthrough.mjs \
-  --url "https://<preview-url>" --out-dir /tmp/proof-raw --raw-for-cirro
-
-# Render with Cirro (VP9 WebM) and publish directly to the PR as a native GitHub <video> player
-sh "<cirro-launcher>" render /tmp/screenplay.json -o /tmp/proof-out/demo.webm --json
-bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs publish \
-  --pr <PR_NUMBER> --video /tmp/proof-out/demo.webm --preview-url "https://<preview-url>"
-```
-
-In Codex with Capture enabled, you can also invoke `@Capture` directly and pass the rendered `.webm` to `proof-video.mjs publish --video ...`.
-
-### Option B — Built-in Universal Walkthrough & Multi-Platform Compositor (Zero Extra Setup)
-
-Works out of the box in **Codex, Claude Code, Antigravity, Boat, and GitHub Actions** with zero proprietary dependencies:
+`walkthrough` **automatically uses Cirro (`cirro.sh`) directly** whenever installed (or auto-installs it via `codex plugin add capture@openai-curated-remote` if `codex` is logged in) — no extra agent turn required, working identically from Antigravity, Claude Code, Codex, and Boat:
 
 ```bash
-# 1) Live interactive Desktop + Mobile web walkthrough (with smooth cursor glide, click ripples & optional Before vs After)
+# 1) One-command Cirro-rendered live walkthrough (records cursor-free footage + events, validates & renders VP9 WebM via cirro.sh)
 bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs walkthrough \
   --url "https://<preview-url>" \
   [--before-url "http://127.0.0.1:4173"] \
   [--actions /tmp/actions.json] \
+  [--viewport 1280x800] \
   --title "Short summary of change" \
   --out-dir /tmp/proof-out
 
-# 2) Or compose multi-platform (Web + iOS + Android + Desktop) or backend visualizations from a manifest
+# 2) Or render any raw recording (from capture-walkthrough.mjs --raw-for-cirro, Playwright, or agent-device) directly through Cirro:
+bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs cirro-render \
+  --recording /tmp/proof-raw/walkthrough.mp4 \
+  [--events /tmp/proof-raw/events.json] \
+  [--screenplay /tmp/custom-screenplay.json] \
+  --caption "Verify updated checkout flow" \
+  --out-dir /tmp/proof-out
+
+# 3) Publish directly to the PR as a native GitHub inline <video> player (or 2-column Before/After player table)
+bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs publish \
+  --pr <PR_NUMBER> --dir /tmp/proof-out --preview-url "https://<preview-url>"
+```
+
+Check or install Cirro anytime with `proof-video.mjs cirro-status` / `proof-video.mjs cirro-install`.
+
+### Option B — Spin Up a Codex Capture Subagent (for Rich Multi-Step Demos from Antigravity / Claude Code / Boat)
+
+When a feature benefits from an interactive director that explores the live UI, authors a custom Cirro screenplay, and visually inspects rendered frames (`cirro.sh frame`), Antigravity or Claude Code can spin up a focused Codex subagent (either via `delegate_task` on `codex` or via `proof-video.mjs codex-capture`):
+
+```bash
+bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs codex-capture \
+  --url "https://<preview-url>" \
+  [--before-url "https://<prod-url>"] \
+  --task "Show creating a workspace, switching dark mode, and sharing a read-only link" \
+  --out-dir /tmp/proof-out \
+  --pr <PR_NUMBER> --publish
+```
+
+### Option C — Multi-Platform Compositor & Zero-Dep CI Fallback
+
+When combining screenshots/clips across multiple platforms (Web + iOS + Android + Desktop), visualizing backend-only changes, or running on headless CI runners without Codex Capture (`walkthrough` falls back automatically if Cirro is absent):
+
+```bash
+# Compose multi-platform (Web + iOS + Android + Desktop) or backend visualizations from a manifest
 bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs compose \
   --manifest /tmp/proof-manifest.json --out-dir /tmp/proof-out
 
-# 3) Publish to the PR (uploads as a native GitHub inline <video> player first; falls back to disposabl-proof branch in CI)
+# Publish to the PR (uploads as a native GitHub inline <video> player first; falls back to disposabl-proof branch in CI)
 bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs publish \
   --pr <PR_NUMBER> --dir /tmp/proof-out --preview-url "https://<preview-url>"
 
-# Or publish a side-by-side 2-column Before / After native GitHub video table:
+# Or publish a side-by-side 2-column Before / After native GitHub video table from any two videos:
 bun .agents/skills/disposabl-verify-preview/scripts/proof-video.mjs publish \
   --pr <PR_NUMBER> --before-video /tmp/before.webm --after-video /tmp/after.webm \
   --before-caption "Previous behavior" --after-caption "Fixed behavior" \

@@ -10,10 +10,13 @@
  *
  * Subcommands:
  *   cirro-status
- *   walkthrough --url <url> [--before-url <url>] --out-dir <dir> [--title <t>] [--subtitle <s>] [--actions <json>] [--desktop-only]
- *   compose     --manifest <json> --out-dir <dir>
- *   from-e2e    --before-dir <dir> --after-dir <dir> --out-dir <dir> [--title <t>] [--subtitle <s>]
- *   publish     --pr <num> (--dir <dir> | --video <file> | --before-video <file> --after-video <file>) [--preview-url <url>] [--repo <owner/repo>] [--sha <sha>] [--only-if-missing] [--dry-run]
+ *   cirro-install
+ *   cirro-render --recording <file> [--events <events.json>] [--screenplay <file.json>] --out-dir <dir> [--caption <text>] [--accent <#hex>] [--fps 24]
+ *   codex-capture --url <url> --out-dir <dir> [--before-url <url>] [--pr <num>] [--task <text>] [--repo <owner/repo>] [--publish]
+ *   walkthrough  --url <url> [--before-url <url>] --out-dir <dir> [--title <t>] [--subtitle <s>] [--actions <json>] [--viewport WxH] [--desktop-only] [--no-cirro]
+ *   compose      --manifest <json> --out-dir <dir>
+ *   from-e2e     --before-dir <dir> --after-dir <dir> --out-dir <dir> [--title <t>] [--subtitle <s>]
+ *   publish      --pr <num> (--dir <dir> | --video <file> | --before-video <file> --after-video <file>) [--preview-url <url>] [--repo <owner/repo>] [--sha <sha>] [--only-if-missing] [--dry-run]
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -894,6 +897,13 @@ function findCirroLauncher() {
     }
   }
 
+  for (const shared of [
+    join(homedir(), ".local/share/exact-boat/capture/skills/cirro-setup/scripts", scriptName),
+    join("/opt/disposabl-devices/capture/skills/cirro-setup/scripts", scriptName),
+  ]) {
+    if (existsSync(shared)) candidates.push(shared);
+  }
+
   for (const launcher of candidates) {
     const res = process.platform === "win32"
       ? spawnSync(launcher, ["--version"], { encoding: "utf8", timeout: 10_000 })
@@ -914,6 +924,232 @@ function findCirroLauncher() {
     codexInstalled: Boolean(which("codex")),
     installHint: "codex plugin add capture@openai-curated-remote",
   };
+}
+
+function ensureCirro({ autoInstall = false } = {}) {
+  const current = findCirroLauncher();
+  if (current.available) return current;
+  if (!autoInstall || !current.codexInstalled) return current;
+  const codex = which("codex");
+  if (!codex) return current;
+  const install = spawnSync(codex, ["plugin", "add", "capture@openai-curated-remote"], {
+    encoding: "utf8",
+    timeout: 90_000,
+  });
+  const after = findCirroLauncher();
+  if (after.available) return { ...after, installedNow: true };
+  return {
+    ...after,
+    installError: (install.stderr || install.stdout || "").trim().slice(-400) || undefined,
+  };
+}
+
+function runCirro(launcher, args, options = {}) {
+  const cmd = process.platform === "win32" ? launcher : "sh";
+  const fullArgs = process.platform === "win32" ? args : [launcher, ...args];
+  const res = spawnSync(cmd, fullArgs, { encoding: "utf8", timeout: 180_000, ...options });
+  if (res.status !== 0) {
+    const detail = (res.stderr || res.stdout || "").trim().slice(-1200);
+    throw new Error(`cirro ${args[0] || ""} failed (exit ${res.status}): ${detail}`);
+  }
+  return (res.stdout || "").trim();
+}
+
+function inspectWithCirro(launcher, videoPath) {
+  const raw = runCirro(launcher, ["inspect", resolve(videoPath), "--json"]);
+  return JSON.parse(raw);
+}
+
+function buildCirroScreenplay({
+  recordingPath,
+  width,
+  height,
+  durationMs,
+  platform,
+  cirroEvents = [],
+  highlights = [],
+  beats = [],
+  caption = "",
+  accent = "#4a8fff",
+  fps = 24,
+  rawForCirro = true,
+}) {
+  const safeW = Math.max(2, Math.floor(width / 2) * 2);
+  const safeH = Math.max(2, Math.floor(height / 2) * 2);
+  const totalSrcMs = Math.max(1000, Math.floor(Number(durationMs) || 5000));
+  const targetMaxMs = 26_000;
+  const speed = totalSrcMs > targetMaxMs ? Number((totalSrcMs / targetMaxMs).toFixed(2)) : 1.0;
+  const storyDurationMs = Math.max(800, Math.floor(totalSrcMs / speed));
+  const mapStoryMs = (srcMs) => Math.max(0, Math.min(storyDurationMs, Math.round(srcMs / speed)));
+
+  const resolvedPlatform = platform === "macos" || platform === "windows" || platform === "linux"
+    ? platform
+    : (process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux");
+
+  const validAccent = /^#[0-9a-fA-F]{6}$/.test(accent || "") ? accent : "#4a8fff";
+  const clampPt = (pt) => ({
+    x: Math.max(0, Math.min(safeW - 1, Math.round(Number(pt?.x) || 0))),
+    y: Math.max(0, Math.min(safeH - 1, Math.round(Number(pt?.y) || 0))),
+  });
+
+  // Normalize & strictly sort Cirro recording events within [0, totalSrcMs - 1]
+  const normalizedEvents = [];
+  if (rawForCirro && Array.isArray(cirroEvents)) {
+    for (const ev of cirroEvents) {
+      if (!ev || typeof ev.type !== "string") continue;
+      const source_ms = Math.max(0, Math.min(totalSrcMs - 1, Math.round(Number(ev.source_ms) || 0)));
+      if (ev.type === "move" && ev.position) {
+        normalizedEvents.push({ type: "move", source_ms, position: clampPt(ev.position) });
+      } else if ((ev.type === "click" || ev.type === "double_click") && ev.position) {
+        normalizedEvents.push({
+          type: ev.type,
+          source_ms,
+          position: clampPt(ev.position),
+          button: ["left", "middle", "right", "back", "forward"].includes(ev.button) ? ev.button : "left",
+        });
+      } else if (ev.type === "scroll" && ev.position) {
+        normalizedEvents.push({ type: "scroll", source_ms, position: clampPt(ev.position) });
+      } else if (ev.type === "drag" && ev.from && ev.to) {
+        normalizedEvents.push({
+          type: "drag",
+          source_ms,
+          from: clampPt(ev.from),
+          to: clampPt(ev.to),
+          button: ["left", "middle", "right", "back", "forward"].includes(ev.button) ? ev.button : "left",
+        });
+      } else if (ev.type === "shortcut" && typeof ev.key === "string" && ev.key.length > 0) {
+        normalizedEvents.push({
+          type: "shortcut",
+          source_ms,
+          key: ev.key,
+          modifiers: Array.isArray(ev.modifiers) ? ev.modifiers.map(String) : [],
+        });
+      } else if (ev.type === "typing" && ev.display && typeof ev.display.mode === "string") {
+        normalizedEvents.push({ type: "typing", source_ms, display: ev.display });
+      }
+    }
+    normalizedEvents.sort((a, b) => a.source_ms - b.source_ms);
+  }
+
+  // Clamp highlights strictly inside recording geometry and story duration
+  const normalizedHighlights = [];
+  for (const h of Array.isArray(highlights) ? highlights : []) {
+    const r = h?.rect;
+    if (!r) continue;
+    const x = Math.max(0, Math.min(safeW - 2, Math.floor(Number(r.x) || 0)));
+    const y = Math.max(0, Math.min(safeH - 2, Math.floor(Number(r.y) || 0)));
+    const w = Math.max(0, Math.min(safeW - x, Math.ceil(Number(r.width) || 0)));
+    const hPx = Math.max(0, Math.min(safeH - y, Math.ceil(Number(r.height) || 0)));
+    if (w < 8 || hPx < 8) continue;
+    const start_ms = mapStoryMs(Number(h.startMs ?? h.start_ms) || 0);
+    const end_ms = Math.min(storyDurationMs, Math.max(start_ms + 300, mapStoryMs(Number(h.endMs ?? h.end_ms) || (start_ms + 1000))));
+    if (end_ms > start_ms && end_ms <= storyDurationMs) {
+      normalizedHighlights.push({ start_ms, end_ms, rect: { x, y, width: w, height: hPx } });
+    }
+  }
+
+  // Build deliberate camera keyframes (full-frame -> subtle zoom on primary interaction -> full-frame)
+  const fullCenter = { x: Math.round(safeW / 2), y: Math.round(safeH / 2) };
+  const camera = [{ at_ms: 0, center: fullCenter, zoom: 1 }];
+  const focusTarget = (() => {
+    const clickEv = normalizedEvents.find(e => e.type === "click" || e.type === "double_click");
+    if (clickEv) {
+      return { storyMs: mapStoryMs(clickEv.source_ms), x: clickEv.position.x, y: clickEv.position.y };
+    }
+    if (normalizedHighlights.length > 0) {
+      const h = normalizedHighlights[0];
+      return {
+        storyMs: h.start_ms,
+        x: Math.round(h.rect.x + h.rect.width / 2),
+        y: Math.round(h.rect.y + h.rect.height / 2),
+      };
+    }
+    return null;
+  })();
+
+  let coverAtMs = Math.min(storyDurationMs - 1, Math.max(0, Math.round(storyDurationMs * 0.35)));
+  if (focusTarget && storyDurationMs >= 2500) {
+    const zoomInAt = Math.max(400, Math.min(storyDurationMs - 1400, focusTarget.storyMs - 150));
+    const zoomOutAt = Math.min(storyDurationMs - 300, zoomInAt + Math.min(2400, Math.round(storyDurationMs * 0.42)));
+    if (zoomOutAt > zoomInAt + 400) {
+      camera.push({ at_ms: zoomInAt, center: { x: focusTarget.x, y: focusTarget.y }, zoom: 1.32 });
+      camera.push({ at_ms: zoomOutAt, center: fullCenter, zoom: 1 });
+      coverAtMs = Math.min(storyDurationMs - 1, Math.max(0, zoomInAt + 350));
+    }
+  }
+
+  // Build non-overlapping ASD-STE100 captions within [0, storyDurationMs]
+  const captions = [];
+  const rawBeats = Array.isArray(beats) && beats.length > 0
+    ? beats
+    : (caption ? [{ startMs: 0, endMs: totalSrcMs, caption }] : []);
+  let cursorMs = 0;
+  for (const b of rawBeats) {
+    const text = String(b?.caption || b?.text || "").trim().slice(0, 90);
+    if (!text) continue;
+    const s = Math.max(cursorMs, mapStoryMs(Number(b.startMs ?? b.start_ms) || cursorMs));
+    const e = Math.min(storyDurationMs, Math.max(s + 600, mapStoryMs(Number(b.endMs ?? b.end_ms) || totalSrcMs)));
+    if (s < storyDurationMs && e > s) {
+      captions.push({ start_ms: s, end_ms: e, text });
+      cursorMs = e;
+    }
+  }
+
+  const recording = {
+    path: resolve(recordingPath),
+    platform: resolvedPlatform,
+    dimensions: { width: safeW, height: safeH },
+  };
+  if (normalizedEvents.length > 0) recording.events = normalizedEvents;
+
+  const edit = {
+    clips: [{ start_ms: 0, end_ms: totalSrcMs, speed }],
+    cover: { at_ms: coverAtMs },
+    camera,
+    style: {
+      accent: validAccent,
+      camera_response_ms: 520,
+      cursor_size: 1.0,
+    },
+  };
+  if (captions.length > 0) edit.captions = captions;
+  if (normalizedHighlights.length > 0) edit.highlights = normalizedHighlights.slice(0, 8);
+
+  return {
+    version: 1,
+    recording,
+    edit,
+    render: {
+      width: safeW,
+      height: safeH,
+      fps: Math.max(12, Math.min(60, Number(fps) || 24)),
+    },
+  };
+}
+
+function renderWithCirro({ launcher, screenplay, outWebm, posterPng = null, screenplayPath = null }) {
+  const workDir = screenplayPath ? dirname(resolve(screenplayPath)) : mkdtempSync(join(tmpdir(), "disposabl-cirro-"));
+  const spPath = screenplayPath ? resolve(screenplayPath) : join(workDir, "screenplay.json");
+  mkdirSync(dirname(spPath), { recursive: true });
+  mkdirSync(dirname(resolve(outWebm)), { recursive: true });
+  writeFileSync(spPath, JSON.stringify(screenplay, null, 2) + "\n", "utf8");
+  try {
+    const validation = JSON.parse(runCirro(launcher, ["validate", spPath, "--json"]));
+    const renderOut = JSON.parse(runCirro(launcher, ["render", spPath, "-o", resolve(outWebm), "--json"]));
+    if (posterPng) {
+      const coverMs = Math.max(0, Number(screenplay?.edit?.cover?.at_ms) || 0);
+      spawnSync(
+        process.platform === "win32" ? launcher : "sh",
+        process.platform === "win32"
+          ? ["frame", spPath, "--at-ms", String(coverMs), "-o", resolve(posterPng)]
+          : [launcher, "frame", spPath, "--at-ms", String(coverMs), "-o", resolve(posterPng)],
+        { encoding: "utf8", timeout: 60_000 },
+      );
+    }
+    return { validation, render: renderOut, screenplayPath: spPath };
+  } finally {
+    if (!screenplayPath) rmSync(workDir, { recursive: true, force: true });
+  }
 }
 
 function resolveRepoSlug(explicitRepo) {
@@ -1152,19 +1388,26 @@ function publish({
 
   let meta = null;
   let primaryVideo = videoPath ? resolve(videoPath) : null;
+  let resolvedBeforeVideo = beforeVideoPath ? resolve(beforeVideoPath) : null;
+  let resolvedAfterVideo = afterVideoPath ? resolve(afterVideoPath) : null;
   if (dir) {
     const metaPath = join(dir, "verify.json");
-    if (!existsSync(metaPath)) throw new Error(`Missing ${metaPath}. Run compose or walkthrough first.`);
+    if (!existsSync(metaPath)) throw new Error(`Missing ${metaPath}. Run compose, cirro-render, or walkthrough first.`);
     meta = JSON.parse(readFileSync(metaPath, "utf8"));
-    primaryVideo = primaryVideo || join(dir, meta.mp4File);
+    if (!resolvedBeforeVideo && !resolvedAfterVideo && meta.beforeVideoFile && meta.afterVideoFile) {
+      resolvedBeforeVideo = join(dir, meta.beforeVideoFile);
+      resolvedAfterVideo = join(dir, meta.afterVideoFile);
+    }
+    const candidate = meta.videoFile || meta.mp4File;
+    if (!primaryVideo && candidate) primaryVideo = join(dir, candidate);
   }
   const effectivePreview = previewUrl || meta?.previewUrl || "";
   const effectivePlatforms = meta?.platforms || [];
 
   // Mode A: Side-by-side Before / After native video attachments
-  if (beforeVideoPath && afterVideoPath) {
-    const bAbs = resolve(beforeVideoPath);
-    const aAbs = resolve(afterVideoPath);
+  if (resolvedBeforeVideo && resolvedAfterVideo) {
+    const bAbs = resolvedBeforeVideo;
+    const aAbs = resolvedAfterVideo;
     if (dryRun) {
       const block = buildNativeVideoBlock({
         sha,
@@ -1268,7 +1511,7 @@ function publish({
   // Fallback for CI tokens without user-attachments scope: push inline WebP/GIF to disposabl-proof branch + HD MP4 release
   let workDir = dir;
   let cleanupWork = false;
-  if (!meta) {
+  if (!meta || !meta.mp4File || !meta.inlineFile || !existsSync(join(workDir, meta.inlineFile))) {
     workDir = mkdtempSync(join(tmpdir(), "disposabl-proof-fb-"));
     cleanupWork = true;
     meta = ensureBranchFallbackAssets(primaryVideo, workDir);
@@ -1309,25 +1552,264 @@ function publish({
   }
 }
 
+function runCirroRenderCmd(opts, flags) {
+  const outDir = resolve(opts["out-dir"] || opts.out || "");
+  if ((!opts.recording && !opts.screenplay) || (!opts["out-dir"] && !opts.out)) {
+    throw new Error("Usage: proof-video.mjs cirro-render --recording <video> [--events <events.json>] [--screenplay <screenplay.json>] --out-dir <dir> [--caption <text>] [--accent <#hex>] [--fps 24]");
+  }
+  const cirro = ensureCirro({ autoInstall: !flags.has("no-install") });
+  if (!cirro.available) {
+    throw new Error(`Cirro is not installed. Run \`${cirro.installHint}\` or \`proof-video.mjs cirro-install\`.`);
+  }
+  mkdirSync(outDir, { recursive: true });
+  let screenplay;
+  if (opts.screenplay) {
+    screenplay = JSON.parse(readFileSync(resolve(opts.screenplay), "utf8"));
+  } else {
+    const recPath = resolve(opts.recording);
+    const info = inspectWithCirro(cirro.launcher, recPath);
+    const journal = opts.events ? JSON.parse(readFileSync(resolve(opts.events), "utf8")) : {};
+    screenplay = buildCirroScreenplay({
+      recordingPath: recPath,
+      width: info.width || journal.width || 1280,
+      height: info.height || journal.height || 800,
+      durationMs: info.duration_ms || journal.durationMs || 5000,
+      platform: journal.platform,
+      cirroEvents: journal.cirroEvents || [],
+      highlights: journal.highlights || [],
+      beats: journal.beats || [],
+      caption: opts.caption || opts.title || "",
+      accent: opts.accent || "#4a8fff",
+      fps: Number(opts.fps) || 24,
+      rawForCirro: journal.rawForCirro !== false && !flags.has("no-events"),
+    });
+  }
+  const outWebm = join(outDir, "verify.webm");
+  const posterPng = join(outDir, "verify.poster.png");
+  const screenplayPath = join(outDir, "screenplay.json");
+  const rendered = renderWithCirro({
+    launcher: cirro.launcher,
+    screenplay,
+    outWebm,
+    posterPng,
+    screenplayPath,
+  });
+  const outInfo = inspectWithCirro(cirro.launcher, outWebm);
+  const result = {
+    renderer: "cirro",
+    cirroVersion: cirro.version,
+    mode: opts.mode || "feature",
+    title: opts.title || "Verification Demo",
+    subtitle: opts.subtitle || "",
+    previewUrl: opts["preview-url"] || "",
+    durationSec: Number(((outInfo.duration_ms || 0) / 1000).toFixed(1)),
+    width: outInfo.width,
+    height: outInfo.height,
+    platforms: opts.platform ? [opts.platform] : ["Web"],
+    videoFile: "verify.webm",
+    videoBytes: statSync(outWebm).size,
+    posterFile: existsSync(posterPng) ? "verify.poster.png" : null,
+    screenplayFile: "screenplay.json",
+    validation: rendered.validation,
+  };
+  writeFileSync(join(outDir, "verify.json"), JSON.stringify(result, null, 2) + "\n", "utf8");
+  console.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+function runCodexCaptureCmd(opts, flags) {
+  const url = opts.url;
+  const outDir = resolve(opts["out-dir"] || opts.out || "");
+  if (!url || (!opts["out-dir"] && !opts.out)) {
+    throw new Error("Usage: proof-video.mjs codex-capture --url <url> --out-dir <dir> [--before-url <url>] [--pr <num>] [--task <text>] [--repo <owner/repo>] [--publish]");
+  }
+  const codex = which("codex");
+  if (!codex) {
+    throw new Error("codex CLI was not found in PATH. Use `proof-video.mjs walkthrough` (direct Cirro) or install Codex CLI.");
+  }
+  const cirro = ensureCirro({ autoInstall: true });
+  mkdirSync(outDir, { recursive: true });
+  const scriptPath = resolve(fileURLToPath(import.meta.url));
+  const recorderPath = join(dirname(scriptPath), "capture-walkthrough.mjs");
+  const targetVideo = join(outDir, "verify.webm");
+  const beforeNote = opts["before-url"]
+    ? `Also record the baseline URL ${opts["before-url"]} as ${join(outDir, "before.webm")} and the updated URL ${url} as ${join(outDir, "after.webm")}.`
+    : `Render the final edited VP9 WebM video to ${targetVideo} (5–30 seconds).`;
+  const prompt = [
+    "You are a focused post-PR verification video subagent using OpenAI Capture (Cirro).",
+    cirro.available ? `Cirro launcher is installed at: ${cirro.launcher} (${cirro.version}).` : "Install Capture if needed via `codex plugin add capture@openai-curated-remote`.",
+    `Target preview URL: ${url}`,
+    opts.task ? `Verification focus: ${opts.task}` : "Record a crisp, real interactive walkthrough of the live preview showing the main user flow and visual polish.",
+    beforeNote,
+    `You can record cursor-free raw footage + Cirro event journals with: bun ${recorderPath} --url "${url}" --out-dir "${join(outDir, "raw")}" --raw-for-cirro`,
+    `Then craft/validate a Cirro screenplay (smooth animated cursor, click ripples, subtle zoom on key interaction, short ASD-STE100 captions, and a crisp cover frame) and render with: sh "${cirro.launcher || "<cirro.sh>"}" validate/render ...`,
+    `Inspect at least one rendered frame with \`cirro.sh frame\` to verify readability before finishing.`,
+    `Write ${join(outDir, "verify.json")} with { "renderer": "cirro", "videoFile": "verify.webm", "previewUrl": "${opts["preview-url"] || url}", "platforms": ["Web"] }.`,
+  ].join("\n");
+
+  const res = spawnSync(codex, [
+    "exec",
+    "--full-auto",
+    "--skip-git-repo-check",
+    prompt,
+  ], {
+    encoding: "utf8",
+    stdio: "inherit",
+    timeout: 600_000,
+  });
+  if (res.status !== 0) {
+    throw new Error(`codex-capture subagent exited with status ${res.status}`);
+  }
+  const beforeWebm = join(outDir, "before.webm");
+  const afterWebm = join(outDir, "after.webm");
+  if (!existsSync(targetVideo) && !(existsSync(beforeWebm) && existsSync(afterWebm))) {
+    throw new Error(`codex-capture finished without producing ${targetVideo} (or before.webm + after.webm).`);
+  }
+  if (!existsSync(join(outDir, "verify.json"))) {
+    const dur = probeDuration(existsSync(targetVideo) ? targetVideo : afterWebm) || 0;
+    const meta = existsSync(beforeWebm) && existsSync(afterWebm)
+      ? { renderer: "cirro", mode: "before-after", previewUrl: opts["preview-url"] || url, platforms: ["Web"], beforeVideoFile: "before.webm", afterVideoFile: "after.webm", durationSec: Number(dur.toFixed(1)) }
+      : { renderer: "cirro", mode: "feature", previewUrl: opts["preview-url"] || url, platforms: ["Web"], videoFile: "verify.webm", durationSec: Number(dur.toFixed(1)) };
+    writeFileSync(join(outDir, "verify.json"), JSON.stringify(meta, null, 2) + "\n", "utf8");
+  }
+  if (flags.has("publish") && opts.pr) {
+    publish({
+      pr: opts.pr,
+      dir: outDir,
+      previewUrl: opts["preview-url"] || url,
+      repoArg: opts.repo || "",
+      shaArg: opts.sha || "",
+      caption: opts.caption || opts.task || "",
+      beforeCaption: opts["before-caption"] || "Before",
+      afterCaption: opts["after-caption"] || "After",
+      onlyIfMissing: flags.has("only-if-missing"),
+      dryRun: flags.has("dry-run"),
+      noNativeUpload: flags.has("no-native-upload"),
+    });
+  }
+}
+
 async function runWalkthrough(opts, flags) {
   const url = opts.url;
   const outDir = resolve(opts["out-dir"] || opts.out || "");
-  if (!url || !opts["out-dir"] && !opts.out) {
-    throw new Error("Usage: proof-video.mjs walkthrough --url <url> [--before-url <url>] --out-dir <dir> [--title <t>] [--subtitle <s>] [--actions <json>] [--desktop-only]");
+  if (!url || (!opts["out-dir"] && !opts.out)) {
+    throw new Error("Usage: proof-video.mjs walkthrough --url <url> [--before-url <url>] --out-dir <dir> [--title <t>] [--subtitle <s>] [--actions <json>] [--viewport WxH] [--desktop-only] [--no-cirro]");
   }
   mkdirSync(outDir, { recursive: true });
   const scriptDir = dirname(fileURLToPath(import.meta.url));
   const recorderMod = await import(join(scriptDir, "capture-walkthrough.mjs"));
   const actions = opts.actions ? JSON.parse(readFileSync(resolve(opts.actions), "utf8")) : null;
+  const beforeUrl = opts["before-url"] || "";
+  const [vpW, vpH] = (opts.viewport || "1280x800").split("x").map(Number);
+  const width = vpW > 0 ? vpW : 1280;
+  const height = vpH > 0 ? vpH : 800;
+
+  // Prefer OpenAI Capture (Cirro) directly whenever available on this machine (local Mac/Linux or Boat sandbox).
+  const cirro = flags.has("no-cirro") ? { available: false } : ensureCirro({ autoInstall: !flags.has("no-install") });
   const rawDir = mkdtempSync(join(tmpdir(), "disposabl-wt-"));
   try {
+    if (cirro.available) {
+      const renderOneCirro = async (targetUrl, label, outName, captionText) => {
+        const journal = await recorderMod.recordWalkthrough({
+          url: targetUrl,
+          outDir: join(rawDir, label),
+          width,
+          height,
+          actions,
+          rawForCirro: true,
+          colorScheme: opts["color-scheme"] || null,
+        });
+        const info = inspectWithCirro(cirro.launcher, journal.mp4Path);
+        const screenplay = buildCirroScreenplay({
+          recordingPath: journal.mp4Path,
+          width: info.width || width,
+          height: info.height || height,
+          durationMs: info.duration_ms || journal.durationMs,
+          platform: journal.platform,
+          cirroEvents: journal.cirroEvents,
+          highlights: journal.highlights,
+          beats: journal.beats,
+          caption: captionText || opts.title || "",
+          accent: opts.accent || "#4a8fff",
+          fps: Number(opts.fps) || 24,
+          rawForCirro: true,
+        });
+        const outWebm = join(outDir, outName);
+        const posterPng = join(outDir, outName.replace(/\.webm$/i, ".poster.png"));
+        const spPath = join(outDir, outName.replace(/\.webm$/i, ".screenplay.json"));
+        renderWithCirro({
+          launcher: cirro.launcher,
+          screenplay,
+          outWebm,
+          posterPng,
+          screenplayPath: spPath,
+        });
+        const outInfo = inspectWithCirro(cirro.launcher, outWebm);
+        return {
+          file: outName,
+          bytes: statSync(outWebm).size,
+          posterFile: existsSync(posterPng) ? basename(posterPng) : null,
+          screenplayFile: basename(spPath),
+          durationSec: Number(((outInfo.duration_ms || 0) / 1000).toFixed(1)),
+          width: outInfo.width,
+          height: outInfo.height,
+        };
+      };
+
+      const platformLabel = width <= 480 ? `Mobile Web (${width}×${height})` : `Desktop Web (${width}×${height})`;
+      if (beforeUrl) {
+        const beforeOut = await renderOneCirro(beforeUrl, "before", "before.webm", opts["before-caption"] || "Baseline behavior");
+        const afterOut = await renderOneCirro(url, "after", "after.webm", opts["after-caption"] || opts.title || "Updated behavior");
+        const result = {
+          renderer: "cirro",
+          cirroVersion: cirro.version,
+          mode: "before-after",
+          title: opts.title || "Preview Walkthrough",
+          subtitle: opts.subtitle || "Before vs After · Live Preview",
+          previewUrl: opts["preview-url"] || url,
+          durationSec: Math.max(beforeOut.durationSec, afterOut.durationSec),
+          width: afterOut.width,
+          height: afterOut.height,
+          platforms: [platformLabel],
+          beforeVideoFile: beforeOut.file,
+          afterVideoFile: afterOut.file,
+          videoFile: afterOut.file,
+          posterFile: afterOut.posterFile,
+        };
+        writeFileSync(join(outDir, "verify.json"), JSON.stringify(result, null, 2) + "\n", "utf8");
+        console.log(JSON.stringify(result, null, 2));
+        return result;
+      }
+
+      const mainOut = await renderOneCirro(url, "after", "verify.webm", opts["desktop-caption"] || opts.title || "");
+      const result = {
+        renderer: "cirro",
+        cirroVersion: cirro.version,
+        mode: "feature",
+        title: opts.title || "Preview Walkthrough",
+        subtitle: opts.subtitle || "Live Interactive Preview",
+        previewUrl: opts["preview-url"] || url,
+        durationSec: mainOut.durationSec,
+        width: mainOut.width,
+        height: mainOut.height,
+        platforms: [platformLabel],
+        videoFile: mainOut.file,
+        videoBytes: mainOut.bytes,
+        posterFile: mainOut.posterFile,
+        screenplayFile: mainOut.screenplayFile,
+      };
+      writeFileSync(join(outDir, "verify.json"), JSON.stringify(result, null, 2) + "\n", "utf8");
+      console.log(JSON.stringify(result, null, 2));
+      return result;
+    }
+
+    // Open fallback when Cirro is unavailable (e.g. headless CI runners without Codex Capture)
     const scenes = [];
-    const beforeUrl = opts["before-url"] || "";
     const desktopAfter = await recorderMod.recordWalkthrough({
       url,
       outDir: join(rawDir, "desktop-after"),
-      width: 1280,
-      height: 800,
+      width,
+      height,
       actions,
       colorScheme: opts["color-scheme"] || null,
     });
@@ -1335,26 +1817,26 @@ async function runWalkthrough(opts, flags) {
       const desktopBefore = await recorderMod.recordWalkthrough({
         url: beforeUrl,
         outDir: join(rawDir, "desktop-before"),
-        width: 1280,
-        height: 800,
+        width,
+        height,
         actions,
         colorScheme: opts["color-scheme"] || null,
       });
       scenes.push({
-        platform: "Desktop Web (1280×800)",
+        platform: `Desktop Web (${width}×${height})`,
         caption: opts["desktop-caption"] || "Before vs After · Desktop walkthrough",
         before: desktopBefore.mp4Path,
         after: desktopAfter.mp4Path,
       });
     } else {
       scenes.push({
-        platform: "Desktop Web (1280×800)",
+        platform: `Desktop Web (${width}×${height})`,
         caption: opts["desktop-caption"] || "Interactive desktop preview walkthrough",
         clip: desktopAfter.mp4Path,
       });
     }
 
-    if (!flags.has("desktop-only")) {
+    if (!flags.has("desktop-only") && width > 480) {
       const mobileAfter = await recorderMod.recordWalkthrough({
         url,
         outDir: join(rawDir, "mobile-after"),
@@ -1405,6 +1887,20 @@ async function main() {
   const { cmd, opts, flags } = parseArgs(process.argv.slice(2));
   if (cmd === "cirro-status") {
     console.log(JSON.stringify(findCirroLauncher(), null, 2));
+    return;
+  }
+  if (cmd === "cirro-install") {
+    const status = ensureCirro({ autoInstall: true });
+    console.log(JSON.stringify(status, null, 2));
+    if (!status.available) process.exit(1);
+    return;
+  }
+  if (cmd === "cirro-render") {
+    runCirroRenderCmd(opts, flags);
+    return;
+  }
+  if (cmd === "codex-capture") {
+    runCodexCaptureCmd(opts, flags);
     return;
   }
   if (cmd === "walkthrough") {
@@ -1458,7 +1954,7 @@ async function main() {
     });
     return;
   }
-  console.error("Usage: proof-video.mjs <cirro-status|walkthrough|compose|from-e2e|publish> [options]");
+  console.error("Usage: proof-video.mjs <cirro-status|cirro-install|cirro-render|codex-capture|walkthrough|compose|from-e2e|publish> [options]");
   process.exit(1);
 }
 
@@ -1472,4 +1968,4 @@ if (isMain) {
   }
 }
 
-export { buildNativeVideoBlock, buildVerificationBlock, compose, findCirroLauncher, mergePrBody };
+export { buildCirroScreenplay, buildNativeVideoBlock, buildVerificationBlock, compose, ensureCirro, findCirroLauncher, mergePrBody };
