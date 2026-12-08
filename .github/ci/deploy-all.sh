@@ -59,9 +59,18 @@ finalize_unreported_errors() {
   done
 }
 NATIVE_PLATFORMS=()
+WORKTREES=()
 DEFERRED_FALLBACKS_READY=0
 pid_web_start="" pids_native_start=()
-trap finalize_unreported_errors EXIT
+cleanup_on_exit() {
+  finalize_unreported_errors
+  local wt
+  for wt in ${WORKTREES[@]+"${WORKTREES[@]}"}; do
+    git -C "$root" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt" || true
+  done
+  git -C "$root" worktree prune >/dev/null 2>&1 || true
+}
+trap cleanup_on_exit EXIT
 
 kv() { awk -F= -v k="$1" '$1==k {print substr($0, length(k)+2)}' "$2" | tail -n 1 || true; }
 load_env() {
@@ -262,12 +271,13 @@ if [[ "$RUN_NATIVE" == true ]]; then
   if printf '%s\n' ${NATIVE_PLATFORMS[@]+"${NATIVE_PLATFORMS[@]}"} | grep -qx android; then
     bash "$ci_dir/with-signing.sh" ANDROID_APK_SIGNING
   fi
-  # Patch Apple SDK compatibility & generated Swift batch once upfront so parallel iOS/macOS subshells never race
+  # Generate shared Apple Swift batch and patch non-receipt shared scripts (scripts/app.mjs,
+  # scripts/linked-plan.mjs) once upfront before parallel fan-out so Android/Linux/Web never
+  # race against writes to shared scripts. Apple-only host/apple/* and ContactStore.swift edits
+  # are applied sequentially and restored atomically inside the Apple lane below.
   if [[ " ${NATIVE_PLATFORMS[*]:-} " == *" ios "* || " ${NATIVE_PLATFORMS[*]:-} " == *" macos "* ]]; then
-    python3 "$ci_dir/apple-linux-compat.py" "$EXACT" ios
-    python3 "$ci_dir/apple-linux-compat.py" "$EXACT" macos
     [[ -f "$EXACT/kernel/build/apple-batch.mjs" ]] && bun --no-env-file "$EXACT/kernel/build/apple-batch.mjs"
-    export EXACT_APPLE_COMPAT_READY=1
+    python3 "$ci_dir/apple-linux-compat.py" "$EXACT" shared
   fi
 fi
 
@@ -295,142 +305,236 @@ if [[ "$RUN_WEB" == true ]]; then
   pids+=("$!"); names+=("web")
 fi
 
+run_native_platform() {
+  local plat=$1 wt=$2
+  export PLATFORM="$plat" CARGO_TARGET_DIR="$RUNNER_TEMP/target-$plat"
+  cd "$wt/apps/apps"
+
+  if [[ "$IS_GAME" == true ]]; then
+    # Games take no OTA updates and cannot repack from non-game SuperBases; go straight to full native build.
+    if [[ "$IS_PR" == true ]]; then
+      prepare_pr_manifest
+    elif [[ "$plat" == windows ]]; then
+      PLAN_OUT="$STATUS_DIR/$plat-plan.out"; PLAN_ENV="$STATUS_DIR/$plat-plan.env"
+      : > "$PLAN_OUT"; : > "$PLAN_ENV"
+      GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
+        bun --no-env-file "$ci_dir/windows-deploy.mjs" plan
+      need_native=$(kv native "$PLAN_OUT")
+      if [[ "$need_native" != true ]]; then
+        echo "ok" > "$STATUS_DIR/$plat.result"
+        return 0
+      fi
+      load_env "$PLAN_ENV"
+    else
+      PLAN_ENV="$STATUS_DIR/$plat-plan.env"
+      export EXACT_UPDATE_TRUST=production EXACT_GAME_APP=1
+      export EXACT_VERSION=$(jq -er '.version // "0.1.0"' app.json)
+      printf 'EXACT_UPDATE_TRUST=%s\nEXACT_VERSION=%s\nEXACT_GAME_APP=1\n' \
+        "$EXACT_UPDATE_TRUST" "$EXACT_VERSION" > "$PLAN_ENV"
+    fi
+    if jq -e '(.deploy.store // {}) | to_entries | any(.value != "0")' app.json >/dev/null 2>&1; then
+      jq '.deploy.store |= with_entries(.value = "0")' app.json > app.json.tmp && mv app.json.tmp app.json
+    fi
+    if [[ "${EXACT_DEFER_FALLBACKS:-0}" != 1 ]]; then
+      echo "build" > "$STATUS_DIR/$plat.started"
+      report_platform "$plat" '' building build
+    fi
+    echo "$plat: game app skips repack; queued for full native build"
+    echo "fallback" > "$STATUS_DIR/$plat.result"
+    return 0
+  fi
+
+  if [[ "$IS_PR" == true ]]; then
+    # PR preview: side-by-side bundle ID & display name pointing at this PR's Convex preview env
+    prepare_pr_manifest
+  else
+    # Step A: Check/publish signed OTA update first (~5-10s when only contract/TS/strings changed;
+    # Windows has no Exact OTA store yet, so check its deterministic source fingerprint instead)
+    PLAN_OUT="$STATUS_DIR/$plat-plan.out"; PLAN_ENV="$STATUS_DIR/$plat-plan.env"
+    : > "$PLAN_OUT"; : > "$PLAN_ENV"
+    if [[ "$plat" == windows ]]; then
+      GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
+        bun --no-env-file "$ci_dir/windows-deploy.mjs" plan
+    else
+      # Ensure prebuilt macOS desktop signing xcframework and Sparkle.xcframework are present during OTA planning so
+      # binaryInputs matches the production build receipt (avoiding spurious macOS rebuilds).
+      if [[ "$plat" == macos && -f macos/modules/Updates.swift && ! -d macos/modules/Sparkle.xcframework ]]; then
+        bun --no-env-file "$ci_dir/sparkle.mjs" ensure-xcframework macos/modules >/dev/null
+      fi
+      if [[ "$plat" == macos && -f macos/modules/DesktopIosInstaller.swift && ! -d macos/modules/DesktopSigningEngine.xcframework && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
+        xcfw_dl=$(mktemp -d "$RUNNER_TEMP/xcfw-plan.XXXXXX")
+        if gh release download desktop-signing-engine-v1 -p DesktopSigningEngine.xcframework.tar.gz -D "$xcfw_dl" -R "$GITHUB_REPOSITORY" --clobber >/dev/null 2>&1; then
+          tar -xzf "$xcfw_dl/DesktopSigningEngine.xcframework.tar.gz" -C macos/modules
+        fi
+        rm -rf "$xcfw_dl"
+      fi
+      GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
+        bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/updates.mjs" plan "$plat"
+    fi
+    need_native=$(kv native "$PLAN_OUT")
+    mode=$(kv mode "$PLAN_OUT")
+
+    if [[ "$need_native" != true ]]; then
+      if [[ "$mode" == update ]]; then
+        echo "update" > "$STATUS_DIR/$plat.started"
+        report_platform "$plat" '' done update
+      fi
+      echo "ok" > "$STATUS_DIR/$plat.result"
+      return 0
+    fi
+    load_env "$PLAN_ENV"
+  fi
+
+  # Step B: Native build needed -> run fast R2 repack (deferring "building" status to
+  # deploy-fallback.sh when a dedicated serialized runner will handle the build so concurrent
+  # pushes never clobber an in-flight native build's run number).
+  if [[ "$IS_PR" != true && "$plat" == ios && "${EXACT_DEFER_FALLBACKS:-0}" == 1 ]]; then
+    # Store uploads require an AppIcon compiled by Apple's actool.
+    echo "fallback" > "$STATUS_DIR/$plat.result"
+    return 0
+  fi
+
+  if [[ "$KIT_READY" == true ]]; then
+    if [[ "${EXACT_DEFER_FALLBACKS:-0}" != 1 ]]; then
+      echo "build" > "$STATUS_DIR/$plat.started"
+      report_platform "$plat" '' building build
+    fi
+    rc=0
+    if [[ "$plat" == android ]]; then
+      bash "$ci_dir/with-signing.sh" ANDROID_APK_SIGNING bash "$ci_dir/native.sh" repack "$plat" || rc=$?
+    else
+      env -u CONVEX_DEPLOY_KEY -u CONVEX_SELF_HOSTED_ADMIN_KEY -u CONVEX_SELF_HOSTED_URL \
+        bash "$ci_dir/native.sh" repack "$plat" || rc=$?
+    fi
+    if (( rc == 0 )); then
+      if [[ ! -f "$STATUS_DIR/$plat.started" ]]; then
+        echo "build" > "$STATUS_DIR/$plat.started"
+        report_platform "$plat" '' building build
+      fi
+      publish_and_seed "$plat"
+      report_platform "$plat" '' done build
+      echo "ok" > "$STATUS_DIR/$plat.result"
+      return 0
+    elif (( rc == 3 )); then
+      echo "fallback" > "$STATUS_DIR/$plat.result"
+      return 0
+    else
+      echo "build" > "$STATUS_DIR/$plat.started"
+      report_platform "$plat" '' error build
+      echo "fail" > "$STATUS_DIR/$plat.result"
+      return "$rc"
+    fi
+  else
+    if [[ "${EXACT_DEFER_FALLBACKS:-0}" != 1 ]]; then
+      echo "build" > "$STATUS_DIR/$plat.started"
+      report_platform "$plat" '' building build
+    fi
+    echo "fallback" > "$STATUS_DIR/$plat.result"
+  fi
+}
+
+APPLE_PLATFORMS=()
 if [[ "$RUN_NATIVE" == true ]]; then
+  # Place per-platform worktrees as unique direct siblings of $root so Exact's generated relative
+  # paths in .exact/shells/{Cargo.toml,apple/Cargo.toml} match native-fallback byte-for-byte
+  # without colliding across concurrent runs or sibling repos on the same machine.
+  root_phys=$(cd "$root" && pwd -P)
+  wt_parent=$(dirname "$root_phys")
+  root_name=$(basename "$root_phys")
+  ios_wt="" macos_wt=""
   for plat in ${NATIVE_PLATFORMS[@]+"${NATIVE_PLATFORMS[@]}"}; do
-    wt="$RUNNER_TEMP/wt-$plat"
+    if [[ "$root_phys" != "/" && -w "$wt_parent" ]]; then
+      wt=$(mktemp -d "$wt_parent/.exact-wt-${root_name}-${plat}.XXXXXX")
+    else
+      # Fallback when parent directory is unwritable (different depth from $root).
+      wt=$(mktemp -d "$RUNNER_TEMP/wt-${plat}.XXXXXX")
+    fi
     git worktree add --quiet --detach "$wt" HEAD
+    WORKTREES+=("$wt")
     ln -sfn "$root/apps/apps/node_modules" "$wt/apps/apps/node_modules"
     mkdir -p "$wt/apps/apps/.exact"
     ln -sfn "$EXACT" "$wt/apps/apps/.exact/checkout"
+    if [[ "$plat" == ios ]]; then
+      ios_wt="$wt"
+    elif [[ "$plat" == macos ]]; then
+      macos_wt="$wt"
+    else
+      (
+        set -euo pipefail
+        run_native_platform "$plat" "$wt"
+      ) >"$STATUS_DIR/$plat.log" 2>&1 &
+      pids+=("$!"); names+=("$plat")
+    fi
+  done
+
+  [[ -n "$ios_wt" ]] && APPLE_PLATFORMS+=(ios)
+  [[ -n "$macos_wt" ]] && APPLE_PLATFORMS+=(macos)
+  if (( ${#APPLE_PLATFORMS[@]} > 0 )); then
+    # Run iOS before macOS inside a single Apple lane so platform-specific SDK patches never race
+    # on the shared $EXACT checkout (in non-deferred local runs where both rebuild, they serialize).
+    # Each step runs as an unchecked background subshell + wait so Bash preserves `set -e` inside.
+    # Only Apple-exclusive files (never read by web/android/linux/windows) are mutated & atomically restored here.
     (
       set -euo pipefail
-      export PLATFORM="$plat" CARGO_TARGET_DIR="$RUNNER_TEMP/target-$plat"
-      cd "$wt/apps/apps"
-
-      if [[ "$IS_GAME" == true ]]; then
-        # Games take no OTA updates and cannot repack from non-game SuperBases; go straight to full native build.
-        if [[ "$IS_PR" == true ]]; then
-          prepare_pr_manifest
-        elif [[ "$plat" == windows ]]; then
-          PLAN_OUT="$STATUS_DIR/$plat-plan.out"; PLAN_ENV="$STATUS_DIR/$plat-plan.env"
-          : > "$PLAN_OUT"; : > "$PLAN_ENV"
-          GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
-            bun --no-env-file "$ci_dir/windows-deploy.mjs" plan
-          need_native=$(kv native "$PLAN_OUT")
-          if [[ "$need_native" != true ]]; then
-            echo "ok" > "$STATUS_DIR/$plat.result"
-            exit 0
+      apple_sdk_backup=$(mktemp -d "$RUNNER_TEMP/orig-apple-sdk.XXXXXX")
+      apple_compat_files=(
+        packages/contacts/apple/ContactStore.swift
+        host/apple/build.mjs
+        host/apple/bundle.mjs
+        host/apple/assets.mjs
+      )
+      backup_apple_sdk() {
+        local rel
+        for rel in "${apple_compat_files[@]}"; do
+          if [[ -f "$EXACT/$rel" ]]; then
+            mkdir -p "$apple_sdk_backup/$(dirname "$rel")"
+            cp -p "$EXACT/$rel" "$apple_sdk_backup/$rel"
           fi
-          load_env "$PLAN_ENV"
-        else
-          PLAN_ENV="$STATUS_DIR/$plat-plan.env"
-          export EXACT_UPDATE_TRUST=production EXACT_GAME_APP=1
-          export EXACT_VERSION=$(jq -er '.version // "0.1.0"' app.json)
-          printf 'EXACT_UPDATE_TRUST=%s\nEXACT_VERSION=%s\nEXACT_GAME_APP=1\n' \
-            "$EXACT_UPDATE_TRUST" "$EXACT_VERSION" > "$PLAN_ENV"
+        done
+      }
+      restore_apple_sdk() {
+        local rel tmp
+        for rel in "${apple_compat_files[@]}"; do
+          if [[ -f "$apple_sdk_backup/$rel" ]]; then
+            tmp="$EXACT/$rel.restore.$$.tmp"
+            cp -p "$apple_sdk_backup/$rel" "$tmp"
+            mv -f "$tmp" "$EXACT/$rel"
+          fi
+        done
+      }
+      backup_apple_sdk
+      trap 'restore_apple_sdk; rm -rf "$apple_sdk_backup"' EXIT
+
+      if [[ -n "$ios_wt" ]]; then
+        ios_rc=0
+        ios_compat=ios
+        if [[ "$IS_PR" != true && "$IS_GAME" != true && "${EXACT_DEFER_FALLBACKS:-0}" == 1 ]]; then
+          ios_compat=ios-xcode
         fi
-        if jq -e '(.deploy.store // {}) | to_entries | any(.value != "0")' app.json >/dev/null 2>&1; then
-          jq '.deploy.store |= with_entries(.value = "0")' app.json > app.json.tmp && mv app.json.tmp app.json
-        fi
-        if [[ "${EXACT_DEFER_FALLBACKS:-0}" != 1 ]]; then
-          echo "build" > "$STATUS_DIR/$plat.started"
-          report_platform "$plat" '' building build
-        fi
-        echo "$plat: game app skips repack; queued for full native build"
-        echo "fallback" > "$STATUS_DIR/$plat.result"
-        exit 0
+        (
+          set -euo pipefail
+          python3 "$ci_dir/apple-linux-compat.py" "$EXACT" "$ios_compat"
+          EXACT_APPLE_COMPAT_READY=1 run_native_platform ios "$ios_wt"
+        ) >"$STATUS_DIR/ios.log" 2>&1 &
+        ios_sub=$!
+        wait "$ios_sub" || ios_rc=$?
+        printf '%s\n' "$ios_rc" > "$STATUS_DIR/ios.rc"
+        restore_apple_sdk
       fi
-
-      if [[ "$IS_PR" == true ]]; then
-        # PR preview: side-by-side bundle ID & display name pointing at this PR's Convex preview env
-        prepare_pr_manifest
-      else
-        # Step A: Check/publish signed OTA update first (~5-10s when only contract/TS/strings changed;
-        # Windows has no Exact OTA store yet, so check its deterministic source fingerprint instead)
-        PLAN_OUT="$STATUS_DIR/$plat-plan.out"; PLAN_ENV="$STATUS_DIR/$plat-plan.env"
-        : > "$PLAN_OUT"; : > "$PLAN_ENV"
-        if [[ "$plat" == windows ]]; then
-          GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
-            bun --no-env-file "$ci_dir/windows-deploy.mjs" plan
-        else
-          # Ensure prebuilt macOS desktop signing xcframework and Sparkle.xcframework are present during OTA planning so
-          # binaryInputs matches the production build receipt (avoiding spurious macOS rebuilds).
-          if [[ "$plat" == macos && -f macos/modules/Updates.swift && ! -d macos/modules/Sparkle.xcframework ]]; then
-            bun --no-env-file "$ci_dir/sparkle.mjs" ensure-xcframework macos/modules >/dev/null
-          fi
-          if [[ "$plat" == macos && -f macos/modules/DesktopIosInstaller.swift && ! -d macos/modules/DesktopSigningEngine.xcframework && -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
-            xcfw_dl=$(mktemp -d "$RUNNER_TEMP/xcfw-plan.XXXXXX")
-            if gh release download desktop-signing-engine-v1 -p DesktopSigningEngine.xcframework.tar.gz -D "$xcfw_dl" -R "$GITHUB_REPOSITORY" --clobber >/dev/null 2>&1; then
-              tar -xzf "$xcfw_dl/DesktopSigningEngine.xcframework.tar.gz" -C macos/modules
-            fi
-            rm -rf "$xcfw_dl"
-          fi
-          GITHUB_OUTPUT="$PLAN_OUT" GITHUB_ENV="$PLAN_ENV" \
-            bash "$ci_dir/with-signing.sh" EXACT_UPDATE_SEED bun --no-env-file "$ci_dir/updates.mjs" plan "$plat"
-        fi
-        need_native=$(kv native "$PLAN_OUT")
-        mode=$(kv mode "$PLAN_OUT")
-
-        if [[ "$need_native" != true ]]; then
-          if [[ "$mode" == update ]]; then
-            echo "update" > "$STATUS_DIR/$plat.started"
-            report_platform "$plat" '' done update
-          fi
-          echo "ok" > "$STATUS_DIR/$plat.result"
-          exit 0
-        fi
-        load_env "$PLAN_ENV"
+      if [[ -n "$macos_wt" ]]; then
+        macos_rc=0
+        (
+          set -euo pipefail
+          python3 "$ci_dir/apple-linux-compat.py" "$EXACT" macos
+          EXACT_APPLE_COMPAT_READY=1 run_native_platform macos "$macos_wt"
+        ) >"$STATUS_DIR/macos.log" 2>&1 &
+        macos_sub=$!
+        wait "$macos_sub" || macos_rc=$?
+        printf '%s\n' "$macos_rc" > "$STATUS_DIR/macos.rc"
       fi
-
-      # Step B: Native build needed -> run fast R2 repack (deferring "building" status to
-      # deploy-fallback.sh when a dedicated serialized runner will handle the build so concurrent
-      # pushes never clobber an in-flight native build's run number).
-      if [[ "$IS_PR" != true && "$plat" == ios && "${EXACT_DEFER_FALLBACKS:-0}" == 1 ]]; then
-        # Store uploads require an AppIcon compiled by Apple's actool.
-        echo "fallback" > "$STATUS_DIR/$plat.result"
-        exit 0
-      fi
-
-      if [[ "$KIT_READY" == true ]]; then
-        if [[ "${EXACT_DEFER_FALLBACKS:-0}" != 1 ]]; then
-          echo "build" > "$STATUS_DIR/$plat.started"
-          report_platform "$plat" '' building build
-        fi
-        rc=0
-        if [[ "$plat" == android ]]; then
-          bash "$ci_dir/with-signing.sh" ANDROID_APK_SIGNING bash "$ci_dir/native.sh" repack "$plat" || rc=$?
-        else
-          env -u CONVEX_DEPLOY_KEY -u CONVEX_SELF_HOSTED_ADMIN_KEY -u CONVEX_SELF_HOSTED_URL \
-            bash "$ci_dir/native.sh" repack "$plat" || rc=$?
-        fi
-        if (( rc == 0 )); then
-          if [[ ! -f "$STATUS_DIR/$plat.started" ]]; then
-            echo "build" > "$STATUS_DIR/$plat.started"
-            report_platform "$plat" '' building build
-          fi
-          publish_and_seed "$plat"
-          report_platform "$plat" '' done build
-          echo "ok" > "$STATUS_DIR/$plat.result"
-          exit 0
-        elif (( rc == 3 )); then
-          echo "fallback" > "$STATUS_DIR/$plat.result"
-          exit 0
-        else
-          echo "build" > "$STATUS_DIR/$plat.started"
-          report_platform "$plat" '' error build
-          echo "fail" > "$STATUS_DIR/$plat.result"
-          exit "$rc"
-        fi
-      else
-        if [[ "${EXACT_DEFER_FALLBACKS:-0}" != 1 ]]; then
-          echo "build" > "$STATUS_DIR/$plat.started"
-          report_platform "$plat" '' building build
-        fi
-        echo "fallback" > "$STATUS_DIR/$plat.result"
-      fi
-    ) >"$STATUS_DIR/$plat.log" 2>&1 &
-    pids+=("$!"); names+=("$plat")
-  done
+    ) &
+    pids+=("$!"); names+=("apple")
+  fi
 fi
 
 overall_rc=0
@@ -438,10 +542,24 @@ if (( ${#pids[@]} > 0 )); then
   for i in "${!pids[@]}"; do
     name=${names[$i]}; rc=0
     wait "${pids[$i]}" || rc=$?
-    echo "::group::Platform: $name (exit $rc)"
-    cat "$STATUS_DIR/$name.log" || true
-    echo "::endgroup::"
-    if (( rc != 0 )); then overall_rc=1; fi
+    if [[ "$name" == apple ]]; then
+      for ap in "${APPLE_PLATFORMS[@]}"; do
+        ap_rc=$(cat "$STATUS_DIR/$ap.rc" 2>/dev/null || echo 1)
+        echo "::group::Platform: $ap (exit $ap_rc)"
+        cat "$STATUS_DIR/$ap.log" 2>/dev/null || true
+        echo "::endgroup::"
+        if (( ap_rc != 0 )); then overall_rc=1; fi
+      done
+      if (( rc != 0 )); then
+        echo "::error::Apple platform lane exited with status $rc (e.g. SDK backup/restore failure)."
+        overall_rc=1
+      fi
+    else
+      echo "::group::Platform: $name (exit $rc)"
+      cat "$STATUS_DIR/$name.log" || true
+      echo "::endgroup::"
+      if (( rc != 0 )); then overall_rc=1; fi
+    fi
   done
 fi
 

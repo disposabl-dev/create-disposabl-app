@@ -25,9 +25,9 @@ ensure_tool() {
 }
 
 patch_cargo_profile() {
-  python3 - "$EXACT/scripts/cargo-check.mjs" "$EXACT/host/apple/build.mjs" <<'PY'
+  python3 - "$EXACT/scripts/cargo-check.mjs" <<'PY'
 from pathlib import Path
-import re, sys
+import sys
 
 p = Path(sys.argv[1])
 s = p.read_text()
@@ -35,23 +35,8 @@ old = "export function wholeProgram(kind, profile) {\n"
 inject = "  if (['apple','ios','macos','tvos'].includes(kind) && ['release','balanced'].includes(profile)) return ['--config', `profile.${profile}.lto=\"off\"`, '--config', `profile.${profile}.codegen-units=16`];\n"
 if inject not in s and old in s:
     p.write_text(s.replace(old, old + inject, 1))
-
-bp = Path(sys.argv[2])
-bs = bp.read_text()
-if "'-num-threads'" not in bs:
-    updated, count = re.subn(
-        r"(const swiftArgs = \['build', '-c', swiftWhole \? 'release' : 'debug',[^\n]*?\.\.\.\(swiftWhole \? \[)([^\]]*)(\])",
-        lambda m: (
-            f"{m.group(1)}{m.group(2)}{', ' if m.group(2).strip() else ''}'-Xswiftc', '-num-threads', '-Xswiftc', '4'{m.group(3)}"
-        ),
-        bs,
-        count=1,
-    )
-    if count == 1:
-        bp.write_text(updated)
-    else:
-        print("Warning: swiftArgs pattern did not match host/apple/build.mjs; skipping -num-threads patch", file=sys.stderr)
 PY
+  python3 "$ci_dir/apple-linux-compat.py" "$EXACT" ios-xcode
 }
 
 setup_sdk_and_rust() {

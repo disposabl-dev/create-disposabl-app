@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createPublicKey, verify } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appInputs, deliver, ensureAppEntry, isGameManifest, latestChannel, normalizeGameStore, releaseDelivery, signerScope, updateSigner } from './updates.mjs';
@@ -410,4 +410,172 @@ test('game apps plan as native-only without forcing store A and skip seed cleanl
   const seedStdout = runUpdates('seed', 'android');
   assert.match(seedStdout, /skipping seed/);
   assert.equal(readFileSync(appJsonPath, 'utf8'), initialJson);
+});
+
+test('appInputs reads HEAD:./app.json from nested apps/apps subdirectory for binaryTag and manifest normalization', t => {
+  const repoDir = mkdtempSync(join(tmpdir(), 'exact-nested-app-'));
+  t.after(() => rmSync(repoDir, { recursive: true, force: true }));
+  const appDir = join(repoDir, 'apps', 'apps');
+  const git = (...args) => execFileSync('git', args, { cwd: repoDir, stdio: 'pipe' });
+  const write = (rel, body) => {
+    const full = join(appDir, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, body);
+  };
+  const commit = msg => {
+    git('add', '-A');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', msg);
+  };
+  git('init', '--quiet');
+  const manifest = {
+    id: 'dev.example.nested',
+    version: '1.1.1',
+    icons: [{ src: 'assets/icon.png', type: 'image/png', sizes: '1024x1024' }],
+    host: {
+      web: { head: [{ link: { rel: 'stylesheet', href: '/assets/landing/landing.css?v=1' } }] },
+      ios: { minimumOS: '17.0' },
+      macos: { minimumOS: '14.0' },
+    },
+  };
+  write('app.json', JSON.stringify(manifest, null, 2) + '\n');
+  write('app.contract', 'component App\n  view\n    text "Hi"\n');
+  write('assets/icon.png', 'icon-v1');
+  commit('initial');
+
+  const env = { ...process.env, GITHUB_REPOSITORY: 'owner/repo', CONVEX_ORIGIN: 'wss://example.invalid', CONVEX_SITE_ORIGIN: 'https://example.invalid' };
+  const exact = 'a'.repeat(40);
+  const first = appInputs(env, exact, { dir: appDir, platform: 'ios' });
+  assert.match(first.binaryTag ?? '', /^[a-f0-9]{12}$/);
+
+  // Web-only app.json change must not alter native fingerprint or binaryTag when run inside apps/apps.
+  manifest.host.web.head[0].link.href = '/assets/landing/landing.css?v=2';
+  write('app.json', JSON.stringify(manifest, null, 2) + '\n');
+  commit('web-head-only');
+  const afterWeb = appInputs(env, exact, { dir: appDir, platform: 'ios' });
+  assert.equal(afterWeb.fingerprint, first.fingerprint);
+  assert.equal(afterWeb.binaryTag, first.binaryTag);
+
+  // Version bump must rotate binaryTag when run inside apps/apps.
+  manifest.version = '1.1.2';
+  write('app.json', JSON.stringify(manifest, null, 2) + '\n');
+  commit('version-bump');
+  const afterVer = appInputs(env, exact, { dir: appDir, platform: 'ios' });
+  assert.notEqual(afterVer.binaryTag, first.binaryTag);
+});
+
+test('apple-linux-compat ios-xcode patches only host/apple/build.mjs (and linked-plan when OTA tools ready) while leaving other Apple files pristine', t => {
+  const sdk = mkdtempSync(join(tmpdir(), 'exact-apple-compat-'));
+  t.after(() => rmSync(sdk, { recursive: true, force: true }));
+  const write = (rel, body) => {
+    const full = join(sdk, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, body);
+  };
+  const buildOrig = [
+    "export const macTriple = `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx`;",
+    "  const macArch = process.arch === 'arm64' ? 'arm64' : 'x86_64';",
+    '  const simulatorArch = "arm64";',
+    "    webArgs.push('-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macos${targets.macos}`);",
+    "  const swiftArgs = ['build', '-c', swiftWhole ? 'release' : 'debug', ...(scaledJobs ? ['-j', String(scaledJobs)] : []), '--scratch-path', swiftBuildRoot, ...(swiftWhole ? ['-Xlinker', '-dead_strip_dylibs'] : ['-Xswiftc', '-O', ...appleDeadStrip])];",
+  ].join('\n') + '\n';
+  const assetsOrig = "    run('iconutil', ['-c', 'icns', set, '-o', resolve(dir, 'AppIcon.icns')], { stdio: 'ignore' });\n";
+  const bundleOrig = "  target: process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin'\n";
+  const contactsOrig = '    @State private var shown = true\n';
+  const appOrig = "  if (platform === 'ios') return 'aarch64-apple-ios';\n  // Ask the pinned toolchain\n";
+  const linkedPlanOrig = 'export function appleBakeTool(env, cargoArgs) {\n  return "default";\n}\n';
+  write('host/apple/build.mjs', buildOrig);
+  write('host/apple/assets.mjs', assetsOrig);
+  write('host/apple/bundle.mjs', bundleOrig);
+  write('packages/contacts/apple/ContactStore.swift', contactsOrig);
+  write('scripts/app.mjs', appOrig);
+  write('scripts/linked-plan.mjs', linkedPlanOrig);
+
+  const compat = resolve(fileURLToPath(new URL('./apple-linux-compat.py', import.meta.url)));
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.EXACT_OTA_TOOLS_READY;
+
+  // `shared` mode patches only non-receipt shared scripts (app.mjs + linked-plan.mjs when OTA tools ready)
+  // before parallel fan-out, leaving Apple host files untouched.
+  execFileSync('python3', [compat, sdk, 'shared'], { env: { ...cleanEnv, EXACT_OTA_TOOLS_READY: '1' }, stdio: 'pipe' });
+  assert.match(readFileSync(join(sdk, 'scripts/app.mjs'), 'utf8'), /aarch64-apple-darwin/);
+  assert.match(readFileSync(join(sdk, 'scripts/linked-plan.mjs'), 'utf8'), /exact-js-bake/);
+  assert.equal(readFileSync(join(sdk, 'host/apple/build.mjs'), 'utf8'), buildOrig);
+  assert.equal(readFileSync(join(sdk, 'host/apple/assets.mjs'), 'utf8'), assetsOrig);
+  assert.equal(readFileSync(join(sdk, 'host/apple/bundle.mjs'), 'utf8'), bundleOrig);
+  assert.equal(readFileSync(join(sdk, 'packages/contacts/apple/ContactStore.swift'), 'utf8'), contactsOrig);
+
+  // Restore shared scripts to test standalone ios-xcode & macos modes.
+  writeFileSync(join(sdk, 'scripts/app.mjs'), appOrig);
+  writeFileSync(join(sdk, 'scripts/linked-plan.mjs'), linkedPlanOrig);
+
+  // Without EXACT_OTA_TOOLS_READY (xcode-27 build): only build.mjs changes.
+  execFileSync('python3', [compat, sdk, 'ios-xcode'], { env: cleanEnv, stdio: 'pipe' });
+  const patchedOnce = readFileSync(join(sdk, 'host/apple/build.mjs'), 'utf8');
+  assert.match(patchedOnce, /'-Xlinker', '-dead_strip_dylibs', '-Xswiftc', '-num-threads', '-Xswiftc', '4'/);
+  assert.equal(readFileSync(join(sdk, 'host/apple/assets.mjs'), 'utf8'), assetsOrig);
+  assert.equal(readFileSync(join(sdk, 'host/apple/bundle.mjs'), 'utf8'), bundleOrig);
+  assert.equal(readFileSync(join(sdk, 'packages/contacts/apple/ContactStore.swift'), 'utf8'), contactsOrig);
+  assert.equal(readFileSync(join(sdk, 'scripts/app.mjs'), 'utf8'), appOrig);
+  assert.equal(readFileSync(join(sdk, 'scripts/linked-plan.mjs'), 'utf8'), linkedPlanOrig);
+
+  // With EXACT_OTA_TOOLS_READY=1 (Ubuntu fast lane): linked-plan.mjs also gets cached baker hook; build.mjs is idempotent.
+  execFileSync('python3', [compat, sdk, 'ios-xcode'], { env: { ...cleanEnv, EXACT_OTA_TOOLS_READY: '1' }, stdio: 'pipe' });
+  assert.equal(readFileSync(join(sdk, 'host/apple/build.mjs'), 'utf8'), patchedOnce);
+  assert.match(readFileSync(join(sdk, 'scripts/linked-plan.mjs'), 'utf8'), /exact-js-bake/);
+  assert.equal(readFileSync(join(sdk, 'host/apple/assets.mjs'), 'utf8'), assetsOrig);
+  assert.equal(readFileSync(join(sdk, 'host/apple/bundle.mjs'), 'utf8'), bundleOrig);
+  assert.equal(readFileSync(join(sdk, 'packages/contacts/apple/ContactStore.swift'), 'utf8'), contactsOrig);
+
+  // Restoring build.mjs & linked-plan.mjs and applying macos compat with EXACT_OTA_TOOLS_READY=1 keeps macOS cross-build + cached baker edits intact.
+  writeFileSync(join(sdk, 'host/apple/build.mjs'), buildOrig);
+  writeFileSync(join(sdk, 'scripts/linked-plan.mjs'), linkedPlanOrig);
+  execFileSync('python3', [compat, sdk, 'macos'], { env: { ...cleanEnv, EXACT_OTA_TOOLS_READY: '1' }, stdio: 'pipe' });
+  assert.doesNotMatch(readFileSync(join(sdk, 'host/apple/build.mjs'), 'utf8'), /'-num-threads'/);
+  assert.match(readFileSync(join(sdk, 'host/apple/assets.mjs'), 'utf8'), /process\.platform === 'linux'/);
+  assert.match(readFileSync(join(sdk, 'host/apple/bundle.mjs'), 'utf8'), /process\.platform === 'linux'/);
+  assert.match(readFileSync(join(sdk, 'scripts/linked-plan.mjs'), 'utf8'), /exact-js-bake/);
+
+  // Sibling worktree matches native-fallback relative path depth to exact-sdk.
+  const exactSdk = '/home/runner/work/_temp/exact-sdk';
+  const mainShells = '/home/runner/work/disposabl/disposabl/apps/apps/.exact/shells';
+  const siblingShells = '/home/runner/work/disposabl/.exact-wt-disposabl-ios.Ab12Cd/apps/apps/.exact/shells';
+  assert.equal(relative(siblingShells, exactSdk), relative(mainShells, exactSdk));
+  assert.equal(relative(siblingShells, exactSdk), '../../../../../../_temp/exact-sdk');
+});
+
+test('deploy-all.sh preserves errexit in Apple subshells, uses unique sibling worktrees, and restores all Apple compat files', t => {
+  const deployAllPath = resolve(fileURLToPath(new URL('./deploy-all.sh', import.meta.url)));
+  const src = readFileSync(deployAllPath, 'utf8');
+
+  // Guard against Bash errexit suppression: never attach `|| rc=$?` directly to a subshell.
+  assert.doesNotMatch(src, /\)\s*>"\$STATUS_DIR\/(?:ios|macos)\.log"\s*2>&1\s*\|\|/);
+  assert.match(src, /wait "\$ios_sub" \|\| ios_rc=\$\?/);
+  assert.match(src, /wait "\$macos_sub" \|\| macos_rc=\$\?/);
+  assert.match(src, /mktemp -d "\$wt_parent\/\.exact-wt-\$\{root_name\}-\$\{plat\}\.XXXXXX"/);
+  assert.match(src, /apple-linux-compat\.py" "\$EXACT" shared/);
+  assert.match(src, /trap 'restore_apple_sdk; rm -rf "\$apple_sdk_backup"' EXIT/);
+  assert.match(src, /Apple platform lane exited with status \$rc/);
+
+  // Prove a failing planner inside a backgrounded subshell + wait aborts under set -euo pipefail
+  // and never continues to write "ok".
+  const dir = mkdtempSync(join(tmpdir(), 'exact-errexit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const resultFile = join(dir, 'ios.result');
+  const rcFile = join(dir, 'ios.rc');
+  execFileSync('bash', ['-euo', 'pipefail', '-c', `
+    run_fake() {
+      false
+      echo "ok" > ${JSON.stringify(resultFile)}
+    }
+    ios_rc=0
+    (
+      set -euo pipefail
+      run_fake
+    ) >/dev/null 2>&1 &
+    ios_sub=$!
+    wait "$ios_sub" || ios_rc=$?
+    printf '%s\\n' "$ios_rc" > ${JSON.stringify(rcFile)}
+  `], { stdio: 'pipe' });
+  assert.equal(readFileSync(rcFile, 'utf8').trim(), '1');
+  assert.equal(existsSync(resultFile), false);
 });

@@ -113,7 +113,7 @@ export function appInputs(env, _exactRef, { dir = process.cwd(), generatedEntry 
   let committedManifestRaw = null;
   if (rows.some(row => path(row) === 'app.json')) {
     try {
-      committedManifestRaw = execFileSync('git', ['show', 'HEAD:app.json'], { cwd: dir, env, encoding: 'utf8' });
+      committedManifestRaw = execFileSync('git', ['show', 'HEAD:./app.json'], { cwd: dir, env, encoding: 'utf8' });
       committedManifest = JSON.parse(committedManifestRaw);
     } catch {}
   }
