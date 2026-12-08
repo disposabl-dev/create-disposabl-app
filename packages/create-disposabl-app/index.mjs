@@ -81,6 +81,14 @@ async function createProject(directory, name, options) {
     writePersonalizedAppIcons(join(directory, "apps/apps"), name, { manifest: app, seed: name, removeStarterSvgs: true });
     await writeJson(appPath, app);
     await setNativeCallback(directory, id);
+    const sdkPkgPath = join(directory, "packages/sdk/package.json");
+    const sdkPkg = await readJson(sdkPkgPath);
+    sdkPkg.name = `${name}-sdk`;
+    sdkPkg.description = `Generated TypeScript SDK for ${name}`;
+    await writeJson(sdkPkgPath, sdkPkg);
+    const sdkReadmePath = join(directory, "packages/sdk/README.md");
+    const sdkReadme = await readFile(sdkReadmePath, "utf8");
+    await writeFile(sdkReadmePath, sdkReadme.replaceAll("@disposabl/exact-sdk", `${name}-sdk`));
     git(directory, "init", "--quiet", "--initial-branch=main");
   } catch (error) {
     await rm(directory, { recursive: true, force: true });

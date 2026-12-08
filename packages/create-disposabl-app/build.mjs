@@ -22,6 +22,7 @@ try {
     [".github/workflows/deploy.yml", join(import.meta.dirname, "templates/deploy.yml")],
     [".github/workflows/preview-video.yml", join(import.meta.dirname, "templates/preview-video.yml")],
     [".github/workflows/production.yml", join(import.meta.dirname, "templates/production.yml")],
+    [".github/workflows/publish-packages.yml", join(import.meta.dirname, "templates/publish-packages.yml")],
     [".github/workflows/submit-plugins.yml", join(import.meta.dirname, "templates/submit-plugins.yml")],
     ["disposabl.json", join(import.meta.dirname, "disposabl.json")],
     ["CLAUDE.md", join(root, "AGENTS.md")],

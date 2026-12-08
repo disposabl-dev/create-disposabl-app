@@ -244,17 +244,21 @@ CLI
   if [[ -d "$RUSTUP_HOME/toolchains" ]]; then
     sudo -n rm -rf /usr/local/rustup /usr/local/cargo 2>/dev/null || true
   fi
-  log_step "Ensure ffmpeg and OpenAI Capture (Cirro) plugin for PR verification videos"
+  log_step "Ensure ffmpeg, @disposabl/cli, and OpenAI Capture (Cirro) plugin"
   if ! command -v ffmpeg >/dev/null 2>&1; then
     sudo -n apt-get -qq -o Acquire::Retries=3 update >/dev/null 2>&1 || true
     sudo -n DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg >/dev/null 2>&1 || true
+  fi
+  if command -v npm >/dev/null 2>&1; then
+    mkdir -p "$root/cli"
+    npm install --no-audit --no-fund --prefix "$root/cli" @disposabl/cli@latest >/dev/null 2>&1 || echo "::warning::@disposabl/cli preinstall skipped" >&2
   fi
   if command -v codex >/dev/null 2>&1; then
     if [[ ! -d "$HOME/.codex/plugins/cache/openai-curated-remote/capture" ]]; then
       codex plugin add capture@openai-curated-remote || echo "::warning::codex plugin add capture@openai-curated-remote skipped" >&2
     fi
   fi
-  log_done "ffmpeg + Capture (Cirro) plugin"
+  log_done "ffmpeg + @disposabl/cli + Capture (Cirro) plugin"
 
   sudo -n apt-get clean >/dev/null 2>&1 || true
   sudo -n rm -rf /var/lib/apt/lists/* 2>/dev/null || true
