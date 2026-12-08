@@ -171,7 +171,7 @@ test('macos-release-cache patch_cargo_profile injects Swift -num-threads into cu
     const script = readFileSync(resolve(ciDir, 'macos-release-cache.sh'), 'utf8');
     const match = script.match(/patch_cargo_profile\(\) \{[\s\S]*?\n\}/);
     assert.ok(match, 'patch_cargo_profile function found');
-    execFileSync('bash', ['-euo', 'pipefail', '-c', `${match[0]}\nEXACT=${JSON.stringify(dir)} patch_cargo_profile\nEXACT=${JSON.stringify(dir)} patch_cargo_profile`], { stdio: 'pipe' });
+    execFileSync('bash', ['-euo', 'pipefail', '-c', `${match[0]}\nci_dir=${JSON.stringify(ciDir)} EXACT=${JSON.stringify(dir)} patch_cargo_profile\nci_dir=${JSON.stringify(ciDir)} EXACT=${JSON.stringify(dir)} patch_cargo_profile`], { stdio: 'pipe' });
 
     const patchedCargo = readFileSync(cargoCheck, 'utf8');
     assert.equal((patchedCargo.match(/codegen-units=16/g) ?? []).length, 1, 'Cargo profile patch is idempotent');
