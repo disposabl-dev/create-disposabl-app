@@ -81,7 +81,8 @@ TOML
 warm_game_platform() (
   local platform=$1 work seed_dir t0
   validate_platform "$platform"; : "${EXACT:?Expected EXACT}"
-  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/exact-native/cargo}" CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/exact-native/cargo}"
+  export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}"
   mkdir -p "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" "${RUNNER_TEMP:-/tmp}"
   ensure_game_toolchains "$platform"
   work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/exact-game-seed.XXXXXX"); trap 'rm -rf -- "$work"' EXIT
@@ -125,7 +126,8 @@ publish_game_cache() (
   local platform=$1 slot=${2:-"game-$1"} work archive rel_target paths=() p ver ver_prefix ptr
   validate_platform "$platform"
   : "${EXACT:?Expected EXACT}" "${EXACT_REF:?Expected EXACT_REF}" "${R2_ACCESS_KEY_ID:?}" "${R2_SECRET_ACCESS_KEY:?}" "${R2_ENDPOINT:?}" "${R2_BUCKET:?}"
-  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/exact-native/cargo}" CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/exact-native/cargo}"
+  export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}"
   warm_game_platform "$platform"
   mkdir -p "${RUNNER_TEMP:-/tmp}"
   work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/game-cache-pub.XXXXXX"); trap 'rm -rf "$work"' EXIT

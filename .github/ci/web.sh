@@ -51,7 +51,8 @@ prepare_game_web() {
   [[ "${EXACT_GAME_WEB_READY:-0}" == 1 ]] && return 0
   local pin d
   unset EXACT_REPACK_NO_RUST
-  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/exact-native/cargo}" CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/exact-native/cargo}"
+  export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}"
   if [[ "${EXACT_GAME_CACHE_READY:-0}" != 1 && -x "$ci_dir/game-cache.sh" ]]; then
     if [[ "$CARGO_TARGET_DIR" != "$HOME/.cache/exact-native/cargo" && ! -d "$CARGO_TARGET_DIR/wasm32-unknown-unknown" ]]; then
       export CARGO_TARGET_DIR="$HOME/.cache/exact-native/cargo" CARGO_BUILD_BUILD_DIR="$HOME/.cache/exact-native/cargo"

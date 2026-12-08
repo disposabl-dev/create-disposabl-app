@@ -22,7 +22,8 @@ if [[ ${1:-} == prepare ]]; then
   cat > "$root/env.sh" <<'ENV'
 exact_root="$HOME/.local/share/exact-boat"
 export EXACT="$exact_root/sdk" CARGO_HOME="$exact_root/cargo" RUSTUP_HOME="$exact_root/rustup"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$exact_root/target}" CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$exact_root/target}"
+export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}"
 boat_jobs=$(nproc 2>/dev/null || echo 4); (( boat_jobs > 1 )) && boat_jobs=$((boat_jobs - 1))
 export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$boat_jobs}"; unset boat_jobs
 export ANDROID_HOME="$exact_root/android" ANDROID_SDK_ROOT="$exact_root/android" JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 GRADLE_USER_HOME="$exact_root/gradle"
