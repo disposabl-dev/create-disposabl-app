@@ -15,7 +15,9 @@ jobs:
     if: github.repository != 'disposabl-dev/create-disposabl-app' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     permissions: { actions: read, contents: write, id-token: write }
     uses: disposabl-dev/create-disposabl-app/.github/workflows/production-macos.yml@main
-    with: { deploy_run_id: '${{ github.event.workflow_run.id || inputs.deploy_run_id }}', recover_existing: '${{ inputs.recover_existing_macos || false }}' }
+    with:
+      deploy_run_id: ${{ github.event.workflow_run.id || inputs.deploy_run_id }}
+      recover_existing: ${{ inputs.recover_existing_macos || false }}
   play:
     if: github.repository != 'disposabl-dev/create-disposabl-app' && ((github.event_name == 'workflow_dispatch' && !inputs.recover_existing_macos) || github.event.workflow_run.conclusion == 'success')
     uses: disposabl-dev/create-disposabl-app/.github/workflows/production-play.yml@main

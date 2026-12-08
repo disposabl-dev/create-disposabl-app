@@ -9,10 +9,10 @@ on:
       platform: { description: Qualify a single platform (default runs all six Ubuntu platforms), type: choice, options: [all, desktop, web, android, ios, macos, linux, windows] }
       r2_only: { description: Only rebuild & publish the R2 repack kit/SuperBases from the latest qualified cache, type: boolean, default: false }
       r2_macos_only: { description: Only rebuild & publish the macOS (xcode-27) R2 release caches from the latest qualified cache, type: boolean, default: false }
-      r2_prune_only: { description: Only migrate/prune R2 caches (keep max 2 versions per platform, delete stale/unreferenced objects), type: boolean, default: false }
+      r2_prune_only: { description: "Only migrate/prune R2 caches (keep max 2 versions per platform, delete stale/unreferenced objects)", type: boolean, default: false }
       boat_only: { description: Rebuild & publish the Boat snapshot (can be combined with r2_only / r2_macos_only), type: boolean, default: false }
       boat_fresh: { description: Start with a clean 8 vCPU Boat VM, type: boolean, default: false }
-      boat_benchmark: { description: Measure Boat cold start and released-VM resume, plus R2 mobile repacks, type: boolean, default: false }
+      boat_benchmark: { description: "Measure Boat cold start and released-VM resume, plus R2 mobile repacks", type: boolean, default: false }
       r2_benchmark: { description: Measure only the published R2 mobile repacks on clean GitHub runners, type: boolean, default: false }
 permissions: { contents: read }
 concurrency: { group: 'exact-refresh-${{ github.ref }}-${{ inputs.r2_benchmark && ''r2-benchmark'' || ''publish'' }}', cancel-in-progress: false }

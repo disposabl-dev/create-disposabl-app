@@ -15,7 +15,7 @@ jobs:
       - { name: Check out trusted delivery code, uses: actions/checkout@v7.0.1, with: { repository: disposabl-dev/create-disposabl-app, ref: main, path: trusted, persist-credentials: false } }
       - { name: Check out Exact’s signing implementation, uses: actions/checkout@v7.0.1, with: { repository: expo/exact, ref: main, path: exact-signing, persist-credentials: false } }
       - { uses: oven-sh/setup-bun@v2.2.0, with: { bun-version: '1.4.5' } }
-      - { id: notarize, name: Sign, notarize, and verify the macOS release, env: { GH_TOKEN: '${{ github.token }}', DEPLOY_RUN_ID: '${{ inputs.deploy_run_id }}', RECOVER_EXISTING_MACOS: '${{ inputs.recover_existing }}', EXACT_SIGNER: '${{ github.workspace }}/exact-signing/host/apple/assets.mjs' }, run: bun --no-env-file trusted/.github/ci/macos-deliver.mjs }
+      - { id: notarize, name: "Sign, notarize, and verify the macOS release", env: { GH_TOKEN: '${{ github.token }}', DEPLOY_RUN_ID: '${{ inputs.deploy_run_id }}', RECOVER_EXISTING_MACOS: '${{ inputs.recover_existing }}', EXACT_SIGNER: '${{ github.workspace }}/exact-signing/host/apple/assets.mjs' }, run: bun --no-env-file trusted/.github/ci/macos-deliver.mjs }
       - { name: Upload verified macOS download, if: "steps.notarize.outputs.filename != ''", uses: actions/upload-artifact@v7.0.2, with: { name: '${{ steps.notarize.outputs.filename }}', path: '${{ runner.temp }}/${{ steps.notarize.outputs.filename }}', compression-level: 0, retention-days: 7, if-no-files-found: error } }
   publish:
     needs: notarize
