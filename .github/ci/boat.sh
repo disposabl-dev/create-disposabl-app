@@ -244,6 +244,18 @@ CLI
   if [[ -d "$RUSTUP_HOME/toolchains" ]]; then
     sudo -n rm -rf /usr/local/rustup /usr/local/cargo 2>/dev/null || true
   fi
+  log_step "Ensure ffmpeg and OpenAI Capture (Cirro) plugin for PR verification videos"
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    sudo -n apt-get -qq -o Acquire::Retries=3 update >/dev/null 2>&1 || true
+    sudo -n DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg >/dev/null 2>&1 || true
+  fi
+  if command -v codex >/dev/null 2>&1; then
+    if [[ ! -d "$HOME/.codex/plugins/cache/openai-curated-remote/capture" ]]; then
+      codex plugin add capture@openai-curated-remote || echo "::warning::codex plugin add capture@openai-curated-remote skipped" >&2
+    fi
+  fi
+  log_done "ffmpeg + Capture (Cirro) plugin"
+
   sudo -n apt-get clean >/dev/null 2>&1 || true
   sudo -n rm -rf /var/lib/apt/lists/* 2>/dev/null || true
   # Drop /swapfile before snapshotting (-6 GB image); disposabl-device recreates it via fallocate on boot.
