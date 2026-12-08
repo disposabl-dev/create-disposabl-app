@@ -63,7 +63,26 @@ test("AppDrop rejects an older archive when a newer build is live", () => {
   assert.match(run.stderr, /has a newer build/);
 });
 
-function appdrop(currentVersion) {
+test("AppDrop skips cleanly when a newer live build is verified as a superseding main deploy", () => {
+  const dir = mkdtempSync(join(tmpdir(), "apple-macos-appdrop-superseded-"));
+  try {
+    const gh = `#!/bin/sh
+case "$2" in
+  repos/owner/repo/actions/workflows/deploy.yml/runs*)
+    printf '%s' '{"workflow_runs":[{"id":43,"run_number":57,"status":"in_progress","conclusion":null}]}' ;;
+  *) exit 1 ;;
+esac
+`;
+    writeFileSync(join(dir, "gh"), gh, { mode: 0o755 });
+    const run = appdrop("57", { GITHUB_REPOSITORY: "owner/repo", PATH: `${dir}:${process.env.PATH}` });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /already serves newer verified main build #57/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function appdrop(currentVersion, extraEnv = {}) {
   const dir = mkdtempSync(join(tmpdir(), "apple-macos-appdrop-"));
   try {
     const text = "verified release";
@@ -92,7 +111,7 @@ function appdrop(currentVersion) {
     return spawnSync("bun", ["--no-env-file", "--preload", preload, resolve(".github/ci/macos-appdrop.mjs"), "publish", "verified.zip"], {
       encoding: "utf8", env: { ...process.env, DEPLOY_RUN_ID: "42", RELEASE_BUILD: "56", RELEASE_BUNDLE: "example.app",
         RELEASE_DIGEST: sha, RELEASE_HEAD: "a".repeat(40), GITHUB_STEP_SUMMARY: join(dir, "summary"), ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/",
-        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture" },
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture", CI_RETRY_DELAY_MS: "0", ...extraEnv },
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

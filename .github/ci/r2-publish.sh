@@ -361,16 +361,66 @@ exact-linux-update = { path = "$EXACT/host/linux-update" }
 exact-painted = { path = "$EXACT/host/painted" }
 exact-js = { path = "$EXACT/js" }
 EOF
-      MAIN_BODY='fn main() {
+      linux_sig_args() {
+        python3 - "$1" <<'PY'
+import re, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+src = p.read_text() if p.is_file() else ""
+m = re.search(r"pub\s+fn\s+run_composed\b", src)
+if not m:
+    sys.exit(1)
+i = m.end()
+# Skip optional generic parameter list with balanced angle brackets
+while i < len(src) and src[i].isspace():
+    i += 1
+if i < len(src) and src[i] == "<":
+    depth = 0
+    while i < len(src):
+        if src[i] == "<":
+            depth += 1
+        elif src[i] == ">":
+            depth -= 1
+            if depth == 0:
+                i += 1
+                break
+        i += 1
+while i < len(src) and src[i].isspace():
+    i += 1
+if i >= len(src) or src[i] != "(":
+    sys.exit(1)
+depth = 0
+start = i + 1
+while i < len(src):
+    if src[i] == "(":
+        depth += 1
+    elif src[i] == ")":
+        depth -= 1
+        if depth == 0:
+            params = src[start:i]
+            sys.exit(0 if re.search(r"\bServices\b", params) else 1)
+    i += 1
+sys.exit(1)
+PY
+      }
+      linux_call='exact_linux::run_composed::<AppData>(&p.plan, &p.compat, composed)'
+      linux_update_call='exact_linux_update::run_composed::<AppData>(&p.plan, &p.compat, composed)'
+      if linux_sig_args "$EXACT/host/linux/src/lib.rs"; then
+        linux_call='exact_linux::run_composed::<AppData>(&p.plan, &p.compat, composed, exact_linux::Services::default())'
+      fi
+      if linux_sig_args "$EXACT/host/linux-update/src/lib.rs"; then
+        linux_update_call='exact_linux_update::run_composed::<AppData>(&p.plan, &p.compat, composed, exact_linux_update::Services::default())'
+      fi
+      MAIN_BODY="fn main() {
     let p = PAYLOAD.get_or_init(load_payload);
     let composed = exact_painted::Composed { packages: exact_packages(), hatches: None };
-    let code = if exact_logic::exact_runner::Delivery::default().with_compat(&p.compat).store == '\''0'\'' {
-        exact_linux::run_composed::<AppData>(&p.plan, &p.compat, composed)
+    let code = if exact_logic::exact_runner::Delivery::default().with_compat(&p.compat).store == '0' {
+        ${linux_call}
     } else {
-        exact_linux_update::run_composed::<AppData>(&p.plan, &p.compat, composed)
+        ${linux_update_call}
     };
     std::process::exit(code);
-}'
+}"
     else
       TARGET=x86_64-pc-windows-msvc
       BIN_NAME=TemplateBase-windows

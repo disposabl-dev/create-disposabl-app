@@ -120,10 +120,45 @@ case "$PHASE" in
     : "${R2_ACCESS_KEY_ID:?}" "${R2_SECRET_ACCESS_KEY:?}" "${R2_ENDPOINT:?}" "${R2_BUCKET:?}"
     ensure_tool zstd
     ensure_tool rclone
-    setup_sdk_and_rust
 
     work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/macos-cache-pub.XXXXXX")
     trap 'rm -rf "$work"' EXIT
+
+    # Stage & integrity-check the previous macOS R2 cache before extracting so Cargo registry,
+    # Hermes, and matching-toolchain target artifacts compile incrementally (~10-20m vs ~70m cold).
+    slot="macos-cache-${PLATFORM}"
+    prev_ptr=$(curl -fsSL --max-time 8 "${R2_BASE}/current/${slot}.json" 2>/dev/null || true)
+    prev_prefix=$(jq -r '.prefix // empty' <<< "$prev_ptr" 2>/dev/null || true)
+    if [[ -n "$prev_prefix" ]]; then
+      echo "Warm-seeding macOS ${PLATFORM} publisher from previous R2 cache (${prev_prefix})..."
+      prev_archive="$work/prev-${slot}.tar.zst"
+      if curl -fsSL --retry 2 --connect-timeout 10 "${R2_BASE}/${prev_prefix}/${slot}.tar.zst" -o "$prev_archive" && \
+         zstd -tq "$prev_archive"; then
+        if ! (zstd -dc "$prev_archive" | tar -xf - -C "$HOME"); then
+          echo "::notice::Previous macOS ${PLATFORM} R2 cache extraction failed; resetting to cold build."
+          rm -rf "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/.cargo/hermes-lean-sys" "$CARGO_TARGET_DIR"
+          mkdir -p "$CARGO_TARGET_DIR"
+        fi
+      else
+        echo "::notice::Previous macOS ${PLATFORM} R2 cache unavailable or corrupted; building cold."
+      fi
+      rm -f "$prev_archive"
+    fi
+
+    # Resolve the target Exact SDK's Rust pin BEFORE running cargo in setup_sdk_and_rust, and treat
+    # a missing or mismatched .rust-pin as a target-dir reset (keeping .cargo/registry warm).
+    bash "$ci_dir/checkout.sh" "$EXACT_REF" "$EXACT"
+    pin=$(EXACT="$EXACT" bun -e 'console.log(Bun.TOML.parse(await Bun.file(process.env.EXACT + "/rust-toolchain.toml").text()).toolchain.channel)')
+    if [[ -d "$CARGO_TARGET_DIR" && -n "$(ls -A "$CARGO_TARGET_DIR" 2>/dev/null || true)" ]]; then
+      prev_pin=$(cat "$CARGO_TARGET_DIR/.rust-pin" 2>/dev/null || true)
+      if [[ "$prev_pin" != "$pin" ]]; then
+        echo "Rust toolchain pin changed or absent (${prev_pin:-none} -> ${pin}); clearing stale target artifacts."
+        rm -rf "$CARGO_TARGET_DIR"
+        mkdir -p "$CARGO_TARGET_DIR"
+      fi
+    fi
+    setup_sdk_and_rust
+    printf '%s\n' "$pin" > "$CARGO_TARGET_DIR/.rust-pin"
 
     # Seed the starter fixture under a neutral identity with store="A" (matching production
     # updatable deploys so ExactUpdates, exact-svg-raster, and exact-canvas-vello warm the cache)

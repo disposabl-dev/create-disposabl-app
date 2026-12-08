@@ -1,6 +1,27 @@
 name: Deploy app
 on:
   workflow_call:
+    inputs:
+      build_plugins_on_pr:
+        description: Build and validate agent plugins on pull requests in addition to main pushes
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      build_number:
+        value: ${{ jobs.deploy.outputs.build_number }}
+      report_origin:
+        value: ${{ jobs.deploy.outputs.report_origin }}
+      ui_changed:
+        value: ${{ jobs.deploy.outputs.ui_changed }}
+      web_url:
+        value: ${{ jobs.deploy.outputs.web_url }}
+      preview_origin:
+        value: ${{ jobs.deploy.outputs.preview_origin }}
+      exact_ref:
+        value: ${{ jobs.deploy.outputs.exact_ref }}
+      r2_common_prefix:
+        value: ${{ jobs.deploy.outputs.r2_common_prefix }}
     secrets:
       CONVEX_DEPLOY_KEY: { required: false }
       CONVEX_DEPLOY_KEY_PREVIEW: { required: false }
@@ -59,6 +80,7 @@ jobs:
         name: Resolve enabled platforms & build number
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_PLUGINS_ON_PR: ${{ inputs.build_plugins_on_pr }}
         run: |
           set -euo pipefail
           offset=0
@@ -71,7 +93,7 @@ jobs:
             const production = process.env.GITHUB_EVENT_NAME === "push";
             const web = ["web", "api", "mcp"].filter(name => platform[name]);
             const native = production ? [...platform.mobile, ...platform.desktop] : [];
-            const plugins = production ? [...platform.plugins] : [];
+            const plugins = (production || process.env.BUILD_PLUGINS_ON_PR === "true") ? [...platform.plugins] : [];
             const { serviceOrigin } = await Bun.file("disposabl.json").json();
             const origin = typeof serviceOrigin === "string" && /^https:\/\/[a-z0-9.-]+$/.test(serviceOrigin) ? serviceOrigin : "";
             console.log(`report_origin=${origin}\nweb=${platform.web}\nweb_platforms=${JSON.stringify(web)}\nnative=${JSON.stringify(native)}\nplugins=${JSON.stringify(plugins)}`);
@@ -80,6 +102,8 @@ jobs:
           ui_changed=false
           if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.event.pull_request.head.repo.full_name }}" == "${{ github.repository }}" && "${{ github.actor }}" != "dependabot[bot]" ]]; then
             report=true
+          fi
+          if [[ "${{ github.event_name }}" == "pull_request" && ( "$report" == "true" || "${GITHUB_REPOSITORY:-}" == "disposabl-dev/disposabl" ) ]]; then
             pr_files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${{ github.event.pull_request.number }}/files?per_page=100" --paginate --jq '.[].filename' 2>/dev/null || true)
             if [[ -z "$pr_files" ]] || grep -Eq '^(apps/apps/|packages/disposabl-kit/client/|packages/preview-e2e/)' <<< "$pr_files"; then
               ui_changed=true
