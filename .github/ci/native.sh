@@ -170,7 +170,15 @@ PYCODE
         actual=$(awk -F 'certificate SHA-256 digest: ' '/certificate SHA-256 digest:/ {print tolower($NF)}' "$signing/cert.txt" | sort -u)
         [[ "$expected" =~ ^[0-9a-f]{64}$ && "$actual" == "$expected" ]] || {
           echo "APK signing key mismatch. Expected $expected. Found ${actual:-no certificate}." >&2; exit 1;
-        } ;;
+        }
+        if [[ ( "${GITHUB_EVENT_NAME:-}" == push || "${EXACT_BUILD_AAB:-0}" == 1 ) && -f "$ci_dir/apk-to-aab.mjs" ]]; then
+          bun --no-env-file "$ci_dir/apk-to-aab.mjs" \
+            --apk "$out/app.apk" \
+            --out "$out/app.aab" \
+            --keystore "$EXACT_KEYSTORE" \
+            --ks-pass-env EXACT_KEYSTORE_PASSWORD \
+            --ks-alias "$EXACT_KEY_ALIAS"
+        fi ;;
       ios)
         bun exact.mjs ios --device --release --unsigned --archive "$out/app.ipa" --json > "$out/build.json"
         unzip -tq "$out/app.ipa" >/dev/null
@@ -257,7 +265,15 @@ PYCODE
         actual=$(awk -F 'certificate SHA-256 digest: ' '/certificate SHA-256 digest:/ {print tolower($NF)}' "$signing/cert.txt" | sort -u)
         [[ "$expected" =~ ^[0-9a-f]{64}$ && "$actual" == "$expected" ]] || {
           echo "APK signing key mismatch. Expected $expected. Found ${actual:-no certificate}." >&2; exit 1;
-        } ;;
+        }
+        if [[ ( "${GITHUB_EVENT_NAME:-}" == push || "${EXACT_BUILD_AAB:-0}" == 1 ) && -f "$ci_dir/apk-to-aab.mjs" ]]; then
+          bun --no-env-file "$ci_dir/apk-to-aab.mjs" \
+            --apk "$out/app.apk" \
+            --out "$out/app.aab" \
+            --keystore "$EXACT_KEYSTORE" \
+            --ks-pass-env EXACT_KEYSTORE_PASSWORD \
+            --ks-alias "$EXACT_KEY_ALIAS"
+        fi ;;
       ios)
         export EXACT_APPLE_SDK="$EXACT_APPLE_ROOT/ios" EXACT_EXPERIMENTAL=1 EXACT_UPDATE_TRUST="${EXACT_UPDATE_TRUST:-development}"
         export EXACT_REPACK_ALLOW_PRODUCTION=1 EXACT_REPACK_FAST_RECEIPT=1 EXACT_REPACK_RECEIPT_HELPER="$ci_dir/repack-receipt.mjs"
@@ -326,6 +342,37 @@ PYCODE
         jq -cn --arg packageId "$package_id" --argjson buildNumber "$EXACT_BUILD_NUMBER" \
           '{packageId: $packageId, buildNumber: $buildNumber, notarizationPending: true}' > "$installer"
         echo 'Mac archive is ready for Apple notarization. Publishing after Apple accepts it.'
+        exit 0
+      fi
+    fi
+    if [[ "$platform" == android && "${GITHUB_EVENT_NAME:-}" == push && "${REPORT_ORIGIN:-}" == https://www.disposabl.dev && -s "$out/app.aab" && -f "$ci_dir/play-deliver.mjs" ]]; then
+      play_enabled=$(bun --no-env-file "$ci_dir/play-deliver.mjs" policy 2>/dev/null || echo false)
+      if [[ "$play_enabled" == true ]]; then
+        : "${GH_TOKEN:?Missing GH_TOKEN for Google Play release publish}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
+        package_id=$(jq -er '.host.android.id // .app.id // .id' app.json)
+        app_ver="${EXACT_VERSION:-$(jq -er '.version // "0.1.0"' app.json)}"
+        tag="exact-android-v${app_ver}-b${EXACT_BUILD_NUMBER}"
+        title="Android v${app_ver} (#${EXACT_BUILD_NUMBER})"
+        notes="Automated Android App Bundle v${app_ver} (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
+        if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$tag" "$out/app.aab" --clobber -R "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --title "$title" --notes "$notes" -R "$GITHUB_REPOSITORY"
+        else
+          gh release create "$tag" "$out/app.aab" \
+            -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$title" \
+            --notes "$notes"
+        fi
+        play_url="https://play.google.com/apps/testing/${package_id}"
+        artifact_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/app.aab"
+        jq -cn \
+          --arg url "$play_url" \
+          --arg artifactUrl "$artifact_url" \
+          --arg packageId "$package_id" \
+          --argjson buildNumber "$EXACT_BUILD_NUMBER" \
+          '{url: $url, artifactUrl: $artifactUrl, packageId: $packageId, buildNumber: $buildNumber, playPending: true}' > "$installer"
+        echo "Android App Bundle is ready for Google Play internal testing ($play_url). Skipping AppDrop/APK publication."
         exit 0
       fi
     fi
@@ -472,27 +519,31 @@ PYCODE
       asset_name=$(basename "$file")
       label=$([[ "$platform" == android ]] && echo Android || echo iOS)
       release_flags=()
-      if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && -n "${PR_NUMBER:-}" ]]; then
-        tag="exact-${platform}-pr-${PR_NUMBER}"
-        title="${label} PR #${PR_NUMBER} (#${EXACT_BUILD_NUMBER})"
-        notes="Automated ${label} PR #${PR_NUMBER} preview (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
-        release_flags=(--prerelease)
-      else
-        tag="exact-${platform}-v${app_ver}-b${EXACT_BUILD_NUMBER}"
-        title="${label} v${app_ver} (#${EXACT_BUILD_NUMBER})"
-        notes="Automated ${label} release v${app_ver} (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
-      fi
-      if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-        gh release upload "$tag" "$file" --clobber -R "$GITHUB_REPOSITORY"
-        gh release edit "$tag" --title "$title" --notes "$notes" ${release_flags[@]+"${release_flags[@]}"} -R "$GITHUB_REPOSITORY"
-      else
-        gh release create "$tag" "$file" \
-          -R "$GITHUB_REPOSITORY" \
-          --target "$GITHUB_SHA" \
-          --title "$title" \
-          --notes "$notes" \
-          ${release_flags[@]+"${release_flags[@]}"}
-      fi
+        if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && -n "${PR_NUMBER:-}" ]]; then
+          tag="exact-${platform}-pr-${PR_NUMBER}"
+          title="${label} PR #${PR_NUMBER} (#${EXACT_BUILD_NUMBER})"
+          notes="Automated ${label} PR #${PR_NUMBER} preview (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
+          release_flags=(--prerelease)
+        else
+          tag="exact-${platform}-v${app_ver}-b${EXACT_BUILD_NUMBER}"
+          title="${label} v${app_ver} (#${EXACT_BUILD_NUMBER})"
+          notes="Automated ${label} release v${app_ver} (build #${EXACT_BUILD_NUMBER}) from commit ${GITHUB_SHA}."
+        fi
+        release_files=("$file")
+        if [[ "$platform" == android && "${GITHUB_EVENT_NAME:-}" != pull_request && -s "$out/app.aab" ]]; then
+          release_files+=("$out/app.aab")
+        fi
+        if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$tag" "${release_files[@]}" --clobber -R "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --title "$title" --notes "$notes" ${release_flags[@]+"${release_flags[@]}"} -R "$GITHUB_REPOSITORY"
+        else
+          gh release create "$tag" "${release_files[@]}" \
+            -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$title" \
+            --notes "$notes" \
+            ${release_flags[@]+"${release_flags[@]}"}
+        fi
       artifact_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${asset_name}"
     fi
     sparkle_json='{}'

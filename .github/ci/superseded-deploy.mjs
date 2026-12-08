@@ -80,6 +80,32 @@ export function findSupersedingIosRelease(repo, runId, currentBuildNumber) {
 }
 
 /**
+ * Confirm a newer main `Deploy app` run actually published a newer verified Android App Bundle (.aab).
+ * Returns the superseding build number, or `null` if not confirmed.
+ */
+export function findSupersedingAndroidRelease(repo, runId, currentBuildNumber) {
+  const curBuild = Number(currentBuildNumber);
+  if (!Number.isSafeInteger(curBuild) || curBuild < 1) return null;
+  const offset = buildNumberOffset(repo);
+  const newerRuns = listNewerActiveOrCompletedMainDeployRuns(repo, { currentRunId: runId });
+  const newerBuilds = new Set(newerRuns.map((r) => Number(r.run_number) + offset));
+  if (newerBuilds.size === 0) return null;
+
+  const releases = ghJson(`repos/${repo}/releases?per_page=25`);
+  if (!Array.isArray(releases)) return null;
+  for (const rel of releases) {
+    if (!rel || rel.draft || rel.prerelease) continue;
+    const match = /^exact-android-v\d+\.\d+\.\d+-b(\d+)$/.exec(rel.tag_name ?? "");
+    if (!match) continue;
+    const relBuild = Number(match[1]);
+    if (relBuild <= curBuild || !newerBuilds.has(relBuild)) continue;
+    const hasAab = (rel.assets ?? []).some((a) => a?.name === "app.aab" && a?.state === "uploaded");
+    if (hasAab) return relBuild;
+  }
+  return null;
+}
+
+/**
  * Confirm a newer main `Deploy app` run actually uploaded a newer verified macOS candidate artifact.
  * Returns the superseding build number, or `null` if not confirmed.
  */

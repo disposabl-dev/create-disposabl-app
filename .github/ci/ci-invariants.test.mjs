@@ -17,6 +17,7 @@ test("all core CI shell scripts pass bash -n syntax check", () => {
     "native.sh",
     "r2-kit.sh",
     "r2-publish.sh",
+    "play-candidate.sh",
     "testflight-candidate.sh",
   ];
   for (const name of scripts) {
