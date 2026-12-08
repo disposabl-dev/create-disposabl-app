@@ -27,7 +27,7 @@ jobs:
       - run: |
           bun install --frozen-lockfile
           bun test packages/backend/tests/config.test.ts packages/backend/tests/platform-compat.test.ts packages/backend/tests/changelog.test.ts packages/backend/tests/feedback.test.ts
-          node --test .github/ci/proof-video.test.mjs .github/ci/testflight-deliver.test.mjs .github/ci/macos-deliver.test.mjs
+          node --test .github/ci/proof-video.test.mjs .github/ci/publish-npm.test.mjs .github/ci/testflight-deliver.test.mjs .github/ci/macos-deliver.test.mjs
       - working-directory: packages/create-disposabl-app
         run: |
           node --test ../../.github/ci/updates.test.mjs ../../.github/ci/plugins.test.mjs ../../.github/ci/game-cache.test.mjs ../../.github/ci/sparkle.test.mjs ../../.github/ci/windows-custom-base.test.mjs ../../.github/ci/patch-exact-sdk.test.mjs
