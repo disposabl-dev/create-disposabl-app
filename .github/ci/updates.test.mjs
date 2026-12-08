@@ -61,7 +61,7 @@ function fixture(platform, seed = false) {
     defaultRelease: () => 'fixture',
     publishStream: async args => {
       publishes++;
-      assert.equal(args.release, 'fixture-src-' + fingerprint);
+      assert.equal(args.release, 'fixture-src-' + fingerprint.slice(0, 32));
       return { action: 'published', seq: 1 };
     },
   };
@@ -292,7 +292,7 @@ test('web-only assets, other-platform files, and OTA assets stay off native rebu
   assert.equal(updateSigner(key, signerScope(env, 'ios'), canonical).publicKey, baseIosKey);
 
   const state = fixture('ios');
-  state.found[0].head.release = `fixture-bin-${afterGradle.ios.binaryTag}-src-${afterGradle.ios.fingerprint}`;
+  state.found[0].head.release = `fixture-bin-${afterGradle.ios.binaryTag}-src-${afterGradle.ios.fingerprint.slice(0, 32)}`;
   const iconOutcome = await deliver({
     sdk: state.sdk, app: { dir: '.', workspace: '.', target: '.', manifest: { deploy: releaseDelivery({}, 'ios', signer.publicKey) } },
     origin: {}, platform: 'ios', channel: 'base-ios-1', signer,
@@ -301,6 +301,24 @@ test('web-only assets, other-platform files, and OTA assets stay off native rebu
   });
   assert.equal(iconOutcome, 'native');
   assert.deepEqual(state.counts(), [0, 0]);
+
+  // Published release name with realistic defaultRelease + binaryTag + srcTag stays well under AppDrop's 128-char segment limit.
+  const publishState = fixture('android');
+  let publishedRelease = '';
+  publishState.sdk.defaultRelease = () => 'r-20261208T062821.530Z-2ea8ad2-fa11e8b71f90d58c';
+  publishState.sdk.publishStream = async args => {
+    publishedRelease = args.release;
+    return { action: 'published', seq: 2 };
+  };
+  const pubOutcome = await deliver({
+    sdk: publishState.sdk, app: { dir: '.', workspace: '.', target: '.', manifest: { deploy: releaseDelivery({}, 'android', signer.publicKey) } },
+    origin: {}, platform: 'android', channel: 'base-android-1', signer,
+    fingerprint: afterIcon.android.fingerprint, binaryTag: afterIcon.android.binaryTag, seed: false,
+    env: { GITHUB_SHA: 'a'.repeat(40), EXACT_OTA_TOOLS_READY: '1' },
+  });
+  assert.equal(pubOutcome, 'published');
+  assert.ok(`${publishedRelease}.json`.length <= 120, `release filename too long for AppDrop: ${publishedRelease}.json (${publishedRelease.length + 5})`);
+  assert.match(publishedRelease, /-bin-[a-f0-9]{12}-src-[a-f0-9]{32}$/);
 });
 
 test('native planning materializes an offline entry and fingerprints it consistently through seeding', t => {
