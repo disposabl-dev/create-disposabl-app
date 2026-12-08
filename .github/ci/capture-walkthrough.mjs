@@ -1,83 +1,45 @@
 #!/usr/bin/env bun
-/**
- * Universal Live Walkthrough Recorder (Codex, Claude Code, Antigravity, CI).
- *
- * Zero-dependency Chromium CDP screencast + interactive cursor/click-ripple recorder.
- * Works out of the box in any generated Disposabl app with only Chrome/Chromium + FFmpeg
- * (no Playwright npm dependency required), and emits a Cirro-compatible event journal
- * (`events.json`) + raw PNG frames + encoded H.264 MP4 (and optional VP9 WebM).
- *
- * Usage:
- *   bun capture-walkthrough.mjs \
- *     --url <https://preview-url> \
- *     --out-dir <dir> \
- *     [--viewport 1280x800] \
- *     [--actions <actions.json>] \
- *     [--cursor-overlay | --raw-for-cirro] \
- *     [--duration 8] \
- *     [--fps 24]
- */
-
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-function parseArgs(argv) {
-  const opts = {};
-  const flags = new Set();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function parseArgs(argv) {
+  const opts = {}, flags = new Set();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) continue;
-    const key = a.slice(2);
-    const next = argv[i + 1];
-    if (!next || next.startsWith("--")) {
-      flags.add(key);
-    } else {
-      opts[key] = next;
-      i++;
-    }
+    const key = a.slice(2), next = argv[i + 1];
+    if (!next || next.startsWith("--")) flags.add(key);
+    else { opts[key] = next; i++; }
   }
   return { opts, flags };
 }
 
-function which(bin) {
+export function which(bin) {
   const res = spawnSync(process.platform === "win32" ? "where" : "which", [bin], { encoding: "utf8" });
-  if (res.status === 0) {
-    const first = (res.stdout || "").trim().split(/\r?\n/)[0];
-    if (first && existsSync(first)) return first;
-  }
-  return null;
+  const first = res.status === 0 ? (res.stdout || "").trim().split(/\r?\n/)[0] : "";
+  return first && existsSync(first) ? first : null;
 }
 
 export function findChrome() {
-  const candidates = [
-    process.env.CHROME,
-    process.env.PLAYWRIGHT_CHROME,
+  for (const c of [
+    process.env.CHROME, process.env.PLAYWRIGHT_CHROME,
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/usr/bin/google-chrome",
-    "/usr/bin/google-chrome-stable",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].filter(Boolean);
-  for (const c of candidates) {
-    if (existsSync(c)) return c;
-  }
-  const pwRoots = [
-    process.env.PLAYWRIGHT_BROWSERS_PATH,
-    "/opt/disposabl-devices/ms-playwright",
-    join(process.env.HOME || "", ".cache/ms-playwright"),
-    join(process.env.HOME || "", "Library/Caches/ms-playwright"),
-  ].filter(Boolean);
-  for (const root of pwRoots) {
+    "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+  ].filter(Boolean)) if (existsSync(c)) return c;
+  for (const root of [
+    process.env.PLAYWRIGHT_BROWSERS_PATH, "/opt/disposabl-devices/ms-playwright",
+    join(process.env.HOME || "", ".cache/ms-playwright"), join(process.env.HOME || "", "Library/Caches/ms-playwright"),
+  ].filter(Boolean)) {
     if (!existsSync(root)) continue;
     for (const entry of readdirSync(root).sort().reverse()) {
       if (!entry.startsWith("chromium")) continue;
       for (const rel of [
-        "chrome-linux/chrome",
-        "chrome-linux64/chrome",
-        "chrome-headless-shell-linux64/chrome-headless-shell",
+        "chrome-linux/chrome", "chrome-linux64/chrome", "chrome-headless-shell-linux64/chrome-headless-shell",
         "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
         "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
       ]) {
@@ -89,27 +51,18 @@ export function findChrome() {
   return null;
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
 class CdpClient {
   constructor(ws) {
-    this.ws = ws;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
+    this.ws = ws; this.nextId = 1; this.pending = new Map();
     ws.addEventListener("message", (event) => {
       const msg = JSON.parse(String(event.data));
       if (msg.id && this.pending.has(msg.id)) {
         const { resolve: res, reject: rej } = this.pending.get(msg.id);
         this.pending.delete(msg.id);
-        if (msg.error) rej(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
-        else res(msg.result);
-      } else if (msg.method) {
-        for (const fn of this.listeners.get(msg.method) || []) fn(msg.params);
+        msg.error ? rej(new Error(`CDP ${msg.error.code}: ${msg.error.message}`)) : res(msg.result);
       }
     });
   }
-
   send(method, params = {}) {
     const id = this.nextId++;
     return new Promise((res, rej) => {
@@ -117,431 +70,224 @@ class CdpClient {
       this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
-
-  on(method, fn) {
-    if (!this.listeners.has(method)) this.listeners.set(method, []);
-    this.listeners.get(method).push(fn);
-  }
-
-  close() {
-    try { this.ws.close(); } catch {}
-  }
+  close() { try { this.ws.close(); } catch {} }
 }
 
 async function launchChromeCdp(chromePath, width, height, profileDir) {
   const proc = spawn(chromePath, [
-    "--headless=new",
-    "--no-sandbox",
-    "--disable-gpu",
-    "--disable-dev-shm-usage",
-    "--hide-scrollbars",
-    "--mute-audio",
-    "--disable-background-timer-throttling",
-    "--disable-renderer-backgrounding",
-    "--remote-debugging-port=0",
-    `--user-data-dir=${profileDir}`,
-    `--window-size=${width},${height}`,
-    "about:blank",
+    "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars",
+    "--mute-audio", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+    "--remote-debugging-port=0", `--user-data-dir=${profileDir}`, `--window-size=${width},${height}`, "about:blank",
   ], { stdio: ["ignore", "pipe", "pipe"] });
-
   let stderr = "";
   const wsBrowserUrl = await new Promise((res, rej) => {
-    const timer = setTimeout(() => rej(new Error(`Timed out waiting for Chrome DevTools endpoint: ${stderr.slice(-400)}`)), 20_000);
+    const timer = setTimeout(() => rej(new Error(`Timed out waiting for Chrome DevTools: ${stderr.slice(-400)}`)), 20_000);
     proc.stderr.on("data", (chunk) => {
       stderr += chunk.toString("utf8");
       const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) {
-        clearTimeout(timer);
-        res(m[1]);
-      }
+      if (m) { clearTimeout(timer); res(m[1]); }
     });
-    proc.on("exit", (code) => {
-      clearTimeout(timer);
-      rej(new Error(`Chrome exited early (${code}): ${stderr.slice(-400)}`));
-    });
+    proc.on("exit", (code) => { clearTimeout(timer); rej(new Error(`Chrome exited (${code}): ${stderr.slice(-400)}`)); });
   });
-
   const baseHttp = wsBrowserUrl.replace(/^ws:\/\//, "http://").replace(/\/devtools\/.*$/, "");
-  let pageTarget = null;
-  for (let i = 0; i < 20; i++) {
+  let target = null;
+  for (let i = 0; i < 20 && !target; i++) {
     const list = await fetch(`${baseHttp}/json/list`).then((r) => r.json()).catch(() => []);
-    pageTarget = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-    if (pageTarget) break;
-    await sleep(100);
+    target = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+    if (!target) await sleep(100);
   }
-  if (!pageTarget) throw new Error("Chrome started but no page target was exposed over CDP.");
-
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
-  await new Promise((res, rej) => {
-    ws.addEventListener("open", res, { once: true });
-    ws.addEventListener("error", rej, { once: true });
-  });
+  if (!target) throw new Error("Chrome exposed no CDP page target.");
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.addEventListener("open", res, { once: true }); ws.addEventListener("error", rej, { once: true }); });
   return { proc, cdp: new CdpClient(ws) };
 }
 
-const CURSOR_OVERLAY_SCRIPT = `(() => {
+const CURSOR_SCRIPT = `(() => {
   if (window.__disposablCursor) return;
-  const style = document.createElement("style");
-  style.id = "__disposabl_cursor_style";
-  style.textContent = \`
-    * { cursor: none !important; }
-    #__disposabl_pointer {
-      position: fixed; left: 0; top: 0; z-index: 2147483647; pointer-events: none;
-      width: 24px; height: 24px; transform: translate3d(-100px, -100px, 0);
-      filter: drop-shadow(0 2px 6px rgba(0,0,0,0.45));
-      transition: transform 70ms linear;
-    }
-    .__disposabl_ripple {
-      position: fixed; z-index: 2147483646; pointer-events: none;
-      width: 34px; height: 34px; margin-left: -17px; margin-top: -17px;
-      border-radius: 999px; border: 2.5px solid rgba(74, 143, 255, 0.92);
-      background: rgba(74, 143, 255, 0.22);
-      animation: __disposabl_ripple_anim 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-    }
-    @keyframes __disposabl_ripple_anim {
-      0% { transform: scale(0.35); opacity: 0.95; }
-      100% { transform: scale(1.65); opacity: 0; }
-    }
-  \`;
-  document.head.appendChild(style);
-  const el = document.createElement("div");
-  el.id = "__disposabl_pointer";
-  el.innerHTML = \`<svg viewBox="0 0 24 24" width="24" height="24" fill="none">
-    <path d="M5 3L19 12.5L12.2 13.7L9.3 20.5L5 3Z" fill="#0b0d11" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/>
-  </svg>\`;
+  const s = document.createElement("style");
+  s.textContent = "*{cursor:none!important}#__dp{position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;width:24px;height:24px;transform:translate3d(-100px,-100px,0);transition:transform 70ms linear}.__dr{position:fixed;z-index:2147483646;pointer-events:none;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:999px;border:2.5px solid rgba(74,143,255,.92);background:rgba(74,143,255,.22);animation:__dra 520ms ease-out forwards}@keyframes __dra{0%{transform:scale(.35);opacity:.95}100%{transform:scale(1.65);opacity:0}}";
+  document.head.appendChild(s);
+  const el = document.createElement("div"); el.id = "__dp";
+  el.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M5 3L19 12.5L12.2 13.7L9.3 20.5L5 3Z" fill="#0b0d11" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg>';
   document.documentElement.appendChild(el);
   window.__disposablCursor = {
-    move(x, y) { el.style.transform = \`translate3d(\${x}px, \${y}px, 0)\`; },
+    move(x, y) { el.style.transform = "translate3d(" + x + "px," + y + "px,0)"; },
     click(x, y) {
-      el.style.transform = \`translate3d(\${x}px, \${y}px, 0) scale(0.86)\`;
-      setTimeout(() => { el.style.transform = \`translate3d(\${x}px, \${y}px, 0)\`; }, 130);
-      const r = document.createElement("div");
-      r.className = "__disposabl_ripple";
-      r.style.left = x + "px";
-      r.style.top = y + "px";
-      document.documentElement.appendChild(r);
-      setTimeout(() => r.remove(), 560);
+      el.style.transform = "translate3d(" + x + "px," + y + "px,0) scale(.86)";
+      setTimeout(() => { el.style.transform = "translate3d(" + x + "px," + y + "px,0)"; }, 130);
+      const r = document.createElement("div"); r.className = "__dr"; r.style.left = x + "px"; r.style.top = y + "px";
+      document.documentElement.appendChild(r); setTimeout(() => r.remove(), 560);
     },
   };
 })();`;
 
+const HIDE_CURSOR_SCRIPT = `(() => { if (document.getElementById("__dhc")) return; const s = document.createElement("style"); s.id = "__dhc"; s.textContent = "*{cursor:none!important}"; (document.head || document.documentElement).appendChild(s); })();`;
+
 async function evalJs(cdp, expression) {
-  const res = await cdp.send("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (res.exceptionDetails) {
-    throw new Error(`Page eval error: ${res.exceptionDetails.text}`);
-  }
+  const res = await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  if (res.exceptionDetails) throw new Error(`Page eval error: ${res.exceptionDetails.text}`);
   return res.result?.value;
 }
 
-export async function recordWalkthrough({
-  url,
-  outDir,
-  width = 1280,
-  height = 800,
-  fps = 24,
-  actions = null,
-  rawForCirro = false,
-  colorScheme = null,
-}) {
-  const chrome = findChrome();
-  if (!chrome) throw new Error("Chromium/Chrome was not found in PATH or Playwright cache.");
-  const ffmpeg = which("ffmpeg");
-  if (!ffmpeg) throw new Error("ffmpeg is required to encode walkthrough videos.");
-
-  mkdirSync(outDir, { recursive: true });
+export async function recordWalkthrough({ url, outDir, width = 1280, height = 800, fps = 24, actions = null, rawForCirro = false, colorScheme = null }) {
+  const chrome = findChrome(), ffmpeg = which("ffmpeg");
+  if (!chrome) throw new Error("Chromium/Chrome not found.");
+  if (!ffmpeg) throw new Error("ffmpeg is required.");
+  mkdirSync(join(outDir, "frames"), { recursive: true });
   const framesDir = join(outDir, "frames");
-  mkdirSync(framesDir, { recursive: true });
   const profileDir = join(tmpdir(), `disposabl-cdp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   mkdirSync(profileDir, { recursive: true });
 
   const { proc, cdp } = await launchChromeCdp(chrome, width, height, profileDir);
-  const events = [];
-  const cirroEvents = [];
-  const highlights = [];
-  const beats = [];
-  const frames = [];
-  let startTimeMs = 0;
-  let firstFrameTimeMs = 0;
+  const events = [], cirroEvents = [], highlights = [], beats = [], frames = [];
+  let startMs = 0, firstFrameMs = 0;
 
   try {
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
-    await cdp.send("Emulation.setDeviceMetricsOverride", {
-      width,
-      height,
-      deviceScaleFactor: 1,
-      mobile: width <= 480,
-    });
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width <= 480 });
     if (colorScheme === "dark" || colorScheme === "light") {
-      await cdp.send("Emulation.setEmulatedMedia", {
-        features: [{ name: "prefers-color-scheme", value: colorScheme }],
-      });
+      await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: colorScheme }] });
     }
-
     await cdp.send("Page.navigate", { url });
-    // Wait for page load + initial hydration/paint
     for (let i = 0; i < 40; i++) {
-      const ready = await evalJs(cdp, `document.readyState === "complete"`).catch(() => false);
-      if (ready) break;
+      if (await evalJs(cdp, 'document.readyState === "complete"').catch(() => false)) break;
       await sleep(250);
     }
     await sleep(900);
+    await evalJs(cdp, rawForCirro ? HIDE_CURSOR_SCRIPT : CURSOR_SCRIPT).catch(() => {});
 
-    const hideCursorScript = `(() => {
-      if (document.getElementById("__disposabl_hide_cursor")) return;
-      const s = document.createElement("style");
-      s.id = "__disposabl_hide_cursor";
-      s.textContent = "* { cursor: none !important; }";
-      (document.head || document.documentElement).appendChild(s);
-    })()`;
-    if (rawForCirro) {
-      await evalJs(cdp, hideCursorScript).catch(() => {});
-    } else {
-      await evalJs(cdp, CURSOR_OVERLAY_SCRIPT);
-    }
-
-    const clampX = (v) => Math.max(0, Math.min(width - 1, Math.round(v)));
-    const clampY = (v) => Math.max(0, Math.min(height - 1, Math.round(v)));
+    const clamp = (v, max) => Math.max(0, Math.min(max - 1, Math.round(v)));
     const clampRect = (r) => {
       if (!r || !(r.width > 0) || !(r.height > 0)) return null;
-      const pad = 8;
-      const x = Math.max(0, Math.floor(r.left - pad));
-      const y = Math.max(0, Math.floor(r.top - pad));
-      const maxW = width - x;
-      const maxH = height - y;
-      const w = Math.min(maxW, Math.ceil(r.width + pad * 2));
-      const h = Math.min(maxH, Math.ceil(r.height + pad * 2));
+      const x = Math.max(0, Math.floor(r.left - 8)), y = Math.max(0, Math.floor(r.top - 8));
+      const w = Math.min(width - x, Math.ceil(r.width + 16)), h = Math.min(height - y, Math.ceil(r.height + 16));
       return w >= 12 && h >= 12 ? { x, y, width: w, height: h } : null;
     };
-    const nowSourceMs = () => Math.max(0, Date.now() - (firstFrameTimeMs || startTimeMs));
+    const nowMs = () => Math.max(0, Date.now() - (firstFrameMs || startMs));
 
-    // Frame sampling loop via Page.captureScreenshot at steady cadence (deterministic even on static frames)
     let recording = true;
-    startTimeMs = Date.now();
+    startMs = Date.now();
     const intervalMs = Math.max(40, Math.round(1000 / Math.min(fps, 15)));
     const captureLoop = (async () => {
-      let idx = 0;
-      while (recording) {
+      for (let idx = 0; recording; idx++) {
         const t0 = Date.now();
         try {
           const shot = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true });
-          const capturedAt = Date.now();
-          if (idx === 0) firstFrameTimeMs = capturedAt;
-          const tsMs = capturedAt - firstFrameTimeMs;
+          const ts = Date.now();
+          if (idx === 0) firstFrameMs = ts;
           const file = `frame-${String(idx).padStart(5, "0")}.png`;
           writeFileSync(join(framesDir, file), Buffer.from(shot.data, "base64"));
-          frames.push({ file, tsMs });
-          idx++;
-        } catch {
-          break;
-        }
-        const elapsed = Date.now() - t0;
-        if (elapsed < intervalMs) await sleep(intervalMs - elapsed);
+          frames.push({ file, tsMs: ts - firstFrameMs });
+        } catch { break; }
+        const dt = Date.now() - t0;
+        if (dt < intervalMs) await sleep(intervalMs - dt);
       }
     })();
-
-    // Wait for frame 0 before dispatching pointer/keyboard events so Cirro source_ms aligns with frame 0.
     for (let i = 0; i < 60 && frames.length === 0; i++) await sleep(50);
 
-    let curX = clampX(width * 0.5);
-    let curY = clampY(height * 0.45);
-    cirroEvents.push({ type: "move", source_ms: nowSourceMs(), position: { x: curX, y: curY } });
+    let curX = clamp(width * 0.5, width), curY = clamp(height * 0.45, height);
+    cirroEvents.push({ type: "move", source_ms: nowMs(), position: { x: curX, y: curY } });
 
-    const moveCursorSmooth = async (targetX, targetY, steps = 10) => {
-      const startX = curX;
-      const startY = curY;
+    const moveTo = async (tx, ty, steps = 10) => {
+      const sx = curX, sy = curY;
       for (let s = 1; s <= steps; s++) {
-        const p = s / steps;
-        const ease = 1 - Math.pow(1 - p, 3);
-        curX = clampX(startX + (targetX - startX) * ease);
-        curY = clampY(startY + (targetY - startY) * ease);
+        const ease = 1 - Math.pow(1 - s / steps, 3);
+        curX = clamp(sx + (tx - sx) * ease, width);
+        curY = clamp(sy + (ty - sy) * ease, height);
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: curX, y: curY });
-        if (!rawForCirro) {
-          await evalJs(cdp, `window.__disposablCursor?.move(${curX}, ${curY})`).catch(() => {});
-        }
-        const tMs = nowSourceMs();
+        if (!rawForCirro) await evalJs(cdp, `window.__disposablCursor?.move(${curX},${curY})`).catch(() => {});
+        const tMs = nowMs();
         events.push({ type: "pointermove", tMs, x: curX, y: curY });
-        if (s === steps || s % 2 === 0) {
-          cirroEvents.push({ type: "move", source_ms: tMs, position: { x: curX, y: curY } });
-        }
+        if (s === steps || s % 2 === 0) cirroEvents.push({ type: "move", source_ms: tMs, position: { x: curX, y: curY } });
         await sleep(32);
       }
     };
-
     const clickAt = async (x, y, rect = null) => {
-      const cx = clampX(x);
-      const cy = clampY(y);
-      await moveCursorSmooth(cx, cy, 10);
-      if (!rawForCirro) {
-        await evalJs(cdp, `window.__disposablCursor?.click(${cx}, ${cy})`).catch(() => {});
-      }
-      const clickStart = nowSourceMs();
-      events.push({ type: "pointerdown", tMs: clickStart, x: cx, y: cy, button: 0 });
+      const cx = clamp(x, width), cy = clamp(y, height);
+      await moveTo(cx, cy);
+      if (!rawForCirro) await evalJs(cdp, `window.__disposablCursor?.click(${cx},${cy})`).catch(() => {});
+      const t0 = nowMs();
       await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: cx, y: cy, button: "left", clickCount: 1 });
       await sleep(70);
       await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: cx, y: cy, button: "left", clickCount: 1 });
-      const clickEnd = nowSourceMs();
-      events.push({ type: "pointerup", tMs: clickEnd, x: cx, y: cy, button: 0 });
-      events.push({ type: "click", tMs: clickEnd, x: cx, y: cy, button: 0 });
-      cirroEvents.push({ type: "click", source_ms: clickEnd, position: { x: cx, y: cy }, button: "left" });
-      const clamped = clampRect(rect);
-      if (clamped) {
-        highlights.push({ startMs: Math.max(0, clickStart - 250), endMs: clickEnd + 1150, rect: clamped });
-      }
+      const t1 = nowMs();
+      events.push({ type: "click", tMs: t1, x: cx, y: cy, button: 0 });
+      cirroEvents.push({ type: "click", source_ms: t1, position: { x: cx, y: cy }, button: "left" });
+      const cr = clampRect(rect);
+      if (cr) highlights.push({ startMs: Math.max(0, t0 - 250), endMs: t1 + 1150, rect: cr });
       await sleep(450);
     };
-
-    const smoothScrollTo = async (targetY, steps = 14) => {
-      const startY = Number(await evalJs(cdp, "window.scrollY || 0").catch(() => 0)) || 0;
-      cirroEvents.push({ type: "scroll", source_ms: nowSourceMs(), position: { x: curX, y: curY } });
+    const scrollToY = async (ty, steps = 14) => {
+      const sy = Number(await evalJs(cdp, "window.scrollY || 0").catch(() => 0)) || 0;
+      cirroEvents.push({ type: "scroll", source_ms: nowMs(), position: { x: curX, y: curY } });
       for (let s = 1; s <= steps; s++) {
-        const p = s / steps;
-        const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
-        const y = Math.round(startY + (targetY - startY) * ease);
-        await evalJs(cdp, `window.scrollTo(0, ${y})`).catch(() => {});
+        const p = s / steps, ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+        await evalJs(cdp, `window.scrollTo(0,${Math.round(sy + (ty - sy) * ease)})`).catch(() => {});
         await sleep(45);
       }
     };
-
-    const queryElementTarget = async (selector) => evalJs(cdp, `(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
-      if (!el) return null;
+    const queryTarget = (sel) => evalJs(cdp, `(() => {
+      const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return null;
       el.scrollIntoView({ block: "center", behavior: "instant" });
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0
-        ? {
-            x: Math.round(r.left + r.width / 2),
-            y: Math.round(r.top + r.height / 2),
-            rect: { left: r.left, top: r.top, width: r.width, height: r.height },
-          }
-        : null;
+      return r.width > 0 && r.height > 0 ? { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), rect: { left: r.left, top: r.top, width: r.width, height: r.height } } : null;
     })()`).catch(() => null);
 
-    // Establish initial state cleanly (~1.1s)
-    const introStart = nowSourceMs();
+    const introStart = nowMs();
     await sleep(1100);
-    if (!Array.isArray(actions) || actions.length === 0) {
-      beats.push({ startMs: introStart, endMs: nowSourceMs() + 300, caption: "Open the preview page" });
-    }
-
     if (Array.isArray(actions) && actions.length > 0) {
       for (const act of actions) {
-        const beatStart = nowSourceMs();
-        if (act.type === "wait") {
-          await sleep(Number(act.ms) || 800);
-        } else if (act.type === "scroll") {
-          await smoothScrollTo(Number(act.y) || 400);
-          await sleep(450);
-        } else if (act.type === "hover" && act.selector) {
-          const pt = await queryElementTarget(act.selector);
-          if (pt) {
-            await moveCursorSmooth(pt.x, pt.y, 10);
-            const clamped = clampRect(pt.rect);
-            if (clamped) highlights.push({ startMs: Math.max(0, nowSourceMs() - 150), endMs: nowSourceMs() + 1200, rect: clamped });
-            await sleep(Number(act.ms) || 700);
-          }
+        const b0 = nowMs();
+        if (act.type === "wait") await sleep(Number(act.ms) || 800);
+        else if (act.type === "scroll") { await scrollToY(Number(act.y) || 400); await sleep(450); }
+        else if (act.type === "hover" && act.selector) {
+          const pt = await queryTarget(act.selector);
+          if (pt) { await moveTo(pt.x, pt.y); const cr = clampRect(pt.rect); if (cr) highlights.push({ startMs: Math.max(0, nowMs() - 150), endMs: nowMs() + 1200, rect: cr }); await sleep(Number(act.ms) || 700); }
         } else if (act.type === "click" && act.selector) {
-          const pt = await queryElementTarget(act.selector);
-          if (pt) await clickAt(pt.x, pt.y, pt.rect);
+          const pt = await queryTarget(act.selector); if (pt) await clickAt(pt.x, pt.y, pt.rect);
         } else if (act.type === "fill" && act.selector) {
-          const pt = await queryElementTarget(act.selector);
-          if (pt) await clickAt(pt.x, pt.y, pt.rect);
+          const pt = await queryTarget(act.selector); if (pt) await clickAt(pt.x, pt.y, pt.rect);
           const text = String(act.text || "");
-          if (text.length > 0) {
-            const typingStart = nowSourceMs();
-            for (const ch of text) {
-              await cdp.send("Input.dispatchKeyEvent", { type: "char", text: ch });
-              events.push({ type: "keydown", tMs: nowSourceMs(), key: "char" });
-              await sleep(45);
-            }
-            const display = act.protected
-              ? { mode: "protected" }
-              : act.safeText
-                ? { mode: "text", text }
-                : { mode: "count", characters: text.length };
-            cirroEvents.push({ type: "typing", source_ms: typingStart, display });
+          if (text) {
+            const ts = nowMs();
+            for (const ch of text) { await cdp.send("Input.dispatchKeyEvent", { type: "char", text: ch }); await sleep(45); }
+            cirroEvents.push({ type: "typing", source_ms: ts, display: act.protected ? { mode: "protected" } : act.safeText ? { mode: "text", text } : { mode: "count", characters: text.length } });
           }
           await sleep(300);
         } else if (act.type === "navigate" && act.url) {
-          await cdp.send("Page.navigate", { url: act.url });
-          await sleep(1200);
-          if (rawForCirro) await evalJs(cdp, hideCursorScript).catch(() => {});
-          else await evalJs(cdp, CURSOR_OVERLAY_SCRIPT).catch(() => {});
+          await cdp.send("Page.navigate", { url: act.url }); await sleep(1200);
+          await evalJs(cdp, rawForCirro ? HIDE_CURSOR_SCRIPT : CURSOR_SCRIPT).catch(() => {});
         }
-        if (act.caption) {
-          beats.push({ startMs: beatStart, endMs: Math.max(beatStart + 900, nowSourceMs()), caption: String(act.caption) });
-        }
+        if (act.caption) beats.push({ startMs: b0, endMs: Math.max(b0 + 900, nowMs()), caption: String(act.caption) });
       }
     } else {
-      // Intelligent automatic walkthrough: glide across primary visible interactive control & showcase page scroll
+      beats.push({ startMs: introStart, endMs: nowMs() + 300, caption: "Open the preview page" });
       const layout = await evalJs(cdp, `(() => {
         const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-        const candidates = [...document.querySelectorAll('a[href], button, [role="tab"], [role="button"], input')]
-          .map((el) => {
-            const r = el.getBoundingClientRect();
-            const style = getComputedStyle(el);
-            const visible = style.visibility !== "hidden" && style.opacity !== "0" && r.width >= 24 && r.height >= 20 && r.top >= 12 && r.bottom <= window.innerHeight - 12 && r.left >= 0 && r.right <= window.innerWidth;
-            const text = (el.innerText || el.getAttribute("aria-label") || "").trim().slice(0, 40);
-            return visible
-              ? {
-                  x: Math.round(r.left + r.width / 2),
-                  y: Math.round(r.top + r.height / 2),
-                  rect: { left: r.left, top: r.top, width: r.width, height: r.height },
-                  text,
-                  tag: el.tagName,
-                }
-              : null;
-          })
-          .filter(Boolean);
-        return { maxScroll, first: candidates[0] || null, second: candidates[1] || null };
+        const c = [...document.querySelectorAll('a[href],button,[role="tab"],[role="button"],input')].map(el => {
+          const r = el.getBoundingClientRect(), st = getComputedStyle(el);
+          return st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 24 && r.height >= 20 && r.top >= 12 && r.bottom <= window.innerHeight - 12 && r.left >= 0 && r.right <= window.innerWidth
+            ? { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), rect: { left: r.left, top: r.top, width: r.width, height: r.height }, text: (el.innerText || el.getAttribute("aria-label") || "").trim().slice(0, 40) } : null;
+        }).filter(Boolean);
+        return { maxScroll, first: c[0] || null, second: c[1] || null };
       })()`).catch(() => ({ maxScroll: 0, first: null, second: null }));
-
       if (layout?.first) {
-        const bStart = nowSourceMs();
-        await moveCursorSmooth(layout.first.x, layout.first.y, 10);
-        const clamped = clampRect(layout.first.rect);
-        if (clamped) highlights.push({ startMs: Math.max(0, bStart), endMs: nowSourceMs() + 900, rect: clamped });
+        const b0 = nowMs(); await moveTo(layout.first.x, layout.first.y);
+        const cr = clampRect(layout.first.rect); if (cr) highlights.push({ startMs: b0, endMs: nowMs() + 900, rect: cr });
         await sleep(650);
-        beats.push({
-          startMs: bStart,
-          endMs: nowSourceMs(),
-          caption: layout.first.text ? `Inspect ${layout.first.text}` : "Inspect the primary control",
-        });
+        beats.push({ startMs: b0, endMs: nowMs(), caption: layout.first.text ? `Inspect ${layout.first.text}` : "Inspect the primary control" });
       }
       if (layout?.maxScroll > 120) {
-        const sStart = nowSourceMs();
-        await smoothScrollTo(Math.min(layout.maxScroll, Math.round(height * 0.72)), 14);
-        await sleep(950);
-        if (layout.maxScroll > height * 1.1) {
-          await smoothScrollTo(Math.min(layout.maxScroll, Math.round(height * 1.45)), 12);
-          await sleep(850);
-        }
-        beats.push({ startMs: sStart, endMs: nowSourceMs(), caption: "Scroll through the updated layout" });
-        const rStart = nowSourceMs();
-        await smoothScrollTo(0, 12);
-        await sleep(750);
-        beats.push({ startMs: rStart, endMs: nowSourceMs(), caption: "Return to the top view" });
+        const s0 = nowMs(); await scrollToY(Math.min(layout.maxScroll, Math.round(height * 0.72))); await sleep(950);
+        beats.push({ startMs: s0, endMs: nowMs(), caption: "Scroll through the updated layout" });
+        const r0 = nowMs(); await scrollToY(0, 12); await sleep(750);
+        beats.push({ startMs: r0, endMs: nowMs(), caption: "Return to the top view" });
       } else {
-        if (layout?.second) {
-          const b2Start = nowSourceMs();
-          await moveCursorSmooth(layout.second.x, layout.second.y, 10);
-          const clamped = clampRect(layout.second.rect);
-          if (clamped) highlights.push({ startMs: Math.max(0, b2Start), endMs: nowSourceMs() + 900, rect: clamped });
-          await sleep(800);
-          beats.push({
-            startMs: b2Start,
-            endMs: nowSourceMs(),
-            caption: layout.second.text ? `Check ${layout.second.text}` : "Inspect secondary view",
-          });
-        }
-        await sleep(1200);
+        if (layout?.second) { await moveTo(layout.second.x, layout.second.y); await sleep(800); }
+        await sleep(1000);
       }
     }
-
     recording = false;
     await captureLoop;
   } finally {
@@ -549,79 +295,43 @@ export async function recordWalkthrough({
     try { proc.kill("SIGTERM"); } catch {}
     rmSync(profileDir, { recursive: true, force: true });
   }
+  if (!frames.length) throw new Error(`No frames captured from ${url}.`);
 
-  if (frames.length === 0) {
-    throw new Error(`No frames were captured from ${url}.`);
-  }
-
-  // Build ffmpeg concat demuxer list with exact per-frame durations so timing matches real clock
-  const concatLines = [];
-  for (let i = 0; i < frames.length; i++) {
-    const cur = frames[i];
-    const next = frames[i + 1];
-    const durSec = next ? Math.max(0.03, (next.tsMs - cur.tsMs) / 1000) : 0.4;
-    concatLines.push(`file '${join(framesDir, cur.file).replace(/'/g, "'\\''")}'`);
-    concatLines.push(`duration ${durSec.toFixed(4)}`);
-  }
-  concatLines.push(`file '${join(framesDir, frames[frames.length - 1].file).replace(/'/g, "'\\''")}'`);
+  const lines = frames.flatMap((cur, i) => [
+    `file '${join(framesDir, cur.file).replace(/'/g, "'\\''")}'`,
+    `duration ${(frames[i + 1] ? Math.max(0.03, (frames[i + 1].tsMs - cur.tsMs) / 1000) : 0.4).toFixed(4)}`,
+  ]);
+  lines.push(`file '${join(framesDir, frames.at(-1).file).replace(/'/g, "'\\''")}'`);
   const listPath = join(outDir, "frames.ffconcat");
-  writeFileSync(listPath, concatLines.join("\n") + "\n", "utf8");
-
+  writeFileSync(listPath, lines.join("\n") + "\n", "utf8");
   const mp4Path = join(outDir, "walkthrough.mp4");
   const res = spawnSync(ffmpeg, [
-    "-y", "-hide_banner", "-loglevel", "error",
-    "-f", "concat", "-safe", "0", "-i", listPath,
-    "-vf", `fps=${fps},scale=trunc(iw/2)*2:trunc(ih/2)*2`,
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-    "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-    mp4Path,
+    "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listPath,
+    "-vf", `fps=${fps},scale=trunc(iw/2)*2:trunc(ih/2)*2`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4Path,
   ], { encoding: "utf8" });
-  if (res.status !== 0) {
-    throw new Error(`ffmpeg walkthrough encode failed: ${(res.stderr || res.stdout || "").slice(-600)}`);
-  }
+  if (res.status !== 0) throw new Error(`ffmpeg walkthrough encode failed: ${(res.stderr || res.stdout || "").slice(-600)}`);
 
   const journal = {
-    url,
-    width,
-    height,
-    fps,
-    rawForCirro: Boolean(rawForCirro),
+    url, width, height, fps, rawForCirro: Boolean(rawForCirro),
     platform: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux",
-    frameCount: frames.length,
-    durationMs: frames[frames.length - 1].tsMs + 400,
-    mp4Path,
-    events,
-    cirroEvents,
-    highlights,
-    beats,
+    frameCount: frames.length, durationMs: frames.at(-1).tsMs + 400, mp4Path, events, cirroEvents, highlights, beats,
   };
   writeFileSync(join(outDir, "events.json"), JSON.stringify(journal, null, 2) + "\n", "utf8");
   return journal;
 }
 
-const isMain = import.meta.url === `file://${resolve(process.argv[1] || "")}`;
-if (isMain) {
-  try {
-    const { opts, flags } = parseArgs(process.argv.slice(2));
-    if (!opts.url || !(opts["out-dir"] || opts.out)) {
-      console.error("Usage: capture-walkthrough.mjs --url <url> --out-dir <dir> [--viewport 1280x800] [--actions actions.json] [--raw-for-cirro] [--color-scheme dark|light]");
-      process.exit(1);
-    }
-    const [wStr, hStr] = (opts.viewport || "1280x800").split("x");
-    const actions = opts.actions ? JSON.parse(readFileSync(resolve(opts.actions), "utf8")) : null;
-    const result = await recordWalkthrough({
-      url: opts.url,
-      outDir: resolve(opts["out-dir"] || opts.out),
-      width: Number(wStr) || 1280,
-      height: Number(hStr) || 800,
-      fps: Number(opts.fps) || 24,
-      actions,
-      rawForCirro: flags.has("raw-for-cirro"),
-      colorScheme: opts["color-scheme"] || null,
-    });
-    console.log(JSON.stringify(result, null, 2));
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
+if (import.meta.url === `file://${resolve(process.argv[1] || "")}`) {
+  const { opts, flags } = parseArgs(process.argv.slice(2));
+  if (!opts.url || !(opts["out-dir"] || opts.out)) {
+    console.error("Usage: capture-walkthrough.mjs --url <url> --out-dir <dir> [--viewport 1280x800] [--actions actions.json] [--raw-for-cirro] [--color-scheme dark|light]");
     process.exit(1);
   }
+  const [wStr, hStr] = (opts.viewport || "1280x800").split("x");
+  const result = await recordWalkthrough({
+    url: opts.url, outDir: resolve(opts["out-dir"] || opts.out),
+    width: Number(wStr) || 1280, height: Number(hStr) || 800, fps: Number(opts.fps) || 24,
+    actions: opts.actions ? JSON.parse(readFileSync(resolve(opts.actions), "utf8")) : null,
+    rawForCirro: flags.has("raw-for-cirro"), colorScheme: opts["color-scheme"] || null,
+  });
+  console.log(JSON.stringify(result, null, 2));
 }

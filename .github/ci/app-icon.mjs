@@ -8,64 +8,37 @@ export async function prepareAppIcon(appDir, exactDir, platforms) {
   const dir = realpathSync(appDir);
   ensureAppIcons(dir);
   const manifest = JSON.parse(readFileSync(resolve(dir, "app.json"), "utf8"));
-  const { alternateIcons, appIconProblems, pickIcon, pickWindowsIcons, readPng, resize } = await import(`${exactDir}/scripts/app-icons.mjs`);
-  const { encodePng } = await import(`${exactDir}/scripts/png.mjs`);
-  const alternates = alternateIcons(manifest);
-
-  for (const fragment of [manifest, ...alternates.map(option => option.manifest)]) {
-    for (const { src } of [...(fragment.icons ?? []), ...(fragment.color_scheme_dark?.icons ?? [])]) {
-      const path = resolve(dir, src);
-      if (!existsSync(path) || !statSync(path).isFile() || !realpathSync(path).startsWith(resolve(dir, "assets") + sep)) {
-        throw new Error(`Icon "${src}" must be a bundled file inside assets/.`);
-      }
-    }
+  const [{ alternateIcons, appIconProblems, pickIcon, pickWindowsIcons, readPng, resize }, { encodePng }] = await Promise.all([
+    import(`${exactDir}/scripts/app-icons.mjs`), import(`${exactDir}/scripts/png.mjs`),
+  ]);
+  const fragments = [manifest, ...alternateIcons(manifest).map(o => o.manifest)], assetsPrefix = resolve(dir, "assets") + sep;
+  for (const f of fragments) for (const { src } of [...(f.icons ?? []), ...(f.color_scheme_dark?.icons ?? [])]) {
+    const p = resolve(dir, src);
+    if (!existsSync(p) || !statSync(p).isFile() || !realpathSync(p).startsWith(assetsPrefix)) throw new Error(`Icon "${src}" must be a bundled file inside assets/.`);
   }
   const problems = appIconProblems(manifest, dir);
   if (problems.length) throw new Error(problems.join("\n"));
-
   const scratch = mkdtempSync(resolve(tmpdir(), "disposabl-icon-"));
   try {
     if (platforms.includes("ios")) {
-      const [{ appIcon }, { compileCatalogCommand }] = await Promise.all([
-        import(`${exactDir}/host/apple/assets.mjs`), import(`${exactDir}/host/apple/car.mjs`),
-      ]);
-      for (const [index, fragment] of [manifest, ...alternates.map(option => option.manifest)].entries()) {
-        if (fragment.host?.ios?.icon) continue;
-        const output = resolve(scratch, String(index));
-        const catalog = resolve(output, "Generated.xcassets");
+      const [{ appIcon }, { compileCatalogCommand }] = await Promise.all([import(`${exactDir}/host/apple/assets.mjs`), import(`${exactDir}/host/apple/car.mjs`)]);
+      for (const [i, f] of fragments.entries()) {
+        if (f.host?.ios?.icon) continue;
+        const output = resolve(scratch, String(i)), catalog = resolve(output, "Generated.xcassets");
         mkdirSync(output);
-        appIcon({ dir, manifest: fragment }, output, "ios", { catalog });
-        if (existsSync(catalog)) {
-          try {
-            compileCatalogCommand([catalog, "--compile", output, "--platform", "iphoneos",
-              "--minimum-deployment-target", manifest.host?.ios?.minimumOS ?? "17.0",
-              "--target-device", "iphone", "--target-device", "ipad", "--app-icon", "AppIcon"]);
-          } catch (error) {
-            const field = index === 0 ? "icons and color_scheme_dark.icons" : `alternate_icons[${index - 1}]`;
-            throw new Error(`The hosted iOS compiler could not prepare ${field} in app.json: ${error.message}`, { cause: error });
-          }
-        }
+        appIcon({ dir, manifest: f }, output, "ios", { catalog });
+        if (!existsSync(catalog)) continue;
+        try { compileCatalogCommand([catalog, "--compile", output, "--platform", "iphoneos", "--minimum-deployment-target", manifest.host?.ios?.minimumOS ?? "17.0", "--target-device", "iphone", "--target-device", "ipad", "--app-icon", "AppIcon"]); }
+        catch (error) { throw new Error(`The hosted iOS compiler could not prepare ${i === 0 ? "icons and color_scheme_dark.icons" : `alternate_icons[${i - 1}]`} in app.json: ${error.message}`, { cause: error }); }
       }
     }
-    if (platforms.includes("android")) {
-      const { androidIcons } = await import(`${exactDir}/scripts/agent-android.mjs`);
-      androidIcons(manifest, dir, resolve(scratch, "android"));
-    }
+    if (platforms.includes("android")) (await import(`${exactDir}/scripts/agent-android.mjs`)).androidIcons(manifest, dir, resolve(scratch, "android"));
     if (platforms.includes("windows")) pickWindowsIcons(manifest, dir);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-
-  const selected = pickIcon(manifest, dir, {
-    purposes: ["maskable", "any"], px: 192, formats: ["png"], name: "the app library icon",
-  });
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+  const selected = pickIcon(manifest, dir, { purposes: ["maskable", "any"], px: 192, formats: ["png"], name: "the app library icon" });
   if (!selected) return undefined;
-  const preview = resize(readPng(selected.path), 192, 192);
-  const pixels = preview.data;
-  const hasArtwork = pixels.some((byte, index) => byte !== pixels[index % 4]);
-  if (!hasArtwork || !pixels.some((byte, index) => index % 4 === 3 && byte !== 0)) {
-    throw new Error(`Icon "${selected.src}" must contain visible artwork.`);
-  }
+  const preview = resize(readPng(selected.path), 192, 192), px = preview.data;
+  if (!px.some((b, i) => b !== px[i % 4]) || !px.some((b, i) => i % 4 === 3 && b !== 0)) throw new Error(`Icon "${selected.src}" must contain visible artwork.`);
   return encodePng(preview).toString("base64");
 }
 

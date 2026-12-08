@@ -2,46 +2,15 @@ name: Google Play production delivery
 on:
   workflow_call:
     inputs:
-      deploy_run_id:
-        required: true
-        type: string
-permissions:
-  actions: read
-  contents: read
-  id-token: write
-concurrency:
-  group: play-production-${{ github.repository }}
-  cancel-in-progress: false
+      deploy_run_id: { required: true, type: string }
+permissions: { actions: read, contents: read, id-token: write }
+concurrency: { group: 'play-production-${{ github.repository }}', cancel-in-progress: false }
 jobs:
   deliver:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Check out trusted delivery code
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: disposabl-dev/create-disposabl-app
-          ref: main
-          path: trusted
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2.2.0
-        with:
-          bun-version: '1.4.5'
-      - name: Resolve deployed Android bundle
-        id: candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEPLOY_RUN_ID: ${{ inputs.deploy_run_id }}
-        run: bash trusted/.github/ci/play-candidate.sh
-      - name: Deliver to Google Play internal testing
-        if: steps.candidate.outputs.asset != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEPLOY_RUN_ID: ${{ inputs.deploy_run_id }}
-          PLAY_HEAD: ${{ steps.candidate.outputs.head }}
-          PLAY_VERSION: ${{ steps.candidate.outputs.version }}
-          PLAY_VERSION_CODE: ${{ steps.candidate.outputs.number }}
-          PLAY_ASSET_ID: ${{ steps.candidate.outputs.asset }}
-          PLAY_ASSET_DIGEST: ${{ steps.candidate.outputs.digest }}
-          PLAY_PACKAGE: ${{ steps.candidate.outputs.package }}
-        run: bun --no-env-file trusted/.github/ci/play-deliver.mjs
+      - { name: Check out trusted delivery code, uses: actions/checkout@v7.0.1, with: { repository: disposabl-dev/create-disposabl-app, ref: main, path: trusted, persist-credentials: false } }
+      - { uses: oven-sh/setup-bun@v2.2.0, with: { bun-version: '1.4.5' } }
+      - { id: candidate, name: Resolve deployed Android bundle, env: { GH_TOKEN: '${{ github.token }}', DEPLOY_RUN_ID: '${{ inputs.deploy_run_id }}' }, run: bash trusted/.github/ci/play-candidate.sh }
+      - { name: Deliver to Google Play internal testing, if: "steps.candidate.outputs.asset != ''", env: { GH_TOKEN: '${{ github.token }}', DEPLOY_RUN_ID: '${{ inputs.deploy_run_id }}', PLAY_HEAD: '${{ steps.candidate.outputs.head }}', PLAY_VERSION: '${{ steps.candidate.outputs.version }}', PLAY_VERSION_CODE: '${{ steps.candidate.outputs.number }}', PLAY_ASSET_ID: '${{ steps.candidate.outputs.asset }}', PLAY_ASSET_DIGEST: '${{ steps.candidate.outputs.digest }}', PLAY_PACKAGE: '${{ steps.candidate.outputs.package }}' }, run: bun --no-env-file trusted/.github/ci/play-deliver.mjs }

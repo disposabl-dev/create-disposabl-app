@@ -58,6 +58,21 @@ style ChangelogSearch
   background-color="transparent" color="-exact-label"
   font-size=13
 
+component ChangelogFilterPills
+  props
+    document: ChangelogDocument
+    date: string
+    selectedPlatform: string
+    onPick: action
+  view
+    if date == "" and document.platforms.length > 0
+      button class=ChangelogPill press=onPick("") aria-pressed=(selectedPlatform == "") background-color=(selectedPlatform == "" ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == "" ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == "" ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == "" ? 600 : 500) testId="changelog-filter-all"
+        text `All ${document.totalChanges}`
+    for p in document.platforms key=p.platform
+      button class=ChangelogPill press=onPick(p.platform) aria-pressed=(selectedPlatform == p.platform) background-color=(selectedPlatform == p.platform ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == p.platform ? 600 : 500) testId=`changelog-filter-${p.platform}`
+        PlatformIcon(platform=p.platform, size=14)
+        text `${p.label} ${p.count}`
+
 component ChangelogView
   props
     document: ChangelogDocument
@@ -109,23 +124,11 @@ component ChangelogView
                 text (copied ? "Copied" : "Copy Markdown")
             if document.platforms.length > 0
               row gap=6 overflow-x="auto" width="100%" padding="2px 0" testId="changelog-filters"
-                if date == ""
-                  button class=ChangelogPill press=pickPlatform("") aria-pressed=(selectedPlatform == "") background-color=(selectedPlatform == "" ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == "" ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == "" ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == "" ? 600 : 500) testId="changelog-filter-all"
-                    text `All ${document.totalChanges}`
-                for p in document.platforms key=p.platform
-                  button class=ChangelogPill press=pickPlatform(p.platform) aria-pressed=(selectedPlatform == p.platform) background-color=(selectedPlatform == p.platform ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == p.platform ? 600 : 500) testId=`changelog-filter-${p.platform}`
-                    PlatformIcon(platform=p.platform, size=14)
-                    text `${p.label} ${p.count}`
+                ChangelogFilterPills(document=document, date=date, selectedPlatform=selectedPlatform, onPick=pickPlatform)
         else
           row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap" padding-bottom=14 border-bottom="1px solid -exact-separator" testId="changelog-controls"
             row align-items="center" gap=6 flex=1 min-width=0 flex-wrap="wrap" testId="changelog-filters"
-              if date == "" and document.platforms.length > 0
-                button class=ChangelogPill press=pickPlatform("") aria-pressed=(selectedPlatform == "") background-color=(selectedPlatform == "" ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == "" ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == "" ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == "" ? 600 : 500) testId="changelog-filter-all"
-                  text `All ${document.totalChanges}`
-              for p in document.platforms key=p.platform
-                button class=ChangelogPill press=pickPlatform(p.platform) aria-pressed=(selectedPlatform == p.platform) background-color=(selectedPlatform == p.platform ? "-exact-secondary-background" : "transparent") color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-secondary-label") border-color=(selectedPlatform == p.platform ? "-exact-label" : "-exact-separator") font-weight=(selectedPlatform == p.platform ? 600 : 500) testId=`changelog-filter-${p.platform}`
-                  PlatformIcon(platform=p.platform, size=14)
-                  text `${p.label} ${p.count}`
+              ChangelogFilterPills(document=document, date=date, selectedPlatform=selectedPlatform, onPick=pickPlatform)
             row align-items="center" gap=8 flex-shrink=0
               input type="search" class=ChangelogSearch width=196 value=query input=onSearch placeholder="Search updates…" aria-label="Search changelog" testId="changelog-search"
               button class=ChangelogPill press=copyMarkdown width=136 justify-content="center" color="-exact-label" testId="changelog-copy-markdown"

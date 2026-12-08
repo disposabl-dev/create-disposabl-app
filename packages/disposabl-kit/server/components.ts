@@ -6,7 +6,11 @@ export const googleConfigured = Boolean(process.env.AUTH_GOOGLE_CLIENT_ID?.trim(
 const googleCredential = googleConfigured ? v.string() : v.optional(v.string());
 export const environment = {
   PUBLIC_SITE_URL: v.optional(v.string()),
+  EXACT_INSTALL_IOS: v.optional(v.string()),
+  EXACT_INSTALL_ANDROID: v.optional(v.string()),
   EXACT_INSTALL_MACOS: v.optional(v.string()),
+  EXACT_INSTALL_LINUX: v.optional(v.string()),
+  EXACT_INSTALL_WINDOWS: v.optional(v.string()),
   AUTUMN_SECRET_KEY: v.optional(v.string()),
   DISPOSABL_GITHUB_APP_ID: v.optional(v.string()),
   DISPOSABL_GITHUB_APP_PRIVATE_KEY: v.optional(v.string()),

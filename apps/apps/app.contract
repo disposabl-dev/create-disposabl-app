@@ -1,38 +1,26 @@
 // Apps: the starter view. app.ts answers what it asks for.
-// Colours, fonts, sizes and safe areas follow each platform's own design language.
 use ConvexLive from "@exact/convex"
 use ChangelogView, ChangelogDocument, FeedbackSheet from "@disposabl-kit/client"
-use MacUpdater from "./updates.contract"
-use storeUpdateStatus, openStorePage, StoreUpdateStatus from "@exact/store-update"
-use startStoreUpdate, completeStoreUpdate, StoreUpdateResult from "@exact/store-update/android"
-
+use AppUpdater from "./updates.contract"
 shape Language
   resolvedLocale: string
-
 shape LanguageChoice
   tag: string
   label: string
-
 shape Languages
   choices: LanguageChoice[]
-
 shape DeliveryInfo
   version: string
   buildNumber: string
-
 shape Prefs
   appearance: string
   accent: string
   haptics: bool
-
 shape SiteInfo
   origin: string
   host: string
-
-
 shape Ok
   ok: bool
-
 shape AuthReply
   signedIn: bool
   name: string
@@ -40,21 +28,16 @@ shape AuthReply
   image: string
   google: bool
   error: string
-
 shape ActionReply
   error: string
-
 shape FeedbackReply
   accepted: bool
   reportId: string
   error: string
-
 shape SurfaceInfo
   platform: string
-
 shape ViewportInfo
   width: number
-
 shape Billing
   mode: string
   web: bool
@@ -66,55 +49,37 @@ shape Billing
   monthlyCredits: number
   topupAmount: number
   topupCredits: number
-
 shape Checkout
   url: string
-
 shape AppFeatures
   ready: bool
   authentication: bool
   payments: bool
   credentials: bool
   consent: bool
-
 shape Consent
   client: string
   destination: string
   userCode: string
   scopes: string[]
-
 shape Connection
   id: string
   name: string
   scopes: string[]
-
 shape Credentials
   connections: Connection[]
-
 shape CredentialReply
   key: string
 
-fn scopeLabel(scope: string): string = (
-  scope == "read" ? t("mcp.read") : scope == "write" ? t("mcp.write") : scope
-)
-
-fn accentColor(id: string): string = (
-  id == "emerald" ? "-exact-system-green" :
-  id == "coral" ? "-exact-system-red" :
-  id == "iris" ? "-exact-system-indigo" :
-  id == "amber" ? "-exact-system-orange" :
-  "-exact-system-blue"
-)
-
-fn initialsOf(name: string): string = (
-  name.trim() == "" ? "A" : name.trim().slice(0, 2).toUpperCase()
-)
-
-fn feedbackErrorText(code: string): string = (
-  code == "rate-limited" ? t("feedback.error.rateLimit") :
-  code == "attachment-too-large" ? t("feedback.error.attachmentTooLarge") :
-  code == "upload-failed" ? t("feedback.error.uploadFailed") :
-  code != "" ? t("feedback.error.submitFailed") : ""
+fn scopeLabel(s: string): string = (s == "read" ? t("mcp.read") : s == "write" ? t("mcp.write") : s)
+fn accentColor(id: string): string = (id == "emerald" ? "-exact-system-green" : id == "coral" ? "-exact-system-red" : id == "iris" ? "-exact-system-indigo" : id == "amber" ? "-exact-system-orange" : "-exact-system-blue")
+fn initialsOf(n: string): string = (n.trim() == "" ? "A" : n.trim().slice(0, 2).toUpperCase())
+fn feedbackErrorText(c: string): string = (c == "rate-limited" ? t("feedback.error.rateLimit") : c == "attachment-too-large" ? t("feedback.error.attachmentTooLarge") : c == "upload-failed" ? t("feedback.error.uploadFailed") : c != "" ? t("feedback.error.submitFailed") : "")
+fn authErrorText(c: string): string = (
+  c == "session-check" ? t("auth.error.sessionCheck") : c == "session-update" ? t("auth.error.sessionUpdate") : c == "rate-limited" ? t("auth.error.rateLimit") : c == "invalid-credentials" ? t("auth.error.credentials") : c == "username-taken" ? t("auth.error.usernameTaken") :
+  c == "username-required" ? t("auth.error.usernameRequired") : c == "password-required" ? t("auth.error.passwordRequired") : c == "password-short" ? t("auth.passwordHint") : c == "password-common" ? t("auth.error.passwordCommon") : c == "username-invalid" ? t("auth.error.usernameInvalid") :
+  c == "password-invalid" ? t("auth.error.passwordInvalid") : c == "create-account" ? t("auth.error.createAccount") : c == "delete-account" ? t("auth.error.deleteAccount") : c == "google-failed" ? t("auth.error.googleFailed") : c == "google-cancelled" ? t("auth.error.googleCancelled") :
+  c == "google-cancelled-web" ? t("auth.error.googleCancelledWeb") : c == "google-incomplete" ? t("auth.error.googleIncomplete") : c == "sign-out" ? t("auth.error.signOut") : t("auth.error.signIn")
 )
 
 routes nav
@@ -126,30 +91,6 @@ routes nav
   consent "/consent"
   credentials "/dashboard/api-keys"
 
-// Exact checks literal t() keys at compile time. Map the codes from auth.ts
-// here so new errors get a localized message and unknown codes fall back safely.
-fn authErrorText(code: string): string = (
-  code == "session-check" ? t("auth.error.sessionCheck") :
-  code == "session-update" ? t("auth.error.sessionUpdate") :
-  code == "rate-limited" ? t("auth.error.rateLimit") :
-  code == "invalid-credentials" ? t("auth.error.credentials") :
-  code == "username-taken" ? t("auth.error.usernameTaken") :
-  code == "username-required" ? t("auth.error.usernameRequired") :
-  code == "password-required" ? t("auth.error.passwordRequired") :
-  code == "password-short" ? t("auth.passwordHint") :
-  code == "password-common" ? t("auth.error.passwordCommon") :
-  code == "username-invalid" ? t("auth.error.usernameInvalid") :
-  code == "password-invalid" ? t("auth.error.passwordInvalid") :
-  code == "create-account" ? t("auth.error.createAccount") :
-  code == "delete-account" ? t("auth.error.deleteAccount") :
-  code == "google-failed" ? t("auth.error.googleFailed") :
-  code == "google-cancelled" ? t("auth.error.googleCancelled") :
-  code == "google-cancelled-web" ? t("auth.error.googleCancelledWeb") :
-  code == "google-incomplete" ? t("auth.error.googleIncomplete") :
-  code == "sign-out" ? t("auth.error.signOut") :
-  t("auth.error.signIn")
-)
-
 component Apps
   resource language = exactTime() as shape Language
   resource localeList = locales() as shape Languages
@@ -157,15 +98,12 @@ component Apps
   resource siteInfo = loadSiteInfo() as shape SiteInfo else empty(origin="http://127.0.0.1:3211", host="127.0.0.1:3211")
   resource changelog = loadChangelog() as shape ChangelogDocument else empty()
   resource storedPrefs = loadPrefs() as shape Prefs else empty(appearance="system", accent="cobalt", haptics=true)
-  mutation savedPrefs as shape Prefs
-  derive languages = localeList.choices
-  derive languageName = match first(languages.filter(choice => choice.tag == language.resolvedLocale)) {
-    case some(choice) => choice.label,
-    case none => language.resolvedLocale
-  }
   resource live = live() as shape ConvexLive else empty(status="connecting")
   resource surface = exactPage() as shape SurfaceInfo else empty(platform="web")
   resource viewport = exactViewport() as shape ViewportInfo else empty(width=0)
+  resource appFeatures = loadAppFeatures(live.rev) when live.status == "open" or live.status == "ready" as shape AppFeatures else empty()
+  resource settingsBilling = loadBilling(auth.signedIn) when appFeatures.payments and auth.signedIn as shape Billing else empty()
+  mutation savedPrefs as shape Prefs
   mutation checkedSession as shape AuthReply then sessionChecked
   mutation changedSession as shape AuthReply then sessionChanged
   mutation googleBrowser as shape ActionReply then googleBrowserFinished
@@ -174,18 +112,12 @@ component Apps
   state feedbackReportId = ""
   state feedbackError = ""
   state prefsLoaded = false
-  state appearance = "system"
-  state accentId = "cobalt"
-  state hapticsEnabled = true
+  state prefs: Prefs = Prefs(appearance="system", accent="cobalt", haptics=true)
   state selectedLocale = ""
   state authReady = false
   state authAttempted = false
-  state signedIn = false
-  state account = ""
-  state accountEmail = ""
-  state accountImage = ""
+  state auth: AuthReply = AuthReply(signedIn=false, name="", email="", image="", google=false, error="")
   state revealIdentity = false
-  state googleAvailable = false
   state authError = ""
   state usernameError = ""
   state passwordError = ""
@@ -194,20 +126,16 @@ component Apps
   state creating = false
   state showSignInForm = false
   state versionToast = false
-  derive authChanging = pending(changedSession) or pending(googleBrowser)
-  derive authBusy = authChanging or pending(checkedSession)
-  derive activeAccentHex = accentColor(accentId)
-  derive versionNumber = delivery.version != "" ? delivery.version : "0.1.0"
-  derive versionLine = delivery.buildNumber != "" ? `v${versionNumber} (${delivery.buildNumber})` : `v${versionNumber}`
-  derive versionCopyText = `${t("app.name")} ${versionLine}`
-  // An OTA starts a fresh data module. Wait for its socket before issuing a query.
-  resource appFeatures = loadAppFeatures(live.rev) when live.status == "open" or live.status == "ready" as shape AppFeatures else empty()
-  resource settingsBilling = loadBilling(signedIn) when appFeatures.payments and signedIn as shape Billing else empty()
   state liked = false
   state waited = 0
   state wait = 1
-  state autoUpdate = true persist
-
+  state skippedStoreUpdate = "" persist
+  derive languages = localeList.choices
+  derive languageName = match first(languages.filter(c => c.tag == language.resolvedLocale)) { case some(c) => c.label, case none => language.resolvedLocale }
+  derive authChanging = pending(changedSession) or pending(googleBrowser)
+  derive authBusy = authChanging or pending(checkedSession)
+  derive activeAccentHex = accentColor(prefs.accent)
+  derive versionLine = delivery.buildNumber != "" ? `v${delivery.version != "" ? delivery.version : "0.1.0"} (${delivery.buildNumber})` : `v${delivery.version != "" ? delivery.version : "0.1.0"}`
   task initPrefs when not prefsLoaded and storedPrefs.appearance != ""
     after(1, hydratePrefs)
   task restore when appFeatures.authentication and not authAttempted
@@ -222,91 +150,66 @@ component Apps
     after(1000, resetWait)
   task clearVersionToast when versionToast
     after(2200, hideVersionToast)
-
   action pulse(kind: string)
-    if hapticsEnabled
+    if prefs.haptics
       haptic(kind)
   action hydratePrefs
-    let nextAppearance = storedPrefs.appearance
+    let next = storedPrefs.appearance == "light" or storedPrefs.appearance == "dark" ? storedPrefs.appearance : "system"
     prefsLoaded = true
-    appearance = nextAppearance
-    accentId = storedPrefs.accent
-    hapticsEnabled = storedPrefs.haptics
-    if nextAppearance == "light" or nextAppearance == "dark"
-      setScheme(nextAppearance)
-    else
-      setScheme("system")
+    prefs = Prefs(appearance=next, accent=storedPrefs.accent, haptics=storedPrefs.haptics)
+    setScheme(next)
+  action setPrefs(a: string, c: string, h: bool, ping: bool)
+    prefs = Prefs(appearance=a, accent=c, haptics=h)
+    send savedPrefs = savePrefs(a, c, h)
+    if ping and h
+      haptic("selection")
   action chooseAppearance(value: string)
     let next = value == "light" or value == "dark" ? value : "system"
-    appearance = next
     setScheme(next)
-    send savedPrefs = savePrefs(next, accentId, hapticsEnabled)
-    pulse("selection")
+    setPrefs(next, prefs.accent, prefs.haptics, true)
   action chooseAccent(value: string)
-    accentId = value
-    send savedPrefs = savePrefs(appearance, value, hapticsEnabled)
-    pulse("selection")
+    setPrefs(prefs.appearance, value, prefs.haptics, true)
   action toggleHaptics(value: bool)
-    hapticsEnabled = value
-    send savedPrefs = savePrefs(appearance, accentId, value)
-    if value
-      haptic("selection")
+    setPrefs(prefs.appearance, prefs.accent, value, value)
   action chooseLanguage(locale: string)
     selectedLocale = locale
     setLocale(locale)
     pulse("selection")
-  action openSettings
+  action setSettings(open: bool)
     revealIdentity = false
     showSignInForm = false
-    nav = push(nav, "settings")
-    pulse("impact-light")
-  action closeSettings
-    revealIdentity = false
-    showSignInForm = false
-    nav = back(nav)
-    pulse("selection")
+    nav = open ? push(nav, "settings") : back(nav)
+    pulse(open ? "impact-light" : "selection")
   action toggleSignInForm
     showSignInForm = not showSignInForm
     pulse("selection")
   action toggleRevealIdentity
     revealIdentity = not revealIdentity
     pulse("selection")
-  action openTerms
-    openURL(`${siteInfo.origin}/terms`)
-    pulse("selection")
-  action openPrivacy
-    openURL(`${siteInfo.origin}/privacy`)
+  action openLegal(sub: string)
+    openURL(`${siteInfo.origin}/${sub}`)
     pulse("selection")
   action openFeedback
     feedbackError = ""
     feedbackOpen = true
     pulse("selection")
-  action closeFeedback
-    feedbackOpen = false
-    feedbackReportId = ""
-    feedbackError = ""
   action resetFeedback
     feedbackReportId = ""
     feedbackError = ""
+  action closeFeedback
+    feedbackOpen = false
+    resetFeedback()
   action sendFeedback(kind: string, description: string, attachments: string[], includeDiagnostics: bool)
     if not pending(feedbackSubmission)
       feedbackError = ""
       send feedbackSubmission = submitFeedback(kind, description, attachments, includeDiagnostics, top(nav).name, surface.platform, `${viewport.width}px`)
   action feedbackSubmitted
-    match feedbackSubmission
-      case some(result)
-        if result.accepted
-          feedbackReportId = result.reportId
-          feedbackError = ""
-          pulse("success")
-        else
-          feedbackError = result.error != "" ? result.error : "submit-failed"
-          pulse("error")
-      case none
-        feedbackError = "submit-failed"
-        pulse("error")
+    let r = match feedbackSubmission { case some(x) => x, case none => FeedbackReply(accepted=false, reportId="", error="submit-failed") }
+    feedbackReportId = r.accepted ? r.reportId : ""
+    feedbackError = r.accepted ? "" : (r.error != "" ? r.error : "submit-failed")
+    pulse(r.accepted ? "success" : "error")
   action copyAppVersion
-    copyText(versionCopyText)
+    copyText(`${t("app.name")} ${versionLine}`)
     versionToast = true
     pulse("success")
   action hideVersionToast
@@ -314,8 +217,6 @@ component Apps
   action requestDeleteAccount
     showModal("delete-account-dialog")
     pulse("warning")
-  action cancelDeleteAccount
-    close("delete-account-dialog")
   action confirmDeleteAccount
     close("delete-account-dialog")
     if not authBusy
@@ -329,9 +230,6 @@ component Apps
     else
       nav = go(nav, path("pricing"))
       pulse("impact-light")
-  action dismissCrossPlatformBilling
-    close("cross-platform-billing")
-    pulse("selection")
   action restorePurchases
     refresh settingsBilling
     pulse("selection")
@@ -339,54 +237,39 @@ component Apps
     if appFeatures.authentication and not authBusy
       authAttempted = true
       send checkedSession = restoreSession()
+  action clearAuthForm(keepUser: bool)
+    revealIdentity = false
+    creating = keepUser ? not creating : false
+    showSignInForm = keepUser ? showSignInForm : false
+    username = keepUser ? username : ""
+    password = ""
+    usernameError = ""
+    passwordError = ""
+    authError = ""
   action resetAuth
     authAttempted = false
     authReady = false
-    signedIn = false
-    account = ""
-    accountEmail = ""
-    accountImage = ""
+    auth = AuthReply(signedIn=false, name="", email="", image="", google=false, error="")
     revealIdentity = false
     password = ""
   action sessionChecked
     if not appFeatures.ready or appFeatures.authentication
-      match checkedSession
-        case some(result)
-          if result.error == ""
-            authReady = true
-            signedIn = result.signedIn
-            account = result.name
-            accountEmail = result.email
-            accountImage = result.image
-            googleAvailable = result.google
-            authError = ""
-          else if not authReady
-            authError = result.error
-        case none
-          authError = "session-check"
+      let r = match checkedSession { case some(x) => x, case none => AuthReply(signedIn=false, name="", email="", image="", google=false, error="session-check") }
+      if r.error == ""
+        authReady = true
+        auth = r
+        authError = ""
+      else if not authReady
+        authError = r.error
   action sessionChanged
     if not appFeatures.ready or appFeatures.authentication
-      match changedSession
-        case some(result)
-          authError = result.error
-          if result.error == ""
-            signedIn = result.signedIn
-            account = result.name
-            accountEmail = result.email
-            accountImage = result.image
-            revealIdentity = false
-            googleAvailable = result.google
-            username = ""
-            usernameError = ""
-            passwordError = ""
-            creating = false
-            showSignInForm = false
-            pulse("success")
-          else
-            pulse("error")
-        case none
-          authError = "session-update"
-          pulse("error")
+      let r = match changedSession { case some(x) => x, case none => AuthReply(signedIn=false, name="", email="", image="", google=false, error="session-update") }
+      if r.error == ""
+        auth = r
+        clearAuthForm(false)
+      else
+        authError = r.error
+      pulse(r.error == "" ? "success" : "error")
   action editUsername(value: string)
     username = value
     usernameError = ""
@@ -396,27 +279,23 @@ component Apps
     passwordError = ""
     authError = ""
   action toggleCreate
-    creating = not creating
-    authError = ""
-    usernameError = ""
-    passwordError = ""
-    password = ""
+    clearAuthForm(true)
     pulse("selection")
   action submitPassword
     if not authBusy
       let cleanUser = username.trim()
-      let hasUserErr = cleanUser == ""
-      let hasPassErr = password == "" or (creating and password.length < 15)
-      usernameError = hasUserErr ? "username-required" : ""
-      passwordError = password == "" ? "password-required" : (creating and password.length < 15 ? "password-short" : "")
-      if hasUserErr or hasPassErr
+      let uErr = cleanUser == "" ? "username-required" : ""
+      let pErr = password == "" ? "password-required" : (creating and password.length < 15 ? "password-short" : "")
+      usernameError = uErr
+      passwordError = pErr
+      if uErr != "" or pErr != ""
         pulse("error")
       else
         authError = ""
         send changedSession = passwordSession(cleanUser, password, creating)
         password = ""
   action submitGoogle
-    if googleAvailable and not authBusy
+    if auth.google and not authBusy
       authError = ""
       password = ""
       send googleBrowser = openGoogleSession()
@@ -426,16 +305,12 @@ component Apps
       send googleBrowser = cancelGoogleSession()
   action googleBrowserFinished
     if not appFeatures.ready or appFeatures.authentication
-      match googleBrowser
-        case some(result)
-          if result.error == ""
-            send changedSession = finishGoogleSession()
-          else
-            authError = result.error
-            pulse("error")
-        case none
-          authError = "google-failed"
-          pulse("error")
+      let err = match googleBrowser { case some(r) => r.error, case none => "google-failed" }
+      if err == ""
+        send changedSession = finishGoogleSession()
+      else
+        authError = err
+        pulse("error")
   action logout
     if not authBusy
       authError = ""
@@ -443,48 +318,42 @@ component Apps
       pulse("selection")
   action follow(url: string)
     nav = go(nav, url)
-  action goBack
-    nav = back(nav)
-    pulse("selection")
-  action toggleAutoUpdate(value: bool)
-    autoUpdate = value
-    pulse("selection")
   action like
     liked = not liked
     pulse("impact-medium")
+  action skipStoreUpdate(key: string)
+    skippedStoreUpdate = key
   action retry
-    if waited + 1 >= wait
-      waited = 0
-      wait = min(wait * 2, 16)
+    let due = waited + 1 >= wait
+    waited = due ? 0 : waited + 1
+    wait = due ? min(wait * 2, 16) : wait
+    if due
       refresh live
-    else
-      waited = waited + 1
   action resetWait
     wait = 1
     waited = 0
-
   view
     main testId="root" navigationKey=`${top(nav).id}` navigationBack=(feedbackOpen ? "feedback-dismiss" : "back") navigate=follow accent-color=activeAccentHex width="100%" height="100%" display="flex" flex-direction="column"
       for e in stack(nav) key=e.id
         if e.name == "settings"
           column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll="settings-list" position="absolute" inset=0 display="flex" flex-direction="column" align-items="stretch" background-color="light-dark(#f2f2f7, #000000)"
             header
-              button id="back" press=closeSettings buttonStyle="glass" aria-label=t("settings.close") testId="settings-close"
+              button id="back" press=setSettings(false) buttonStyle="glass" aria-label=t("settings.close") testId="settings-close"
                 image "symbol:close"
               text t("settings.title") role="heading"
               button popovertarget="settings-info-menu" buttonStyle="glass" aria-label=t("settings.about") testId="settings-info"
                 image "symbol:info"
             column id="settings-info-menu" popover="auto" role="menu"
-              button press=openTerms popovertarget="settings-info-menu" popovertargetaction="hide" testId="info-terms"
+              button press=openLegal("terms") popovertarget="settings-info-menu" popovertargetaction="hide" testId="info-terms"
                 image "symbol:document"
                 text t("settings.terms")
-              button press=openPrivacy popovertarget="settings-info-menu" popovertargetaction="hide" testId="info-privacy"
+              button press=openLegal("privacy") popovertarget="settings-info-menu" popovertargetaction="hide" testId="info-privacy"
                 image "symbol:lock"
                 text t("settings.privacy")
               button press=openFeedback popovertarget="settings-info-menu" popovertargetaction="hide" testId="open-feedback"
                 image "symbol:alert"
                 text t("settings.reportIssue")
-              if signedIn
+              if auth.signedIn
                 hr
                 button press=requestDeleteAccount destructive=true popovertarget="settings-info-menu" popovertargetaction="hide" testId="info-delete-account"
                   image "symbol:delete"
@@ -495,19 +364,19 @@ component Apps
                 text versionLine line-clamp=1
             list id="settings-list" appearance="auto" listStyle="inset-grouped" width="100%" flex=1 min-height=0
               if appFeatures.authentication
-                if authReady and signedIn
+                if authReady and auth.signedIn
                   section
                     button press=toggleRevealIdentity appearance="none" aria-label=t("settings.tapToReveal") testId="account-card" width="100%"
                       row align-items="center" gap=12 padding="6px 0" width="100%"
-                        if accountImage != ""
-                          image accountImage width="3rem" height="3rem" border-radius="1.5rem" object-fit="cover"
+                        if auth.image != ""
+                          image auth.image width="3rem" height="3rem" border-radius="1.5rem" object-fit="cover"
                         else
                           column width="3rem" height="3rem" border-radius="1.5rem" background-color="var(--avatar.bg)" align-items="center" justify-content="center" flex-shrink=0
-                            text initialsOf(account) font="-exact-headline" color="var(--avatar.ink)"
+                            text initialsOf(auth.name) font="-exact-headline" color="var(--avatar.ink)"
                         column gap=2 flex=1 min-width=0 align-items="flex-start"
-                          text account font="-exact-headline" color="-exact-label" line-clamp=1 testId="account-name"
+                          text auth.name font="-exact-headline" color="-exact-label" line-clamp=1 testId="account-name"
                           row filter=(revealIdentity ? "none" : "blur(6px)") testId="account-email"
-                            text (accountEmail != "" ? accountEmail : account) font="-exact-subheadline" color="-exact-secondary-label" line-clamp=1
+                            text (auth.email != "" ? auth.email : auth.name) font="-exact-subheadline" color="-exact-secondary-label" line-clamp=1
                   if appFeatures.payments
                     section
                       button press=openSubscription appearance="none" width="100%" testId="settings-subscription"
@@ -541,43 +410,28 @@ component Apps
                     else
                       section
                         input id="username" value=username input=editUsername autocomplete="username" placeholder=t("auth.username") aria-label=t("auth.username") testId="username" disabled=authChanging
-                    if passwordError != ""
+                    if passwordError != "" or authError != "" or creating
                       section
                         input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete=(creating ? "new-password" : "current-password") placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
                         footer
-                          text authErrorText(passwordError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="password-error"
-                    else if authError != ""
-                      section
-                        input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete=(creating ? "new-password" : "current-password") placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
-                        footer
-                          text authErrorText(authError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="auth-error"
-                    else if creating
-                      section
-                        input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete="new-password" placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
-                        footer
-                          text t("auth.passwordHint") color="-exact-secondary-label" font="-exact-footnote"
+                          text (passwordError != "" ? authErrorText(passwordError) : authError != "" ? authErrorText(authError) : t("auth.passwordHint")) color=(passwordError != "" or authError != "" ? "-exact-system-red" : "-exact-secondary-label") font="-exact-footnote" role=(passwordError != "" or authError != "" ? "alert" : "note") testId=(passwordError != "" ? "password-error" : authError != "" ? "auth-error" : "password-hint")
                     else
                       section
                         input id="password" type="password" value=password input=editPassword submit=submitPassword autocomplete="current-password" placeholder=t("auth.password") aria-label=t("auth.password") testId="password" disabled=authChanging
                     section
-                      button press=submitPassword disabled=authBusy testId="password-submit" width="100%"
-                        text (creating ? t("auth.create") : t("auth.signIn"))
-                      button press=toggleCreate disabled=authChanging testId="toggle-create" width="100%"
-                        text (creating ? t("auth.backToSignIn") : t("auth.createTitle"))
-                      if googleAvailable
+                      button (creating ? t("auth.create") : t("auth.signIn")) press=submitPassword disabled=authBusy testId="password-submit" width="100%"
+                      button (creating ? t("auth.backToSignIn") : t("auth.createTitle")) press=toggleCreate disabled=authChanging testId="toggle-create" width="100%"
+                      if auth.google
                         if pending(googleBrowser)
-                          button press=cancelGoogle testId="cancel-google" width="100%"
-                            text t("auth.cancelGoogle")
+                          button t("auth.cancelGoogle") press=cancelGoogle testId="cancel-google" width="100%"
                         else
-                          button press=submitGoogle disabled=authBusy testId="google-sign-in" width="100%"
-                            text t("auth.google")
+                          button t("auth.google") press=submitGoogle disabled=authBusy testId="google-sign-in" width="100%"
                 else if authError == ""
                   section
                     text t("auth.checking") color="-exact-secondary-label" font="-exact-subheadline"
                 else
                   section
-                    button press=checkSession disabled=authBusy testId="retry-auth"
-                      text t("app.tryAgain")
+                    button t("app.tryAgain") press=checkSession disabled=authBusy testId="retry-auth"
                     footer
                       text authErrorText(authError) color="-exact-system-red" font="-exact-footnote" role="alert" testId="auth-error"
               section
@@ -585,7 +439,7 @@ component Apps
                   row align-items="center" gap=10
                     image "symbol:moon" width=18 height=18 color="-exact-secondary-label" aria-hidden=true
                     text t("settings.appearance") font="-exact-body" color="-exact-label"
-                  select value=appearance change=chooseAppearance field-sizing="content" aria-label=t("settings.appearance") testId="settings-appearance"
+                  select value=prefs.appearance change=chooseAppearance field-sizing="content" aria-label=t("settings.appearance") testId="settings-appearance"
                     option t("settings.appearanceSystem") value="system"
                     option t("settings.appearanceLight") value="light"
                     option t("settings.appearanceDark") value="dark"
@@ -593,7 +447,7 @@ component Apps
                   row align-items="center" gap=10
                     view width=14 height=14 border-radius=7 background-color=activeAccentHex
                     text t("settings.accent") font="-exact-body" color="-exact-label"
-                  select value=accentId change=chooseAccent field-sizing="content" aria-label=t("settings.accent") testId="settings-accent"
+                  select value=prefs.accent change=chooseAccent field-sizing="content" aria-label=t("settings.accent") testId="settings-accent"
                     option t("settings.accentCobalt") value="cobalt"
                     option t("settings.accentEmerald") value="emerald"
                     option t("settings.accentCoral") value="coral"
@@ -612,49 +466,47 @@ component Apps
                   row align-items="center" gap=10
                     image "symbol:waveform" width=18 height=18 color="-exact-secondary-label" aria-hidden=true
                     text t("settings.haptics") font="-exact-body" color="-exact-label"
-                  input type="checkbox" switch checked=hapticsEnabled change=toggleHaptics aria-label=t("settings.haptics") testId="settings-haptics"
-              if appFeatures.credentials and signedIn
+                  input type="checkbox" switch checked=prefs.haptics change=toggleHaptics aria-label=t("settings.haptics") testId="settings-haptics"
+              if appFeatures.credentials and auth.signedIn
                 section
                   link href=path("credentials") testId="credentials-link"
                     text t("keys.title")
               if versionToast
                 section
                   text t("settings.versionCopied") font="-exact-footnote" color="-exact-secondary-label" role="status"
-              if appFeatures.authentication and authReady and signedIn
+              if appFeatures.authentication and authReady and auth.signedIn
                 section
                   button press=logout disabled=authBusy appearance="none" width="100%" testId="logout"
                     row align-items="center" justify-content="center" gap=8 width="100%"
                       image "symbol:sign-out" width=16 height=16 color="-exact-system-red" aria-hidden=true
                       text (pending(changedSession) ? t("auth.signingOut") : t("auth.signOut")) font="-exact-body" font-weight=600 color="-exact-system-red"
         else
-          // Keep the cover display's physical side controls clear in either direction.
           column navigationKey=`${e.id}` navigationScroll="content" position="absolute" inset=0 display="flex" flex-direction="column" padding-left="var(--exact-safe-area-inset-left)" padding-right="var(--exact-safe-area-inset-right)"
             header display="flex" align-items="center"
               if e.name != "home"
-                button id="back" press=goBack buttonStyle="glass" aria-label=t("settings.close")
+                button id="back" press=setSettings(false) buttonStyle="glass" aria-label=t("settings.close")
                   image "symbol:back"
               text (e.name == "pricing" ? t("billing.title") : appFeatures.consent and e.name == "consent" ? t("mcp.title") : appFeatures.credentials and e.name == "credentials" ? t("keys.title") : t("app.title")) role="heading" aria-level=1 flex=1
               if e.name == "home"
                 button press=like aria-label=(liked ? t("app.unlike") : t("app.like")) testId="like"
                   image (liked ? "symbol:heart-fill" : "symbol:heart")
-                button press=openSettings aria-label=t("settings.title") testId="open-settings"
-                  if signedIn and accountImage != ""
-                    image accountImage width=28 height=28 border-radius=14 object-fit="cover"
+                button press=setSettings(true) aria-label=t("settings.title") testId="open-settings"
+                  if auth.signedIn and auth.image != ""
+                    image auth.image width=28 height=28 border-radius=14 object-fit="cover"
                   else
                     image "symbol:settings"
             scroll id="content" flex=1 min-height=0 padding=16
               column gap=12 align-items="flex-start"
                 if e.name == "home"
                   text t("app.greeting", name=t("app.name")) testId="greeting"
-                  StoreUpdate()
                 if e.name == "consent"
                   if appFeatures.consent and e.id == top(nav).id
                     if searchParam(e, "request") == "" or searchParam(e, "error") == "1"
                       text t("mcp.expired") role="alert"
-                    else if signedIn
+                    else if auth.signedIn
                       ConsentForm(requestId=searchParam(e, "request"), authBusy=authBusy)
                 else if e.name == "credentials"
-                  if appFeatures.credentials and signedIn and e.id == top(nav).id
+                  if appFeatures.credentials and auth.signedIn and e.id == top(nav).id
                     ApiKeys(authBusy=authBusy)
                 else if e.name == "changelog" or e.name == "changelogDay"
                   ChangelogView(document=changelog, date=(e.name == "changelogDay" ? e.params.date : ""), phoneMode=(viewport.width < 600))
@@ -663,7 +515,7 @@ component Apps
                     text t("billing.disabled") testId="billing-disabled"
                   else if e.id == top(nav).id
                     if appFeatures.payments and authReady
-                      Pricing(signedIn=signedIn, authBusy=authBusy)
+                      Pricing(signedIn=auth.signedIn, authBusy=authBusy)
                     else
                       text t("app.loading") testId="billing-loading"
                 else
@@ -673,61 +525,19 @@ component Apps
                   if appFeatures.payments
                     link href=path("pricing") testId="pricing-link"
                       text t("billing.title")
-      MacUpdater(liveRev=live.rev, liveReady=(live.status == "open" or live.status == "ready"), autoUpdate=autoUpdate, onAutoUpdateChange=toggleAutoUpdate)
+      AppUpdater(liveRev=live.rev, liveReady=(live.status == "open" or live.status == "ready"), skippedStoreKey=skippedStoreUpdate, onSkipStore=skipStoreUpdate)
       if surface.platform == "macos"
-        button press=openFeedback -exact-menu="help" aria-label=t("feedback.menuItem") position="absolute" bottom=0 right=0 opacity=0 tabindex=-1 testId="help-feedback-menu"
-          text t("feedback.menuItem")
+        button t("feedback.menuItem") press=openFeedback -exact-menu="help" aria-label=t("feedback.menuItem") position="absolute" bottom=0 right=0 opacity=0 tabindex=-1 testId="help-feedback-menu"
       FeedbackSheet(open=feedbackOpen, linux=(surface.platform == "linux"), submitting=pending(feedbackSubmission), submittedId=feedbackReportId, errorMessage=feedbackErrorText(feedbackError), titleText=t("feedback.title"), bugLabel=t("feedback.bug"), feedbackLabel=t("feedback.feedback"), bugPlaceholder=t("feedback.bugPlaceholder"), feedbackPlaceholder=t("feedback.feedbackPlaceholder"), attachLabel=t("feedback.attach"), removeAttachmentLabel=t("feedback.removeAttachment"), diagnosticsLabel=t("feedback.diagnostics"), privacyNote=t("feedback.privacyNote"), cancelLabel=t("settings.cancel"), submitLabel=t("feedback.submit"), submittingLabel=t("feedback.submitting"), sentTitle=t("feedback.sentTitle"), sentBody=t("feedback.sentBody"), sendAnotherLabel=t("feedback.sendAnother"), doneLabel=t("updates.done"), onSubmit=sendFeedback, onDismiss=closeFeedback, onReset=resetFeedback)
       dialog id="cross-platform-billing" role="alertdialog"
         text t("billing.crossPlatformTitle") role="heading"
         text (settingsBilling.managedOnWeb ? t("billing.crossPlatformWebBody", url=`${siteInfo.host}/dashboard/billing`) : t("billing.crossPlatformAppBody"))
-        button commandfor="cross-platform-billing" command="close" buttonStyle="filled" testId="cross-platform-ok"
-          text t("settings.ok")
+        button t("settings.ok") commandfor="cross-platform-billing" command="close" buttonStyle="filled" testId="cross-platform-ok"
       dialog id="delete-account-dialog" role="alertdialog"
         text t("settings.deleteTitle") role="heading"
         text t("settings.deleteBody")
-        button commandfor="delete-account-dialog" command="close"
-          text t("settings.cancel")
-        button press=confirmDeleteAccount commandfor="delete-account-dialog" command="close" destructive=true testId="confirm-delete-account"
-          text t("settings.deleteAccount")
-
-component StoreUpdate
-  resource store = storeUpdateStatus() as shape StoreUpdateStatus else empty()
-  mutation started as shape StoreUpdateResult
-  derive startFailed = match started {
-    case some(result) => result.outcome == "failed",
-    case none => false
-  }
-  action download
-    send started = startStoreUpdate(appUpdateType="flexible")
-  action installNow
-    send started = startStoreUpdate(appUpdateType="immediate")
-  action restart
-    completeStoreUpdate()
-  action openListing
-    openStorePage()
-  view
-    if store.available
-      if store.updateAvailability == "listed"
-        button press=openListing testId="store-update-open"
-          text t("storeUpdate.open")
-      match store.android
-        case some(play)
-          if play.installStatus == "downloaded"
-            button press=restart testId="store-update-restart"
-              text t("storeUpdate.restart")
-          else if play.installStatus == "pending" or play.installStatus == "downloading"
-            text t("storeUpdate.downloading") role="status" testId="store-update-downloading"
-          else if store.updateAvailability == "offered"
-            if play.flexibleAllowed
-              button press=download disabled=pending(started) testId="store-update-download"
-                text t("storeUpdate.install")
-            else if play.immediateAllowed
-              button press=installNow disabled=pending(started) testId="store-update-immediate"
-                text t("storeUpdate.install")
-            if (play.flexibleAllowed or play.immediateAllowed) and not pending(started) and (failed(started) or startFailed or play.installStatus == "failed")
-              text t("storeUpdate.failed") role="alert" testId="store-update-error"
-        case none
+        button t("settings.cancel") commandfor="delete-account-dialog" command="close"
+        button t("settings.deleteAccount") press=confirmDeleteAccount commandfor="delete-account-dialog" command="close" destructive=true testId="confirm-delete-account"
 
 component ConsentForm
   props
@@ -750,15 +560,10 @@ component ConsentForm
         list
           for scope in mcpConsent.scopes key=scope
             text scopeLabel(scope)
-        if mcpConsent.userCode != ""
-          text t("mcp.compareCode", code=mcpConsent.userCode)
-        else
-          text t("mcp.destination", url=mcpConsent.destination)
+        text (mcpConsent.userCode != "" ? t("mcp.compareCode", code=mcpConsent.userCode) : t("mcp.destination", url=mcpConsent.destination))
         row gap=8
-          button press=decideConsent("deny") disabled=(busy) testId="mcp-deny"
-            text t("mcp.deny")
-          button press=decideConsent("approve") disabled=(busy) buttonStyle="filled" testId="mcp-approve"
-            text t("mcp.allow")
+          button t("mcp.deny") press=decideConsent("deny") disabled=(busy) testId="mcp-deny"
+          button t("mcp.allow") press=decideConsent("approve") disabled=(busy) buttonStyle="filled" testId="mcp-approve"
 
 component ApiKeys
   props
@@ -787,11 +592,10 @@ component ApiKeys
       send credentialChange = revokeConnection(id)
   action credentialsChanged
     match credentialChange
-      case some(result)
-        revealedKey = result.key
-        if result.key != ""
-          keyName = ""
-          writeAccess = false
+      case some(r)
+        revealedKey = r.key
+        keyName = r.key != "" ? "" : keyName
+        writeAccess = r.key != "" ? false : writeAccess
         refresh credentials
       case none
         revealedKey = ""
@@ -801,29 +605,25 @@ component ApiKeys
       row gap=8 align-items="center"
         input type="checkbox" checked=writeAccess change=setWriteAccess aria-label=t("keys.write") testId="key-write"
         text t("keys.write")
-      button press=issueKey disabled=(busy or keyName.trim() == "") buttonStyle="filled" testId="key-create"
-        text t("keys.create")
+      button t("keys.create") press=issueKey disabled=(busy or keyName.trim() == "") buttonStyle="filled" testId="key-create"
       if failed(credentialChange) or failed(credentials)
         text t("keys.failed") role="alert"
       if revealedKey != ""
         text t("keys.copyNow")
         text revealedKey testId="new-api-key"
         row gap=8
-          button press=copyKey
-            text t("keys.copy")
-          button press=hideKey
-            text t("keys.hide")
+          button t("keys.copy") press=copyKey
+          button t("keys.hide") press=hideKey
       if pending(credentials)
         text t("app.loading")
       else
         list
-          for connection in credentials.connections key=connection.id
+          for c in credentials.connections key=c.id
             column gap=4
-              text connection.name
-              for scope in connection.scopes key=scope
+              text c.name
+              for scope in c.scopes key=scope
                 text scopeLabel(scope)
-              button press=revokeKey(connection.id) disabled=(busy) aria-label=t("keys.revokeNamed", name=connection.name)
-                text t("keys.revoke")
+              button t("keys.revoke") press=revokeKey(c.id) disabled=(busy) aria-label=t("keys.revokeNamed", name=c.name)
 
 component Pricing
   props
@@ -842,7 +642,7 @@ component Pricing
     if canBuy
       send billingReply = startBilling("portal", "")
   action finishBilling
-    let url = match billingReply { case some(result) => result.url, case none => "" }
+    let url = match billingReply { case some(r) => r.url, case none => "" }
     if signedIn and url != ""
       send billingNavigation = openBilling(url)
   view
@@ -851,8 +651,7 @@ component Pricing
         text t("billing.error") role="alert" testId="billing-error"
       if failed(billing)
         text t("billing.error") role="alert" testId="billing-error"
-        button press=refreshBilling
-          text t("app.tryAgain")
+        button t("app.tryAgain") press=refreshBilling
       else if billing.mode == "off"
         text t("billing.disabled") testId="billing-disabled"
       else if billing.mode == ""
@@ -865,21 +664,18 @@ component Pricing
             text t("billing.signIn")
         else
           match billing.credits
-            case some(balance)
-              text t("billing.balance", count=formatNumber(balance, "decimal")) testId="credit-balance"
+            case some(b)
+              text t("billing.balance", count=formatNumber(b, "decimal")) testId="credit-balance"
             case none
               text t("app.loading")
-          if match billing.planId { case some(plan) => plan != "", case none => false }
+          if match billing.planId { case some(p) => p != "", case none => false }
             text t("billing.active") testId="monthly-active"
           if not billing.web and billing.managedOnWeb
             text t("billing.managedOnWeb") color="-exact-secondary-label" testId="billing-managed-on-web"
         if billing.web
-          button press=selectOffer("monthly") disabled=(not canBuy or billing.monthlyActive) testId="monthly"
-            text t("billing.monthlyOffer", count=formatNumber(billing.monthlyCredits, "decimal"), price=formatNumber(billing.monthlyAmount, "currency", "USD"))
-          button press=selectOffer("topup") disabled=(not canBuy) testId="topup"
-            text t("billing.topupOffer", count=formatNumber(billing.topupCredits, "decimal"), price=formatNumber(billing.topupAmount, "currency", "USD"))
+          button t("billing.monthlyOffer", count=formatNumber(billing.monthlyCredits, "decimal"), price=formatNumber(billing.monthlyAmount, "currency", "USD")) press=selectOffer("monthly") disabled=(not canBuy or billing.monthlyActive) testId="monthly"
+          button t("billing.topupOffer", count=formatNumber(billing.topupCredits, "decimal"), price=formatNumber(billing.topupAmount, "currency", "USD")) press=selectOffer("topup") disabled=(not canBuy) testId="topup"
           if signedIn
-            button press=showBillingPortal disabled=(not canBuy) testId="manage-billing"
-              text t("billing.manage")
+            button t("billing.manage") press=showBillingPortal disabled=(not canBuy) testId="manage-billing"
         else if not billing.managedOnWeb
           text t("billing.storeUnavailable") color="-exact-secondary-label"

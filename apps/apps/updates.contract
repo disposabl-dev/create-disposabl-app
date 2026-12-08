@@ -1,134 +1,199 @@
-// macOS menu bar "Check for Updates…" with Sparkle 2 native updater + Exact OTA orchestration.
+// Unified cross-platform updater: Exact OTA + @exact/store-update + Sparkle 2 (macOS) + native updates.
 use storeUpdateStatus, openStorePage, StoreUpdateStatus from "@exact/store-update"
-
+use startStoreUpdate, completeStoreUpdate, StoreUpdateResult from "@exact/store-update/android"
 shape UpdateSurface
   platform: string
-
 shape UpdateDelivery
   version: string
   buildNumber: string
   staged: bool
-
-shape MacUpdateInfo
+shape NativeUpdateInfo
   available: bool
   url: string
   buildNumber: number
-
+  channel: string
+  live: bool
 shape SparkleState
   available: bool
-  autoCheck: bool
-  autoDownload: bool
+  status: string
+  availableVersion: string
 
-component MacUpdater
+component AppUpdater
   props
     liveRev: number
     liveReady: bool
-    autoUpdate: bool
-    onAutoUpdateChange: action
-
+    skippedStoreKey: string
+    onSkipStore: action
   resource surface = exactPage() as shape UpdateSurface
   resource delivery = exactDelivery() as shape UpdateDelivery else empty(version="0.1.0", buildNumber="1", staged=false)
   resource store = storeUpdateStatus() as shape StoreUpdateStatus else empty()
+  derive isNative = surface.platform != "web"
+  derive isMac = surface.platform == "macos"
+  derive isAndroid = surface.platform == "android"
+  resource sparkle = sparkleState() when isMac as shape SparkleState else empty(available=false, status="idle", availableVersion="")
+  mutation sparkleAction as shape SparkleState
+  mutation storeStarted as shape StoreUpdateResult
   state checkSeq = 0
   state dialogOpen = false
+  state manualCheck = false
   state checking = false
-  state applyingNow = false
-
-  derive isMac = surface.platform == "macos"
-  resource sparkle = sparkleState() when isMac as shape SparkleState else empty(available=false, autoCheck=false, autoDownload=false)
-  mutation sparkleAction as shape SparkleState
-  resource macUpdate = loadMacUpdate(liveRev, checkSeq, delivery.buildNumber) when isMac and liveReady as shape MacUpdateInfo else empty(available=false, url="", buildNumber=0)
-
-  derive currentVersion = delivery.version != "" ? delivery.version : "0.1.0"
-  derive currentBuild = delivery.buildNumber != "" ? delivery.buildNumber : "1"
+  state downloading = false
+  state skippedSessionKey = ""
+  resource nativeUpdate = loadNativeUpdate(liveRev, checkSeq, surface.platform, delivery.buildNumber) when isNative and liveReady as shape NativeUpdateInfo else empty(available=false, url="", buildNumber=0, channel="", live=false)
+  derive versionLine = t("updates.currentVersion", name=t("app.name"), version=(delivery.version != "" ? delivery.version : "0.1.0"), build=(delivery.buildNumber != "" ? delivery.buildNumber : "1"))
   derive storeListed = store.available and store.updateAvailability == "listed"
-  derive nativeAvailable = macUpdate.available and macUpdate.url != ""
-  derive updateAvailable = delivery.staged or nativeAvailable or storeListed
-  derive isChecking = checking or (dialogOpen and pending(macUpdate))
-
-  task autoInstallOta when isMac and autoUpdate and delivery.staged and not dialogOpen
+  derive playFlexible = match store.android { case some(p) => p.flexibleAllowed, case none => false }
+  derive playImmediate = match store.android { case some(p) => p.immediateAllowed, case none => false }
+  derive playInstallStatus = match store.android { case some(p) => p.installStatus, case none => "unknown" }
+  derive playVersionKey = match store.android { case some(p) => match p.availableVersionCode { case some(v) => `${v}`, case none => "" }, case none => "" }
+  derive playDownloading = store.available and (playInstallStatus == "pending" or playInstallStatus == "downloading")
+  derive playDownloaded = store.available and playInstallStatus == "downloaded"
+  derive playCanOffer = store.available and store.updateAvailability == "offered" and (playFlexible or playImmediate)
+  derive playFailed = playCanOffer and not pending(storeStarted) and (failed(storeStarted) or match storeStarted { case some(r) => r.outcome == "failed", case none => false } or playInstallStatus == "failed")
+  derive isPlayInternal = isAndroid and store.available and nativeUpdate.channel == "play-internal" and not nativeUpdate.live
+  derive isStoreSoft = store.available and not isPlayInternal
+  derive playUseImmediate = (isPlayInternal and playImmediate) or (not playFlexible and playImmediate)
+  derive nativeAvailable = not store.available and nativeUpdate.available and nativeUpdate.url != ""
+  derive readyToRestart = delivery.staged or sparkle.status == "readyToInstall" or playDownloaded
+  derive isDownloading = downloading or sparkle.status == "downloading" or playDownloading
+  derive updateAvailable = readyToRestart or nativeAvailable or storeListed or playCanOffer
+  derive isChecking = checking or sparkle.status == "checking" or (dialogOpen and manualCheck and pending(nativeUpdate))
+  derive menuLabel = readyToRestart ? t("updates.restartToUpdate") : isDownloading ? t("updates.downloading") : t("updates.menuItem")
+  derive autoPromptKey = readyToRestart ? (sparkle.status == "readyToInstall" ? `restart-sparkle:${sparkle.availableVersion}` : playDownloaded ? `restart-play:${playVersionKey}` : "") : storeListed ? `store-apple:${match store.apple { case some(a) => match a.version { case some(v) => v, case none => "" }, case none => "" }}` : playCanOffer ? `store-play:${playVersionKey}` : nativeAvailable and not (isMac and sparkle.available) ? `native:${nativeUpdate.channel}:${nativeUpdate.buildNumber}` : ""
+  derive canAutoPrompt = isNative and autoPromptKey != "" and autoPromptKey != skippedSessionKey and (not isStoreSoft or autoPromptKey != skippedStoreKey)
+  derive dialogTitle = manualCheck and not updateAvailable ? t("updates.title") : readyToRestart ? t("updates.readyTitle") : (updateAvailable and not isStoreSoft) ? t("updates.requiredTitle") : t("updates.availableTitle")
+  derive statusText = playDownloading ? t("storeUpdate.downloading") : isDownloading and not readyToRestart ? t("updates.downloading") : readyToRestart ? t("updates.otaReady") : storeListed ? t("updates.storeAvailable") : playCanOffer ? (isPlayInternal ? t("updates.playInternalAvailable") : t("updates.storeAvailable")) : nativeAvailable ? (nativeUpdate.channel == "testflight" ? t("updates.testflightAvailable", build=`${nativeUpdate.buildNumber}`) : t("updates.nativeAvailable", build=`${nativeUpdate.buildNumber}`)) : isChecking ? t("updates.checking") : t("updates.upToDate", name=t("app.name"))
+  derive statusMuted = not playDownloading and not isDownloading and not updateAvailable and isChecking
+  derive primaryTestId = playDownloaded ? "store-update-restart" : readyToRestart or isDownloading ? "updates-install-now" : storeListed ? "store-update-open" : playCanOffer ? (playUseImmediate ? "store-update-immediate" : "store-update-download") : nativeAvailable ? "updates-install-now" : manualCheck ? "updates-check-again" : ""
+  derive primaryLabel = playDownloaded ? t("storeUpdate.restart") : readyToRestart ? t("updates.restartToUpdate") : isDownloading ? t("updates.downloading") : storeListed ? t("storeUpdate.open") : playCanOffer ? t("storeUpdate.install") : nativeAvailable ? (nativeUpdate.channel == "testflight" ? t("updates.openTestflight") : t("updates.updateNow")) : t("updates.checkAgain")
+  derive primaryDisabled = isDownloading or (playCanOffer and pending(storeStarted)) or (primaryTestId == "updates-check-again" and isChecking)
+  task autoInstallOta when isNative and delivery.staged and not dialogOpen
     after(1000, applyOtaUpdate)
-  task syncSparkleAuto when isMac and sparkle.available key=autoUpdate
-    change(syncSparklePref)
-  task finishCheck when checking and not pending(macUpdate)
+  task autoPromptUpdate when canAutoPrompt key=autoPromptKey
+    change(openAutoPrompt)
+  task closeStalePrompt when not updateAvailable and not isDownloading key=autoPromptKey
+    change(closeStale)
+  task finishCheck when checking and not pending(nativeUpdate)
     after(900, completeCheck)
-
+  task pollSparkle when isMac and sparkle.available and (isDownloading or sparkle.status == "checking")
+    every(1200, refreshSparkle)
+  action refreshSparkle
+    refresh sparkle
+  action applyOtaUpdate
+    deliveryActivate()
+  action completeCheck
+    checking = false
+  action dismiss(record: bool, closeModal: bool)
+    if record and autoPromptKey != ""
+      skippedSessionKey = autoPromptKey
+      if isStoreSoft
+        onSkipStore(autoPromptKey)
+    dialogOpen = false
+    manualCheck = false
+    checking = false
+    if closeModal
+      close("updates-dialog")
+  action closeStale
+    if dialogOpen and not manualCheck
+      dismiss(false, true)
+  action skipUpdates
+    dismiss(true, true)
+  action onDialogClosed
+    dismiss(not manualCheck, false)
+  action openAutoPrompt
+    if canAutoPrompt and not dialogOpen
+      manualCheck = false
+      dialogOpen = true
+      showModal("updates-dialog")
   action openUpdates
-    if sparkle.available and not delivery.staged
+    if readyToRestart and delivery.staged
+      deliveryActivate()
+    else if sparkle.available and not delivery.staged
       deliveryCheck()
       send sparkleAction = sparkleCheck()
+      refresh sparkle
     else
+      manualCheck = true
       dialogOpen = true
       checking = true
-      applyingNow = false
       checkSeq = checkSeq + 1
       deliveryCheck()
       showModal("updates-dialog")
-  action recheckUpdates
-    checking = true
-    checkSeq = checkSeq + 1
-    deliveryCheck()
-  action completeCheck
-    checking = false
-  action closeUpdates
-    dialogOpen = false
-    checking = false
-    close("updates-dialog")
-  action onDialogClosed
-    dialogOpen = false
-    checking = false
-  action toggleAutoUpdate(value: bool)
-    onAutoUpdateChange(value)
-  action syncSparklePref
-    send sparkleAction = sparkleSetAutoDownload(autoUpdate)
-  action applyOtaUpdate
-    deliveryActivate()
-  action installNow
-    dialogOpen = false
-    checking = false
-    close("updates-dialog")
-    if delivery.staged
-      applyingNow = true
+  action runPrimary
+    if playDownloaded
+      dismiss(false, true)
+      completeStoreUpdate()
+    else if delivery.staged
+      dismiss(false, true)
       deliveryActivate()
-    else if nativeAvailable
-      if sparkle.available
-        send sparkleAction = sparkleCheck()
-      else
-        openURL(macUpdate.url)
+    else if sparkle.status == "readyToInstall"
+      dismiss(false, true)
+      send sparkleAction = sparkleCheck()
     else if storeListed
+      dismiss(false, true)
       openStorePage()
-
+    else if playCanOffer
+      if playUseImmediate
+        send storeStarted = startStoreUpdate(appUpdateType="immediate")
+      else
+        send storeStarted = startStoreUpdate(appUpdateType="flexible")
+    else if nativeAvailable
+      if isMac and sparkle.available
+        downloading = true
+        send sparkleAction = sparkleCheck()
+        refresh sparkle
+      else
+        dismiss(false, true)
+        openURL(nativeUpdate.url)
+    else if manualCheck and not isDownloading
+      checking = true
+      downloading = false
+      checkSeq = checkSeq + 1
+      deliveryCheck()
+      if sparkle.available
+        refresh sparkle
   view
-    if isMac
-      button press=openUpdates -exact-menu="about" deliveryHold=(not autoUpdate and not applyingNow) aria-label=t("updates.menuItem") position="absolute" bottom=0 right=0 opacity=0 tabindex=-1 testId="check-for-updates-menu"
-        text t("updates.menuItem")
-      dialog id="updates-dialog" closedby="any" cancel=onDialogClosed aria-label=t("updates.title") width="24rem" max-width="90%" padding=20 border-radius=14 border="1px solid -exact-separator" background-color="-exact-background" color="-exact-label" testId="updates-dialog"
-        column gap=14 width="100%"
-          column gap=4 width="100%"
-            text t("updates.title") role="heading" aria-level=2 font="-exact-headline" color="-exact-label" testId="updates-title"
-            text t("updates.currentVersion", name=t("app.name"), version=currentVersion, build=currentBuild) font="-exact-footnote" color="-exact-secondary-label" testId="updates-version"
-          if updateAvailable
-            if delivery.staged
-              text t("updates.otaReady") font="-exact-body" color="-exact-label" role="status" testId="updates-status"
-            else if nativeAvailable
-              text t("updates.nativeAvailable", build=`${macUpdate.buildNumber}`) font="-exact-body" color="-exact-label" role="status" testId="updates-status"
+    if isNative
+      if isMac
+        button menuLabel press=openUpdates -exact-menu="about" aria-label=menuLabel position="absolute" bottom=0 right=0 opacity=0 tabindex=-1 testId="check-for-updates-menu"
+        if (readyToRestart or isDownloading) and not dialogOpen
+          row position="absolute" right=18 bottom=18 z-index=9 align-items="center" gap=8 padding="9px 14px" border-radius=999 background-color="light-dark(#101a32, #f8f5ef)" color="light-dark(#f8f5ef, #101a32)" box-shadow="0 10px 28px #0000004d" testId="updates-banner"
+            if isDownloading and not readyToRestart
+              text t("updates.downloading") font-size=12 font-weight=600 role="status" testId="updates-banner-downloading"
             else
-              text t("updates.storeAvailable") font="-exact-body" color="-exact-label" role="status" testId="updates-status"
-          else if isChecking
-            text t("updates.checking") font="-exact-body" color="-exact-secondary-label" role="status" testId="updates-status"
-          else
-            text t("updates.upToDate", name=t("app.name")) font="-exact-body" color="-exact-label" role="status" testId="updates-status"
-          row justify-content="space-between" align-items="center" gap=12 width="100%" padding="10px 0 4px" border-top="1px solid -exact-separator"
-            column gap=2 flex=1 min-width=0
-              text t("updates.autoInstall") font="-exact-body" color="-exact-label"
-              text t("updates.autoInstallHint") font="-exact-footnote" color="-exact-secondary-label"
-            input type="checkbox" switch checked=autoUpdate change=toggleAutoUpdate aria-label=t("updates.autoInstall") testId="updates-auto-toggle"
-          row justify-content="flex-end" align-items="center" gap=8 width="100%"
-            button press=closeUpdates commandfor="updates-dialog" command="close" buttonStyle="bordered" testId="updates-close"
-              text t("updates.done")
-            if updateAvailable
-              button press=installNow buttonStyle="filled" testId="updates-install-now"
-                text t("updates.updateNow")
-            else
-              button press=recheckUpdates disabled=isChecking buttonStyle="filled" testId="updates-check-again"
-                text t("updates.checkAgain")
+              button press=runPrimary appearance="none" display="flex" align-items="center" gap=7 padding=0 border="none" background-color="transparent" color="inherit" cursor="pointer" testId="updates-banner-restart"
+                image "symbol:refresh" width=13 height=13 aria-hidden=true
+                text t("updates.restartToUpdate") font-size=12 font-weight=650
+      if isAndroid
+        dialog id="updates-dialog" closedby="any" cancel=onDialogClosed aria-label=dialogTitle width="90%" max-width="24rem" padding=20 border="none" border-radius=28 background-color="light-dark(#f8f7f5, #141816)" color="-exact-label" box-sizing="border-box" testId="updates-dialog"
+          AppUpdaterBody(title=dialogTitle, versionLine=versionLine, statusText=statusText, statusMuted=statusMuted, playDownloading=playDownloading, playFailed=playFailed, updateAvailable=updateAvailable, primaryTestId=primaryTestId, primaryLabel=primaryLabel, primaryDisabled=primaryDisabled, onSkip=skipUpdates, onPrimary=runPrimary)
+      else
+        dialog id="updates-dialog" closedby="any" cancel=onDialogClosed aria-label=dialogTitle width="24rem" max-width="90%" padding=20 border-radius=16 border="1px solid -exact-separator" background-color="-exact-background" color="-exact-label" box-sizing="border-box" testId="updates-dialog"
+          AppUpdaterBody(title=dialogTitle, versionLine=versionLine, statusText=statusText, statusMuted=statusMuted, playDownloading=playDownloading, playFailed=playFailed, updateAvailable=updateAvailable, primaryTestId=primaryTestId, primaryLabel=primaryLabel, primaryDisabled=primaryDisabled, onSkip=skipUpdates, onPrimary=runPrimary)
+
+component AppUpdaterBody
+  props
+    title: string
+    versionLine: string
+    statusText: string
+    statusMuted: bool
+    playDownloading: bool
+    playFailed: bool
+    updateAvailable: bool
+    primaryTestId: string
+    primaryLabel: string
+    primaryDisabled: bool
+    onSkip: action
+    onPrimary: action
+  view
+    column gap=14 width="100%"
+      column gap=4 width="100%"
+        text title role="heading" aria-level=2 font="-exact-headline" color="-exact-label" testId="updates-title"
+        text versionLine font="-exact-footnote" color="-exact-secondary-label" testId="updates-version"
+      text statusText font="-exact-body" color=(statusMuted ? "-exact-secondary-label" : "-exact-label") role="status" testId=(playDownloading ? "store-update-downloading" : "updates-status")
+      if playFailed
+        text t("storeUpdate.failed") font="-exact-footnote" color="-exact-system-red" role="alert" testId="store-update-error"
+      row justify-content="flex-end" align-items="center" gap=8 width="100%"
+        button (updateAvailable ? t("updates.skip") : t("updates.done")) press=onSkip commandfor="updates-dialog" command="close" buttonStyle="bordered" testId=(updateAvailable ? "updates-skip" : "updates-close")
+        if primaryTestId != ""
+          button primaryLabel press=onPrimary disabled=primaryDisabled buttonStyle="filled" testId=primaryTestId

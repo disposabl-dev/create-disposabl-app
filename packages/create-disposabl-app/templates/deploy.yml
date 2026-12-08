@@ -1,13 +1,8 @@
 name: Deploy app
 on:
-  pull_request:
-    paths-ignore: &docs-only ['README.md', 'AGENTS.md', 'CLAUDE.md']
-  push:
-    branches: [main]
-    paths-ignore: *docs-only
-permissions:
-  contents: write
-  id-token: write
+  pull_request: { paths-ignore: &docs-only ['README.md', 'AGENTS.md', 'CLAUDE.md'] }
+  push: { branches: [main], paths-ignore: *docs-only }
+permissions: { contents: write, id-token: write }
 jobs:
   deploy:
     permissions: { contents: write, id-token: write }

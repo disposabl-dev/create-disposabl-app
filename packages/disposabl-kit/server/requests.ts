@@ -11,9 +11,7 @@ export const tokenPattern = /^[a-zA-Z0-9._-]{1,2048}$/;
 
 export function readSession(raw: string | null | undefined) {
   const parts = raw?.split("~");
-  if (parts?.length !== 2 || !parts.every((part) => tokenPattern.test(part))) return null;
-  const [accessToken, refreshToken] = parts;
-  return { accessToken, refreshToken };
+  return parts?.length === 2 && parts.every(p => tokenPattern.test(p)) ? { accessToken: parts[0], refreshToken: parts[1] } : null;
 }
 
 export function reply(body: object, status = 200, cookies?: HttpCookies) {
@@ -27,22 +25,15 @@ export async function readRequestText(request: Request, maxBytes = 4096): Promis
   if (!reader) return null;
   try {
     const decoder = new TextDecoder();
-    let size = 0;
-    let text = "";
+    let size = 0, text = "";
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) {
-        await reader.cancel();
-        return null;
-      }
+      if ((size += value.byteLength) > maxBytes) { await reader.cancel(); return null; }
       text += decoder.decode(value, { stream: true });
     }
     return text + decoder.decode();
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export async function readBody(request: Request, maxBytes?: number): Promise<Record<string, unknown> | null> {
@@ -50,22 +41,16 @@ export async function readBody(request: Request, maxBytes?: number): Promise<Rec
   if (text === null) return null;
   try {
     const data: unknown = JSON.parse(text);
-    return data !== null && typeof data === "object" && !Array.isArray(data)
-      ? (data as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
+    return data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  } catch { return null; }
 }
 
-export const authClient = (accessToken: string) =>
-  new ConvexHttpClient(env.CONVEX_CLOUD_URL, { auth: accessToken, logger: false });
+export const authClient = (accessToken: string) => new ConvexHttpClient(env.CONVEX_CLOUD_URL, { auth: accessToken, logger: false });
 
 export async function requestClient(request: Request, web: boolean) {
   const active = readSession(web ? await httpCookies(request).get(cookieName) : request.headers.get(sessionHeader));
   return active && authClient(active.accessToken);
 }
 
-export function isAppRequest(request: Request, web: boolean) {
-  const origin = request.headers.get("Origin");
-  return request.headers.get("X-Exact-Auth") === "1" && (web ? origin === siteOrigin() : origin === null);
-}
+export const isAppRequest = (request: Request, web: boolean) =>
+  request.headers.get("X-Exact-Auth") === "1" && (web ? request.headers.get("Origin") === siteOrigin() : request.headers.get("Origin") === null);

@@ -1,21 +1,12 @@
 import type { Result, Sources } from './app.contract.d.ts';
 import { appRequest, authSources } from './auth';
-
-declare global {
-  function goToBilling(url: string): void;
-}
-
+declare global { function goToBilling(url: string): void; }
 export const billingSources = {
-  async loadBilling(_, store) {
-    const billing = await appRequest<Omit<Result<'loadBilling'>, 'web'>>({ operation: 'status' }, store, undefined, 'billing');
-    return { ...billing, web: exactHost() === 'web' };
-  },
+  loadBilling: async (_, store) => ({ ...(await appRequest<Omit<Result<'loadBilling'>, 'web'>>({ operation: 'status' }, store, undefined, 'billing')), web: exactHost() === 'web' }),
   async startBilling([operation, offer], store) {
-    const body = { operation, offer, requestId: crypto.randomUUID() };
-    const submit = () => appRequest<{ url: string }>(body, store, undefined, 'billing');
-    return submit().catch(async error => {
-      if (!(error instanceof Error) || error.message !== 'SIGN_IN_REQUIRED') throw error;
-      if (!(await authSources.restoreSession([], store)).signedIn) throw error;
+    const submit = () => appRequest<{ url: string }>({ operation, offer, requestId: crypto.randomUUID() }, store, undefined, 'billing');
+    return submit().catch(async e => {
+      if (!(e instanceof Error) || e.message !== 'SIGN_IN_REQUIRED' || !(await authSources.restoreSession([], store)).signedIn) throw e;
       return submit();
     });
   },

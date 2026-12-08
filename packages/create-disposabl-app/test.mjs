@@ -9,370 +9,196 @@ import { promisify } from "node:util";
 import { list } from "tar";
 import { parseDocument } from "yaml";
 
-const exec = promisify(execFile);
-const packageDir = import.meta.dirname;
-const appId = "00000000-0000-4000-8000-000000000001";
-const appUrl = "https://exact-demo.disposabl.xyz";
-const repositoryUrl = "https://github.com/example/exact-demo.git";
-const links = {
-  github: "https://github.com/login/oauth/authorize?state=test",
-  convex: "https://dashboard.convex.dev/oauth/authorize/team?state=test",
-};
+const exec = promisify(execFile), packageDir = import.meta.dirname;
+const appId = "00000000-0000-4000-8000-000000000001", appUrl = "https://exact-demo.disposabl.xyz", repositoryUrl = "https://github.com/example/exact-demo.git";
+const links = { github: "https://github.com/login/oauth/authorize?state=test", convex: "https://dashboard.convex.dev/oauth/authorize/team?state=test" };
 const fields = { appSlug: { type: "string" }, appName: { type: "string" } };
 const contract = {
   paths: {
-    ...Object.fromEntries(Object.keys(links).flatMap(provider => [
-      ["/api/connections/" + provider + "/status", { get: {} }],
-      ["/api/connections/" + provider + "/connect", { post: {} }],
-    ])),
-    "/api/apps/create": { post: { requestBody: { content: {
-      "application/json": { schema: { type: "object", properties: fields, required: Object.keys(fields) } },
-    } } } },
+    ...Object.fromEntries(Object.keys(links).flatMap(p => [[`/api/connections/${p}/status`, { get: {} }], [`/api/connections/${p}/connect`, { post: {} }]])),
+    "/api/apps/create": { post: { requestBody: { content: { "application/json": { schema: { type: "object", properties: fields, required: Object.keys(fields) } } } } } },
   },
 };
 
 test("the packed generator defaults to web and CLI and preserves selections through provider setup", async t => {
-  const work = await mkdtemp(join(tmpdir(), "create-disposabl-app-test-"));
+  const work = await mkdtemp(join(tmpdir(), "create-disposabl-app-test-")), archive = join(work, "generator.tgz");
   t.after(() => rm(work, { recursive: true, force: true }));
-  const archive = join(work, "generator.tgz");
   execFileSync("bun", ["pm", "pack", "--ignore-scripts", "--filename", archive], { cwd: packageDir });
   const files = new Set();
-  await list({ file: archive, onReadEntry: entry => files.add(entry.path) });
-  assert.ok(files.has("package/template.tar.gz"));
-  assert.ok(files.has("package/platform-config.mjs"));
-  assert.ok(files.has("package/app-icon-gen.mjs"));
-  assert.ok(!files.has("package/build.mjs"));
-  assert.ok(!files.has("package/bun.lock"));
+  await list({ file: archive, onReadEntry: e => files.add(e.path) });
+  for (const f of ["package/template.tar.gz", "package/platform-config.mjs", "package/app-icon-gen.mjs"]) assert.ok(files.has(f));
+  for (const f of ["package/build.mjs", "package/bun.lock"]) assert.ok(!files.has(f));
   execFileSync("bun", ["add", "--ignore-scripts", archive], { cwd: work });
   const packed = JSON.parse(await readFile(join(work, "node_modules/create-disposabl-app/package.json"), "utf8"));
-  const repository = "https://github.com/disposabl-dev/create-disposabl-app";
-  assert.equal(packed.dependencies["@disposabl/cli"], undefined);
-  assert.equal(packed.repository.url, `git+${repository}.git`);
-  assert.equal(packed.repository.directory, "packages/create-disposabl-app");
-  assert.equal(packed.homepage, `${repository}/tree/main/packages/create-disposabl-app#readme`);
-  assert.equal(packed.bugs.url, `${repository}/issues`);
+  const repo = "https://github.com/disposabl-dev/create-disposabl-app";
+  assert.deepEqual([packed.dependencies["@disposabl/cli"], packed.repository.url, packed.repository.directory, packed.homepage, packed.bugs.url],
+    [undefined, `git+${repo}.git`, "packages/create-disposabl-app", `${repo}/tree/main/packages/create-disposabl-app#readme`, `${repo}/issues`]);
 
-  const cli = join(work, "node_modules/create-disposabl-app/index.mjs");
-  const scaffold = (name, flags, env = {}) =>
-    exec(process.execPath, [cli, name, ...flags], { cwd: work, env: { ...process.env, ...env } });
-  const directory = join(work, "exact-demo");
-  const read = file => readFile(join(directory, file), "utf8");
-  const config = async () => JSON.parse(await read("disposabl.json"));
+  const cli = join(work, "node_modules/create-disposabl-app/index.mjs"), directory = join(work, "exact-demo");
+  const scaffold = (name, flags, env = {}) => exec(process.execPath, [cli, name, ...flags], { cwd: work, env: { ...process.env, ...env } });
+  const read = f => readFile(join(directory, f), "utf8"), readJson = async f => JSON.parse(await read(f)), config = () => readJson("disposabl.json");
+  const missing = (base, ...paths) => Promise.all(paths.map(p => assert.rejects(access(join(base, p)), { code: "ENOENT" })));
+  const git = (...a) => execFileSync("git", a, { cwd: directory, encoding: "utf8" }).trim();
 
-  const connected = { github: false, convex: false };
-  let failCreate = true;
-  let created = false;
-  let holdGitHubStatus;
-  let rejectSandbox = false;
-  const calls = [];
-  const credentials = [];
-  const server = createServer(async (request, response) => {
-    const url = new URL(request.url, "http://localhost");
-    response.setHeader("Content-Type", "application/json");
-    const send = value => response.end(JSON.stringify(value));
+  const connected = { github: false, convex: false }, calls = [], credentials = [];
+  let failCreate = true, created = false, holdGitHubStatus, rejectSandbox = false;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://localhost"), send = (v, code = 200) => { res.statusCode = code; res.end(JSON.stringify(v)); };
+    res.setHeader("Content-Type", "application/json");
     if (url.pathname === "/openapi.json") return send(contract);
-    calls.push(url.pathname);
-    credentials.push(request.headers.authorization);
-    if (url.pathname === "/api/users/current") {
-      if (rejectSandbox && request.headers.authorization?.startsWith("Bearer dsp_sandbox_")) {
-        response.statusCode = 401;
-        return send({ error: "unauthorized" });
-      }
-      return send({ id: "fake-user" });
+    calls.push(url.pathname); credentials.push(req.headers.authorization);
+    if (url.pathname === "/api/users/current") return rejectSandbox && req.headers.authorization?.startsWith("Bearer dsp_sandbox_") ? send({ error: "unauthorized" }, 401) : send({ id: "fake-user" });
+    const readBody = async () => { let b = ""; for await (const c of req) b += c; return b; };
+    const conn = /^\/api\/connections\/(github|convex)\/(status|connect)$/.exec(url.pathname);
+    if (conn) {
+      const [, provider, cmd] = conn;
+      if (provider === "github" && cmd === "status" && holdGitHubStatus) return holdGitHubStatus();
+      if (cmd === "status") return send({ connected: connected[provider] });
+      return req.method === "POST" && req.headers["content-type"] === "application/json" && (await readBody()) === "{}" ? send({ url: links[provider] }) : send({ error: "expected_json_body" }, 415);
     }
-    const connection = /^\/api\/connections\/(github|convex)\/(status|connect)$/.exec(url.pathname);
-    if (connection) {
-      const [, provider, command] = connection;
-      if (provider === "github" && command === "status" && holdGitHubStatus) {
-        holdGitHubStatus();
-        return;
-      }
-      if (command === "status") return send({ connected: connected[provider] });
-      let body = "";
-      for await (const chunk of request) body += chunk;
-      if (request.method !== "POST" || request.headers["content-type"] !== "application/json" || body !== "{}") {
-        response.statusCode = 415;
-        return send({ error: "expected_json_body" });
-      }
-      return send({ url: links[provider] });
-    }
-    let body = "";
-    for await (const chunk of request) body += chunk;
-    const input = JSON.parse(body);
-    if (url.pathname !== "/api/apps/create" || !connected.github || !connected.convex ||
-        input.appSlug !== "exact-demo" || input.appName !== "Exact Demo") {
-      response.statusCode = 400;
-      return send({ error: "Expected both connections and the app slug and name" });
-    }
-    if (failCreate) {
-      response.statusCode = 503;
-      return send({ error: "Temporary test failure" });
-    }
+    const input = JSON.parse(await readBody());
+    if (url.pathname !== "/api/apps/create" || !connected.github || !connected.convex || input.appSlug !== "exact-demo" || input.appName !== "Exact Demo") return send({ error: "Expected both connections and the app slug and name" }, 400);
+    if (failCreate) return send({ error: "Temporary test failure" }, 503);
     created = true;
     return send({ appId, appSlug: input.appSlug, url: appUrl, githubOwner: "example", githubRepoName: "exact-demo" });
   });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
   t.after(() => server.close());
-  const env = {
-    DISPOSABL_API_ORIGIN: `http://127.0.0.1:${server.address().port}`,
-    DISPOSABL_API_KEY: "fixture-key",
-    DISPOSABL_CONFIG_DIR: join(work, "cli-config"),
-    DO_NOT_TRACK: "1",
-  };
+  const env = { DISPOSABL_API_ORIGIN: `http://127.0.0.1:${server.address().port}`, DISPOSABL_API_KEY: "fixture-key", DISPOSABL_CONFIG_DIR: join(work, "cli-config"), DO_NOT_TRACK: "1" };
 
   const selected = { platforms: ["web", "android", "ios", "mcp"], features: ["authentication", "payments"] };
-  await assert.rejects(scaffold("exact-demo", [
-    "--platforms", selected.platforms.join(","), "--features", selected.features.join(","),
-  ], env), error => error.stdout.includes(links.github) && error.stderr.includes("exact-demo --resume"));
-  assert.deepEqual((await config()).platforms, selected.platforms);
-  assert.deepEqual((await config()).features, selected.features);
-  for (const name of ["gradle.lockfile", "gradle-verification.xml"]) {
-    assert.equal(await read(`apps/apps/${name}`), await readFile(join(packageDir, `../../apps/apps/${name}`), "utf8"));
-  }
+  await assert.rejects(scaffold("exact-demo", ["--platforms", selected.platforms.join(","), "--features", selected.features.join(",")], env), e => e.stdout.includes(links.github) && e.stderr.includes("exact-demo --resume"));
+  assert.deepEqual(await config(), selected);
+  for (const f of ["gradle.lockfile", "gradle-verification.xml"]) assert.equal(await read(`apps/apps/${f}`), await readFile(join(packageDir, `../../apps/apps/${f}`), "utf8"));
   assert.equal((await config()).appSlug, undefined);
-  assert.equal(JSON.parse(await read("package.json")).devDependencies["@disposabl/cli"], "latest");
-  await assert.rejects(access(join(directory, "packages/cli")), { code: "ENOENT" });
-  const appCli = join(directory, "node_modules/.bin/disposabl");
-  const { version } = JSON.parse(await read("node_modules/@disposabl/cli/package.json"));
-  assert.equal((await exec(appCli, ["--version"], { cwd: directory })).stdout.trim(), version);
-  const cliLock = await read("bun.lock");
-  for (const script of ["dev.mjs", "dev-web.mjs", "exact.mjs"]) await access(join(directory, "scripts", script));
+  assert.equal((await readJson("package.json")).devDependencies["@disposabl/cli"], "latest");
+  await missing(directory, "packages/cli");
+  const appCli = join(directory, "node_modules/.bin/disposabl"), cliLock = await read("bun.lock");
+  assert.equal((await exec(appCli, ["--version"], { cwd: directory })).stdout.trim(), (await readJson("node_modules/@disposabl/cli/package.json")).version);
+  for (const s of ["dev.mjs", "dev-web.mjs", "exact.mjs"]) await access(join(directory, "scripts", s));
 
   connected.github = true;
-  await assert.rejects(scaffold("exact-demo", ["--resume"], env),
-    error => error.stdout.includes(links.convex) && error.stderr.includes("exact-demo --resume"));
-  assert.equal((await config()).appSlug, undefined);
-  assert.equal(created, false);
-  assert.deepEqual(calls, [
-    "/api/users/current", "/api/connections/github/status", "/api/connections/github/connect",
-    "/api/users/current", "/api/connections/github/status", "/api/connections/convex/status", "/api/connections/convex/connect",
-  ]);
+  await assert.rejects(scaffold("exact-demo", ["--resume"], env), e => e.stdout.includes(links.convex) && e.stderr.includes("exact-demo --resume"));
+  assert.deepEqual([(await config()).appSlug, created], [undefined, false]);
+  assert.deepEqual(calls, ["/api/users/current", "/api/connections/github/status", "/api/connections/github/connect", "/api/users/current", "/api/connections/github/status", "/api/connections/convex/status", "/api/connections/convex/connect"]);
 
-  const appConfig = JSON.parse(await read("apps/apps/app.json"));
+  const appConfig = await readJson("apps/apps/app.json");
   assert.equal(appConfig.name, "exact-demo");
-  const icons = [...appConfig.icons, ...appConfig.color_scheme_dark.icons];
-  assert.deepEqual(icons.map(icon => icon.src), [
-    "assets/icon.png", "assets/icon-light.svg",
-    "assets/icon-dark.png", "assets/icon-dark.svg",
-  ]);
-  for (const staleSvg of ["assets/disposabl-light.svg", "assets/disposabl-dark.svg"]) {
-    await assert.rejects(access(join(directory, "apps/apps", staleSvg)), { code: "ENOENT" });
-  }
-  const starterIcon = await readFile(new URL("../../apps/apps/assets/icon.png", import.meta.url));
-  const generatedLightIcon = await readFile(join(directory, "apps/apps/assets/icon.png"));
-  const generatedDarkIcon = await readFile(join(directory, "apps/apps/assets/icon-dark.png"));
-  for (const png of [generatedLightIcon, generatedDarkIcon]) {
-    assert.equal(png.readUInt32BE(0), 0x89504e47);
-    assert.equal(png.readUInt32BE(16), 1024);
-    assert.equal(png.readUInt32BE(20), 1024);
-    assert.equal(png[25], 2); // opaque RGB PNG (colorType=2, no alpha)
-  }
-  assert.notDeepEqual(generatedLightIcon, starterIcon);
-  assert.notDeepEqual(generatedLightIcon, generatedDarkIcon);
-  for (const svg of ["assets/icon-light.svg", "assets/icon-dark.svg"]) {
-    const body = await readFile(join(directory, "apps/apps", svg), "utf8");
-    assert.match(body, /^<svg\b/);
-  }
+  assert.deepEqual([...appConfig.icons, ...appConfig.color_scheme_dark.icons].map(i => i.src), ["assets/icon.png", "assets/icon-light.svg", "assets/icon-dark.png", "assets/icon-dark.svg"]);
+  await missing(directory, "apps/apps/assets/disposabl-light.svg", "apps/apps/assets/disposabl-dark.svg");
+  const [starterIcon, lightIcon, darkIcon] = await Promise.all([readFile(new URL("../../apps/apps/assets/icon.png", import.meta.url)), readFile(join(directory, "apps/apps/assets/icon.png")), readFile(join(directory, "apps/apps/assets/icon-dark.png"))]);
+  for (const png of [lightIcon, darkIcon]) assert.deepEqual([png.readUInt32BE(0), png.readUInt32BE(16), png.readUInt32BE(20), png[25]], [0x89504e47, 1024, 1024, 2]);
+  assert.notDeepEqual(lightIcon, starterIcon); assert.notDeepEqual(lightIcon, darkIcon);
+  for (const svg of ["assets/icon-light.svg", "assets/icon-dark.svg"]) assert.match(await read(`apps/apps/${svg}`), /^<svg\b/);
+
   appConfig.name = "Exact Demo";
   await writeFile(join(directory, "apps/apps/app.json"), JSON.stringify(appConfig));
   connected.convex = true;
-  const checking = new Promise(resolve => { holdGitHubStatus = resolve; });
-  const interrupted = scaffold("exact-demo", ["--resume"], env);
-  const interruptedResult = assert.rejects(interrupted,
-    error => error.code === 130 && error.stderr.includes("exact-demo --resume"));
-  await checking;
-  interrupted.child.kill("SIGINT");
-  await interruptedResult;
-  holdGitHubStatus = undefined;
+  const checking = new Promise(r => { holdGitHubStatus = r; });
+  const interrupted = scaffold("exact-demo", ["--resume"], env), interruptedResult = assert.rejects(interrupted, e => e.code === 130 && e.stderr.includes("exact-demo --resume"));
+  await checking; interrupted.child.kill("SIGINT"); await interruptedResult; holdGitHubStatus = undefined;
   assert.equal((await config()).appSlug, undefined);
 
   await assert.rejects(scaffold("exact-demo", ["--resume"], env), /exact-demo --resume/);
   assert.equal((await config()).appSlug, undefined);
   failCreate = false;
-  const result = await scaffold("exact-demo", ["--resume"], env);
-  assert.match(result.stdout, /App slug saved in disposabl.json/);
+  assert.match((await scaffold("exact-demo", ["--resume"], env)).stdout, /App slug saved in disposabl.json/);
   assert.equal(await read("bun.lock"), cliLock);
-  assert.equal((await config()).appSlug, "exact-demo");
-  assert.equal((await config()).appId, undefined);
-  assert.equal((await config()).apiOrigin, appUrl);
-  assert.equal(created, true);
-  const callsBeforeRejectedOrigin = calls.length;
-  await assert.rejects(scaffold("exact-demo", ["--resume"], {
-    ...env, DISPOSABL_API_ORIGIN: "http://127.0.0.1:1",
-  }), /Set DISPOSABL_API_ORIGIN/);
-  assert.equal(calls.length, callsBeforeRejectedOrigin);
-  assert.deepEqual((await config()).platforms, selected.platforms);
-  assert.deepEqual((await config()).features, selected.features);
-  const mobile = execFileSync("bun", ["--print", 'JSON.stringify((await import("./packages/disposabl-kit/server/platform.ts")).platform.mobile)'], {
-    cwd: directory, encoding: "utf8",
-  });
-  assert.deepEqual(JSON.parse(mobile).sort(), ["android", "ios"]);
-  assert.equal(execFileSync("git", ["remote", "get-url", "origin"], { cwd: directory, encoding: "utf8" }).trim(), repositoryUrl);
-  for (const file of ["packages/backend/.env.local", "apps/apps/.env.local"]) {
-    await assert.rejects(access(join(directory, file)), { code: "ENOENT" });
-  }
+  const linkedCfg = await config();
+  assert.deepEqual([linkedCfg.appSlug, linkedCfg.appId, linkedCfg.apiOrigin, created], ["exact-demo", undefined, appUrl, true]);
+  const callsBeforeRejected = calls.length;
+  await assert.rejects(scaffold("exact-demo", ["--resume"], { ...env, DISPOSABL_API_ORIGIN: "http://127.0.0.1:1" }), /Set DISPOSABL_API_ORIGIN/);
+  assert.equal(calls.length, callsBeforeRejected);
+  assert.deepEqual({ platforms: linkedCfg.platforms, features: linkedCfg.features }, selected);
+  assert.deepEqual(JSON.parse(execFileSync("bun", ["--print", 'JSON.stringify((await import("./packages/disposabl-kit/server/platform.ts")).platform.mobile)'], { cwd: directory, encoding: "utf8" })).sort(), ["android", "ios"]);
+  assert.equal(git("remote", "get-url", "origin"), repositoryUrl);
+  await missing(directory, "packages/backend/.env.local", "apps/apps/.env.local");
 
-  const generatedSchema = await read("packages/backend/convex/schema.ts");
-  assert.deepEqual([...generatedSchema.matchAll(/^\s*(\w+): defineTable\(/gm)].map(match => match[1]), ["users"]);
-  for (const feedbackFile of [
-    "packages/backend/convex/feedback.ts",
-    "packages/backend/convex/feedbackNode.ts",
-    "packages/disposabl-kit/server/feedback.ts",
-    "packages/disposabl-kit/server/feedbackNode.ts",
-    "packages/disposabl-kit/client/feedback.contract",
-    "apps/apps/feedback.ts",
-    ".agents/skills/disposabl-feedback/SKILL.md",
-    ".agents/skills/disposabl-triage/SKILL.md",
-    ".claude/skills/disposabl-feedback/SKILL.md",
-    ".claude/skills/disposabl-triage/SKILL.md",
-  ]) {
-    await access(join(directory, feedbackFile));
-  }
+  assert.deepEqual([...(await read("packages/backend/convex/schema.ts")).matchAll(/^\s*(\w+): defineTable\(/gm)].map(m => m[1]), ["users"]);
+  for (const f of ["packages/backend/convex/feedback.ts", "packages/backend/convex/feedbackNode.ts", "packages/disposabl-kit/server/feedback.ts", "packages/disposabl-kit/server/feedbackNode.ts", "packages/disposabl-kit/client/feedback.contract", "apps/apps/feedback.ts", ".agents/skills/disposabl-feedback/SKILL.md", ".agents/skills/disposabl-triage/SKILL.md", ".claude/skills/disposabl-feedback/SKILL.md", ".claude/skills/disposabl-triage/SKILL.md"]) await access(join(directory, f));
   assert.doesNotMatch(await read("apps/apps/app.contract"), /counter|convex-count|convex-increment/);
   assert.doesNotMatch(await read("apps/apps/app.ts"), /counter:/);
   assert.match(await read("apps/apps/app.contract"), /mcpConsent\.userCode/);
   assert.match(await read("apps/apps/assets/platform-web.js"), /Object\.entries\(\{ request, decision, userCode \}\)/);
   assert.equal(await read("packages/bun.lock"), await readFile(join(packageDir, "../bun.lock"), "utf8"));
 
-  const app = JSON.parse(await read("apps/apps/app.json"));
+  const app = await readJson("apps/apps/app.json");
   assert.equal(app.name, "Exact Demo");
   assert.match(app.host.web.head[0].script.src, /^\/assets\/platform-web\.js\?v=\d+$/);
   assert.match(app.host.android.id, /^dev\.disposabl\.app\.a[a-z0-9]+$/);
   assert.equal(app.app.id, app.host.android.id);
-  for (const source of ["apps/apps/auth.ts", "packages/disposabl-kit/server/authSettings.ts"]) {
-    assert.ok((await read(source)).includes(app.app.id + ":/oauth/google"));
-  }
+  for (const s of ["apps/apps/auth.ts", "packages/disposabl-kit/server/authSettings.ts"]) assert.ok((await read(s)).includes(`${app.app.id}:/oauth/google`));
 
-  const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
   const sshOrigin = "git@github.com:Example/exact-demo.git";
   git("remote", "set-url", "origin", sshOrigin);
   const edited = { ...await config(), platforms: ["api", "claude-plugin", "codex-plugin"], features: ["authentication"] };
   await writeFile(join(directory, "disposabl.json"), JSON.stringify(edited));
   await scaffold("exact-demo", ["--resume"], env);
   assert.deepEqual(await config(), edited);
-  assert.equal(git("config", "--get", "remote.origin.url"), sshOrigin);
-  assert.equal((await config()).appSlug, "exact-demo");
-  const claudeMcp = JSON.parse(await read("plugins/claude-code/exact-demo/.mcp.json"));
-  assert.deepEqual(claudeMcp, { mcpServers: { "exact-demo": { type: "http", url: `${appUrl}/mcp` } } });
-  const codexMcp = JSON.parse(await read("plugins/codex/exact-demo/.mcp.json"));
-  assert.deepEqual(codexMcp, { mcpServers: { "exact-demo": { type: "http", url: `${appUrl}/mcp` } } });
-  assert.equal(JSON.parse(await read(".claude-plugin/marketplace.json")).name, "exact-demo");
-  assert.equal(JSON.parse(await read(".agents/plugins/marketplace.json")).name, "exact-demo");
+  assert.deepEqual([git("config", "--get", "remote.origin.url"), (await config()).appSlug], [sshOrigin, "exact-demo"]);
+  for (const p of ["plugins/claude-code/exact-demo/.mcp.json", "plugins/codex/exact-demo/.mcp.json"]) assert.deepEqual(await readJson(p), { mcpServers: { "exact-demo": { type: "http", url: `${appUrl}/mcp` } } });
+  for (const m of [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"]) assert.equal((await readJson(m)).name, "exact-demo");
 
   const appEnv = join(directory, "packages/backend/.env.local");
   await writeFile(appEnv, "CONVEX_SITE_URL=http://127.0.0.1:1\n");
-  const serviceCli = (...args) => exec(appCli, args, {
-    cwd: directory, env: { ...process.env, ...env, DISPOSABL_API_ORIGIN: "" },
-  });
-  const provider = await serviceCli("connections", "github", "status");
-  assert.deepEqual(JSON.parse(provider.stdout), { connected: true });
-  const account = await serviceCli("--service", "login", "status");
-  assert.deepEqual(JSON.parse(account.stdout).currentUser, { id: "fake-user" });
-  await assert.rejects(serviceCli("status"));
-  await rm(appEnv);
+  const serviceCli = (...a) => exec(appCli, a, { cwd: directory, env: { ...process.env, ...env, DISPOSABL_API_ORIGIN: "" } });
+  assert.deepEqual(JSON.parse((await serviceCli("connections", "github", "status")).stdout), { connected: true });
+  assert.deepEqual(JSON.parse((await serviceCli("--service", "login", "status")).stdout).currentUser, { id: "fake-user" });
+  await assert.rejects(serviceCli("status")); await rm(appEnv);
 
-  const sandboxToken = `dsp_sandbox_${"f".repeat(64)}`;
-  const sandboxFixture = join(work, "sandbox-fixture.mjs");
-  await writeFile(sandboxFixture, `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    const readFileSync = fs.readFileSync;
-    fs.readFileSync = (file, ...args) => {
-      if (file === "/dev/shm/disposabl/session.json") return process.env.TEST_SANDBOX_SESSION;
-      return readFileSync(file, ...args);
-    };
-    syncBuiltinESMExports();
-  `);
+  const sandboxToken = `dsp_sandbox_${"f".repeat(64)}`, sandboxFixture = join(work, "sandbox-fixture.mjs");
+  await writeFile(sandboxFixture, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+const r = fs.readFileSync; fs.readFileSync = (f, ...a) => f === "/dev/shm/disposabl/session.json" ? process.env.TEST_SANDBOX_SESSION : r(f, ...a); syncBuiltinESMExports();`);
   const session = { origin: env.DISPOSABL_API_ORIGIN, token: sandboxToken, expiresAt: Date.now() + 300_000 };
-  const managed = {
-    ...env,
-    DISPOSABL_API_ORIGIN: "http://127.0.0.1:1",
-    DISPOSABL_SANDBOX_ORIGIN: session.origin,
-    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${sandboxFixture}`].filter(Boolean).join(" "),
-    TEST_SANDBOX_SESSION: JSON.stringify(session),
-  };
-  const runCli = (args, overrides = {}) => exec(appCli, args, {
-    cwd: directory, env: { ...process.env, ...managed, ...overrides },
-  });
-  const status = await runCli(["login", "status"]);
-  assert.deepEqual(JSON.parse(status.stdout).currentUser, { id: "fake-user" });
+  const managed = { ...env, DISPOSABL_API_ORIGIN: "http://127.0.0.1:1", DISPOSABL_SANDBOX_ORIGIN: session.origin, NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${sandboxFixture}`].filter(Boolean).join(" "), TEST_SANDBOX_SESSION: JSON.stringify(session) };
+  const runCli = (a, o = {}) => exec(appCli, a, { cwd: directory, env: { ...process.env, ...managed, ...o } });
+  assert.deepEqual(JSON.parse((await runCli(["login", "status"])).stdout).currentUser, { id: "fake-user" });
   assert.equal(credentials.at(-1), `Bearer ${sandboxToken}`);
-  const beforeManagedSetup = calls.length;
+  const beforeManaged = calls.length;
   await scaffold("exact-demo", ["--resume"], managed);
-  assert.deepEqual(calls.slice(beforeManagedSetup), [
-    "/api/users/current", "/api/connections/github/status", "/api/connections/convex/status", "/api/apps/create",
-  ]);
-  assert.ok(credentials.slice(beforeManagedSetup).every(token => token === `Bearer ${sandboxToken}`));
-
+  assert.deepEqual(calls.slice(beforeManaged), ["/api/users/current", "/api/connections/github/status", "/api/connections/convex/status", "/api/apps/create"]);
+  assert.ok(credentials.slice(beforeManaged).every(tok => tok === `Bearer ${sandboxToken}`));
   rejectSandbox = true;
   await assert.rejects(runCli(["login", "--no-browser"]), /Disposabl session unavailable in Boat/);
   rejectSandbox = false;
-
-  const beforeExpired = calls.length;
-  const expired = { TEST_SANDBOX_SESSION: JSON.stringify({ ...session, expiresAt: Date.now() - 1 }) };
-  await assert.rejects(runCli(["login", "status"], expired), /Disposabl session unavailable in Boat/);
-  await assert.rejects(runCli(["login", "--no-browser"], expired), /Disposabl session unavailable in Boat/);
-  await assert.rejects(scaffold("exact-demo", ["--resume"], { ...managed, ...expired }), /Disposabl session unavailable in Boat/);
+  const beforeExpired = calls.length, expired = { TEST_SANDBOX_SESSION: JSON.stringify({ ...session, expiresAt: Date.now() - 1 }) };
+  for (const fn of [() => runCli(["login", "status"], expired), () => runCli(["login", "--no-browser"], expired), () => scaffold("exact-demo", ["--resume"], { ...managed, ...expired })]) await assert.rejects(fn(), /Disposabl session unavailable in Boat/);
   assert.equal(calls.length, beforeExpired);
 
-  const deploy = parseDocument(await read(".github/workflows/deploy.yml"));
-  assert.deepEqual(deploy.errors, []);
+  const wf = async name => { const d = parseDocument(await read(`.github/workflows/${name}`)); assert.deepEqual(d.errors, []); return d; };
+  const deploy = await wf("deploy.yml"), production = await wf("production.yml");
   assert.deepEqual(deploy.getIn(["on", "push", "branches"], true).toJSON(), ["main"]);
-  assert.equal(deploy.hasIn(["on", "pull_request"]), true);
-  assert.equal(deploy.hasIn(["jobs", "publish"]), false);
-  assert.equal(deploy.getIn(["jobs", "deploy", "uses"]), "disposabl-dev/create-disposabl-app/.github/workflows/deploy.yml@main");
-  assert.equal(deploy.getIn(["jobs", "deploy", "permissions", "contents"]), "write");
-  assert.equal(deploy.getIn(["jobs", "deploy", "permissions", "id-token"]), "write");
-  const production = parseDocument(await read(".github/workflows/production.yml"));
-  assert.deepEqual(production.errors, []);
-  assert.equal(production.getIn(["jobs", "apple", "uses"]), "disposabl-dev/create-disposabl-app/.github/workflows/production-apple.yml@main");
-  assert.equal(production.getIn(["permissions", "id-token"]), "write");
-  await assert.rejects(access(join(directory, ".github/workflows/production-apple.yml")), { code: "ENOENT" });
-  const submit = parseDocument(await read(".github/workflows/submit-plugins.yml"));
-  assert.deepEqual(submit.errors, []);
-  assert.equal(submit.getIn(["jobs", "submit", "uses"]), "disposabl-dev/create-disposabl-app/.github/workflows/submit-plugins.yml@main");
-  for (const file of [".github/workflows/refresh.yml", ".github/ci/boat.sh", ".github/ci/cache-build.sh", ".github/ci/android-key.sh"]) {
-    await assert.rejects(access(join(directory, file)), { code: "ENOENT" });
-  }
+  assert.deepEqual([deploy.hasIn(["on", "pull_request"]), deploy.hasIn(["jobs", "publish"]), deploy.getIn(["jobs", "deploy", "uses"]), deploy.getIn(["jobs", "deploy", "permissions", "contents"]), deploy.getIn(["jobs", "deploy", "permissions", "id-token"])],
+    [true, false, "disposabl-dev/create-disposabl-app/.github/workflows/deploy.yml@main", "write", "write"]);
+  assert.deepEqual([production.getIn(["jobs", "apple", "uses"]), production.getIn(["permissions", "id-token"]), (await wf("submit-plugins.yml")).getIn(["jobs", "submit", "uses"])],
+    ["disposabl-dev/create-disposabl-app/.github/workflows/production-apple.yml@main", "write", "disposabl-dev/create-disposabl-app/.github/workflows/submit-plugins.yml@main"]);
+  await missing(directory, ".github/workflows/production-apple.yml", ".github/workflows/refresh.yml", ".github/ci/boat.sh", ".github/ci/cache-build.sh", ".github/ci/android-key.sh");
   await access(join(directory, "apps/apps/.gitignore"));
 
   const priorCalls = calls.length;
-  await exec("npx", ["--yes", "--package", archive, "--", "create-disposabl-app", "offline-app", "--skip-setup"], {
-    cwd: work, env: { ...process.env, ...env },
-  });
+  await exec("npx", ["--yes", "--package", archive, "--", "create-disposabl-app", "offline-app", "--skip-setup"], { cwd: work, env: { ...process.env, ...env } });
   assert.equal(calls.length, priorCalls);
-  const offline = JSON.parse(await readFile(join(work, "offline-app/disposabl.json"), "utf8"));
-  assert.deepEqual(offline, { platforms: ["web", "cli"], features: ["authentication"] });
-  await scaffold("headless-app", ["--skip-setup", "--platforms", "mcp,cli", "--features", ""], env);
-  const headless = JSON.parse(await readFile(join(work, "headless-app/disposabl.json"), "utf8"));
-  assert.deepEqual(headless, { platforms: ["web", "mcp", "cli"], features: [] });
-  await scaffold("web-only-app", ["--skip-setup", "--platforms", "none", "--features", ""], env);
-  const webOnly = JSON.parse(await readFile(join(work, "web-only-app/disposabl.json"), "utf8"));
-  assert.deepEqual(webOnly, { platforms: ["web"], features: [] });
-  await scaffold("plugin-app", ["--skip-setup", "--platforms", "claude-plugin,codex-plugin", "--features", "authentication"], env);
-  const pluginConfig = JSON.parse(await readFile(join(work, "plugin-app/disposabl.json"), "utf8"));
-  assert.deepEqual(pluginConfig, { platforms: ["web", "claude-plugin", "codex-plugin", "mcp"], features: ["authentication"] });
-  await scaffold("claude-only-app", ["--skip-setup", "--platforms", "claude-plugin", "--features", ""], env);
-  const claudeOnly = JSON.parse(await readFile(join(work, "claude-only-app/disposabl.json"), "utf8"));
-  assert.deepEqual(claudeOnly, { platforms: ["web", "claude-plugin", "mcp"], features: [] });
-  await scaffold("desktop-app", ["--skip-setup", "--platforms", "linux,windows", "--features", ""], env);
-  const desktopConfig = JSON.parse(await readFile(join(work, "desktop-app/disposabl.json"), "utf8"));
-  assert.deepEqual(desktopConfig, { platforms: ["web", "linux", "windows"], features: [] });
+  assert.deepEqual(JSON.parse(await readFile(join(work, "offline-app/disposabl.json"), "utf8")), { platforms: ["web", "cli"], features: ["authentication"] });
+  for (const [name, plat, feat, expected] of [
+    ["headless-app", "mcp,cli", "", { platforms: ["web", "mcp", "cli"], features: [] }],
+    ["web-only-app", "none", "", { platforms: ["web"], features: [] }],
+    ["plugin-app", "claude-plugin,codex-plugin", "authentication", { platforms: ["web", "claude-plugin", "codex-plugin", "mcp"], features: ["authentication"] }],
+    ["claude-only-app", "claude-plugin", "", { platforms: ["web", "claude-plugin", "mcp"], features: [] }],
+    ["desktop-app", "linux,windows", "", { platforms: ["web", "linux", "windows"], features: [] }],
+  ]) {
+    await scaffold(name, ["--skip-setup", "--platforms", plat, "--features", feat], env);
+    assert.deepEqual(JSON.parse(await readFile(join(work, name, "disposabl.json"), "utf8")), expected);
+  }
   await assert.rejects(scaffold("invalid-app", ["--skip-setup", "--features", "payments"], env), /payments requires authentication/);
-  await assert.rejects(access(join(work, "invalid-app")), { code: "ENOENT" });
+  await missing(work, "invalid-app");
   await assert.rejects(scaffold("offline-app", ["--skip-setup"], env), /EEXIST/);
 
   const offlineApp = join(work, "offline-app");
-  const offlineIcon = await readFile(join(offlineApp, "apps/apps/assets/icon.png"));
-  assert.notDeepEqual(offlineIcon, generatedLightIcon);
-  for (const path of [".changelog/.gitkeep", ".agents/skills/.gitkeep", ".claude/skills/.gitkeep"]) {
-    assert.equal(await readFile(join(offlineApp, path), "utf8"), "");
-    execFileSync("git", ["add", "--dry-run", "--", path], { cwd: offlineApp });
+  assert.notDeepEqual(await readFile(join(offlineApp, "apps/apps/assets/icon.png")), lightIcon);
+  for (const p of [".changelog/.gitkeep", ".agents/skills/.gitkeep", ".claude/skills/.gitkeep"]) {
+    assert.equal(await readFile(join(offlineApp, p), "utf8"), "");
+    execFileSync("git", ["add", "--dry-run", "--", p], { cwd: offlineApp });
   }
-  await access(join(offlineApp, "packages/disposabl-kit/server/changelog.ts"));
-  await access(join(offlineApp, "packages/disposabl-kit/server/changelog-http.ts"));
-  await access(join(offlineApp, "packages/disposabl-kit/server/changelog-build.mjs"));
-  await access(join(offlineApp, "packages/disposabl-kit/client/changelog.contract"));
-  await access(join(offlineApp, "packages/disposabl-kit/client/platform-icon.contract"));
-  await assert.rejects(access(join(offlineApp, "packages/skills")), { code: "ENOENT" });
+  for (const f of ["packages/disposabl-kit/server/changelog.ts", "packages/disposabl-kit/server/changelog-http.ts", "packages/disposabl-kit/server/changelog-build.mjs", "packages/disposabl-kit/client/changelog.contract", "packages/disposabl-kit/client/platform-icon.contract"]) await access(join(offlineApp, f));
+  await missing(offlineApp, "packages/skills");
 });

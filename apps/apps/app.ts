@@ -7,136 +7,73 @@ import { languages } from './locales.generated';
 import { convex } from '@exact/convex';
 import { getFunctionName, makeFunctionReference } from 'convex/server';
 import { convexToJson, jsonToConvex } from 'convex/values';
-
-const origin = import.meta.env.CONVEX_ORIGIN;
-const prefsKey = 'disposabl.settings.prefs.v1';
-
+const origin = import.meta.env.CONVEX_ORIGIN, prefsKey = 'disposabl.settings.prefs.v1', credentials = '/api/dashboard/api-keys';
+const emptyNativeUpdate = { available: false, url: '', buildNumber: 0, channel: '', live: false };
+const idleSparkle = { available: false, status: 'idle', availableVersion: '' };
+const nativePlatforms = new Set(['ios', 'android', 'macos', 'linux', 'windows']);
 declare global {
   var exactPlatformWeb: boolean | undefined;
   function submitMcpConsent(id: string, decision: string, userCode: string): void;
 }
-
-export const grants = `net.websocket ${origin}\nnet.fetch ${origin}\n${authGrants}\nsecret.keep ${prefsKey}
-net.fetch https://itunes.apple.com`;
-
+export const grants = `net.websocket ${origin}\nnet.fetch ${origin}\n${authGrants}\nsecret.keep ${prefsKey}\nnet.fetch https://itunes.apple.com`;
 const client = convex(origin, { getFunctionName, convexToJson, jsonToConvex });
 const getFeatures = makeFunctionReference<'query', Record<string, never>, Omit<Result<'loadAppFeatures'>, 'ready'>>('app:features');
-const getMacUpdate = makeFunctionReference<'query', Record<string, never>, Result<'loadMacUpdate'>>('app:macUpdate');
-const credentials = '/api/dashboard/api-keys';
-
-function webRequest(path: string, body?: object) {
+const getNativeUpdate = makeFunctionReference<'query', { platform: 'ios' | 'android' | 'macos' | 'linux' | 'windows' }, Result<'loadNativeUpdate'>>('app:nativeUpdate');
+async function webJson<T>(path: string, err: string, body?: object): Promise<T> {
   if (exactHost() !== 'web') throw new Error('Requires the web app');
-  const headers = new Headers({ 'X-Exact-Auth': '1' });
-  if (body) headers.set('Content-Type', 'application/json');
-  return fetch(new URL(path, authCallback()).href, {
-    method: body ? 'POST' : 'GET',
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-    credentials: 'include',
-    redirect: 'error',
+  const headers = new Headers({ 'X-Exact-Auth': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) });
+  const res = await fetch(new URL(path, authCallback()).href, {
+    method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined, credentials: 'include', redirect: 'error',
   });
+  if (!res.ok) throw new Error(err);
+  return res.json();
 }
-
-async function changeCredentials(body: object): Promise<Result<'createKey'>> {
-  const response = await webRequest(credentials, body);
-  if (!response.ok) throw new Error('Could not update credentials');
-  const result = await response.json();
-  return { key: result.key ?? '' };
-}
-
+const changeCredentials = async (body: object): Promise<Result<'createKey'>> =>
+  ({ key: (await webJson<{ key?: string }>(credentials, 'Could not update credentials', body)).key ?? '' });
 function readPrefs(store: Store): Result<'loadPrefs'> {
-  const fallback = { appearance: 'system', accent: 'cobalt', haptics: true };
-  const raw = store.get(prefsKey);
-  if (!raw) return fallback;
   try {
-    const parsed = JSON.parse(raw) as Partial<Result<'loadPrefs'>>;
+    const p = JSON.parse(store.get(prefsKey) ?? '') as Partial<Result<'loadPrefs'>>;
     return {
-      appearance: parsed.appearance === 'light' || parsed.appearance === 'dark' ? parsed.appearance : 'system',
-      accent: typeof parsed.accent === 'string' && parsed.accent !== '' ? parsed.accent : 'cobalt',
-      haptics: typeof parsed.haptics === 'boolean' ? parsed.haptics : true,
+      appearance: p.appearance === 'light' || p.appearance === 'dark' ? p.appearance : 'system',
+      accent: typeof p.accent === 'string' && p.accent ? p.accent : 'cobalt',
+      haptics: typeof p.haptics === 'boolean' ? p.haptics : true,
     };
-  } catch {
-    return fallback;
-  }
+  } catch { return { appearance: 'system', accent: 'cobalt', haptics: true }; }
 }
-
-function displaySiteHost(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url.replace(/^https?:\/\//, '');
-  }
-}
-
 const sources: Sources = {
-  ...authSources,
-  ...billingSources,
-  ...feedbackSources,
+  ...authSources, ...billingSources, ...feedbackSources,
   loadPrefs: (_args, store) => readPrefs(store),
-  savePrefs: ([appearance, accent, haptics], store) => {
-    const next = { appearance, accent, haptics };
-    store.set(prefsKey, JSON.stringify(next));
-    return next;
-  },
-  loadSiteInfo: () => {
-    const url = webOrigin();
-    return { origin: url, host: displaySiteHost(url) };
-  },
-  loadMcpConsent: async ([id]) => {
-    const response = await webRequest(`/api/mcp/consent?request=${encodeURIComponent(id)}`);
-    if (!response.ok) throw new Error('Could not load consent');
-    return response.json();
-  },
+  savePrefs: ([appearance, accent, haptics], store) => { const next = { appearance, accent, haptics }; store.set(prefsKey, JSON.stringify(next)); return next; },
+  loadSiteInfo: () => { const url = webOrigin(); let host = url.replace(/^https?:\/\//, ''); try { host = new URL(url).host; } catch {} return { origin: url, host }; },
+  loadMcpConsent: ([id]) => webJson(`/api/mcp/consent?request=${encodeURIComponent(id)}`, 'Could not load consent'),
   decideMcpConsent: ([id, decision, userCode]) => {
-    if (exactHost() !== 'web' || typeof submitMcpConsent !== 'function')
-      throw new Error('Requires the top-level web app');
+    if (exactHost() !== 'web' || typeof submitMcpConsent !== 'function') throw new Error('Requires the top-level web app');
     submitMcpConsent(id, decision, userCode);
     return { ok: true };
   },
-  listCredentials: async () => {
-    const response = await webRequest(credentials);
-    if (!response.ok) throw new Error('Could not load credentials');
-    return response.json();
-  },
+  listCredentials: () => webJson(credentials, 'Could not load credentials'),
   createKey: ([name, write]) => changeCredentials({ operation: 'create', name, write }),
   revokeConnection: ([id]) => changeCredentials({ operation: 'revoke', id }),
   loadChangelog: async () => {
-    const empty = { appName: "", platforms: [], days: [], totalChanges: 0, markdown: "" };
-    if (exactHost() !== "web") return empty;
-    try {
-      const response = await fetch(new URL("/changelog.json", authCallback()).href);
-      return response.ok ? await response.json() : empty;
-    } catch {
-      return empty;
-    }
+    const empty = { appName: '', platforms: [], days: [], totalChanges: 0, markdown: '' };
+    if (exactHost() !== 'web') return empty;
+    try { const res = await fetch(new URL('/changelog.json', authCallback()).href); return res.ok ? await res.json() : empty; } catch { return empty; }
   },
   locales: () => ({ choices: languages }),
   live: () => client.live(),
   loadAppFeatures: async ([rev]) => {
-    const flags = await client.query(rev, getFeatures, {});
-    const topLevelWeb = exactHost() === 'web' && globalThis.exactPlatformWeb === true;
-    return { ...flags, ready: true, credentials: topLevelWeb && flags.credentials, consent: topLevelWeb && flags.consent };
+    const flags = await client.query(rev, getFeatures, {}), top = exactHost() === 'web' && globalThis.exactPlatformWeb === true;
+    return { ...flags, ready: true, credentials: top && flags.credentials, consent: top && flags.consent };
   },
-  loadMacUpdate: async ([rev, _checkSeq, currentBuild]) => {
+  loadNativeUpdate: async ([rev, _seq, platform, currentBuild]) => {
+    if (!nativePlatforms.has(platform)) return emptyNativeUpdate;
     try {
-      const latest = await client.query(rev, getMacUpdate, {});
-      const current = Number.parseInt(currentBuild, 10);
-      const newer = latest.available && Number.isFinite(current) && current > 0 && latest.buildNumber > current;
-      return {
-        available: newer,
-        url: newer ? latest.url : '',
-        buildNumber: latest.buildNumber,
-      };
-    } catch {
-      return { available: false, url: '', buildNumber: 0 };
-    }
+      const latest = await client.query(rev, getNativeUpdate, { platform: platform as 'ios' | 'android' | 'macos' | 'linux' | 'windows' });
+      const current = Number.parseInt(currentBuild, 10), newer = latest.available && Number.isFinite(current) && current > 0 && latest.buildNumber > current;
+      return { available: newer, url: newer ? latest.url : '', buildNumber: latest.buildNumber, channel: latest.channel, live: latest.live };
+    } catch { return emptyNativeUpdate; }
   },
-  sparkleState: (_args, _store, _storage, native) =>
-    native?.available ? native.call({}) as Result<'sparkleState'> : { available: false, autoCheck: false, autoDownload: false },
-  sparkleCheck: (_args, _store, _storage, native) =>
-    native?.available ? native.call({ check: true }) as Result<'sparkleCheck'> : { available: false, autoCheck: false, autoDownload: false },
-  sparkleSetAutoDownload: ([enabled], _store, _storage, native) =>
-    native?.available ? native.call({ setAutoDownload: enabled }) as Result<'sparkleSetAutoDownload'> : { available: false, autoCheck: false, autoDownload: false },
+  sparkleState: (_a, _s, _st, native) => native?.available ? native.call({}) as Result<'sparkleState'> : idleSparkle,
+  sparkleCheck: (_a, _s, _st, native) => native?.available ? native.call({ check: true }) as Result<'sparkleCheck'> : idleSparkle,
 };
-export const answer: Answer = (source, args, store, storage, native) =>
-  sources[source](args, store, storage, native);
+export const answer: Answer = (source, args, store, storage, native) => sources[source](args, store, storage, native);

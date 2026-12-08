@@ -2,11 +2,7 @@ name: Deploy app
 on:
   workflow_call:
     inputs:
-      build_plugins_on_pr:
-        description: Build and validate agent plugins on pull requests in addition to main pushes
-        type: boolean
-        required: false
-        default: false
+      build_plugins_on_pr: { description: Build and validate agent plugins on pull requests in addition to main pushes, type: boolean, required: false, default: false }
     outputs:
       build_number:
         value: ${{ jobs.deploy.outputs.build_number }}
@@ -22,306 +18,114 @@ on:
         value: ${{ jobs.deploy.outputs.exact_ref }}
       r2_common_prefix:
         value: ${{ jobs.deploy.outputs.r2_common_prefix }}
-    secrets:
-      CONVEX_DEPLOY_KEY: { required: false }
-      CONVEX_DEPLOY_KEY_PREVIEW: { required: false }
-      DISPOSABL_PUBLISH_KEY: { required: false }
-  pull_request:
-    paths-ignore: &generator-only ['packages/create-disposabl-app/**', '.github/workflows/create-disposabl-app.yml']
-  push:
-    branches: [main]
-    paths-ignore: *generator-only
-permissions:
-  contents: read
-env:
-  EXACT_FEEDBACK: '0'
-  EXACT_FAST_REPACK: '1'
-  EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2'
-  CI_SCRIPTS: ${{ github.repository == 'disposabl-dev/create-disposabl-app' && '.github/ci' || '.disposabl-ci/.github/ci' }}
+    secrets: { CONVEX_DEPLOY_KEY: { required: false }, CONVEX_DEPLOY_KEY_PREVIEW: { required: false }, DISPOSABL_PUBLISH_KEY: { required: false } }
+  pull_request: { paths-ignore: &generator-only ['packages/create-disposabl-app/**', '.github/workflows/create-disposabl-app.yml'] }
+  push: { branches: [main], paths-ignore: *generator-only }
+permissions: { contents: read }
+env: { EXACT_FEEDBACK: '0', EXACT_FAST_REPACK: '1', EXACT_R2_BASE_URL: 'https://pub-f4c4a6b85d864ef19dbe7298c3a06658.r2.dev/v2', CI_SCRIPTS: '${{ github.repository == ''disposabl-dev/create-disposabl-app'' && ''.github/ci'' || ''.disposabl-ci/.github/ci'' }}' }
 jobs:
   deploy:
     if: github.repository != 'disposabl-dev/create-disposabl-app'
     runs-on: ubuntu-24.04
-    concurrency:
-      group: deploy-fast-${{ github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    concurrency: { group: 'deploy-fast-${{ github.ref }}', cancel-in-progress: '${{ github.event_name == ''pull_request'' }}' }
     permissions: { contents: write, id-token: write }
-    outputs:
-      build_number: ${{ steps.platforms.outputs.build_number }}
-      report_origin: ${{ steps.platforms.outputs.report_origin }}
-      ui_changed: ${{ steps.platforms.outputs.ui_changed }}
-      fallback_platforms: ${{ steps.run.outputs.fallback_platforms || '[]' }}
-      fallback_plans: ${{ steps.run.outputs.fallback_plans || '{}' }}
-      fallback_exact_ref: ${{ steps.run.outputs.fallback_exact_ref }}
-      fallback_cache_tags: ${{ steps.run.outputs.fallback_cache_tags }}
-      convex_origin: ${{ steps.run.outputs.convex_origin }}
-      convex_site_origin: ${{ steps.run.outputs.convex_site_origin }}
-      web_url: ${{ steps.run.outputs.web_url }}
-      preview_origin: ${{ steps.run.outputs.preview_origin }}
-      exact_ref: ${{ steps.run.outputs.exact_ref }}
-      r2_common_prefix: ${{ steps.run.outputs.r2_common_prefix }}
+    outputs: { build_number: '${{ steps.platforms.outputs.build_number }}', report_origin: '${{ steps.platforms.outputs.report_origin }}', ui_changed: '${{ steps.platforms.outputs.ui_changed }}', fallback_platforms: "${{ steps.run.outputs.fallback_platforms || '[]' }}", fallback_plans: "${{ steps.run.outputs.fallback_plans || '{}' }}", fallback_exact_ref: '${{ steps.run.outputs.fallback_exact_ref }}', fallback_cache_tags: '${{ steps.run.outputs.fallback_cache_tags }}', convex_origin: '${{ steps.run.outputs.convex_origin }}', convex_site_origin: '${{ steps.run.outputs.convex_site_origin }}', web_url: '${{ steps.run.outputs.web_url }}', preview_origin: '${{ steps.run.outputs.preview_origin }}', exact_ref: '${{ steps.run.outputs.exact_ref }}', r2_common_prefix: '${{ steps.run.outputs.r2_common_prefix }}' }
     steps:
-      - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
-      - if: github.repository != 'disposabl-dev/create-disposabl-app'
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: disposabl-dev/create-disposabl-app
-          ref: main
-          path: .disposabl-ci
-          sparse-checkout: |
-            .github/ci
-            packages/disposabl-kit/server
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2.2.0
-        with: { bun-version: '1.4.5' }
-
+      - &checkout { uses: actions/checkout@v7.0.1, with: { persist-credentials: false } }
+      - &checkout-ci { if: "github.repository != 'disposabl-dev/create-disposabl-app'", uses: actions/checkout@v7.0.1, with: { repository: disposabl-dev/create-disposabl-app, ref: main, path: .disposabl-ci, sparse-checkout: ".github/ci\npackages/disposabl-kit/server", persist-credentials: false } }
+      - &bun { uses: oven-sh/setup-bun@v2.2.0, with: { bun-version: '1.4.5' } }
       - id: platforms
         name: Resolve enabled platforms & build number
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_PLUGINS_ON_PR: ${{ inputs.build_plugins_on_pr }}
+        env: { GH_TOKEN: '${{ github.token }}', BUILD_PLUGINS_ON_PR: '${{ inputs.build_plugins_on_pr }}' }
         run: |
           set -euo pipefail
-          offset=0
-          [[ "${GITHUB_REPOSITORY:-}" == "disposabl-dev/disposabl" ]] && offset=200
+          offset=0; [[ "${GITHUB_REPOSITORY:-}" == "disposabl-dev/disposabl" ]] && offset=200
           build_number=$((GITHUB_RUN_NUMBER + offset))
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
           echo "EXACT_BUILD_NUMBER=$build_number" >> "$GITHUB_ENV"
           bun -e '
             import { platform } from "./packages/disposabl-kit/server/platform.ts";
-            const production = process.env.GITHUB_EVENT_NAME === "push";
-            const web = ["web", "api", "mcp"].filter(name => platform[name]);
-            const native = production ? [...platform.mobile, ...platform.desktop] : [];
-            const plugins = (production || process.env.BUILD_PLUGINS_ON_PR === "true") ? [...platform.plugins] : [];
+            const prod = process.env.GITHUB_EVENT_NAME === "push";
+            const web = ["web", "api", "mcp"].filter(n => platform[n]);
+            const native = prod ? [...platform.mobile, ...platform.desktop] : [];
+            const plugins = (prod || process.env.BUILD_PLUGINS_ON_PR === "true") ? [...platform.plugins] : [];
             const { serviceOrigin } = await Bun.file("disposabl.json").json();
             const origin = typeof serviceOrigin === "string" && /^https:\/\/[a-z0-9.-]+$/.test(serviceOrigin) ? serviceOrigin : "";
             console.log(`report_origin=${origin}\nweb=${platform.web}\nweb_platforms=${JSON.stringify(web)}\nnative=${JSON.stringify(native)}\nplugins=${JSON.stringify(plugins)}`);
           ' >> "$GITHUB_OUTPUT"
-          report=false
-          ui_changed=false
-          if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.event.pull_request.head.repo.full_name }}" == "${{ github.repository }}" && "${{ github.actor }}" != "dependabot[bot]" ]]; then
-            report=true
-          fi
+          report=false ui_changed=false
+          [[ "${{ github.event_name }}" == "pull_request" && "${{ github.event.pull_request.head.repo.full_name }}" == "${{ github.repository }}" && "${{ github.actor }}" != "dependabot[bot]" ]] && report=true
           if [[ "${{ github.event_name }}" == "pull_request" && ( "$report" == "true" || "${GITHUB_REPOSITORY:-}" == "disposabl-dev/disposabl" ) ]]; then
             pr_files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${{ github.event.pull_request.number }}/files?per_page=100" --paginate --jq '.[].filename' 2>/dev/null || true)
-            if [[ -z "$pr_files" ]] || grep -Eq '^(apps/apps/|packages/disposabl-kit/client/|packages/preview-e2e/)' <<< "$pr_files"; then
-              ui_changed=true
-            fi
+            [[ -z "$pr_files" ]] || grep -Eq '^(apps/apps/|packages/disposabl-kit/client/|packages/preview-e2e/)' <<< "$pr_files" && ui_changed=true
           fi
-          echo "report=$report" >> "$GITHUB_OUTPUT"
-          echo "ui_changed=$ui_changed" >> "$GITHUB_OUTPUT"
-
+          printf 'report=%s\nui_changed=%s\n' "$report" "$ui_changed" >> "$GITHUB_OUTPUT"
       - id: run
         name: Build and deploy enabled platforms
         if: github.event_name == 'push' || steps.platforms.outputs.web == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXACT_DEFER_FALLBACKS: '1'
-          WEB: ${{ steps.platforms.outputs.web }}
-          WEB_PLATFORMS: ${{ steps.platforms.outputs.web_platforms }}
-          NATIVE_JSON: ${{ steps.platforms.outputs.native }}
-          PLUGINS_JSON: ${{ steps.platforms.outputs.plugins }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          REPORT_PR: ${{ steps.platforms.outputs.report }}
-          REPORT_ORIGIN: ${{ steps.platforms.outputs.report_origin }}
-          PREVIEW_BUILD_ONLY: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]') }}
-          CONVEX_DEPLOY_KEY: ${{ secrets[github.event_name == 'pull_request' && 'CONVEX_DEPLOY_KEY_PREVIEW' || 'CONVEX_DEPLOY_KEY'] }}
-          DISPOSABL_PUBLISH_KEY: ${{ secrets.DISPOSABL_PUBLISH_KEY }}
+        env: { GH_TOKEN: '${{ github.token }}', EXACT_DEFER_FALLBACKS: '1', WEB: '${{ steps.platforms.outputs.web }}', WEB_PLATFORMS: '${{ steps.platforms.outputs.web_platforms }}', NATIVE_JSON: '${{ steps.platforms.outputs.native }}', PLUGINS_JSON: '${{ steps.platforms.outputs.plugins }}', PR_NUMBER: '${{ github.event.pull_request.number }}', REPORT_PR: '${{ steps.platforms.outputs.report }}', REPORT_ORIGIN: '${{ steps.platforms.outputs.report_origin }}', PREVIEW_BUILD_ONLY: '${{ github.event_name == ''pull_request'' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == ''dependabot[bot]'') }}', CONVEX_DEPLOY_KEY: '${{ secrets[github.event_name == ''pull_request'' && ''CONVEX_DEPLOY_KEY_PREVIEW'' || ''CONVEX_DEPLOY_KEY''] }}', DISPOSABL_PUBLISH_KEY: '${{ secrets.DISPOSABL_PUBLISH_KEY }}' }
         run: bash "$CI_SCRIPTS/deploy-all.sh"
-
-      - id: macos_candidate
-        name: Detect the new production Mac archive
-        if: github.event_name == 'push' && fromJSON(steps.run.outputs.native_results || '{}').macos.result == 'ok'
-        run: |
-          if [[ -s "$RUNNER_TEMP/macos-artifacts/app.zip" ]]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Stage new Mac build for Apple production delivery
-        if: steps.macos_candidate.outputs.ready == 'true'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: exact-macos-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/macos-artifacts/app.zip
-          compression-level: 0
-          retention-days: 7
-
-      - name: Report plugin builds starting
-        if: github.event_name == 'push' && steps.platforms.outputs.plugins != '[]'
-        continue-on-error: true
-        env:
-          PLUGINS: ${{ steps.platforms.outputs.plugins }}
-          DISPOSABL_PUBLISH_KEY: ${{ secrets.DISPOSABL_PUBLISH_KEY }}
-        run: |
-          set -euo pipefail
-          for p in $(jq -r '.[]' <<< "$PLUGINS"); do
-            bun --no-env-file "$CI_SCRIPTS/report-publish.mjs" "$p" '' building build
-          done
-
+      - { id: macos_candidate, name: Detect the new production Mac archive, if: "github.event_name == 'push' && fromJSON(steps.run.outputs.native_results || '{}').macos.result == 'ok'", run: '[[ -s "$RUNNER_TEMP/macos-artifacts/app.zip" ]] && echo "ready=true" >> "$GITHUB_OUTPUT" || true' }
+      - { name: Stage new Mac build for Apple production delivery, if: "steps.macos_candidate.outputs.ready == 'true'", uses: actions/upload-artifact@v7.0.2, with: { name: 'exact-macos-candidate-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/macos-artifacts/app.zip', compression-level: 0, retention-days: 7 } }
+      - { name: Report plugin builds starting, if: "github.event_name == 'push' && steps.platforms.outputs.plugins != '[]'", continue-on-error: true, env: { PLUGINS: '${{ steps.platforms.outputs.plugins }}', DISPOSABL_PUBLISH_KEY: '${{ secrets.DISPOSABL_PUBLISH_KEY }}' }, run: 'set -euo pipefail; for p in $(jq -r ''.[]'' <<< "$PLUGINS"); do bun --no-env-file "$CI_SCRIPTS/report-publish.mjs" "$p" '''' building build; done' }
       - name: Fetch existing agent-plugins branch for automatic update versioning
         if: github.event_name == 'push' && steps.platforms.outputs.plugins != '[]'
-        env:
-          GH_TOKEN: ${{ github.token }}
+        env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/prev-plugins"
-          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
-            ls-remote --exit-code --heads origin agent-plugins >/dev/null 2>&1; then
+          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" ls-remote --exit-code --heads origin agent-plugins >/dev/null 2>&1; then
             git clone --depth=1 --branch agent-plugins "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/prev-plugins"
           fi
-
       - id: plugins_build
         name: Build and validate Claude Code and Codex plugins
         if: steps.platforms.outputs.plugins != '[]'
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          DEPLOYED_SITE: ${{ steps.run.outputs.web_site }}
-          PREVIEW_PUBLIC_ORIGIN: ${{ steps.run.outputs.preview_origin }}
+        env: { PR_NUMBER: '${{ github.event.pull_request.number }}', DEPLOYED_SITE: '${{ steps.run.outputs.web_site }}', PREVIEW_PUBLIC_ORIGIN: '${{ steps.run.outputs.preview_origin }}' }
         run: |
           set -euo pipefail
           origin=$(bun --no-env-file "$CI_SCRIPTS/app-origin.mjs" "${PR_NUMBER:-}" || true)
-          if [[ -z "$origin" ]]; then
-            origin=$(bun -e 'const c = await Bun.file("disposabl.json").json(); if (c.appSlug === "disposabl" && c.serviceOrigin) console.log(c.serviceOrigin); else if (c.apiOrigin) console.log(c.apiOrigin);' || true)
-          fi
+          [[ -z "$origin" ]] && origin=$(bun -e 'const c = await Bun.file("disposabl.json").json(); if (c.appSlug === "disposabl" && c.serviceOrigin) console.log(c.serviceOrigin); else if (c.apiOrigin) console.log(c.apiOrigin);' || true)
           origin=${origin:-${DEPLOYED_SITE:-https://example.convex.site}}
-          prev_args=()
-          if [[ -d "$RUNNER_TEMP/prev-plugins/.git" ]]; then
-            prev_args=(--previous "$RUNNER_TEMP/prev-plugins")
-          fi
-          bun --no-env-file "$CI_SCRIPTS/plugins.mjs" build \
-            --root "$GITHUB_WORKSPACE" \
-            --out "$RUNNER_TEMP/plugins-dist" \
-            --archives "$RUNNER_TEMP/plugin-archives" \
-            --origin "$origin" \
-            --repository "$GITHUB_REPOSITORY" \
-            --branch agent-plugins \
-            "${prev_args[@]}"
-
-      - name: Upload plugin submission archives
-        if: steps.platforms.outputs.plugins != '[]' && steps.plugins_build.outputs.enabled == 'true'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: disposabl-plugins
-          path: ${{ runner.temp }}/plugin-archives
-          overwrite: true
-          if-no-files-found: error
-
+          prev_args=(); [[ -d "$RUNNER_TEMP/prev-plugins/.git" ]] && prev_args=(--previous "$RUNNER_TEMP/prev-plugins")
+          bun --no-env-file "$CI_SCRIPTS/plugins.mjs" build --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/plugins-dist" --archives "$RUNNER_TEMP/plugin-archives" --origin "$origin" --repository "$GITHUB_REPOSITORY" --branch agent-plugins "${prev_args[@]}"
+      - { name: Upload plugin submission archives, if: "steps.platforms.outputs.plugins != '[]' && steps.plugins_build.outputs.enabled == 'true'", uses: actions/upload-artifact@v7.0.2, with: { name: disposabl-plugins, path: '${{ runner.temp }}/plugin-archives', overwrite: true, if-no-files-found: error } }
       - id: plugins_publish
         name: Publish automatic plugin updates to agent-plugins branch
         if: github.event_name == 'push' && steps.platforms.outputs.plugins != '[]' && steps.plugins_build.outputs.enabled == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLUGIN_VERSION: ${{ steps.plugins_build.outputs.version }}
+        env: { GH_TOKEN: '${{ github.token }}', PLUGIN_VERSION: '${{ steps.plugins_build.outputs.version }}' }
         run: |
           set -euo pipefail
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          bun --no-env-file "$CI_SCRIPTS/plugins.mjs" publish \
-            --repo "$GITHUB_WORKSPACE" \
-            --dist "$RUNNER_TEMP/plugins-dist" \
-            --branch agent-plugins \
-            --version "$PLUGIN_VERSION" \
-            --sha "$GITHUB_SHA"
-
+          bun --no-env-file "$CI_SCRIPTS/plugins.mjs" publish --repo "$GITHUB_WORKSPACE" --dist "$RUNNER_TEMP/plugins-dist" --branch agent-plugins --version "$PLUGIN_VERSION" --sha "$GITHUB_SHA"
       - name: Publish plugin GitHub release
         if: github.event_name == 'push' && steps.plugins_publish.outputs.pushed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLUGIN_VERSION: ${{ steps.plugins_build.outputs.version }}
-          PLUGIN_SLUG: ${{ steps.plugins_build.outputs.slug }}
-          PLUGINS_SHA: ${{ steps.plugins_publish.outputs.commit_sha }}
+        env: { GH_TOKEN: '${{ github.token }}', PLUGIN_VERSION: '${{ steps.plugins_build.outputs.version }}', PLUGIN_SLUG: '${{ steps.plugins_build.outputs.slug }}', PLUGINS_SHA: '${{ steps.plugins_publish.outputs.commit_sha }}' }
         run: |
           set -euo pipefail
           tag="plugins-v${PLUGIN_VERSION}"
-          notes="Automated Claude Code and Codex plugin release \`${PLUGIN_SLUG}\` v${PLUGIN_VERSION} from commit ${GITHUB_SHA}."
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$RUNNER_TEMP/plugin-archives/"* --clobber
-          else
-            gh release create "$tag" "$RUNNER_TEMP/plugin-archives/"* \
-              --target "$PLUGINS_SHA" \
-              --title "Plugins v${PLUGIN_VERSION}" \
-              --notes "$notes"
-          fi
-
+          if gh release view "$tag" >/dev/null 2>&1; then gh release upload "$tag" "$RUNNER_TEMP/plugin-archives/"* --clobber
+          else gh release create "$tag" "$RUNNER_TEMP/plugin-archives/"* --target "$PLUGINS_SHA" --title "Plugins v${PLUGIN_VERSION}" --notes "Automated Claude Code and Codex plugin release \`${PLUGIN_SLUG}\` v${PLUGIN_VERSION} from commit ${GITHUB_SHA}."; fi
       - name: Report plugin release results
         if: ${{ always() && github.event_name == 'push' && steps.platforms.outputs.plugins != '[]' && steps.plugins_build.outcome != 'skipped' }}
-        env:
-          PLUGINS: ${{ steps.platforms.outputs.plugins }}
-          DISPOSABL_PUBLISH_KEY: ${{ secrets.DISPOSABL_PUBLISH_KEY }}
-          CLAUDE_URL: ${{ steps.plugins_build.outputs.claude_url }}
-          CODEX_URL: ${{ steps.plugins_build.outputs.codex_url }}
-          RELEASE_STATUS: ${{ steps.plugins_build.outcome == 'success' && (steps.plugins_publish.outcome == 'success' || steps.plugins_publish.outcome == 'skipped') && 'done' || 'error' }}
-          RELEASE_MODE: ${{ steps.plugins_build.outputs.changed == 'true' && 'update' || 'build' }}
+        env: { PLUGINS: '${{ steps.platforms.outputs.plugins }}', DISPOSABL_PUBLISH_KEY: '${{ secrets.DISPOSABL_PUBLISH_KEY }}', CLAUDE_URL: '${{ steps.plugins_build.outputs.claude_url }}', CODEX_URL: '${{ steps.plugins_build.outputs.codex_url }}', RELEASE_STATUS: '${{ steps.plugins_build.outcome == ''success'' && (steps.plugins_publish.outcome == ''success'' || steps.plugins_publish.outcome == ''skipped'') && ''done'' || ''error'' }}', RELEASE_MODE: '${{ steps.plugins_build.outputs.changed == ''true'' && ''update'' || ''build'' }}' }
         run: |
           set -euo pipefail
           for p in $(jq -r '.[]' <<< "$PLUGINS"); do
-            url=""
-            if [[ "$p" == "claude-plugin" ]]; then url="$CLAUDE_URL"
-            elif [[ "$p" == "codex-plugin" ]]; then url="$CODEX_URL"; fi
+            url=""; [[ "$p" == "claude-plugin" ]] && url="$CLAUDE_URL"; [[ "$p" == "codex-plugin" ]] && url="$CODEX_URL"
             bun --no-env-file "$CI_SCRIPTS/report-publish.mjs" "$p" "$url" "$RELEASE_STATUS" "$RELEASE_MODE"
           done
-
-      - name: Report PR preview platform results
-        if: ${{ always() && steps.platforms.outputs.report == 'true' && steps.platforms.outputs.report_origin != '' && steps.platforms.outputs.web_platforms != '[]' }}
-        env:
-          WEB_PLATFORMS: ${{ steps.platforms.outputs.web_platforms }}
-          REPORT_ORIGIN: ${{ steps.platforms.outputs.report_origin }}
-          REPORT_FINISHED: true
-          WEB_RESULT: ${{ steps.run.outputs.web_result }}
-          WEB_URL: ${{ steps.run.outputs.web_url }}
-          PREVIEW_PUBLIC_ORIGIN: ${{ steps.run.outputs.preview_origin }}
-        run: bash "$CI_SCRIPTS/report-pr.sh"
-
+      - { name: Report PR preview platform results, if: "${{ always() && steps.platforms.outputs.report == 'true' && steps.platforms.outputs.report_origin != '' && steps.platforms.outputs.web_platforms != '[]' }}", env: { WEB_PLATFORMS: '${{ steps.platforms.outputs.web_platforms }}', REPORT_ORIGIN: '${{ steps.platforms.outputs.report_origin }}', REPORT_FINISHED: true, WEB_RESULT: '${{ steps.run.outputs.web_result }}', WEB_URL: '${{ steps.run.outputs.web_url }}', PREVIEW_PUBLIC_ORIGIN: '${{ steps.run.outputs.preview_origin }}' }, run: 'bash "$CI_SCRIPTS/report-pr.sh"' }
   native-fallback:
     needs: deploy
     if: ${{ github.event_name == 'push' && needs.deploy.outputs.fallback_platforms != '' && needs.deploy.outputs.fallback_platforms != '[]' }}
     runs-on: ${{ matrix.platform == 'ios' && 'xcode-27' || 'ubuntu-24.04' }}
     timeout-minutes: 90
-    concurrency:
-      group: deploy-native-${{ github.ref }}-${{ matrix.platform }}
-      cancel-in-progress: false
+    concurrency: { group: 'deploy-native-${{ github.ref }}-${{ matrix.platform }}', cancel-in-progress: false }
     permissions: { contents: write, id-token: write }
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ${{ fromJSON(needs.deploy.outputs.fallback_platforms) }}
+    strategy: { fail-fast: false, matrix: { platform: '${{ fromJSON(needs.deploy.outputs.fallback_platforms) }}' } }
     steps:
-      - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
-      - if: github.repository != 'disposabl-dev/create-disposabl-app'
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: disposabl-dev/create-disposabl-app
-          ref: main
-          path: .disposabl-ci
-          sparse-checkout: |
-            .github/ci
-            packages/disposabl-kit/server
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2.2.0
-        with: { bun-version: '1.4.5' }
-      - id: build
-        name: Build & publish ${{ matrix.platform }} on dedicated runner
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLATFORM: ${{ matrix.platform }}
-          EXACT_BUILD_NUMBER: ${{ needs.deploy.outputs.build_number }}
-          REPORT_ORIGIN: ${{ needs.deploy.outputs.report_origin }}
-          EXACT_REF: ${{ needs.deploy.outputs.fallback_exact_ref }}
-          EXACT_CACHE_TAGS: ${{ needs.deploy.outputs.fallback_cache_tags }}
-          FALLBACK_PLANS_JSON: ${{ needs.deploy.outputs.fallback_plans }}
-          CONVEX_ORIGIN: ${{ needs.deploy.outputs.convex_origin }}
-          CONVEX_SITE_ORIGIN: ${{ needs.deploy.outputs.convex_site_origin }}
-          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-          DISPOSABL_PUBLISH_KEY: ${{ secrets.DISPOSABL_PUBLISH_KEY }}
-        run: bash "$CI_SCRIPTS/deploy-fallback.sh" "$PLATFORM"
-
-      - name: Stage new Mac build for Apple production delivery
-        if: github.event_name == 'push' && matrix.platform == 'macos' && steps.build.outputs.macos_built == 'true'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: exact-macos-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/macos-artifacts/app.zip
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
+      - *checkout
+      - *checkout-ci
+      - *bun
+      - { id: build, name: 'Build & publish ${{ matrix.platform }} on dedicated runner', env: { GH_TOKEN: '${{ github.token }}', PLATFORM: '${{ matrix.platform }}', EXACT_BUILD_NUMBER: '${{ needs.deploy.outputs.build_number }}', REPORT_ORIGIN: '${{ needs.deploy.outputs.report_origin }}', EXACT_REF: '${{ needs.deploy.outputs.fallback_exact_ref }}', EXACT_CACHE_TAGS: '${{ needs.deploy.outputs.fallback_cache_tags }}', FALLBACK_PLANS_JSON: '${{ needs.deploy.outputs.fallback_plans }}', CONVEX_ORIGIN: '${{ needs.deploy.outputs.convex_origin }}', CONVEX_SITE_ORIGIN: '${{ needs.deploy.outputs.convex_site_origin }}', CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}', DISPOSABL_PUBLISH_KEY: '${{ secrets.DISPOSABL_PUBLISH_KEY }}' }, run: 'bash "$CI_SCRIPTS/deploy-fallback.sh" "$PLATFORM"' }
+      - { name: Stage new Mac build for Apple production delivery, if: "github.event_name == 'push' && matrix.platform == 'macos' && steps.build.outputs.macos_built == 'true'", uses: actions/upload-artifact@v7.0.2, with: { name: 'exact-macos-candidate-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/macos-artifacts/app.zip', compression-level: 0, retention-days: 7, if-no-files-found: error } }

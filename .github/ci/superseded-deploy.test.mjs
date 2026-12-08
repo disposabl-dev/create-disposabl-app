@@ -6,194 +6,68 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 const script = resolve(".github/ci/superseded-deploy.mjs");
-
-function withFakeGh(ghBody, fn) {
-  const dir = mkdtempSync(join(tmpdir(), "superseded-deploy-test-"));
-  try {
-    writeFileSync(join(dir, "gh"), ghBody, { mode: 0o755 });
-    return fn(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-test("appdrop CLI confirms newer active/completed main deploy with matching bundleId and rejects queued/foreign/mismatched drops", () => {
-  const gh = `#!/bin/sh
-case "$2" in
-  repos/disposabl-dev/disposabl/actions/workflows/deploy.yml/runs*)
-    printf '%s' '{"workflow_runs":[{"id":903,"run_number":306,"status":"queued","conclusion":null},{"id":902,"run_number":305,"status":"in_progress","conclusion":null},{"id":901,"run_number":300,"status":"completed","conclusion":"success"}]}' ;;
-  *) exit 1 ;;
-esac
-`;
-  withFakeGh(gh, (bin) => {
-    const baseEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: "disposabl-dev/disposabl" };
-
-    // Valid newer in-progress main deploy with matching bundleId (+200 offset)
-    const ok = spawnSync("bun", ["--no-env-file", script, "appdrop", "500", "505", "dev.disposabl.app", "dev.disposabl.app", "android"], {
-      encoding: "utf8",
-      env: baseEnv,
-    });
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.equal(ok.stdout.trim(), "505");
-
-    // Queued run must NOT supersede (has not uploaded anything yet)
-    const queued = spawnSync("bun", ["--no-env-file", script, "appdrop", "500", "506", "dev.disposabl.app", "dev.disposabl.app", "android"], {
-      encoding: "utf8",
-      env: baseEnv,
-    });
-    assert.equal(queued.status, 1);
-
-    // Mismatched bundleId must fail closed
-    const wrongBundle = spawnSync("bun", ["--no-env-file", script, "appdrop", "500", "505", "dev.disposabl.app", "com.other.app", "android"], {
-      encoding: "utf8",
-      env: baseEnv,
-    });
-    assert.equal(wrongBundle.status, 1);
-
-    // Missing bundleId args must fail closed
-    const missingBundle = spawnSync("bun", ["--no-env-file", script, "appdrop", "500", "505"], {
-      encoding: "utf8",
-      env: baseEnv,
-    });
-    assert.equal(missingBundle.status, 1);
-
-    // Foreign or unmatched AppDrop build number must NOT be treated as superseded
-    const foreign = spawnSync("bun", ["--no-env-file", script, "appdrop", "500", "999", "dev.disposabl.app", "dev.disposabl.app", "android"], {
-      encoding: "utf8",
-      env: baseEnv,
-    });
-    assert.equal(foreign.status, 1);
-  });
+const tmp = (t, p = "superseded-deploy-test-") => { const d = mkdtempSync(join(tmpdir(), p)); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const fakeGh = (t, cases) => {
+  const dir = tmp(t);
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\ncase "$2" in\n${cases}\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
+  return dir;
+};
+const runCli = (bin, args, env = {}) => spawnSync("bun", ["--no-env-file", script, ...args], {
+  encoding: "utf8", env: { ...process.env, ...(bin ? { PATH: `${bin}:${process.env.PATH}` } : {}), ...env },
+});
+const runFn = (bin, fn, call) => spawnSync("bun", ["--no-env-file", "-e", `import { ${fn} } from ${JSON.stringify(script)}; console.log(JSON.stringify(${call}));`], {
+  encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
 });
 
-test("appdrop CLI falls back to GitHub releases when actions API is unavailable on private repos", () => {
-  const gh = `#!/bin/sh
-case "$2" in
-  repos/owner/private-app/actions/workflows/deploy.yml/runs*)
-    exit 1 ;;
-  repos/owner/private-app/releases*)
-    printf '%s' '[{"tag_name":"exact-android-v1.0.0-b42","draft":false,"prerelease":false,"assets":[{"name":"app.apk","state":"uploaded"}]}]' ;;
-  *) exit 1 ;;
-esac
-`;
-  withFakeGh(gh, (bin) => {
-    const ok = spawnSync("bun", ["--no-env-file", script, "appdrop", "40", "42", "dev.private.app", "dev.private.app", "android"], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: "owner/private-app" },
-    });
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.equal(ok.stdout.trim(), "42");
-  });
-});
-
-test("appdrop CLI verifies private-repo supersession via main commits when actions API and release are both absent (macOS / upload window)", () => {
-  const oldSha = "a".repeat(40);
-  const newSha = "b".repeat(40);
-  const gh = `#!/bin/sh
-case "$2" in
-  repos/owner/private-app/actions/workflows/deploy.yml/runs*)
-    exit 1 ;;
-  repos/owner/private-app/releases*)
-    printf '%s' '[]' ;;
-  repos/owner/private-app/commits?sha=main*)
-    printf '%s' '[{"sha":"${newSha}"},{"sha":"${oldSha}"}]' ;;
-  *) exit 1 ;;
-esac
-`;
-  withFakeGh(gh, (bin) => {
-    const baseEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: "owner/private-app" };
-    // Strictly older commit on main with matching bundleId and matching newer label -> superseded
-    const ok = spawnSync("bun", ["--no-env-file", script, "appdrop", "40", "42", "dev.private.app", "dev.private.app", "macos", "bbbbbbb"], {
-      encoding: "utf8",
-      env: { ...baseEnv, GITHUB_SHA: oldSha },
-    });
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.equal(ok.stdout.trim(), "42");
-
-    // Current commit IS tip of main (no newer commit exists) -> must fail closed even if AppDrop has higher build
-    const tip = spawnSync("bun", ["--no-env-file", script, "appdrop", "40", "42", "dev.private.app", "dev.private.app", "macos", "bbbbbbb"], {
-      encoding: "utf8",
-      env: { ...baseEnv, GITHUB_SHA: newSha },
-    });
-    assert.equal(tip.status, 1);
-
-    // Foreign commit label that does not match any newer main commit -> must fail closed
-    const badLabel = spawnSync("bun", ["--no-env-file", script, "appdrop", "40", "42", "dev.private.app", "dev.private.app", "macos", "ccccccc"], {
-      encoding: "utf8",
-      env: { ...baseEnv, GITHUB_SHA: oldSha },
-    });
-    assert.equal(badLabel.status, 1);
-  });
-});
-
-test("CLI entry point fails closed even when invoked from a path containing spaces", () => {
-  const dir = mkdtempSync(join(tmpdir(), "superseded space test-"));
-  try {
-    const sub = join(dir, "sp ace");
-    mkdirSync(sub, { recursive: true });
-    const copied = join(sub, "superseded-deploy.mjs");
-    copyFileSync(script, copied);
-    const res = spawnSync("bun", ["--no-env-file", copied, "appdrop", "5", "6", "dev.app", "dev.app", "android"], {
-      encoding: "utf8",
-      env: { ...process.env, GITHUB_REPOSITORY: "owner/repo" },
-    });
-    assert.equal(res.status, 1);
-    assert.equal(res.stdout.trim(), "");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+test("appdrop CLI confirms newer active/completed main deploy with matching bundleId and rejects queued/foreign/mismatched drops", t => {
+  const bin = fakeGh(t, `  repos/disposabl-dev/disposabl/actions/workflows/deploy.yml/runs*) printf '%s' '{"workflow_runs":[{"id":903,"run_number":306,"status":"queued","conclusion":null},{"id":902,"run_number":305,"status":"in_progress","conclusion":null},{"id":901,"run_number":300,"status":"completed","conclusion":"success"}]}' ;;`);
+  const env = { GITHUB_REPOSITORY: "disposabl-dev/disposabl" };
+  for (const [args, status, out] of [
+    [["appdrop", "500", "505", "dev.disposabl.app", "dev.disposabl.app", "android"], 0, "505"],
+    [["appdrop", "500", "506", "dev.disposabl.app", "dev.disposabl.app", "android"], 1],
+    [["appdrop", "500", "505", "dev.disposabl.app", "com.other.app", "android"], 1],
+    [["appdrop", "500", "505"], 1],
+    [["appdrop", "500", "999", "dev.disposabl.app", "dev.disposabl.app", "android"], 1],
+  ]) {
+    const r = runCli(bin, args, env);
+    assert.equal(r.status, status, r.stderr);
+    if (out !== undefined) assert.equal(r.stdout.trim(), out);
   }
 });
 
-test("findSupersedingIosRelease recognizes newer in-progress run with uploaded IPA and ignores queued/cancelled", () => {
-  const gh = `#!/bin/sh
-case "$2" in
-  repos/owner/repo/actions/runs/12)
-    printf '%s' '{"id":12,"run_number":56}' ;;
-  repos/owner/repo/actions/workflows/deploy.yml/runs*)
-    printf '%s' '{"workflow_runs":[{"id":15,"run_number":59,"status":"queued","conclusion":null},{"id":14,"run_number":58,"status":"completed","conclusion":"cancelled"},{"id":13,"run_number":57,"status":"in_progress","conclusion":null}]}' ;;
-  repos/owner/repo/releases*)
-    printf '%s' '[{"tag_name":"exact-ios-v1.2.3-b57","draft":false,"prerelease":false,"assets":[{"name":"app.ipa","state":"uploaded"}]}]' ;;
-  *) exit 1 ;;
-esac
-`;
-  withFakeGh(gh, (bin) => {
-    const run = spawnSync(
-      "bun",
-      [
-        "--no-env-file",
-        "-e",
-        `import { findSupersedingIosRelease } from ${JSON.stringify(script)}; console.log(JSON.stringify(findSupersedingIosRelease("owner/repo", "12", "56")));`,
-      ],
-      { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } },
-    );
-    assert.equal(run.status, 0, run.stderr);
-    assert.equal(run.stdout.trim(), "57");
-  });
+test("appdrop CLI falls back to GitHub releases when actions API is unavailable on private repos", t => {
+  const bin = fakeGh(t, `  repos/owner/private-app/actions/workflows/deploy.yml/runs*) exit 1 ;;\n  repos/owner/private-app/releases*) printf '%s' '[{"tag_name":"exact-android-v1.0.0-b42","draft":false,"prerelease":false,"assets":[{"name":"app.apk","state":"uploaded"}]}]' ;;`);
+  const ok = runCli(bin, ["appdrop", "40", "42", "dev.private.app", "dev.private.app", "android"], { GITHUB_REPOSITORY: "owner/private-app" });
+  assert.equal(ok.status, 0, ok.stderr); assert.equal(ok.stdout.trim(), "42");
 });
 
-test("findSupersedingMacosCandidate recognizes newer in-progress run with valid artifact and skips expired", () => {
-  const gh = `#!/bin/sh
-case "$2" in
-  repos/owner/repo/actions/workflows/deploy.yml/runs*)
-    printf '%s' '{"workflow_runs":[{"id":15,"run_number":59,"run_attempt":1,"status":"completed","conclusion":"success"},{"id":14,"run_number":58,"run_attempt":2,"status":"in_progress","conclusion":null}]}' ;;
-  repos/owner/repo/actions/runs/15/artifacts?name=exact-macos-candidate-15-1)
-    printf '%s' '{"artifacts":[{"id":1,"name":"exact-macos-candidate-15-1","expired":true}]}' ;;
-  repos/owner/repo/actions/runs/14/artifacts?name=exact-macos-candidate-14-2)
-    printf '%s' '{"artifacts":[{"id":2,"name":"exact-macos-candidate-14-2","expired":false}]}' ;;
-  *) exit 1 ;;
-esac
-`;
-  withFakeGh(gh, (bin) => {
-    const run = spawnSync(
-      "bun",
-      [
-        "--no-env-file",
-        "-e",
-        `import { findSupersedingMacosCandidate } from ${JSON.stringify(script)}; console.log(JSON.stringify(findSupersedingMacosCandidate("owner/repo", "12", "56")));`,
-      ],
-      { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } },
-    );
-    assert.equal(run.status, 0, run.stderr);
-    assert.equal(run.stdout.trim(), "58");
-  });
+test("appdrop CLI verifies private-repo supersession via main commits when actions API and release are both absent (macOS / upload window)", t => {
+  const oldSha = "a".repeat(40), newSha = "b".repeat(40);
+  const bin = fakeGh(t, `  repos/owner/private-app/actions/workflows/deploy.yml/runs*) exit 1 ;;\n  repos/owner/private-app/releases*) printf '%s' '[]' ;;\n  repos/owner/private-app/commits?sha=main*) printf '%s' '[{"sha":"${newSha}"},{"sha":"${oldSha}"}]' ;;`);
+  for (const [sha, label, status, out] of [[oldSha, "bbbbbbb", 0, "42"], [newSha, "bbbbbbb", 1], [oldSha, "ccccccc", 1]]) {
+    const r = runCli(bin, ["appdrop", "40", "42", "dev.private.app", "dev.private.app", "macos", label], { GITHUB_REPOSITORY: "owner/private-app", GITHUB_SHA: sha });
+    assert.equal(r.status, status, r.stderr);
+    if (out !== undefined) assert.equal(r.stdout.trim(), out);
+  }
+});
+
+test("CLI entry point fails closed even when invoked from a path containing spaces", t => {
+  const sub = join(tmp(t, "superseded space test-"), "sp ace");
+  mkdirSync(sub, { recursive: true });
+  const copied = join(sub, "superseded-deploy.mjs");
+  copyFileSync(script, copied);
+  const res = spawnSync("bun", ["--no-env-file", copied, "appdrop", "5", "6", "dev.app", "dev.app", "android"], { encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "owner/repo" } });
+  assert.equal(res.status, 1); assert.equal(res.stdout.trim(), "");
+});
+
+test("findSupersedingIosRelease recognizes newer in-progress run with uploaded IPA and ignores queued/cancelled", t => {
+  const bin = fakeGh(t, `  repos/owner/repo/actions/runs/12) printf '%s' '{"id":12,"run_number":56}' ;;\n  repos/owner/repo/actions/workflows/deploy.yml/runs*) printf '%s' '{"workflow_runs":[{"id":15,"run_number":59,"status":"queued","conclusion":null},{"id":14,"run_number":58,"status":"completed","conclusion":"cancelled"},{"id":13,"run_number":57,"status":"in_progress","conclusion":null}]}' ;;\n  repos/owner/repo/releases*) printf '%s' '[{"tag_name":"exact-ios-v1.2.3-b57","draft":false,"prerelease":false,"assets":[{"name":"app.ipa","state":"uploaded"}]}]' ;;`);
+  const r = runFn(bin, "findSupersedingIosRelease", 'findSupersedingIosRelease("owner/repo", "12", "56")');
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout.trim(), "57");
+});
+
+test("findSupersedingMacosCandidate recognizes newer in-progress run with valid artifact and skips expired", t => {
+  const bin = fakeGh(t, `  repos/owner/repo/actions/workflows/deploy.yml/runs*) printf '%s' '{"workflow_runs":[{"id":15,"run_number":59,"run_attempt":1,"status":"completed","conclusion":"success"},{"id":14,"run_number":58,"run_attempt":2,"status":"in_progress","conclusion":null}]}' ;;\n  repos/owner/repo/actions/runs/15/artifacts?name=exact-macos-candidate-15-1) printf '%s' '{"artifacts":[{"id":1,"name":"exact-macos-candidate-15-1","expired":true}]}' ;;\n  repos/owner/repo/actions/runs/14/artifacts?name=exact-macos-candidate-14-2) printf '%s' '{"artifacts":[{"id":2,"name":"exact-macos-candidate-14-2","expired":false}]}' ;;`);
+  const r = runFn(bin, "findSupersedingMacosCandidate", 'findSupersedingMacosCandidate("owner/repo", "12", "56")');
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout.trim(), "58");
 });

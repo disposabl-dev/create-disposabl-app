@@ -4,38 +4,23 @@ import { getAuthUserId, setupConvexAuth } from "@convex-dev/auth/server";
 import { MINUTE, RateLimiter } from "@convex-dev/rate-limiter";
 import type { RegisteredMutation } from "convex/server";
 import { v } from "convex/values";
-import { platform } from "./platform";
 import { components, internal } from "../../backend/convex/_generated/api";
+import type { Id } from "../../backend/convex/_generated/dataModel";
 import { internalMutation, mutation, query, type MutationCtx } from "../../backend/convex/_generated/server";
-import {
-  GOOGLE_NATIVE_RETURN, GOOGLE_WEB_RETURN, googleComponent, googleEnabled, siteOrigin,
-} from "./authSettings";
+import { GOOGLE_NATIVE_RETURN, GOOGLE_WEB_RETURN, googleComponent, googleEnabled, siteOrigin } from "./authSettings";
+import { platform } from "./platform";
 
-const auth = setupConvexAuth({
-  component: components.auth,
-  refreshInactivityTimeoutSeconds: 7 * 24 * 60 * 60,
-});
+const auth = setupConvexAuth({ component: components.auth, refreshInactivityTimeoutSeconds: 7 * 86_400 });
 const sessionArgs = { refreshToken: v.string() };
 export const refreshSession: typeof auth.refreshSession = platform.authentication ? auth.refreshSession : mutation({
-  args: sessionArgs,
-  returns: v.object({ kind: v.literal("noSession") }),
-  handler: () => ({ kind: "noSession" as const }),
+  args: sessionArgs, returns: v.object({ kind: v.literal("noSession") }), handler: () => ({ kind: "noSession" as const }),
 });
-export const signOut = platform.authentication ? auth.signOut : mutation({
-  args: sessionArgs,
-  returns: v.null(),
-  handler: () => null,
-});
+export const signOut = platform.authentication ? auth.signOut : mutation({ args: sessionArgs, returns: v.null(), handler: () => null });
 
-const password = setupUsernamePassword(auth, {
-  component: components.authPassword,
-  usernameComponent: components.authUsername,
-}).attachUserCallbacks({ createUser: internal.auth.createPasswordUser });
-
-const google = setupGoogle(auth, {
-  component: googleComponent,
-  allowedRedirectOrigins: [siteOrigin()],
-}).attachUserCallbacks({ createUser: internal.auth.createGoogleUser });
+const password = setupUsernamePassword(auth, { component: components.authPassword, usernameComponent: components.authUsername })
+  .attachUserCallbacks({ createUser: internal.auth.createPasswordUser });
+const google = setupGoogle(auth, { component: googleComponent, allowedRedirectOrigins: [siteOrigin()] })
+  .attachUserCallbacks({ createUser: internal.auth.createGoogleUser });
 
 const limits = new RateLimiter(components.rateLimiter, {
   signup: { kind: "token bucket", rate: 30, period: MINUTE, capacity: 15, shards: 5 },
@@ -45,67 +30,50 @@ const limits = new RateLimiter(components.rateLimiter, {
 export const createPasswordUser = internalMutation({
   args: { method: v.object({ name: v.literal("usernamePassword"), profile: v.object({}) }) },
   returns: v.id("users"),
-  handler: (ctx) => ctx.db.insert("users", {}),
+  handler: ctx => ctx.db.insert("users", {}),
 });
 
 export const createGoogleUser = internalMutation({
   args: { method: v.object({ name: v.literal("google"), profile: vGoogleProfile }) },
   returns: v.id("users"),
   handler: (ctx, { method: { profile } }) => ctx.db.insert("users", {
-    name: profile.name?.slice(0, 120),
-    email: profile.email?.slice(0, 254),
-    image: profile.picture?.slice(0, 2048),
+    name: profile.name?.slice(0, 120), email: profile.email?.slice(0, 254), image: profile.picture?.slice(0, 2048),
   }),
 });
 
 export const viewer = query({
   args: {},
-  returns: v.union(v.null(), v.object({
-    name: v.string(),
-    email: v.string(),
-    image: v.string(),
-  })),
-  handler: async (ctx) => {
+  returns: v.union(v.null(), v.object({ name: v.string(), email: v.string(), image: v.string() })),
+  handler: async ctx => {
     if (!platform.authentication) return null;
     const userId = await getAuthUserId(ctx);
-    if (userId === null) return null;
-    const user = await ctx.db.get("users", userId);
-    if (user === null) return null;
+    const user = userId ? await ctx.db.get("users", userId) : null;
+    if (!user || !userId) return null;
     const username = await ctx.runQuery(components.authUsername.public.getUsername, { userId });
-    return {
-      name: user.name ?? username ?? "Account",
-      email: user.email ?? username ?? "",
-      image: user.image ?? "",
-    };
+    return { name: user.name ?? username ?? "Account", email: user.email ?? username ?? "", image: user.image ?? "" };
   },
 });
+
+export async function deleteAccountForUser(ctx: MutationCtx, userId: Id<"users">): Promise<null> {
+  if (!platform.authentication) return null;
+  const sessions = await ctx.runQuery(components.auth.public.listSessions, { userId });
+  if (sessions.length) await ctx.runMutation(components.auth.public.revokeSessions, { sessionIds: sessions.map(s => s.sessionId) });
+  await ctx.runMutation(components.authUsername.public.deleteUsername, { userId });
+  if (googleEnabled()) await ctx.runMutation(googleComponent.provider.deleteUser, { userId }).catch(() => null);
+  if (await ctx.db.get("users", userId)) await ctx.db.delete("users", userId);
+  return null;
+}
 
 export const deleteAccount = internalMutation({
   args: { userId: v.id("users") },
   returns: v.null(),
-  handler: async (ctx, { userId }) => {
-    if (!platform.authentication) return null;
-    const sessions = await ctx.runQuery(components.auth.public.listSessions, { userId });
-    if (sessions.length > 0) {
-      await ctx.runMutation(components.auth.public.revokeSessions, {
-        sessionIds: sessions.map((session) => session.sessionId),
-      });
-    }
-    await ctx.runMutation(components.authUsername.public.deleteUsername, { userId });
-    if (googleEnabled()) {
-      await ctx.runMutation(googleComponent.provider.deleteUser, { userId }).catch(() => null);
-    }
-    if (await ctx.db.get("users", userId)) {
-      await ctx.db.delete("users", userId);
-    }
-    return null;
-  },
+  handler: (ctx, { userId }) => deleteAccountForUser(ctx, userId),
 });
 
 export const viewerId = query({
   args: {},
   returns: v.union(v.id("users"), v.null()),
-  handler: async (ctx) => {
+  handler: async ctx => {
     if (!platform.authentication) return null;
     const userId = await getAuthUserId(ctx);
     return userId && await ctx.db.get("users", userId) ? userId : null;
@@ -113,44 +81,25 @@ export const viewerId = query({
 });
 
 const authResult = v.union(
-  v.object({ tokens: v.object({
-    accessToken: v.string(),
-    refreshToken: v.string(),
-    refreshTokenExpiresAt: v.number(),
-    userId: v.string(),
-  }) }),
+  v.object({ tokens: v.object({ accessToken: v.string(), refreshToken: v.string(), refreshTokenExpiresAt: v.number(), userId: v.string() }) }),
   v.object({ error: v.string() }),
 );
+const runAuth = <Args extends Record<string, unknown>, Res>(m: RegisteredMutation<"public", Args, Res>, ctx: MutationCtx, args: Args): Res =>
+  (m as unknown as { _handler(ctx: MutationCtx, args: Args): Res })._handler(ctx, args);
 
-function runAuthMethod<Args extends Record<string, unknown>, Result>(
-  method: RegisteredMutation<"public", Args, Result>,
-  ctx: MutationCtx,
-  args: Args,
-): Result {
-  // The pinned SDK returns registered Convex mutations. Reuse the handlers
-  // inside app-validated internal mutations without exposing the SDK endpoints.
-  return (method as unknown as { _handler(ctx: MutationCtx, args: Args): Result })._handler(ctx, args);
-}
-
-// Keep the SDK handlers behind this HTTP boundary. A direct public export would
-// bypass the app's password policy, Google availability, and fixed return paths.
 export const passwordSession = internalMutation({
   args: { create: v.boolean(), username: v.string(), password: v.string() },
   returns: authResult,
   handler: async (ctx, { create, username, password: secret }) => {
     if (!platform.authentication) return { error: "AUTH_DISABLED" };
-    const credentials = { username: username.trim(), password: secret };
     if (create) {
       if ([...secret].length < 15) return { error: "PASSWORD_TOO_SHORT" };
       if (!(await limits.limit(ctx, "signup")).ok) return { error: "RATE_LIMITED" };
+      const res = await runAuth(password.signUpWithUsernamePassword, ctx, { username: username.trim(), password: secret });
+      return res.status === "complete" ? { tokens: res.tokens } : { error: res.userError.error };
     }
-    const result = create
-      ? await runAuthMethod(password.signUpWithUsernamePassword, ctx, credentials)
-      : await runAuthMethod(password.signInWithUsernamePassword, ctx, credentials);
-    if (result.status === "complete") return { tokens: result.tokens };
-    const code = result.userError.error;
-    if (code === "RATE_LIMITED") return { error: code };
-    return { error: create ? code : "INVALID_CREDENTIALS" };
+    const res = await runAuth(password.signInWithUsernamePassword, ctx, { username: username.trim(), password: secret });
+    return res.status === "complete" ? { tokens: res.tokens } : { error: res.userError.error === "RATE_LIMITED" ? "RATE_LIMITED" : "INVALID_CREDENTIALS" };
   },
 });
 
@@ -162,7 +111,7 @@ export const beginGoogle = internalMutation({
     if (!(await limits.limit(ctx, "googleStart")).ok) return { error: "RATE_LIMITED" };
     const redirect = new URL(web ? GOOGLE_WEB_RETURN : GOOGLE_NATIVE_RETURN, siteOrigin());
     redirect.searchParams.set("state", callbackState);
-    return runAuthMethod(google.startSignInWithGoogle, ctx, { redirectTo: redirect.href });
+    return runAuth(google.startSignInWithGoogle, ctx, { redirectTo: redirect.href });
   },
 });
 
@@ -171,7 +120,7 @@ export const finishGoogle = internalMutation({
   returns: authResult,
   handler: async (ctx, args) => {
     if (!googleEnabled()) return { error: "GOOGLE_DISABLED" };
-    const result = await runAuthMethod(google.completeSignInWithGoogle, ctx, args);
-    return result.status === "complete" ? { tokens: result.tokens } : { error: result.userError.error };
+    const res = await runAuth(google.completeSignInWithGoogle, ctx, args);
+    return res.status === "complete" ? { tokens: res.tokens } : { error: res.userError.error };
   },
 });

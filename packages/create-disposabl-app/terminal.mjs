@@ -1,94 +1,52 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { promisify } from "node:util";
 import { basename, join } from "node:path";
+import { promisify } from "node:util";
 import * as prompts from "@clack/prompts";
 
 const exec = promisify(execFile);
-
 class PromptCancelled extends Error {}
-
-function answer(value) {
-  if (prompts.isCancel(value)) throw new PromptCancelled("Cancelled.");
-  return value;
-}
-
+const answer = v => { if (prompts.isCancel(v)) throw new PromptCancelled("Cancelled."); return v; };
 const labels = {
-  web: "Web",
-  android: "Android",
-  ios: "iOS",
-  macos: "macOS",
-  linux: "Linux",
-  windows: "Windows",
-  api: "API",
-  mcp: "MCP",
-  cli: "CLI",
-  "typescript-sdk": "TypeScript SDK",
-  "claude-plugin": "Claude Code plugin",
-  "codex-plugin": "Codex plugin",
-  authentication: "Authentication",
-  payments: "Payments",
+  web: "Web", android: "Android", ios: "iOS", macos: "macOS", linux: "Linux", windows: "Windows",
+  api: "API", mcp: "MCP", cli: "CLI", "typescript-sdk": "TypeScript SDK",
+  "claude-plugin": "Claude Code plugin", "codex-plugin": "Codex plugin", authentication: "Authentication", payments: "Payments",
 };
 
 export function createTerminal() {
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   return {
     interactive,
-    intro(resume) {
-      if (interactive) prompts.intro(resume ? "Resume Exact setup" : "Create a Disposabl app with Exact");
-    },
-    async name(validate) {
-      return answer(await prompts.text({
-        message: "App name",
-        placeholder: "my-app",
-        validate: value => validate((value ?? "").trim()),
-      })).trim();
-    },
+    intro: resume => { if (interactive) prompts.intro(resume ? "Resume Exact setup" : "Create a Disposabl app with Exact"); },
+    name: async validate => answer(await prompts.text({ message: "App name", placeholder: "my-app", validate: v => validate((v ?? "").trim()) })).trim(),
     async select(key, choices, defaults) {
-      const selectable = key === "platforms" ? choices.filter(value => value !== "web") : choices;
-      const initialValues = key === "platforms" ? defaults.filter(value => value !== "web") : defaults;
+      const isP = key === "platforms", selectable = isP ? choices.filter(v => v !== "web") : choices;
       const chosen = answer(await prompts.multiselect({
-        message: key === "platforms" ? "Choose additional platforms (Web is always enabled)" : `Choose ${key}`,
+        message: isP ? "Choose additional platforms (Web is always enabled)" : `Choose ${key}`,
         options: selectable.map(value => ({ value, label: labels[value] ?? value })),
-        initialValues,
-        required: false,
+        initialValues: isP ? defaults.filter(v => v !== "web") : defaults, required: false,
       }));
-      return key === "platforms" ? ["web", ...chosen] : chosen;
+      return isP ? ["web", ...chosen] : chosen;
     },
-    progress(message) {
-      if (interactive) prompts.log.step(message);
-      else console.log(message);
-    },
+    progress: msg => interactive ? prompts.log.step(msg) : console.log(msg),
     async install(directory, config, signal) {
       const progress = interactive ? prompts.spinner() : null;
       if (interactive) {
         const names = ids => ids.map(id => labels[id] ?? id).join(", ") || "None";
-        prompts.note([
-          `App         ${basename(directory)}`,
-          `Platforms   ${names(config.platforms)}`,
-          `Features    ${names(config.features)}`,
-        ].join("\n"), "Project setup");
+        prompts.note(`App         ${basename(directory)}\nPlatforms   ${names(config.platforms)}\nFeatures    ${names(config.features)}`, "Project setup");
       }
       progress?.start("Installing project dependencies");
       try {
-        const args = ["install"];
-        if (existsSync(join(directory, "bun.lock"))) args.push("--frozen-lockfile");
-        await exec("bun", args, { cwd: directory, signal });
+        await exec("bun", existsSync(join(directory, "bun.lock")) ? ["install", "--frozen-lockfile"] : ["install"], { cwd: directory, signal });
         progress?.stop("Project dependencies installed");
-      } catch (error) {
-        progress?.stop("Dependency installation failed");
-        throw error;
-      }
+      } catch (error) { progress?.stop("Dependency installation failed"); throw error; }
     },
     complete(directory, linked) {
-      const deploy = linked ? "\n\nTo deploy, commit your files and run git push -u origin main." : "";
-      const message = `Created ${directory}\n\ncd ${basename(directory)}\nbun run dev${deploy}`;
-      if (interactive) prompts.outro(message);
-      else console.log(message);
+      const msg = `Created ${directory}\n\ncd ${basename(directory)}\nbun run dev${linked ? "\n\nTo deploy, commit your files and run git push -u origin main." : ""}`;
+      if (interactive) prompts.outro(msg); else console.log(msg);
     },
     fail(error) {
-      if (interactive) prompts.cancel(error.message);
-      else console.error(error.message);
+      if (interactive) prompts.cancel(error.message); else console.error(error.message);
       return error instanceof PromptCancelled ? 130 : 1;
     },
   };

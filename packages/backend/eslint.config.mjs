@@ -59,6 +59,6 @@ export default defineConfig([
       "@typescript-eslint/require-await": "off",
     },
   },
-  globalIgnores(["backend/convex/_generated", "disposabl-kit/server/platforms-build.ts"]),
+  globalIgnores(["backend/convex/_generated", "disposabl-kit/server/domains.ts", "disposabl-kit/server/platforms-build.ts"]),
   ...convexPlugin.configs.recommended.map((config) => ({ ...config, files })),
 ]);
