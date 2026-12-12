@@ -48,7 +48,10 @@ function SignIn() {
   }
 
   return (
-    <form motion={{ paddingBottom: height }} onSubmit={e => { e.preventDefault(); void submit(); }}>
+    <form
+      motion={process.env.ONE_PLATFORM === "android" ? undefined : { paddingBottom: height }}
+      onSubmit={e => { e.preventDefault(); void submit(); }}
+    >
       <button type="button" className="switch" disabled={pending}
         onClick={() => { setCreate(!create); setError(""); }}>
         {create ? "Already registered? Sign in" : "New here? Create account"}
