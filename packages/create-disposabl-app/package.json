@@ -1,72 +1,39 @@
 {
   "name": "create-disposabl-app",
-  "version": "1.0.0",
-  "description": "Create a Disposabl app with Exact and Convex",
+  "version": "2.0.0",
+  "description": "Create a One app with Convex",
   "type": "module",
-  "homepage": "https://github.com/disposabl-dev/create-disposabl-app/tree/main/packages/create-disposabl-app#readme",
-  "bugs": {
-    "url": "https://github.com/disposabl-dev/create-disposabl-app/issues"
-  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/disposabl-dev/create-disposabl-app.git",
     "directory": "packages/create-disposabl-app"
   },
   "bin": {
-    "create-disposabl-app": "./index.mjs"
+    "create-disposabl-app": "index.mjs"
   },
   "files": [
     "index.mjs",
-    "setup.mjs",
-    "terminal.mjs",
-    "platform-config.mjs",
-    "app-icon-gen.mjs",
-    "template.tar.gz"
+    "options.mjs",
+    "starter.mjs",
+    "deploy.mjs",
+    "templates.json",
+    "assets.json",
+    "starter.d.mts",
+    "deploy.d.mts",
+    "options.d.mts"
   ],
   "engines": {
     "node": ">=22.12.0"
   },
-  "dependencies": {
-    "@clack/prompts": "1.8.1",
-    "proper-lockfile": "4.1.2",
-    "tar": "7.5.23"
-  },
-  "devDependencies": {
-    "conventional-changelog-conventionalcommits": "10.4.1",
-    "semantic-release": "25.0.9",
-    "yaml": "2.9.1"
-  },
   "scripts": {
     "build": "node build.mjs",
-    "prepack": "bun run build",
-    "test": "bun run build && node --test test.mjs"
+    "prepack": "node build.mjs",
+    "test": "node build.mjs && node --test test.mjs"
   },
-  "release": {
-    "branches": [
-      "main"
-    ],
-    "tagFormat": "create-disposabl-app-v${version}",
-    "plugins": [
-      [
-        "@semantic-release/commit-analyzer",
-        {
-          "preset": "conventionalcommits",
-          "releaseRules": [
-            {
-              "breaking": true,
-              "release": "major"
-            },
-            {
-              "type": "feat",
-              "release": "minor"
-            },
-            {
-              "release": "patch"
-            }
-          ]
-        }
-      ],
-      "@semantic-release/npm"
-    ]
+  "exports": {
+    "./starter.mjs": "./starter.mjs",
+    "./deploy.mjs": "./deploy.mjs",
+    "./options.mjs": "./options.mjs",
+    "./package.json": "./package.json"
   }
 }
