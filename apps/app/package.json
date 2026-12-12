@@ -1,0 +1,20 @@
+{
+  "name": "app",
+  "private": true,
+  "scripts": {
+    "check": "one check",
+    "test": "one test",
+    "lint": "one check --no-types",
+    "format": "prettier --write '**/*.{ts,tsx,css}'",
+    "dev": "one dev",
+    "build": "one export"
+  },
+  "devDependencies": {
+    "prettier": "3.10.2"
+  },
+  "prettier": {
+    "printWidth": 100,
+    "singleQuote": true,
+    "semi": false
+  }
+}

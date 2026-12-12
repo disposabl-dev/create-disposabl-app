@@ -1,0 +1,11 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "tasks": {
+    "check": { "dependsOn": ["^check"] },
+    "test": { "dependsOn": ["^build"] },
+    "lint": {},
+    "format": { "cache": false },
+    "dev": { "cache": false, "persistent": true },
+    "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] }
+  }
+}
