@@ -1,15 +1,8 @@
 {
-  "name": "disposabl-app",
+  "name": "disposabl-starter",
   "private": true,
   "scripts": {
-    "postinstall": "bun install --cwd packages --frozen-lockfile && bun scripts/exact.mjs install-cli",
-    "dev": "bun scripts/dev.mjs",
-    "exact": "bun scripts/exact.mjs",
-    "android": "bun scripts/exact.mjs run android",
-    "linux": "bun scripts/exact.mjs run linux",
-    "windows": "bun scripts/exact.mjs run windows"
-  },
-  "devDependencies": {
-    "@disposabl/cli": "latest"
+    "test": "npm --prefix packages/create-disposabl-app test",
+    "build": "npm --prefix packages/create-disposabl-app run build"
   }
 }
