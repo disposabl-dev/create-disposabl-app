@@ -40,6 +40,8 @@ test("managed provisioning imports the packaged generator, options and pinned re
     const managed = createStarter(options, receiver);
     const workflow = managed[".github/workflows/deploy.yml"];
     assert.equal(managed[".disposabl-app"].trim(), options.slug);
+    assert.equal(workflow.match(/github.head_ref != 'main'/g)?.length, 2);
+    assert.match(workflow, /^    concurrency: deploy-/m);
     assert.ok(workflow.includes(receiver) && workflow.includes(reportWorkflow));
     assert.ok(reportWorkflow.startsWith("disposabl-dev/create-disposabl-app/.github/workflows/report-deployment.yml@"));
     assert.equal(reportWorkflow.split("@")[1].length, 40);

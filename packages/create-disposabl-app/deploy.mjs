@@ -15,15 +15,13 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: deploy-\${{ github.event.action == 'synchronize' && github.ref || github.head_ref || github.ref_name }}
-  cancel-in-progress: false
 jobs:
   deploy:
     if: >
-      (github.event_name == 'pull_request' && github.event.action != 'synchronize' &&
+      (github.event_name == 'pull_request' && github.head_ref != 'main' && github.event.action != 'synchronize' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
       (startsWith(github.ref, 'refs/heads/') && !github.event.deleted)
+    concurrency: deploy-\${{ github.head_ref || github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -62,7 +60,9 @@ jobs:
     needs: deploy
     if: >
       !cancelled()${receiver ? "" : " && vars.DISPOSABL_RECEIVER_URL != ''"} &&
-      (needs.deploy.result != 'skipped' || github.event.action == 'synchronize')
+      (needs.deploy.result != 'skipped' ||
+       (github.event.action == 'synchronize' && github.head_ref != 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository))
     permissions:
       id-token: write
     uses: ${reportWorkflow}
