@@ -3,3 +3,9 @@ node_modules/
 /.env
 /.env.*
 !/.env.example
+
+# Local signing material
+*.keystore
+*.jks
+*.p12
+*.pem

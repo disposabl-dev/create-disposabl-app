@@ -4,5 +4,5 @@
   "scheme": "disposabl-starter",
   "features": ["authentication"],
   "platforms": ["web", "android", "ios", "macos"],
-  "updates": { "url": "", "runtimeVersion": "1.0" }
+  "updates": { "runtimeVersion": "1.0" }
 }

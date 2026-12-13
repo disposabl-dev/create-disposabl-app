@@ -19,7 +19,7 @@ type Project = {
   id: string;
   scheme: string;
   platforms?: string[];
-  updates?: { url: string; runtimeVersion: string };
+  updates?: { runtimeVersion: string };
 };
 
 export function resolveApp({
@@ -41,13 +41,17 @@ export function resolveApp({
   const targets = supported.filter((p) => p === "web" || platforms.includes(p));
   const apple = targets.includes("ios") || targets.includes("macos");
   const android = targets.includes("android");
-  const ota =
-    (android || targets.includes("ios")) && updates?.url ? updates : undefined;
-  if (ota && !/^https:\/\/[^/\s?#]+\/ota$/.test(ota.url)) {
-    throw new Error("disposabl.json: updates.url must be https://<site>/ota");
-  }
-  if (ota && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(ota.runtimeVersion ?? "")) {
+  const mobile = android || targets.includes("ios");
+  const site = process.env.CONVEX_SITE_URL;
+  if (updates && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(updates.runtimeVersion ?? "")) {
     throw new Error("disposabl.json: invalid updates.runtimeVersion");
+  }
+  const ota =
+    mobile && updates && site && process.env.ONE_UPDATES_PUBLIC_KEY
+      ? { url: new URL("/ota", site).href, runtimeVersion: updates.runtimeVersion }
+      : undefined;
+  if (ota && !ota.url.startsWith("https://")) {
+    throw new Error("Mobile updates require an HTTPS Convex site.");
   }
 
   return {
