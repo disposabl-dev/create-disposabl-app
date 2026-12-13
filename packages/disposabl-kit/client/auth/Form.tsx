@@ -185,6 +185,7 @@ export function Credentials({
         <button
           type="button"
           className="auth-link"
+          data-choice={signup ? 'sign-in' : 'sign-up'}
           disabled={pending}
           onClick={() => {
             setPassword('')

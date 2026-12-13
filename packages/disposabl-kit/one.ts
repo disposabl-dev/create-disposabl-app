@@ -44,7 +44,7 @@ export function resolveApp({
         scheme,
         icon: { source: "./public/app-icon.png", backgroundColor: "#F8F5EF" },
       },
-      web: { defaultRenderMode: "ssg" },
+      web: { defaultRenderMode: "ssg", hydrate: "load", linkPrefetch: "viewport" },
       native:
         apple || android
           ? {

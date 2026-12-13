@@ -1,5 +1,6 @@
 import { expect, open, test } from 'one/test'
 import project from '../../../disposabl.json'
+import { expectFirstSelection } from './startup'
 
 test('the starter guides work without a backend', async () => {
   const app = await open('/')
@@ -13,6 +14,6 @@ test('the starter guides work without a backend', async () => {
     ['Web', 'Open your website'],
   ]) {
     await app.getByRole('button', { name }).tap()
-    await expect(app.getByRole('heading', { name: heading })).toExist()
+    await expectFirstSelection(app, app.getByRole('heading', { name: heading }))
   }
 })

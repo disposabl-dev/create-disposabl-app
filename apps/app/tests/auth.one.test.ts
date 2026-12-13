@@ -1,6 +1,7 @@
 import { expect, open, test } from 'one/test'
 import { authenticationEnabled } from '@disposabl/kit/features'
 import project from '../../../disposabl.json'
+import { expectFirstSelection } from './startup'
 
 for (const path of [
   '/sign-up',
@@ -28,9 +29,13 @@ for (const path of [
       const login = app.getByRole('button', { name: 'Back to sign in' })
       await expect(app.getByRole('link', { name: 'Privacy Policy' })).toExist()
       await expect(app.getByRole('link', { name: 'Terms of Use' })).toExist()
-      if (signup) await login.tap()
+      if (signup) {
+        await login.tap()
+        await expectFirstSelection(app, create)
+      }
       await expect(app.getByRole('button', { name: 'Continue' })).toExist()
       await create.tap()
+      await expectFirstSelection(app, login)
       await expect(app.getByText('At least 8 characters')).toExist()
       await expect(app.getByRole('button', { name: 'Create account' })).toExist()
       await login.tap()

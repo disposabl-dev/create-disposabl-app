@@ -83,6 +83,7 @@ function StarterGuide() {
         {guides.map((item) => (
           <button
             key={item.name}
+            data-choice={item.name}
             type="button"
             aria-pressed={item === guide}
             onClick={() => setGuide(item)}
