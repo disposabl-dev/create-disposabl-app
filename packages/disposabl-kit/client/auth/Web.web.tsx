@@ -24,7 +24,7 @@ import { authenticationEnabled } from '../../features'
 import { signupPaths } from '../../routes'
 import { Account, AuthForm, Credentials } from './Form'
 import { sealSession } from './transfer'
-import { useAppClient, type AuthApi, type Mode } from './client'
+import { useAppClient, useCancel, type AuthApi, type Mode } from './client'
 
 // Isolate a fresh desktop login from any browser account. Only OAuth state
 // survives the provider redirect, and only in the initiating tab.
@@ -140,6 +140,17 @@ function DesktopApproval({
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState(false)
 
+  useCancel(
+    isAuthenticated && status && !status.approved
+      ? (close) => {
+          if (pending) return
+          setPending(true)
+          // Leaving this page also discards its isolated in-memory session.
+          void signOut().then(close, close)
+        }
+      : undefined,
+  )
+
   if (status === undefined || isLoading) return <div role="status" aria-busy="true" />
   if (!status || status.approved)
     return <p role="status">This request has ended. Start again from the desktop app.</p>
@@ -201,17 +212,6 @@ function DesktopApproval({
           disabled={!account || pending || code.length !== 8}
         >
           Authorize desktop
-        </button>
-        <button
-          type="button"
-          className="auth-link"
-          disabled={pending}
-          onClick={async () => {
-            await signOut()
-            window.location.replace('/')
-          }}
-        >
-          Cancel
         </button>
       </form>
     </div>

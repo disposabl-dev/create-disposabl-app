@@ -8,7 +8,15 @@ import { authenticationEnabled, mobileCallback } from '../../features'
 import { AppLogo } from '../AppLogo'
 import { Account, AuthForm } from './Form'
 import { deviceKeys, openSession } from './transfer'
-import { useAppClient, type AuthApi, type Mode, type Provider } from './client'
+import {
+  CancelAction,
+  useAppClient,
+  useCancel,
+  useDialogClose,
+  type AuthApi,
+  type Mode,
+  type Provider,
+} from './client'
 
 const mobile = One.platform === 'ios' || One.platform === 'android'
 
@@ -92,6 +100,19 @@ function DesktopSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
   const [copied, setCopied] = useState(false)
   const status = useQuery(api.desktopStatus, request ? { request: request.id } : 'skip')
   const claiming = useRef(false)
+  const cancelled = useRef(false)
+
+  function cancel({ id, proof }: Pick<Request, 'id' | 'proof'>) {
+    // The local proof is discarded on close. Offline requests expire after five minutes.
+    void take({ id, proof, cancel: true }).catch(() => {})
+  }
+
+  useCancel((close) => {
+    if (claiming.current || status?.approved) return
+    cancelled.current = true
+    if (request) cancel(request)
+    close()
+  })
 
   async function open(url: string) {
     try {
@@ -108,7 +129,9 @@ function DesktopSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
     setCopied(false)
     try {
       const { publicKey, privateKey } = await deviceKeys()
+      if (cancelled.current) return
       const device = await start({ publicKey })
+      if (cancelled.current) return cancel(device)
       const url = new URL('/device', config.site)
       url.searchParams.set('request', device.id)
       setRequest({ ...device, privateKey, url: url.href })
@@ -177,19 +200,6 @@ function DesktopSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
           >
             {copied ? 'Link copied' : 'Copy sign-in link'}
           </button>
-          <button
-            type="button"
-            className="auth-link"
-            disabled={status?.approved}
-            onClick={() => {
-              setRequest(undefined)
-              void take({ id: request.id, proof: request.proof, cancel: true }).catch(() =>
-                setError('Request closed here. The link expires after five minutes.'),
-              )
-            }}
-          >
-            Cancel
-          </button>
         </>
       ) : (
         <>
@@ -209,6 +219,41 @@ function DesktopSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
   )
 }
 
+function CloseButton({ onClose }: { onClose: () => void }) {
+  const style = { position: 'absolute', right: -12, top: -10, width: 48, height: 48 } as const
+  if (process.env.ONE_PLATFORM === 'android') {
+    const { Android } = require('one/android') as typeof import('one/android')
+    return (
+      <Android.IconButton accessibilityLabel="Close" onClick={onClose} style={style}>
+        <Android.Icon name="close" />
+      </Android.IconButton>
+    )
+  }
+  if (process.env.ONE_PLATFORM === 'ios') {
+    const { iOS } = require('one/ios') as typeof import('one/ios')
+    return (
+      <iOS.Button
+        accessibilityLabel="Close"
+        systemImage="xmark"
+        onPress={onClose}
+        swiftStyle={{ buttonStyle: 'glass', buttonBorderShape: 'circle' }}
+        style={style}
+      />
+    )
+  }
+  const { macOS } = require('one/macos') as typeof import('one/macos')
+  return (
+    <macOS.Button
+      title=""
+      accessibilityLabel="Close"
+      systemImage="xmark"
+      bordered={false}
+      onPress={onClose}
+      style={style}
+    />
+  )
+}
+
 function Menu({
   api,
   signedIn = false,
@@ -219,10 +264,11 @@ function Menu({
   loading?: boolean
 }) {
   const [open, setOpen] = useState(false)
+  const { action, dismiss } = useDialogClose(() => setOpen(false))
   return (
     <Dialog.Root
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => (next ? setOpen(true) : dismiss())}
       presentation={One.platform === 'android' ? 'card' : 'adaptive'}
     >
       <Dialog.Trigger
@@ -238,7 +284,9 @@ function Menu({
       >
         {signedIn ? 'Account' : 'Sign in'}
       </Dialog.Trigger>
-      <Dialog.Viewport>
+      <Dialog.Viewport
+        style={One.platform === 'macos' ? { backgroundColor: 'var(--app-background)' } : undefined}
+      >
         <Dialog.Backdrop />
         <Dialog.Popup
           style={{
@@ -248,39 +296,29 @@ function Menu({
           }}
         >
           {open && (
-            <div
-              style={{
-                display: 'flex',
-                width: '100%',
-                alignItems: 'center',
-                flexDirection: 'column',
-                marginBottom: 10,
-              }}
-            >
-              <AppLogo />
-            </div>
+            <CancelAction.Provider value={action}>
+              <div
+                style={{
+                  position: 'relative',
+                  display: 'flex',
+                  width: '100%',
+                  alignItems: 'center',
+                  flexDirection: 'column',
+                  marginBottom: 10,
+                }}
+              >
+                <AppLogo />
+                <CloseButton onClose={dismiss} />
+              </div>
+              {signedIn && !loading ? (
+                <Account api={api} desktop={!mobile} />
+              ) : mobile ? (
+                <MobileSignIn api={api} loading={loading} />
+              ) : (
+                <DesktopSignIn api={api} loading={loading} />
+              )}
+            </CancelAction.Provider>
           )}
-          {open &&
-            (signedIn && !loading ? (
-              <Account api={api} desktop={!mobile} />
-            ) : mobile ? (
-              <MobileSignIn api={api} loading={loading} />
-            ) : (
-              <DesktopSignIn api={api} loading={loading} />
-            ))}
-          <Dialog.Close
-            style={{
-              minHeight: 44,
-              padding: '12px 18px',
-              border: 0,
-              borderRadius: 12,
-              color: 'var(--app-foreground)',
-              backgroundColor: 'var(--app-control)',
-              alignSelf: 'center',
-            }}
-          >
-            Close
-          </Dialog.Close>
         </Dialog.Popup>
       </Dialog.Viewport>
     </Dialog.Root>
