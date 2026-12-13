@@ -8,8 +8,7 @@
     "typecheck": "tsc -p convex",
     "lint": "bun run generate:platforms && bun run typecheck && eslint --config ../disposabl-kit/eslint.config.mjs convex --report-unused-disable-directives --max-warnings 0",
     "generate:platforms": "bun ../disposabl-kit/scripts/platforms.ts",
-    "deploy": "bun run generate:platforms && static-hosting deploy --dist ../../apps/app/dist/static --no-spa --build-command \"cd ../../apps/app && one export\"",
-    "upload:web": "static-hosting upload --dist ../../apps/app/dist/static --no-spa --build-command \"cd ../../apps/app && one export\""
+    "deploy": "bun run generate:platforms && static-hosting deploy --dist ../../apps/app/dist/static --no-spa --build-command \"cd ../../apps/app && one export\""
   },
   "dependencies": {
     "@convex-dev/auth": "2.1.0",

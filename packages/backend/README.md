@@ -47,9 +47,8 @@ Convex hosting and the pipeline supply the deployment URL automatically
 for web, native and over-the-air builds. Sign-in and consent use
 the deployment’s built-in `CONVEX_SITE_URL`.
 The local One server supports username and password sign-in. For social sign-in,
-desktop approval and MCP consent, run `bun run upload:web` from `packages/backend`
-after deploying the backend and open the resulting site. A second device needs
-a reachable URL.
+desktop approval and MCP consent, open the [hosted web app](#web-hosting).
+A second device needs a reachable URL.
 
 The homepage opens under the sign-up dialog at `/get-started`, `/signup` and
 `/sign-up`. The sign-in dialog opens at `/login`, `/signin` and `/sign-in`,
@@ -152,21 +151,35 @@ curl "$CONVEX_SITE_URL/api/items/save" -H "Authorization: Bearer $API_KEY" \
   --json '{"title":"Draft","tags":["work"]}'
 ```
 
-## Web previews
+## Web hosting
 
-The [pipeline](../../.github/workflows/pipeline.yml) uses a preview key to deploy the backend with `convex deploy --preview-name <branch>-<number>` and upload the web app to that same deployment. The [static hosting patch](../../patches/convex-static-hosting-preview.patch) passes `CONVEX_PREVIEW_NAME` to each Convex command during upload. Remove it when the hosting CLI supports named previews. The production key and OTA signing key are only used on pushes to `main`.
+From `packages/backend`, `bun run deploy` deploys the backend and web app to
+**production by default**. The hosting CLI sets `VITE_CONVEX_URL` for the build.
+
+For a development site, first run `bunx convex dev --once` with a development
+deployment selected and `CONVEX_DEPLOY_KEY` unset. From the same directory,
+upload the web app to that development deployment and open the printed URL.
+
+```sh
+bun run static-hosting upload --dev --dist ../../apps/app/dist/static --no-spa --build-command "cd ../../apps/app && one export"
+```
+
+The [pipeline](../../.github/workflows/pipeline.yml) runs `bun run deploy` for
+same-repository pull requests with a preview key and `CONVEX_PREVIEW_NAME`
+set to `<branch>-<number>`. The [hosting patch](../../patches/convex-static-hosting-preview.patch)
+targets that preview for the backend, URL lookups and uploads. Remove it when
+the hosting CLI supports named previews. Production and OTA signing keys are
+only used on pushes to `main`. Forks and builds without a deploy key still
+build the web app so export errors surface without deployment credentials.
 
 ## MCP and browser consent
 
 Point the MCP client at `$CONVEX_SITE_URL/mcp`. It accepts a personal
 key or OAuth. OAuth grants apply only to the requested MCP tools.
 
-For Convex hosting, push the backend to your selected development or preview
-deployment first. Then run `bun run upload:web` from `packages/backend`.
-The hosting CLI supplies the deployment's `VITE_CONVEX_URL` to the web build.
-Consent opens at `$CONVEX_SITE_URL/connect`. The backend serves `/connect`
-and `/login` with framing disabled. The `bun run deploy` command deploys
-the backend and web app together and targets production by default.
+On the [hosted web app](#web-hosting), consent opens at
+`$CONVEX_SITE_URL/connect`. The backend serves `/connect` and `/login` with
+framing disabled.
 
 The consent page uses the app's name, theme, and current Convex Auth session.
 For a pending request, signed-out users go to `/login` with the original

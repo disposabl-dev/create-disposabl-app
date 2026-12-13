@@ -60,9 +60,7 @@ jobs:
           [[ "$CONVEX_DEPLOY_KEY" == preview:*:*"|"* ]] || { echo "::error::Expected a Convex preview key"; exit 1; }
           branch=$(printf '%s' "$GITHUB_HEAD_REF" | LC_ALL=C tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g')
           export CONVEX_PREVIEW_NAME="${branch:-preview}-$PR_NUMBER"
-          bun run generate:platforms
-          bunx convex deploy --preview-name "$CONVEX_PREVIEW_NAME"
-          bun run upload:web
+          bun run deploy
           site=$(bunx convex run --preview-name "$CONVEX_PREVIEW_NAME" --component staticHosting lib:getUrls '{}' | jq -er .siteUrl)
           echo "[Open web preview]($site)" >> "$GITHUB_STEP_SUMMARY"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
