@@ -10,7 +10,7 @@ export function CloseButton({ onClose }: { onClose: () => void; scheme?: string 
       accessibilityLabel="Close"
       systemImage="xmark"
       onPress={onClose}
-      swiftStyle={{ buttonStyle: 'glass', buttonBorderShape: 'circle' }}
+      swiftStyle={{ controlSize: 'large', buttonStyle: 'glass', buttonBorderShape: 'circle' }}
       style={{ position: 'absolute', width: 48, height: 48, top: 0, right: 0 }}
     />
   )
@@ -23,7 +23,6 @@ export function Panel({ children, scheme }: PanelProps) {
         className={'mobile-' + scheme}
         style={{
           overflowY: 'auto',
-          padding: '6px 22px calc(24px + env(safe-area-inset-bottom, 0px))',
           backgroundColor: 'var(--app-background)',
         }}
       >

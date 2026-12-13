@@ -72,7 +72,6 @@ function Sheet({ children, scheme, dismiss }: PanelProps) {
           backgroundColor: 'var(--app-background)',
           borderTopLeftRadius: 28,
           borderTopRightRadius: 28,
-          padding: '6px 22px calc(24px + env(safe-area-inset-bottom, 0px))',
         }}
       >
         {children}

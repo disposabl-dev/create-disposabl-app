@@ -9,7 +9,8 @@
 .legal-page article {
   max-width: 40rem;
   margin: auto;
-  padding: calc(32px + env(safe-area-inset-top)) 24px calc(48px + env(safe-area-inset-bottom));
+  padding: calc(32px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right))
+    calc(48px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
 }
 .legal-home {
   display: inline-flex;

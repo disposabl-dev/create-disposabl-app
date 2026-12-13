@@ -1,6 +1,13 @@
 import './welcome.css'
-import { One, useUserScheme, useReducedMotion, useWindowSize, type ScrollHandle } from 'one'
-import { Button, Menu, Scroll } from 'one/ui'
+import {
+  One,
+  useUserScheme,
+  useReducedMotion,
+  useWindowSize,
+  useSafeAreaInsets,
+  type ScrollHandle,
+} from 'one'
+import { Button, Menu, SafeArea, Scroll } from 'one/ui'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AppLogo } from '../AppLogo'
 import { project } from '../../features'
@@ -54,7 +61,9 @@ export function Welcome({
   language: (value: string) => void
   haptics: boolean
 }) {
-  const { width, height } = useWindowSize()
+  const { width: screenWidth, height } = useWindowSize()
+  const { left, right } = useSafeAreaInsets()
+  const width = screenWidth - left - right
   const reduced = useReducedMotion()
   const { value: scheme } = useUserScheme()
   const appState = useSyncExternalStore(One.AppState.subscribe, One.AppState.current)
@@ -109,7 +118,11 @@ export function Welcome({
   }
 
   return (
-    <main aria-hidden={paused} className={'welcome mobile-' + scheme}>
+    <SafeArea.View
+      style={{ paddingTop: 12, paddingBottom: 14 }}
+      aria-hidden={paused}
+      className={'welcome mobile-' + scheme}
+    >
       <header className="welcome-header">
         <Button
           className="welcome-brand"
@@ -204,6 +217,6 @@ export function Welcome({
           {spanish ? 'Continuar' : 'Continue'}
         </Button>
       </div>
-    </main>
+    </SafeArea.View>
   )
 }

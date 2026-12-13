@@ -2,7 +2,7 @@ import { ConvexAuthProvider, useAuthActions, type TokenStorage } from '@convex-d
 import { InMemoryStorage } from '@convex-dev/auth/browser'
 import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/react'
 import { One } from 'one'
-import { Button, Dialog } from 'one/ui'
+import { Button, Dialog, SafeArea } from 'one/ui'
 import { CloseButton, Layout, mobile, Panel } from './Shell'
 import {
   createContext,
@@ -300,30 +300,37 @@ function ConnectedHome({ home: Home, api }: HomeOptions & { api: AuthApi }) {
       )}
       <Panel open={open} scheme={scheme} dismiss={dismiss}>
         <CancelAction.Provider value={action}>
-          <div
-            style={{
-              position: 'relative',
-              display: 'flex',
-              width: '100%',
-              alignItems: 'center',
-              flexDirection: 'column',
-              paddingTop: mobile ? 32 : 0,
-              marginBottom: 10,
-            }}
+          <SafeArea.View
+            edges={{ left: 'maximum', right: 'maximum', bottom: 'maximum' }}
+            style={{ paddingTop: 16, paddingLeft: 16, paddingRight: 16, paddingBottom: 24 }}
           >
-            <AppLogo />
-            <CloseButton onClose={dismiss} scheme={scheme} />
-          </div>
-          {signedIn && !loading ? (
-            <Account api={api} desktop={!mobile} />
-          ) : mobile ? (
-            <>
-              <MobileSignIn api={api} loading={loading} config={methods} />
-              <mobile.Agreement site={site} />
-            </>
-          ) : (
-            <DesktopSignIn api={api} loading={loading} config={methods} />
-          )}
+            <div
+              style={{
+                position: 'relative',
+                display: 'flex',
+                width: '100%',
+                alignItems: 'center',
+                flexDirection: 'column',
+                paddingTop: mobile ? 22 : 0,
+                marginBottom: 10,
+              }}
+            >
+              <AppLogo />
+              <CloseButton onClose={dismiss} scheme={scheme} />
+            </div>
+            <div style={{ paddingInline: 6 }}>
+              {signedIn && !loading ? (
+                <Account api={api} desktop={!mobile} />
+              ) : mobile ? (
+                <>
+                  <MobileSignIn api={api} loading={loading} config={methods} />
+                  <mobile.Agreement site={site} />
+                </>
+              ) : (
+                <DesktopSignIn api={api} loading={loading} config={methods} />
+              )}
+            </div>
+          </SafeArea.View>
         </CancelAction.Provider>
       </Panel>
     </Dialog.Root>

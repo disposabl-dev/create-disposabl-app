@@ -20,8 +20,8 @@ body {
   width: 100%;
   min-height: 100vh;
   box-sizing: border-box;
-  padding: calc(24px + env(safe-area-inset-top, 0px)) 20px
-    calc(24px + env(safe-area-inset-bottom, 0px));
+  padding: calc(24px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px))
+    calc(24px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px));
   font-family: var(--app-font);
   color: var(--app-foreground);
 }

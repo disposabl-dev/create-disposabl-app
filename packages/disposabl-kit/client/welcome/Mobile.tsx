@@ -1,7 +1,7 @@
 import { useAuthActions } from '@convex-dev/auth/react'
 import { useQuery } from 'convex/react'
 import { One, SchemeProvider, Slot, useUserScheme, getUserScheme, setUserScheme } from 'one'
-import { Button, Menu, Scroll, Sheet, Switch } from 'one/ui'
+import { Button, Menu, SafeArea, Scroll, Sheet, Switch } from 'one/ui'
 import { useEffect, useState, type ComponentType } from 'react'
 import { billingEnabled } from '../../features'
 import type { AuthApi } from '../auth/client'
@@ -295,10 +295,10 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin }: Prop
       />
     )
   return (
-    <div
+    <SafeArea.View
       aria-hidden={paused}
       className={'mobile-shell mobile-' + scheme}
-      style={{ '--accent': accent }}
+      style={{ '--accent': accent, paddingTop: 6, paddingBottom: 6 }}
     >
       <header className="mobile-heading">
         <h1>{es ? 'Inicio' : 'Home'}</h1>
@@ -318,88 +318,90 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin }: Prop
         <Sheet.Viewport>
           <Sheet.Backdrop />
           <Sheet.Popup className={'settings-sheet mobile-' + scheme} style={{ '--accent': accent }}>
-            <header className="settings-header">
-              <Sheet.Close className="mobile-circle" aria-label={es ? 'Cerrar' : 'Close'}>
-                <Icon name="close" size={25} />
-              </Sheet.Close>
-              <strong>{es ? 'Ajustes' : 'Settings'}</strong>
-              <Menu.Root>
-                <Menu.Trigger className="mobile-circle" aria-label={es ? 'Información' : 'Info'}>
-                  <Icon name="info" size={27} />
-                </Menu.Trigger>
-                <Menu.Popup align="end">
-                  {site && (
-                    <Menu.Item onClick={() => legal(site, terms)}>
-                      <Menu.ItemIcon ios={{ name: 'doc.text' }} />
-                      {es ? 'Términos de uso' : 'Terms of use'}
-                    </Menu.Item>
-                  )}
-                  {site && (
-                    <Menu.Item onClick={() => legal(site, privacy)}>
-                      <Menu.ItemIcon ios={{ name: 'lock' }} />
-                      {es ? 'Privacidad' : 'Privacy policy'}
-                    </Menu.Item>
-                  )}
-                  <Menu.Item
-                    onClick={() => void One.Clipboard.setString(versionText).catch(() => {})}
-                  >
-                    <Menu.ItemIcon ios={{ name: 'doc.on.doc' }} />
-                    {versionText}
-                  </Menu.Item>
-                </Menu.Popup>
-              </Menu.Root>
-            </header>
-            <Scroll style={{ flex: 1 }}>
-              <div className="settings-content">
-                {error}
-                {api && onLogin && <Profile api={api} signedIn={signedIn} es={es} open={login} />}
-                {billingEnabled && settings && One.platform === 'ios' && <Purchases es={es} />}
-                <div className="settings-group">
-                  <Picker
-                    icon="moon"
-                    label={es ? 'Apariencia' : 'Appearance'}
-                    items={['System', 'Light', 'Dark']}
-                    value={setting[0]!.toUpperCase() + setting.slice(1)}
-                    select={(value) =>
-                      set(value === 'Light' ? 'light' : value === 'Dark' ? 'dark' : 'system')
-                    }
-                  />
-                  <Picker
-                    label={es ? 'Color de acento' : 'Accent color'}
-                    items={Object.keys(colors)}
-                    value={color}
-                    select={setColor}
-                  />
-                  <Picker
-                    icon="globe"
-                    label={es ? 'Idioma' : 'App language'}
-                    items={languages}
-                    value={language}
-                    select={setLanguage}
-                  />
-                  <div className="settings-row">
-                    <Icon name="haptics" />
-                    <span className="settings-label">{es ? 'Vibración' : 'Haptic feedback'}</span>
-                    <Switch.Root
-                      style={{ accentColor: accent }}
-                      aria-label={es ? 'Vibración' : 'Haptic feedback'}
-                      checked={haptics}
-                      onCheckedChange={(next) => {
-                        setFeedback(next ? 'on' : 'off')
-                        if (next) One.Haptics.selection()
-                      }}
+            <SafeArea.View edges={['left', 'right', 'bottom']} style={{ flex: 1 }}>
+              <header className="settings-header">
+                <Sheet.Close className="mobile-circle" aria-label={es ? 'Cerrar' : 'Close'}>
+                  <Icon name="close" size={25} />
+                </Sheet.Close>
+                <strong>{es ? 'Ajustes' : 'Settings'}</strong>
+                <Menu.Root>
+                  <Menu.Trigger className="mobile-circle" aria-label={es ? 'Información' : 'Info'}>
+                    <Icon name="info" size={27} />
+                  </Menu.Trigger>
+                  <Menu.Popup align="end">
+                    {site && (
+                      <Menu.Item onClick={() => legal(site, terms)}>
+                        <Menu.ItemIcon ios={{ name: 'doc.text' }} />
+                        {es ? 'Términos de uso' : 'Terms of use'}
+                      </Menu.Item>
+                    )}
+                    {site && (
+                      <Menu.Item onClick={() => legal(site, privacy)}>
+                        <Menu.ItemIcon ios={{ name: 'lock' }} />
+                        {es ? 'Privacidad' : 'Privacy policy'}
+                      </Menu.Item>
+                    )}
+                    <Menu.Item
+                      onClick={() => void One.Clipboard.setString(versionText).catch(() => {})}
                     >
-                      <Switch.Thumb />
-                    </Switch.Root>
+                      <Menu.ItemIcon ios={{ name: 'doc.on.doc' }} />
+                      {versionText}
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Root>
+              </header>
+              <Scroll style={{ flex: 1 }}>
+                <div className="settings-content">
+                  {error}
+                  {api && onLogin && <Profile api={api} signedIn={signedIn} es={es} open={login} />}
+                  {billingEnabled && settings && One.platform === 'ios' && <Purchases es={es} />}
+                  <div className="settings-group">
+                    <Picker
+                      icon="moon"
+                      label={es ? 'Apariencia' : 'Appearance'}
+                      items={['System', 'Light', 'Dark']}
+                      value={setting[0]!.toUpperCase() + setting.slice(1)}
+                      select={(value) =>
+                        set(value === 'Light' ? 'light' : value === 'Dark' ? 'dark' : 'system')
+                      }
+                    />
+                    <Picker
+                      label={es ? 'Color de acento' : 'Accent color'}
+                      items={Object.keys(colors)}
+                      value={color}
+                      select={setColor}
+                    />
+                    <Picker
+                      icon="globe"
+                      label={es ? 'Idioma' : 'App language'}
+                      items={languages}
+                      value={language}
+                      select={setLanguage}
+                    />
+                    <div className="settings-row">
+                      <Icon name="haptics" />
+                      <span className="settings-label">{es ? 'Vibración' : 'Haptic feedback'}</span>
+                      <Switch.Root
+                        style={{ accentColor: accent }}
+                        aria-label={es ? 'Vibración' : 'Haptic feedback'}
+                        checked={haptics}
+                        onCheckedChange={(next) => {
+                          setFeedback(next ? 'on' : 'off')
+                          if (next) One.Haptics.selection()
+                        }}
+                      >
+                        <Switch.Thumb />
+                      </Switch.Root>
+                    </div>
                   </div>
+                  {signedIn && <SignOut es={es} close={() => setSettings(false)} />}
                 </div>
-                {signedIn && <SignOut es={es} close={() => setSettings(false)} />}
-              </div>
-            </Scroll>
+              </Scroll>
+            </SafeArea.View>
           </Sheet.Popup>
         </Sheet.Viewport>
       </Sheet.Root>
-    </div>
+    </SafeArea.View>
   )
 }
 

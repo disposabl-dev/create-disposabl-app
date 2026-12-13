@@ -20,7 +20,7 @@ export function CloseButton({ onClose }: { onClose: () => void; scheme?: string 
       systemImage="xmark"
       bordered={false}
       onPress={onClose}
-      style={{ position: 'absolute', width: 48, height: 48, top: -10, right: -12 }}
+      style={{ position: 'absolute', width: 48, height: 48, top: 0, right: 0 }}
     />
   )
 }
@@ -29,7 +29,7 @@ export function Panel({ children }: PanelProps) {
   return (
     <Dialog.Viewport style={{ backgroundColor: 'var(--app-background)' }}>
       <Dialog.Backdrop />
-      <Dialog.Popup style={{ padding: 24, backgroundColor: 'var(--app-background)' }}>
+      <Dialog.Popup style={{ overflowY: 'auto', backgroundColor: 'var(--app-background)' }}>
         {children}
       </Dialog.Popup>
     </Dialog.Viewport>
