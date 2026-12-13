@@ -50,11 +50,13 @@ function Sheet({ children, scheme, dismiss }: PanelProps) {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'flex-end',
+        paddingTop: 'env(safe-area-inset-top, 0px)',
         backgroundColor: 'rgba(0,0,0,0.48)',
       }}
     >
       <Button
         aria-label="Dismiss"
+        tabIndex={-1}
         onClick={dismiss}
         style={{ flex: 1, backgroundColor: 'transparent', border: 0 }}
       />
@@ -64,6 +66,8 @@ function Sheet({ children, scheme, dismiss }: PanelProps) {
           display: 'flex',
           flexDirection: 'column',
           maxHeight: '90%',
+          minHeight: 0,
+          flexShrink: 1,
           overflowY: 'auto',
           backgroundColor: 'var(--app-background)',
           borderTopLeftRadius: 28,

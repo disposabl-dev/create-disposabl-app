@@ -1,18 +1,9 @@
-import config from '../../disposabl.json'
+import project from '../../disposabl.json'
 
-export function hasFeature(settings: unknown, name: 'authentication' | 'billing') {
-  if (!settings || typeof settings !== 'object' || !('features' in settings)) return false
-  const { features } = settings
-  if (Array.isArray(features)) return features.includes(name)
-  return (
-    !!features &&
-    typeof features === 'object' &&
-    Object.hasOwn(features, name) &&
-    Reflect.get(features, name) === true
-  )
-}
+export { project }
 
-export const hasAuthentication = (settings: unknown) => hasFeature(settings, 'authentication')
-export const authenticationEnabled = hasAuthentication(config)
-export const billingEnabled = hasFeature(config, 'billing')
-export const mobileCallback = config.scheme.toLowerCase() + '://auth/callback'
+const features: readonly string[] =
+  'features' in project && Array.isArray(project.features) ? project.features : []
+export const authenticationEnabled = features.includes('authentication')
+export const billingEnabled = features.includes('billing')
+export const mobileCallback = project.scheme.toLowerCase() + '://auth/callback'

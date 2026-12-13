@@ -1,6 +1,6 @@
 import './Legal.web.css'
 import type { ReactNode } from 'react'
-import project from '../../../../disposabl.json'
+import { project } from '../../features'
 import { AppLogo } from '../AppLogo'
 
 const privacy = '/legal/privacy'

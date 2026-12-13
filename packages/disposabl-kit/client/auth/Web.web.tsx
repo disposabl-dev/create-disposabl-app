@@ -93,6 +93,7 @@ function WebSignIn({
   const { flowError } = useOauth()
   const supported =
     !!methods?.enabled &&
+    typeof window !== 'undefined' &&
     window.isSecureContext &&
     !!window.crypto?.subtle &&
     methods.site === window.location.origin
@@ -138,6 +139,7 @@ function DesktopApproval({
   const [code, setCode] = useState('')
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState(false)
+  const ready = !!account && !pending && /^[A-F0-9]{8}$/.test(code)
 
   useCancel(
     isAuthenticated && status && !status.approved
@@ -170,14 +172,14 @@ function DesktopApproval({
       </p>
       <Form.Root
         onFormSubmit={async () => {
-          if (pending || !account) return
+          if (!ready) return
           setPending(true)
           setError(undefined)
           try {
             const refresh = token()
             if (!refresh) throw new Error('Session unavailable')
             const sealed = await sealSession(status.publicKey, refresh)
-            const result = await approve({ id: status.id, code: code.trim().toUpperCase(), sealed })
+            const result = await approve({ id: status.id, code, sealed })
             if (result === 'approved') {
               // Destroy this tab's temporary client before it can refresh again.
               window.location.replace('/device?complete=1')
@@ -197,14 +199,14 @@ function DesktopApproval({
           <Input
             className="auth-input"
             value={code}
-            onValueChange={setCode}
+            onValueChange={(value) => setCode(value.replace(/\s/g, '').toUpperCase())}
             autoComplete="off"
-            maxLength={8}
+            disabled={pending}
             required
           />
         </Field.Root>
         {error && <p role="alert">{error}</p>}
-        <Form.Submit className="auth-primary" disabled={!account || pending || code.length !== 8}>
+        <Form.Submit className="auth-primary" disabled={!ready}>
           Authorize desktop
         </Form.Submit>
       </Form.Root>

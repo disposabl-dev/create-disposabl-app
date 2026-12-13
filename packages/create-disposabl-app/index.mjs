@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
@@ -38,8 +38,8 @@ try {
   const [directory = 'my-app'] = positionals
   if (!directory || positionals.length > 1) throw new Error(usage)
   const target = resolve(directory)
-  mkdirSync(target, { recursive: true })
-  if (readdirSync(target).length) throw new Error(`Directory is not empty: ${target}`)
+  if (existsSync(target) && readdirSync(target).length)
+    throw new Error(`Directory is not empty: ${target}`)
 
   if (
     process.stdin.isTTY &&
@@ -63,6 +63,7 @@ try {
     values.features?.trim().toLowerCase() === 'none'
       ? []
       : choose(values.features, ['authentication', 'billing'])
+  mkdirSync(target, { recursive: true })
   const archive = fileURLToPath(new URL('./starter.tar', import.meta.url))
   execFileSync('tar', ['-xkf', archive], { cwd: target })
   if (platforms || features) {

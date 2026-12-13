@@ -22,6 +22,7 @@ export function Panel({ children, scheme }: PanelProps) {
       <Dialog.Popup
         className={'mobile-' + scheme}
         style={{
+          overflowY: 'auto',
           padding: '6px 22px calc(24px + env(safe-area-inset-bottom, 0px))',
           backgroundColor: 'var(--app-background)',
         }}

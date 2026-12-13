@@ -50,7 +50,10 @@ export const mobileReturn = httpActionGeneric(async (_ctx, request) => {
   const code = params.get("convexAuthCode");
   const target = new URL(mobileCallback);
   if (code && /^[A-Za-z0-9_-]{43}$/.test(code)) target.searchParams.set("code", code);
-  else target.searchParams.set("error", "cancelled");
+  else {
+    const cancelled = params.get("convexAuthError") === "access_denied";
+    target.searchParams.set("error", cancelled ? "cancelled" : "failed");
+  }
   return new Response(null, {
     status: 302,
     headers: { Location: target.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },

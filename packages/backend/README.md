@@ -61,7 +61,10 @@ no email recovery or automatic linking of accounts by email.
 
 Set these variables only on the Convex deployment. Each button requires a
 complete configuration and a supported browser or native system auth session.
-For browser sign-in, the current origin must match `CONVEX_SITE_URL`.
+For browser sign-in, the current origin must match `CONVEX_SITE_URL`. For a
+[custom domain](https://docs.convex.dev/production/custom-domains), set it as
+the default HTTP actions URL in Convex, redeploy and register the exact callback
+below with the provider.
 
 | Provider | Convex environment variables | Registered return URL |
 | --- | --- | --- |
@@ -105,9 +108,9 @@ Use the kit builders in a TypeScript module under `convex/`. For example,
 have a username. Google and Apple accounts return `username: null` and a
 provider label such as `"Apple account"`. Neither endpoint shares the email.
 
-The app's `users.viewer` query returns the same display label as the account
-screen, including a verified email when available for social sign-in. It returns
-`null` when signed out. Display labels can change and need not be unique.
+Use `auth.account` for the signed-in user's own profile. It returns `null` when
+signed out. Its display label may include a verified email. Keep that label
+private and use the user ID to identify the account.
 
 Omit `platforms` or set it to `false` to keep a function private. Set it to
 `true` for both platforms, or select them individually with

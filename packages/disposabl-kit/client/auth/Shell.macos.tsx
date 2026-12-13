@@ -1,4 +1,4 @@
-import project from '../../../../disposabl.json'
+import { project } from '../../features'
 import { macOS } from 'one/macos'
 import { Dialog } from 'one/ui'
 import type { PanelProps } from './Native'

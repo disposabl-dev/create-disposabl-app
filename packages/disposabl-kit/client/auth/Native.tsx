@@ -71,10 +71,11 @@ function MobileSignIn({ api, loading, config }: SignInProps) {
     const { redirect, state } = await start({ redirectTo: config.mobileReturn })
     const result = await One.Browser.openAuthSession(redirect, mobileCallback)
     if (result.type !== 'success') return
-    const callback = new URL(result.url)
-    if (callback.searchParams.get('error') === 'cancelled') return
-    const code = callback.searchParams.get('code')
-    if (!code || result.url.split('?')[0] !== mobileCallback) throw new Error('Invalid callback')
+    if (result.url.split('?')[0] !== mobileCallback) throw new Error('Invalid callback')
+    const params = new URL(result.url).searchParams
+    if (params.get('error') === 'cancelled') return
+    const code = params.get('code')
+    if (!code) throw new Error('Sign-in failed')
     const response = await finish({ state, code })
     if (response.status !== 'complete') throw new Error('Sign-in expired')
     await setSession(response.tokens)
@@ -161,6 +162,7 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
     }
     if (!status.approved) return
     claiming.current = true
+    setPending(true)
     const { id, proof, privateKey } = request
     async function complete() {
       try {
@@ -177,6 +179,7 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
         setError('Couldn’t finish signing in. Start a new request.')
       } finally {
         claiming.current = false
+        setPending(false)
       }
     }
     void complete()
@@ -191,11 +194,17 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
             Enter this code in your browser within five minutes. Only approve a computer you trust.
           </p>
           <strong style={{ fontSize: 28, letterSpacing: 3 }}>{request.code}</strong>
-          <Button className="auth-primary" onClick={() => open(request.url)}>
+          <Button
+            className="auth-primary"
+            aria-busy={pending}
+            disabled={pending}
+            onClick={() => open(request.url)}
+          >
             Open browser
           </Button>
           <Button
             className="auth-social"
+            disabled={pending}
             onClick={async () => {
               try {
                 const success = await One.Clipboard.setString(request.url)
@@ -244,6 +253,16 @@ function ConnectedHome({ home: Home, api }: HomeOptions & { api: AuthApi }) {
     if (mobile) setOpen(false)
   }, [signedIn])
   const { action, dismiss } = useDialogClose(() => setOpen(false))
+  if (mobile && loading && !open)
+    return (
+      <div
+        className={'mobile-shell mobile-' + scheme}
+        aria-busy="true"
+        style={{ alignItems: 'center', justifyContent: 'center' }}
+      >
+        <AppLogo size={72} />
+      </div>
+    )
   if (methods?.enabled === false) return <OfflineHome home={Home} />
   return (
     <Dialog.Root
@@ -280,34 +299,32 @@ function ConnectedHome({ home: Home, api }: HomeOptions & { api: AuthApi }) {
         />
       )}
       <Panel open={open} scheme={scheme} dismiss={dismiss}>
-        {open && (
-          <CancelAction.Provider value={action}>
-            <div
-              style={{
-                position: 'relative',
-                display: 'flex',
-                width: '100%',
-                alignItems: 'center',
-                flexDirection: 'column',
-                paddingTop: mobile ? 32 : 0,
-                marginBottom: 10,
-              }}
-            >
-              <AppLogo />
-              <CloseButton onClose={dismiss} scheme={scheme} />
-            </div>
-            {signedIn && !loading ? (
-              <Account api={api} desktop={!mobile} />
-            ) : mobile ? (
-              <>
-                <MobileSignIn api={api} loading={loading} config={methods} />
-                <mobile.Agreement site={site} />
-              </>
-            ) : (
-              <DesktopSignIn api={api} loading={loading} config={methods} />
-            )}
-          </CancelAction.Provider>
-        )}
+        <CancelAction.Provider value={action}>
+          <div
+            style={{
+              position: 'relative',
+              display: 'flex',
+              width: '100%',
+              alignItems: 'center',
+              flexDirection: 'column',
+              paddingTop: mobile ? 32 : 0,
+              marginBottom: 10,
+            }}
+          >
+            <AppLogo />
+            <CloseButton onClose={dismiss} scheme={scheme} />
+          </div>
+          {signedIn && !loading ? (
+            <Account api={api} desktop={!mobile} />
+          ) : mobile ? (
+            <>
+              <MobileSignIn api={api} loading={loading} config={methods} />
+              <mobile.Agreement site={site} />
+            </>
+          ) : (
+            <DesktopSignIn api={api} loading={loading} config={methods} />
+          )}
+        </CancelAction.Provider>
       </Panel>
     </Dialog.Root>
   )

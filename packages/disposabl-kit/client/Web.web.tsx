@@ -1,8 +1,7 @@
 import { useQuery } from 'convex/react'
 import { Head, Slot, usePathname, useRouter } from 'one'
 import { useEffect, type ComponentType, type ReactNode } from 'react'
-import { authenticationEnabled } from '../features'
-import project from '../../../disposabl.json'
+import { authenticationEnabled, project } from '../features'
 import {
   WebAuthMenu,
   WebAuthOverlay,
@@ -88,7 +87,7 @@ const earlyChoice = `
   (() => {
     let choice
     const remember = event => {
-      const next = event.target.closest('button[data-choice]')?.dataset.choice
+      const next = event.target?.closest?.('button[data-choice]')?.dataset.choice
       if (next) choice = next
     }
     document.addEventListener('click', remember)
@@ -123,7 +122,7 @@ export function WebPage({
     redirect && /^\/connect\?request=[A-Za-z0-9_-]+$/.test(redirect) ? redirect : undefined
   return (
     <>
-      <script>{earlyChoice}</script>
+      {path !== '/' && path !== '/connect' && <script>{earlyChoice}</script>}
       <Home actions={<WebAuthMenu />} />
       {path === '/connect' ? (
         <Connect api={mcp} />

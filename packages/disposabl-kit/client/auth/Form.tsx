@@ -5,9 +5,9 @@ import { useAuthActions } from '@convex-dev/auth/react'
 import { useMutation, useQuery } from 'convex/react'
 import { useReducedMotion } from 'one'
 import { Button, Field, Form, Input, Spinner } from 'one/ui'
-import { useState, type ReactNode } from 'react'
-import project from '../../../../disposabl.json'
-import { useCancel, type AuthApi, type Mode, type Social } from './client'
+import { useId, useState, type ReactNode } from 'react'
+import { project } from '../../features'
+import type { AuthApi, Mode, Social } from './client'
 
 type Props = {
   mode: Mode
@@ -70,17 +70,19 @@ function PasswordField({
   const [visible, setVisible] = useState(false)
   const label =
     name === 'password' ? 'Password' : name === 'new-password' ? 'New password' : 'Current password'
+  const hintId = useId()
+  const newPassword = signup || name === 'new-password'
   const hint = 'At least ' + DEFAULT_MIN_PASSWORD_LENGTH + ' characters'
   return (
     <Field.Root className="auth-field" name={name}>
       <div className="auth-password-label">
         <Field.Label>{label}</Field.Label>
-        {name === 'password' && (
+        {name !== 'current-password' && (
           <span
-            id="password-hint"
+            id={hintId}
             className="auth-hint"
-            aria-hidden={!signup}
-            style={{ opacity: signup ? 1 : 0 }}
+            aria-hidden={!newPassword}
+            style={{ opacity: newPassword ? 1 : 0 }}
           >
             {hint}
           </span>
@@ -90,11 +92,11 @@ function PasswordField({
         <Input
           className="auth-input"
           type={visible ? 'text' : 'password'}
-          aria-describedby={signup ? 'password-hint' : undefined}
-          autoComplete={signup || name === 'new-password' ? 'new-password' : 'current-password'}
+          aria-describedby={newPassword ? hintId : undefined}
+          autoComplete={newPassword ? 'new-password' : 'current-password'}
           autoCapitalize="none"
           spellCheck={false}
-          placeholder={name === 'new-password' ? hint : label}
+          placeholder={label}
           required
           disabled={disabled}
           value={value}
@@ -301,16 +303,21 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
     setChanging(false)
   }
 
-  useCancel(
-    changing
-      ? () => {
-          if (!pending) clear()
-        }
-      : undefined,
-  )
+  const canSave = !pending && !!current && [...next].length >= DEFAULT_MIN_PASSWORD_LENGTH
+
+  async function leave() {
+    if (pending) return
+    setPending(true)
+    try {
+      await signOut()
+    } catch {
+      setError('Couldn’t sign out. Try again.')
+      setPending(false)
+    }
+  }
 
   async function save() {
-    if (pending) return
+    if (!canSave) return
     setPending(true)
     setError(undefined)
     try {
@@ -344,6 +351,7 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
           Signed in as <strong>{account.label}</strong>
         </p>
       )}
+      {error && <p role="alert">{error}</p>}
       {changed && <p role="status">Password changed. Other sessions have been signed out.</p>}
       {changing ? (
         <Form.Root onFormSubmit={save}>
@@ -355,8 +363,7 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
           />
           <PasswordField name="new-password" value={next} onChange={setNext} disabled={pending} />
           <p>Changing your password signs you out on other devices.</p>
-          {error && <p role="alert">{error}</p>}
-          <Form.Submit className="auth-primary" disabled={pending}>
+          <Form.Submit className="auth-primary" disabled={!canSave}>
             Save password
           </Form.Submit>
         </Form.Root>
@@ -365,7 +372,9 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
           {!desktop && account?.username && (
             <Button
               className="auth-social"
+              disabled={pending}
               onClick={() => {
+                setError(undefined)
                 setChanged(false)
                 setChanging(true)
               }}
@@ -373,7 +382,7 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
               Change password
             </Button>
           )}
-          <Button className="auth-primary" onClick={() => void signOut()}>
+          <Button className="auth-primary" disabled={pending} onClick={leave}>
             Sign out
           </Button>
         </>

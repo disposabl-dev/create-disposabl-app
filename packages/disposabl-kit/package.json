@@ -5,6 +5,7 @@
     "lint": "tsc -p server && tsc --noEmit --ignoreConfig --types bun --skipLibCheck scripts/*.ts one.ts routes.ts && eslint server --report-unused-disable-directives --max-warnings 0"
   },
   "exports": {
+    "./one": "./one.ts",
     "./features": "./features.ts",
     "./macos": "./macos/AppMenu/Menu.swift",
     "./client/logo": "./client/AppLogo.tsx",

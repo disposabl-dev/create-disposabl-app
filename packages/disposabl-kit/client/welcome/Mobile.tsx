@@ -115,7 +115,7 @@ function Picker({
 }) {
   return (
     <Menu.Root>
-      <Menu.Trigger className="settings-row" aria-label={label}>
+      <Menu.Trigger className="settings-row" aria-label={label + ', ' + value}>
         {icon ? <Icon name={icon} /> : <span className="accent-dot" />}
         <span className="settings-label">{label}</span>
         <span className="accent-text">{value} ⌵</span>
@@ -167,15 +167,25 @@ function Profile({
 
 function SignOut({ es, close }: { es: boolean; close: () => void }) {
   const { signOut } = useAuthActions()
-  const [failed, setFailed] = useState(false)
+  const [status, setStatus] = useState<'idle' | 'pending' | 'failed'>('idle')
   return (
     <Button
       className="settings-row settings-exit"
-      onClick={() => void signOut().then(close, () => setFailed(true))}
+      disabled={status === 'pending'}
+      onClick={() => {
+        setStatus('pending')
+        void signOut().then(close, () => setStatus('failed'))
+      }}
     >
       <Icon name="logout" />
       <strong>
-        {failed ? (es ? 'Reintentar' : 'Retry sign out') : es ? 'Cerrar sesión' : 'Sign out'}
+        {status === 'failed'
+          ? es
+            ? 'Reintentar'
+            : 'Retry sign out'
+          : es
+            ? 'Cerrar sesión'
+            : 'Sign out'}
       </strong>
     </Button>
   )
@@ -184,7 +194,10 @@ function SignOut({ es, close }: { es: boolean; close: () => void }) {
 function Purchases({ es }: { es: boolean }) {
   const [plan, setPlan] = useState<string>()
   const [notice, setNotice] = useState<string>()
+  const [pending, setPending] = useState(false)
   async function read(restore = false) {
+    setPending(true)
+    setNotice(undefined)
     try {
       if (restore) await One.Purchases.sync()
       const owned = await One.Purchases.getCurrentEntitlements()
@@ -201,6 +214,8 @@ function Purchases({ es }: { es: boolean }) {
         )
     } catch {
       if (restore) setNotice(es ? 'No se pudo restaurar' : 'Couldn’t restore purchases')
+    } finally {
+      setPending(false)
     }
   }
   useEffect(() => {
@@ -210,6 +225,7 @@ function Purchases({ es }: { es: boolean }) {
     <div className="settings-group">
       <Button
         className="settings-row"
+        disabled={pending}
         onClick={() =>
           void One.Purchases.showManageSubscriptions().then(
             () => read(),
@@ -221,7 +237,7 @@ function Purchases({ es }: { es: boolean }) {
         <span className="settings-label">{es ? 'Suscripción' : 'Subscription'}</span>
         <span>{plan ?? (es ? 'Gratis' : 'Free')} ›</span>
       </Button>
-      <Button className="settings-row" onClick={() => void read(true)}>
+      <Button className="settings-row" disabled={pending} onClick={() => void read(true)}>
         <Icon name="restore" />
         <span>{es ? 'Restaurar compras' : 'Restore purchases'}</span>
       </Button>
@@ -267,10 +283,10 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin }: Prop
       setSettings(false)
     }
   }, [signedIn])
-  if (!guest && !signedIn)
+  if (onLogin && !guest && !signedIn)
     return (
       <Welcome
-        onContinue={onLogin ?? explore}
+        onContinue={onLogin}
         onExplore={explore}
         paused={paused}
         spanish={es}
@@ -324,7 +340,9 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin }: Prop
                       {es ? 'Privacidad' : 'Privacy policy'}
                     </Menu.Item>
                   )}
-                  <Menu.Item onClick={() => void One.Clipboard.setString(versionText)}>
+                  <Menu.Item
+                    onClick={() => void One.Clipboard.setString(versionText).catch(() => {})}
+                  >
                     <Menu.ItemIcon ios={{ name: 'doc.on.doc' }} />
                     {versionText}
                   </Menu.Item>

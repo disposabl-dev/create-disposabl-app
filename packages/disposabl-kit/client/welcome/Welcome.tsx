@@ -3,7 +3,7 @@ import { One, useUserScheme, useReducedMotion, useWindowSize, type ScrollHandle 
 import { Button, Menu, Scroll } from 'one/ui'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AppLogo } from '../AppLogo'
-import project from '../../../../disposabl.json'
+import { project } from '../../features'
 import chef from './pocket-chef.jpg'
 import drift from './neon-drift.jpg'
 import inbox from './inbox-zero.jpg'

@@ -30,8 +30,6 @@
   background: light-dark(#101a3260, #010716ac);
 }
 body:has(.auth-overlay[data-open]) {
-  position: fixed;
-  inset: 0;
   overflow: hidden;
 }
 .auth-dialog > [role='status'],
@@ -104,8 +102,8 @@ body:has(.auth-overlay[data-open]) {
 .auth-dialog .auth-body .auth-provider {
   padding: 10px 12px;
 }
-.auth-dialog .auth-secret .auth-input,
-.auth-dialog .auth-secret .auth-eye {
+.auth-dialog .auth-body .auth-secret .auth-input,
+.auth-dialog .auth-body .auth-secret .auth-eye {
   min-height: 42px;
 }
 .auth-dialog .auth-body input::placeholder {
