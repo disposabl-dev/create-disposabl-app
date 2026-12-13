@@ -74,15 +74,16 @@ jobs:
           one check --target "$PLATFORM"
           one build --target "$PLATFORM"
           mkdir artifacts
+          name=$(bun -p 'require("../../disposabl.json").name.trim().replace(/^\.+|[\\/:*?"<>|\p{Cc}]/gu, "-")')
+          artifact="artifacts/${name:-app}"
           case "$PLATFORM" in
             ios)
               mkdir Payload
               mv .one/native/ios/*.app Payload/
-              name=$(bun -p 'require("../../disposabl.json").name.trim().replace(/^\.+|[\\/:*?"<>|\p{Cc}]/gu, "-")')
-              zip -qry "artifacts/${name:-app}.ipa" Payload
+              zip -qry "$artifact.ipa" Payload
               ;;
-            macos) ditto -c -k --sequesterRsrc --keepParent .one/native/macos/*.app artifacts/macos.zip ;;
-            android) mv .one/native/android/app.apk artifacts/ ;;
+            macos) ditto -c -k --sequesterRsrc --keepParent .one/native/macos/*.app "$artifact.zip" ;;
+            android) mv .one/native/android/app.apk "$artifact.apk" ;;
           esac
       - uses: actions/upload-artifact@v7.0.2
         with:

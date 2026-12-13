@@ -17,6 +17,8 @@ Replace [app-icon.png](apps/app/public/app-icon.png) to change the default Dispo
 
 The [GitHub Actions workflow](.github/workflows/web.yml) runs checks, tests, and a web build on pull requests, pushes to `main`, and manual runs. It then builds each selected native platform and uploads the results as workflow artifacts.
 
-- iOS names the device build after the app in `disposabl.json`, for example `My One app.ipa`. Re-sign it with your Apple certificate and provisioning profile before installing.
-- Android produces a debug-signed `app.apk`.
-- macOS produces `macos.zip` containing the app bundle.
+Artifact filenames use the app name from `disposabl.json`, which defaults to `My One app`.
+
+- iOS produces `My One app.ipa` for physical devices. Re-sign it with your Apple certificate and provisioning profile before installing.
+- Android produces a debug-signed `My One app.apk`.
+- macOS produces `My One app.zip` containing the app bundle.
