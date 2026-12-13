@@ -1,4 +1,4 @@
-name: Build web
+name: Build
 
 on:
   pull_request:
@@ -13,12 +13,16 @@ jobs:
   web:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      native: ${{ steps.platforms.outputs.native }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - &checkout
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2.2.0
-      - name: Install One
+      - &install-one
+        name: Install One
         shell: bash
         env:
           ONE_VERSION: '3.3.2'
@@ -34,4 +38,53 @@ jobs:
         run: bun run --cwd apps/app format --no-write --check
       - run: bun run test
       - name: Build web
-        run: bun run --cwd apps/app build
+        run: bun run build --filter=app
+      - name: Select native platforms
+        id: platforms
+        run: |
+          bun -e '
+            import project from "./disposabl.json";
+            import { resolveApp } from "./packages/disposabl-kit/one";
+            const native = resolveApp(project).targets.filter(p => p !== "web");
+            console.log("native=" + JSON.stringify(native));
+          ' >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: web
+    if: needs.web.outputs.native != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.web.outputs.native) }}
+    runs-on: ${{ matrix.platform == 'android' && 'ubuntu-24.04' || 'xcode-27' }}
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - uses: oven-sh/setup-bun@v2.2.0
+      - *install-one
+      - run: bun install --frozen-lockfile
+      - name: Install Android command-line tools
+        if: matrix.platform == 'android'
+        run: sdkmanager "cmdline-tools;22.0"
+      - name: Build and package
+        working-directory: apps/app
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          one check --target "$PLATFORM"
+          one build --target "$PLATFORM"
+          mkdir artifacts
+          case "$PLATFORM" in
+            ios)
+              mkdir Payload
+              mv .one/native/ios/*.app Payload/
+              zip -qry artifacts/app.ipa Payload
+              ;;
+            macos) ditto -c -k --sequesterRsrc --keepParent .one/native/macos/*.app artifacts/macos.zip ;;
+            android) mv .one/native/android/app.apk artifacts/ ;;
+          esac
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          path: apps/app/artifacts/*
+          archive: false
+          if-no-files-found: error

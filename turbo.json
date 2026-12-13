@@ -7,11 +7,6 @@
     "lint": {},
     "format": { "cache": false },
     "dev": { "cache": false, "persistent": true },
-    "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] },
-    "build:native": {
-      "dependsOn": ["build"],
-      "cache": false,
-      "passThroughEnv": ["ANDROID_HOME", "JAVA_HOME", "DEVELOPER_DIR"]
-    }
+    "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] }
   }
 }

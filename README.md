@@ -13,7 +13,10 @@ Web is always included. To add Android, iOS, and macOS, set `"platforms": ["web"
 Replace [app-icon.png](apps/app/public/app-icon.png) to change the default Disposabl icon.
 
 - `bun run dev` restarts One when you save the manifest. The config is read directly on startup.
-- `bun run build` exports the site to `apps/app/dist/static` and builds selected native apps in `apps/app/.one/native`.
-  Apple builds require Xcode and use the iOS Simulator for iOS. Android requires the Android SDK, NDK, and JDK.
+- `bun run build` exports the website to `apps/app/dist/static` for every platform selection.
 
-GitHub Actions runs checks, tests, and a web build on pull requests and pushes to `main`. You can also run the [web workflow](.github/workflows/web.yml) manually.
+The [GitHub Actions workflow](.github/workflows/web.yml) runs checks, tests, and a web build on pull requests, pushes to `main`, and manual runs. It then builds each selected native platform and uploads the results as workflow artifacts.
+
+- iOS produces `app.ipa` for physical devices. Re-sign it with your Apple certificate and provisioning profile before installing.
+- Android produces a debug-signed `app.apk`.
+- macOS produces `macos.zip` containing the app bundle.
