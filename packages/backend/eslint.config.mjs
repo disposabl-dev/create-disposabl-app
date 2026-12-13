@@ -6,7 +6,7 @@ import js from "@eslint/js";
 import convexPlugin from "@convex-dev/eslint-plugin";
 
 import { FlatCompat } from "@eslint/eslintrc";
-import { join, dirname } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,9 +17,11 @@ const compat = new FlatCompat({
   allConfig: js.configs.all,
 });
 
+const files = ["convex/**/*.ts", "server/**/*.ts"];
+
 export default defineConfig([
   {
-    files: ["convex/**/*.ts"],
+    files,
     languageOptions: {
       globals: {
         ...globals.browser,
@@ -29,7 +31,7 @@ export default defineConfig([
       parser: tsParser,
 
       parserOptions: {
-        project: join(__dirname, "convex", "tsconfig.json"),
+        project: true,
       },
     },
 
@@ -57,6 +59,6 @@ export default defineConfig([
       "@typescript-eslint/require-await": "off",
     },
   },
-  globalIgnores(["convex/_generated"]),
-  ...convexPlugin.configs.recommended,
+  globalIgnores(["**/_generated"]),
+  ...convexPlugin.configs.recommended.map((config) => ({ ...config, files })),
 ]);

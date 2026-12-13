@@ -1,4 +1,24 @@
 {
   "name": "@disposabl/kit",
-  "private": true
+  "private": true,
+  "scripts": {
+    "lint": "tsc -p server && eslint --config ../backend/eslint.config.mjs server --report-unused-disable-directives --max-warnings 0"
+  },
+  "exports": {
+    "./server/lib/auth.js": "./server/lib/auth.ts",
+    "./server/files/convex.config.js": "./server/files/convex.config.ts",
+    "./server/files/schema.js": "./server/files/schema.ts",
+    "./server/files/_generated/component.js": "./server/files/_generated/component.ts"
+  },
+  "dependencies": {
+    "aws4fetch": "^1.0.20"
+  },
+  "devDependencies": {
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "eslint": "^10.16.0"
+  },
+  "peerDependencies": {
+    "@convex-dev/auth": "^2.1.0",
+    "convex": "^1.51.2"
+  }
 }
