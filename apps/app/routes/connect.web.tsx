@@ -1,4 +1,4 @@
-import { WebAuthMenu, useWebAuth } from '@disposabl/kit/client/auth/web'
+import { useWebAuth } from '@disposabl/kit/client/auth/web'
 import { ConsentPage, McpConsent } from '@disposabl/kit/client/mcp-consent'
 import { useQuery } from 'convex/react'
 import { useRouter, useSearchParams } from 'one'
@@ -6,7 +6,7 @@ import { useEffect } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import project from '../../../disposabl.json'
 import { loginForConsent } from '../components/loginRedirect'
-import Home from '../components/Home'
+import WebHome from '../components/WebHome.web'
 
 function Account() {
   const account = useQuery(api.auth.account)
@@ -30,7 +30,7 @@ export default function Connect() {
   const connection = useWebAuth()
   return (
     <>
-      <Home actions={<WebAuthMenu />} />
+      <WebHome />
       <ConsentPage appName={project.name}>
         {!requestId ? (
           <>
