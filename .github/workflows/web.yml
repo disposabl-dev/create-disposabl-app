@@ -65,7 +65,11 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Install Android command-line tools
         if: matrix.platform == 'android'
-        run: sdkmanager "cmdline-tools;22.0"
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "cmdline-tools;22.0"
+      - name: Select Xcode 27.2
+        if: runner.os == 'macOS'
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
       - name: Build and package
         working-directory: apps/app
         env:
