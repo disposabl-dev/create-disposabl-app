@@ -8,7 +8,7 @@ import { authenticationEnabled, mobileCallback } from '../../features'
 import { AppLogo } from '../AppLogo'
 import { Account, AuthForm } from './Form'
 import { deviceKeys, openSession } from './transfer'
-import { client, type AuthApi, type Mode, type Provider } from './client'
+import { useAppClient, type AuthApi, type Mode, type Provider } from './client'
 
 const mobile = One.platform === 'ios' || One.platform === 'android'
 
@@ -275,6 +275,7 @@ export function NativeAuthMenu() {
 }
 
 export function NativeLayout({ api }: { api: AuthApi }) {
+  const client = useAppClient()
   useEffect(() => {
     if (!One.Updates.isEnabled) return
 

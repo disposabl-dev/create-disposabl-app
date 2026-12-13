@@ -24,7 +24,7 @@ import { authenticationEnabled } from '../../features'
 import { signupPaths } from '../../routes'
 import { Account, AuthForm, Credentials } from './Form'
 import { sealSession } from './transfer'
-import { client, type AuthApi, type Mode } from './client'
+import { useAppClient, type AuthApi, type Mode } from './client'
 
 // Isolate a fresh desktop login from any browser account. Only OAuth state
 // survives the provider redirect, and only in the initiating tab.
@@ -57,6 +57,7 @@ const Connection = createContext<{
 export const useWebAuth = () => useContext(Connection)
 
 export function WebAuthProvider({ api, children }: { api: AuthApi; children: ReactNode }) {
+  const client = useAppClient()
   const request = useSearchParams().get('request')
   const device = usePathname() === '/device' ? request : null
   const storage = useMemo(desktopStorage, [device])
