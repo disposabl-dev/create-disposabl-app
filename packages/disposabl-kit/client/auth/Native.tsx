@@ -3,6 +3,8 @@ import { InMemoryStorage } from '@convex-dev/auth/browser'
 import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/react'
 import { One, Slot } from 'one'
 import { Dialog } from 'one/ui'
+import type { ComponentType, ReactNode } from 'react'
+import type { ConnectionApi } from '../welcome/Mobile'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { authenticationEnabled, mobileCallback } from '../../features'
 import { AppLogo } from '../AppLogo'
@@ -220,11 +222,23 @@ function DesktopSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
 }
 
 function CloseButton({ onClose }: { onClose: () => void }) {
-  const style = { position: 'absolute', right: -12, top: -10, width: 48, height: 48 } as const
+  const scheme = useMobileScheme()
+  const style = {
+    position: 'absolute',
+    right: -12,
+    top: mobile ? -32 : -10,
+    width: 48,
+    height: 48,
+  } as const
   if (process.env.ONE_PLATFORM === 'android') {
     const { Android } = require('one/android') as typeof import('one/android')
     return (
-      <Android.IconButton accessibilityLabel="Close" onClick={onClose} style={style}>
+      <Android.IconButton
+        colors={{ contentColor: scheme === 'dark' ? '#f8f5ef' : '#101a32' }}
+        accessibilityLabel="Close"
+        onClick={onClose}
+        style={style}
+      >
         <Android.Icon name="close" />
       </Android.IconButton>
     )
@@ -254,44 +268,73 @@ function CloseButton({ onClose }: { onClose: () => void }) {
   )
 }
 
+type HomeOptions = { home: ComponentType<{ actions?: ReactNode }>; connections: ConnectionApi }
+
 function Menu({
+  home: Home,
+  connections,
   api,
+  site,
   signedIn = false,
   loading = false,
-}: {
+}: HomeOptions & {
   api: AuthApi
+  site?: string
   signedIn?: boolean
   loading?: boolean
 }) {
+  const scheme = useMobileScheme()
   const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (mobile) setOpen(false)
+  }, [signedIn])
   const { action, dismiss } = useDialogClose(() => setOpen(false))
   return (
     <Dialog.Root
       open={open}
       onOpenChange={(next) => (next ? setOpen(true) : dismiss())}
-      presentation={One.platform === 'android' ? 'card' : 'adaptive'}
+      presentation={mobile ? 'sheet' : 'adaptive'}
     >
-      <Dialog.Trigger
-        style={{
-          minHeight: 44,
-          padding: '10px 24px',
-          border: 0,
-          fontWeight: 600,
-          borderRadius: 12,
-          backgroundColor: 'var(--app-foreground)',
-          color: 'var(--app-background)',
-        }}
-      >
-        {signedIn ? 'Account' : 'Sign in'}
-      </Dialog.Trigger>
+      {mobile ? (
+        <MobileScreen
+          api={api}
+          connections={connections}
+          home={Home}
+          signedIn={signedIn}
+          paused={open}
+          site={site}
+          onLogin={() => setOpen(true)}
+        />
+      ) : (
+        <Home
+          actions={
+            <Dialog.Trigger
+              style={{
+                minHeight: 44,
+                padding: '10px 24px',
+                border: 0,
+                fontWeight: 600,
+                borderRadius: 12,
+                backgroundColor: 'var(--app-foreground)',
+                color: 'var(--app-background)',
+              }}
+            >
+              {signedIn ? 'Account' : 'Sign in'}
+            </Dialog.Trigger>
+          }
+        />
+      )}
       <Dialog.Viewport
+        nativeSheet={mobile ? { presentationDragIndicator: 'visible' } : undefined}
         style={One.platform === 'macos' ? { backgroundColor: 'var(--app-background)' } : undefined}
       >
         <Dialog.Backdrop />
         <Dialog.Popup
+          className={mobile ? 'mobile-' + scheme : undefined}
           style={{
-            padding: 24,
+            padding: mobile ? '38px 22px 24px' : 24,
             paddingBottom: 'calc(24px + env(safe-area-inset-bottom, 0px))',
+            ...(mobile ? { borderTopLeftRadius: 28, borderTopRightRadius: 28 } : {}),
             backgroundColor: 'var(--app-background)',
           }}
         >
@@ -313,7 +356,10 @@ function Menu({
               {signedIn && !loading ? (
                 <Account api={api} desktop={!mobile} />
               ) : mobile ? (
-                <MobileSignIn api={api} loading={loading} />
+                <>
+                  <MobileSignIn api={api} loading={loading} />
+                  <Agreement site={site} />
+                </>
               ) : (
                 <DesktopSignIn api={api} loading={loading} />
               )}
@@ -325,18 +371,37 @@ function Menu({
   )
 }
 
-function ConnectedMenu({ api }: { api: AuthApi }) {
+// Only phone builds need the example art and the mobile settings sheet.
+const { MobileScreen, Agreement, MobileLayout, useMobileScheme } = (
+  process.env.ONE_PLATFORM === 'ios' || process.env.ONE_PLATFORM === 'android'
+    ? require('../welcome/Mobile')
+    : { useMobileScheme: () => undefined }
+) as typeof import('../welcome/Mobile')
+
+function OfflineHome({ home: Home, connections }: HomeOptions) {
+  return mobile ? <MobileScreen home={Home} connections={connections} /> : <Home />
+}
+
+function ConnectedHome({ api, ...props }: HomeOptions & { api: AuthApi }) {
   const { isAuthenticated, isLoading } = useConvexAuth()
   const methods = useQuery(api.providers)
-  if (methods?.enabled === false) return null
-  return <Menu api={api} signedIn={isAuthenticated} loading={isLoading} />
+  if (methods?.enabled === false) return <OfflineHome {...props} />
+  return (
+    <Menu
+      {...props}
+      api={api}
+      site={methods?.site}
+      signedIn={isAuthenticated}
+      loading={isLoading}
+    />
+  )
 }
 
 const AccountApi = createContext<AuthApi | null>(null)
 
-export function NativeAuthMenu() {
+export function NativeHome(props: HomeOptions) {
   const api = useContext(AccountApi)
-  return api ? <ConnectedMenu api={api} /> : null
+  return api ? <ConnectedHome {...props} api={api} /> : <OfflineHome {...props} />
 }
 
 export function NativeLayout({ api }: { api: AuthApi }) {
@@ -353,18 +418,12 @@ export function NativeLayout({ api }: { api: AuthApi }) {
   }, [])
 
   const [storage] = useState(() => (authenticationEnabled && client ? tokenStorage() : undefined))
-  if (!client) return <Slot />
-  if (!authenticationEnabled)
-    return (
-      <ConvexProvider client={client}>
-        <Slot />
-      </ConvexProvider>
-    )
+  const screen = mobile ? <MobileLayout /> : <Slot />
+  if (!client) return screen
+  if (!authenticationEnabled) return <ConvexProvider client={client}>{screen}</ConvexProvider>
   return (
     <ConvexAuthProvider client={client} api={api} storage={storage} ambientSignIns={[]}>
-      <AccountApi.Provider value={api}>
-        <Slot />
-      </AccountApi.Provider>
+      <AccountApi.Provider value={api}>{screen}</AccountApi.Provider>
     </ConvexAuthProvider>
   )
 }

@@ -1,30 +1,77 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
-const [directory = 'my-app', ...extra] = process.argv.slice(2)
-const usage = 'Usage: create-disposabl-app [directory] (default: my-app)'
+const usage = `Usage: create-disposabl-app [directory] [--platforms web,android,ios,macos] [--features authentication,billing]
+Web is always included. Use --features none to disable all optional features.`
 
-if (directory === '--help' || directory === '-h') {
-  console.log(usage)
-  process.exit(0)
-}
-if (!directory || directory.startsWith('-') || extra.length) {
-  console.error(usage)
-  process.exit(1)
+function choose(input, allowed) {
+  if (input === undefined || !input.trim()) return
+  const selected = input
+    .toLowerCase()
+    .split(',')
+    .map((item) => item.trim())
+  for (const item of selected) {
+    if (!allowed.includes(item))
+      throw new Error(`Unknown option "${item}". Choose from ${allowed.join(', ')}.`)
+  }
+  return allowed.filter((item) => selected.includes(item))
 }
 
 try {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      help: { type: 'boolean', short: 'h' },
+      platforms: { type: 'string' },
+      features: { type: 'string' },
+    },
+  })
+  if (values.help) {
+    console.log(usage)
+    process.exit(0)
+  }
+  const [directory = 'my-app'] = positionals
+  if (!directory || positionals.length > 1) throw new Error(usage)
   const target = resolve(directory)
   mkdirSync(target, { recursive: true })
-  if (readdirSync(target).length) {
-    throw new Error(`Directory is not empty: ${target}`)
-  }
+  if (readdirSync(target).length) throw new Error(`Directory is not empty: ${target}`)
 
+  if (
+    process.stdin.isTTY &&
+    process.stdout.isTTY &&
+    !process.env.CI &&
+    values.platforms === undefined &&
+    values.features === undefined
+  ) {
+    const terminal = createInterface({ input: process.stdin, output: process.stdout })
+    try {
+      values.platforms = await terminal.question('Platforms (web,android,ios,macos) [all]: ')
+      values.features = await terminal.question(
+        'Features (authentication,billing or none) [authentication]: ',
+      )
+    } finally {
+      terminal.close()
+    }
+  }
+  const platforms = choose(values.platforms, ['web', 'android', 'ios', 'macos'])
+  const features =
+    values.features?.trim().toLowerCase() === 'none'
+      ? []
+      : choose(values.features, ['authentication', 'billing'])
   const archive = fileURLToPath(new URL('./starter.tar', import.meta.url))
   execFileSync('tar', ['-xkf', archive], { cwd: target })
+  if (platforms || features) {
+    const file = resolve(target, 'disposabl.json')
+    const config = JSON.parse(readFileSync(file, 'utf8'))
+    if (platforms) config.platforms = [...new Set(['web', ...platforms])]
+    if (features) config.features = features
+    writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
+  }
   console.log(`Created ${target}. Run bun install in that directory to get started.`)
 } catch (error) {
   console.error(error.message)

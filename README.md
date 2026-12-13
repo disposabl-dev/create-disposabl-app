@@ -11,6 +11,8 @@ npm create disposabl-app@latest my-app
 
 The CLI copies the starter into a new or empty directory. Omit the directory to use `my-app`, or pass `.` to use the current directory. Each release includes the committed repository except the CLI and its publishing workflow.
 
+Choose platforms and features at the prompts or pass them directly. For example, `bun create disposabl-app my-app --platforms ios,android --features authentication,billing` includes web and both mobile apps. Web is always included. Use `--features none` to start without accounts or billing. Unattended installs default to all supported platforms with authentication.
+
 ## Run the web app
 
 Install [Bun](https://bun.com) and [One 3.5.0](https://github.com/onejs/one/releases/tag/v3.5.0), then run these commands from your new project.
@@ -21,6 +23,12 @@ bun run dev:web
 ```
 
 Open the local URL printed by One. Edit [Home.tsx](apps/app/components/Home.tsx) and save to see your changes. The starter page works without Convex or an environment file.
+
+## Mobile starter
+
+On iOS and Android, Continue opens the sign-in sheet when accounts are configured. Tap the app name to explore as a guest. Without a backend, Continue opens Home. Replace [Home.tsx](apps/app/components/Home.tsx) with your content. The [welcome screen, tabs and settings](packages/disposabl-kit/client/welcome) live in the kit.
+
+The optional `billing` feature enables subscription management and purchase restoration on iOS through StoreKit. Configure products in App Store Connect before release. Android hides these controls because One 3.5 has no Android purchases implementation.
 
 ## Connect Convex (optional)
 
@@ -38,7 +46,7 @@ Include `"authentication"` in `features` for accounts, desktop browser sign-in a
 
 See the [backend guide](packages/backend/README.md) to expose internal functions through the HTTP API and MCP, create API keys, and configure browser consent.
 
-The web sign-in dialog links to `/legal/privacy` and `/legal/terms-of-use`. Before launch, adapt the [starter policies](packages/disposabl-kit/client/legal/Legal.web.tsx) to your app’s operator, contact information, data practices and terms.
+Web and mobile sign-in link to `/legal/privacy` and `/legal/terms-of-use`. Before launch, adapt the [starter policies](packages/disposabl-kit/client/legal/Legal.web.tsx) to your app’s operator, contact information, data practices and terms.
 
 ## Platforms
 
