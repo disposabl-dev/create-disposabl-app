@@ -1,4 +1,8 @@
 {
   "name": "My One app",
-  "features": ["authentication"]
+  "id": "dev.disposabl.starter",
+  "scheme": "disposabl-starter",
+  "features": ["authentication"],
+  "platforms": ["web", "android", "ios", "macos"],
+  "updates": { "url": "", "runtimeVersion": "1.0" }
 }

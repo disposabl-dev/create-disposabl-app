@@ -13,5 +13,4 @@ export function hasAuthentication(settings: unknown) {
 }
 
 export const authenticationEnabled = hasAuthentication(config)
-export const appScheme = 'app.disposabl.starter'
-export const mobileCallback = appScheme + '://auth/callback'
+export const mobileCallback = config.scheme + '://auth/callback'

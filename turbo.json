@@ -1,6 +1,6 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
-  "globalDependencies": ["disposabl.json", "patches/**"],
+  "globalDependencies": ["disposabl.json", "patches/**", "packages/disposabl-kit/one.ts"],
   "tasks": {
     "check": { "dependsOn": ["^check"] },
     "test": { "dependsOn": ["^build"] },

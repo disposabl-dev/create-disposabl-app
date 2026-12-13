@@ -22,6 +22,8 @@ The app and Convex read the same [disposabl.json](../../disposabl.json).
 ```json
 {
   "name": "My One app",
+  "id": "dev.disposabl.starter",
+  "scheme": "disposabl-starter",
   "features": ["authentication"]
 }
 ```
@@ -59,9 +61,10 @@ For browser sign-in, the current origin must match `SITE_URL` or its default.
 Apple requires a public HTTPS domain for its callback. iOS and Android use a
 system browser session. The backend passes only a one-time code from
 `/auth/mobile` to the fixed app callback. The initiating app keeps the matching
-state. Before distributing a fork, replace the starter scheme
-`app.disposabl.starter` in [features.ts](../disposabl-kit/features.ts) with a
-reverse DNS identifier you control. One also uses it as the Android application ID.
+state. Before distributing an app, set a unique `scheme` and `id` in
+[disposabl.json](../../disposabl.json). The app and backend both use
+`<scheme>://auth/callback`. The Android application ID and Apple bundle ID
+come from `id`. Rebuild and redeploy after changing either setting.
 
 ### Desktop sign-in
 

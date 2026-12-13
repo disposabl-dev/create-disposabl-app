@@ -1,4 +1,5 @@
-import { appScheme } from '@disposabl/kit/features'
+import type { OneProjectOptions } from 'one'
+import { resolveApp } from '../../packages/disposabl-kit/one'
 import project from '../../disposabl.json'
 import { resolveSync, type BunPlugin } from 'bun'
 
@@ -14,8 +15,6 @@ const convexImports: BunPlugin = {
 }
 
 export default {
-  app: { name: project.name, scheme: appScheme },
-  native: { app: { android: { applicationId: appScheme } } },
+  ...resolveApp(project).options,
   bun: { plugins: [convexImports] },
-  web: { defaultRenderMode: 'ssg' },
-}
+} satisfies OneProjectOptions

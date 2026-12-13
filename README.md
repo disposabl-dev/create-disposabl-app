@@ -10,4 +10,29 @@ Include `"authentication"` in `features` for accounts, desktop browser sign-in a
 
 See the [backend guide](packages/backend/README.md) to expose internal functions through the HTTP API and MCP, create API keys, and configure browser consent.
 
-GitHub Actions runs checks, tests, and a web build on pull requests and pushes to `main`. You can also run the [web workflow](.github/workflows/web.yml) manually.
+## Platforms
+
+Edit [disposabl.json](disposabl.json) to set the app name, ID, URL scheme, and platforms.
+Web is always included. Remove any unwanted native targets from `"platforms": ["web", "android", "ios", "macos"]`.
+Replace [app-icon.png](apps/app/public/app-icon.png) to change the default Disposabl icon.
+
+- `bun run dev` restarts One when you save the manifest. The config is read directly on startup.
+- `bun run build` exports the website to `apps/app/dist/static` for every platform selection.
+
+The [GitHub Actions workflow](.github/workflows/web.yml) runs checks, tests, and a web build on pull requests, pushes to `main`, and manual runs. It then builds each selected native platform and uploads the results as workflow artifacts.
+
+Artifact filenames use the app name from `disposabl.json`, which defaults to `My One app`.
+
+- iOS produces `My One app.ipa` for physical devices. Re-sign it with your Apple certificate and provisioning profile before installing.
+- Android produces a debug-signed `My One app.apk`.
+- macOS produces `My One app.zip` containing the app bundle.
+
+## Over-the-air updates
+
+Leave `updates.url` empty to keep updates off. To enable signed updates for iOS and Android, set up each app separately.
+
+1. Deploy `packages/backend` to the app's Convex project. Set `updates.url` in `disposabl.json` to its HTTPS site URL followed by `/ota`, for example `https://example.convex.site/ota`.
+2. Generate an [Ed25519 key pair with One](https://onestack.dev/docs/guides-ota-updates) outside the repository. In GitHub Actions, set the repository variable `ONE_UPDATES_PUBLIC_KEY` to the base64-encoded raw public key. Store the private PEM as the secret `OTA_SIGNING_KEY_PEM` and the production deploy key as `CONVEX_DEPLOY_KEY`.
+3. Build and install a new binary with the public key embedded. After successful builds on `main`, GitHub Actions publishes signed bundles to Convex. The app downloads updates on launch and when it returns to the foreground, then applies them on the next cold start.
+
+Bump `updates.runtimeVersion` and ship new binaries for changes to native code, permissions, or the One runtime.
