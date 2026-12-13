@@ -308,7 +308,7 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
           <p>Changing your password signs you out on other devices.</p>
           {error && <p role="alert">{error}</p>}
           <button type="submit" className="auth-primary" disabled={pending}>
-            {pending ? 'Saving…' : 'Save password'}
+            Save password
           </button>
           <button type="button" className="auth-link" disabled={pending} onClick={clear}>
             Cancel

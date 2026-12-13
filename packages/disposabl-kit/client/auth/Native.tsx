@@ -54,6 +54,7 @@ function MobileSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
     const result = await One.Browser.openAuthSession(redirect, mobileCallback)
     if (result.type !== 'success') return
     const callback = new URL(result.url)
+    if (callback.searchParams.get('error') === 'cancelled') return
     const code = callback.searchParams.get('code')
     if (!code || result.url.split('?')[0] !== mobileCallback) throw new Error('Invalid callback')
     const response = await finish({ state, code })
@@ -199,7 +200,7 @@ function DesktopSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
             disabled={loading || pending || !config?.enabled}
             onClick={begin}
           >
-            {pending ? 'Opening…' : 'Continue in browser'}
+            Continue in browser
           </button>
         </>
       )}
@@ -219,14 +220,20 @@ function Menu({
 }) {
   const [open, setOpen] = useState(false)
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen} presentation="adaptive">
+    <Dialog.Root
+      open={open}
+      onOpenChange={setOpen}
+      presentation={One.platform === 'android' ? 'card' : 'adaptive'}
+    >
       <Dialog.Trigger
         style={{
           minHeight: 44,
-          padding: '10px 18px',
+          padding: '10px 24px',
+          border: 0,
+          fontWeight: 600,
           borderRadius: 12,
-          backgroundColor: 'var(--app-control)',
-          color: 'var(--app-foreground)',
+          backgroundColor: 'var(--app-foreground)',
+          color: 'var(--app-background)',
         }}
       >
         {signedIn ? 'Account' : 'Sign in'}
@@ -241,7 +248,15 @@ function Menu({
           }}
         >
           {open && (
-            <div style={{ alignSelf: 'center', marginBottom: 10 }}>
+            <div
+              style={{
+                display: 'flex',
+                width: '100%',
+                alignItems: 'center',
+                flexDirection: 'column',
+                marginBottom: 10,
+              }}
+            >
               <AppLogo />
             </div>
           )}
@@ -253,7 +268,19 @@ function Menu({
             ) : (
               <DesktopSignIn api={api} loading={loading} />
             ))}
-          <Dialog.Close style={{ minHeight: 44 }}>Close</Dialog.Close>
+          <Dialog.Close
+            style={{
+              minHeight: 44,
+              padding: '12px 18px',
+              border: 0,
+              borderRadius: 12,
+              color: 'var(--app-foreground)',
+              backgroundColor: 'var(--app-control)',
+              alignSelf: 'center',
+            }}
+          >
+            Close
+          </Dialog.Close>
         </Dialog.Popup>
       </Dialog.Viewport>
     </Dialog.Root>

@@ -140,7 +140,7 @@ function DesktopApproval({
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState(false)
 
-  if (status === undefined || isLoading) return <p role="status">Checking request…</p>
+  if (status === undefined || isLoading) return <div role="status" aria-busy="true" />
   if (!status || status.approved)
     return <p role="status">This request has ended. Start again from the desktop app.</p>
   if (!isAuthenticated) {
@@ -287,7 +287,7 @@ export function WebAuthOverlay({ appName, returnTo }: { appName: string; returnT
       onClose={device ? () => window.location.replace('/') : undefined}
     >
       {device && !params ? (
-        <p role="status">Checking request…</p>
+        <div role="status" aria-busy="true" />
       ) : device && !request ? (
         <p role="status">
           {params?.has('complete')

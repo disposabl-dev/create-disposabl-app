@@ -163,6 +163,7 @@ body:has(.auth-dialog[open]) {
 }
 .auth-menu {
   display: flex;
+  justify-content: center;
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
