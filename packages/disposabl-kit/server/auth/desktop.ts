@@ -5,7 +5,6 @@ import { requireUserId } from "../lib/auth";
 
 const lifetime = 5 * 60_000;
 const id = v.id("desktopRequests");
-const proofArgs = { id, proof: v.string() };
 
 async function hash(value: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -79,7 +78,7 @@ export function desktopAuth(expire: Expire, enabled = authenticationEnabled) {
   });
 
   const takeDesktop = mutationGeneric({
-    args: { ...proofArgs, cancel: v.boolean() },
+    args: { id, proof: v.string(), cancel: v.boolean() },
     returns: v.union(v.null(), v.object({ sealed: v.bytes(), userId: v.id("users") })),
     handler: async (ctx, { id, proof, cancel }) => {
       const row = await ctx.db.get("desktopRequests", id);

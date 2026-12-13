@@ -60,7 +60,7 @@ export function WebAuthProvider({ api, children }: { api: AuthApi; children: Rea
   const client = useAppClient()
   const request = useSearchParams().get('request')
   const device = usePathname() === '/device' ? request : null
-  const storage = useMemo(desktopStorage, [device])
+  const storage = useMemo(() => (device ? desktopStorage() : undefined), [device])
   if (!client || (typeof window !== 'undefined' && window.top !== window.self)) return children
   if (!authenticationEnabled) return <ConvexProvider client={client}>{children}</ConvexProvider>
   return (
@@ -68,12 +68,10 @@ export function WebAuthProvider({ api, children }: { api: AuthApi; children: Rea
       key={device ?? 'web'}
       api={api}
       client={client}
-      storage={device ? storage : undefined}
+      storage={storage}
       storageNamespace={device ? client.url + device : undefined}
     >
-      <Connection.Provider value={{ api, storage: device ? storage : undefined }}>
-        {children}
-      </Connection.Provider>
+      <Connection.Provider value={{ api, storage }}>{children}</Connection.Provider>
     </ConvexAuthProvider>
   )
 }
@@ -228,10 +226,14 @@ function ActivePanel({ api, mode, returnTo }: { api: AuthApi; mode: Mode; return
   return <WebSignIn api={api} initialMode={mode} waiting={isLoading || isAuthenticated} />
 }
 
-function Menu({ signedIn }: { signedIn: boolean }) {
+function ConnectedMenu({ api }: { api: AuthApi }) {
+  const { isAuthenticated } = useConvexAuth()
+  // Keep the provider query warm while the user is on the home page.
+  const methods = useQuery(api.providers)
+  if (methods?.enabled === false) return null
   return (
     <div className="auth-menu">
-      {signedIn ? (
+      {isAuthenticated ? (
         <Link href="/sign-in">Account</Link>
       ) : (
         <>
@@ -243,14 +245,6 @@ function Menu({ signedIn }: { signedIn: boolean }) {
       )}
     </div>
   )
-}
-
-function ConnectedMenu({ api }: { api: AuthApi }) {
-  const { isAuthenticated } = useConvexAuth()
-  // Keep the provider query warm while the user is on the home page.
-  const methods = useQuery(api.providers)
-  if (methods?.enabled === false) return null
-  return <Menu signedIn={isAuthenticated} />
 }
 
 export function WebAuthMenu() {

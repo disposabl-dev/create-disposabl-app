@@ -30,23 +30,20 @@ export function McpConsent({ api, requestId, signedOut, account }: ConsentProps)
   const request = useQuery(api.getAuthRequest, { requestId })
   const authorize = useAction(api.authorize)
   const { isAuthenticated, isLoading } = useConvexAuth()
-  const [decision, setDecision] = useState<boolean | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [submission, setSubmission] = useState<'idle' | 'pending' | 'failed'>('idle')
 
   async function decide(approve: boolean) {
-    setDecision(approve)
-    setFailed(false)
+    setSubmission('pending')
     try {
       const { redirectUrl } = await authorize({ requestId, approve })
       window.location.assign(redirectUrl)
     } catch {
-      setFailed(true)
-      setDecision(null)
+      setSubmission('failed')
     }
   }
 
-  if (decision !== null) return <div role="status" aria-busy="true" />
-  if (request === undefined) return <div role="status" aria-busy="true" />
+  if (submission === 'pending' || request === undefined)
+    return <div role="status" aria-busy="true" />
   if (!request || request.status !== 'pending') {
     return (
       <>
@@ -79,7 +76,7 @@ export function McpConsent({ api, requestId, signedOut, account }: ConsentProps)
         ))}
       </ul>
       {account}
-      {failed && <p role="alert">Couldn’t save your choice. Please try again.</p>}
+      {submission === 'failed' && <p role="alert">Couldn’t save your choice. Please try again.</p>}
       <footer>
         <button type="button" onClick={() => decide(false)}>
           Deny

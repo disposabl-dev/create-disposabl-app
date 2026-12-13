@@ -13,7 +13,7 @@ type Mcp = ApiFromModules<{ mcp: ReturnType<McpServer['api']> }>['mcp']
 export type ConnectionApi = Pick<Mcp, 'listConnections' | 'revokeConnection'>
 type Props = {
   home: ComponentType
-  connections: ConnectionApi
+  connections?: ConnectionApi
   api?: AuthApi
   site?: string
   signedIn?: boolean
@@ -21,7 +21,7 @@ type Props = {
   onLogin?: () => void
 }
 
-export function MobileLayout() {
+function MobileLayout() {
   useEffect(() => {
     // Apply the stored appearance to the system sheet on cold launch.
     setUserScheme(getUserScheme().setting)
@@ -31,10 +31,6 @@ export function MobileLayout() {
       <Slot />
     </SchemeProvider>
   )
-}
-
-export function useMobileScheme() {
-  return useUserScheme().value
 }
 
 const paths = {
@@ -83,7 +79,7 @@ function useLegal() {
   return { legal, error: failed && <span role="alert">Couldn’t open the browser.</span> }
 }
 
-export function Agreement({ site }: { site?: string }) {
+function Agreement({ site }: { site?: string }) {
   const { legal, error } = useLegal()
   return (
     <div className="mobile-agreement">
@@ -291,15 +287,7 @@ const tabs = ['Home', 'Apps', 'Guides'] as const
 const colors = { Coral: '#ff4549', Blue: '#358aff', Violet: '#aa73ff' }
 const languages = ['System', 'English', 'Español']
 
-export function MobileScreen({
-  home: Home,
-  api,
-  site,
-  signedIn,
-  paused,
-  onLogin,
-  connections,
-}: Props) {
+function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin, connections }: Props) {
   const { setting, set, value: scheme } = useUserScheme()
   const { legal, error } = useLegal()
   const locale = Intl.DateTimeFormat().resolvedOptions().locale
@@ -446,7 +434,7 @@ export function MobileScreen({
                 {error}
                 {api && onLogin && <Profile api={api} signedIn={signedIn} es={es} open={login} />}
                 {billingEnabled && settings && One.platform === 'ios' && <Purchases es={es} />}
-                {signedIn && <Connections api={connections} es={es} />}
+                {signedIn && connections && <Connections api={connections} es={es} />}
                 <div className="settings-group">
                   <Picker
                     icon="moon"
@@ -494,4 +482,11 @@ export function MobileScreen({
       </Sheet.Root>
     </main>
   )
+}
+
+export default {
+  Layout: MobileLayout,
+  Screen: MobileScreen,
+  Agreement,
+  useScheme: () => useUserScheme().value,
 }

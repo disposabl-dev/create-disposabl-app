@@ -18,7 +18,7 @@ export const {
   completeSignInWithGoogle,
   startSignInWithApple,
   completeSignInWithApple,
-} = setupAuth(components, { createUser: internal.auth.createUser, onSignIn: internal.auth.onSignIn }, env);
+} = setupAuth(components, internal.auth, env);
 
 export { expireDesktop } from "@disposabl/kit/server/auth/desktop";
 export const { startDesktop, desktopStatus, approveDesktop, takeDesktop } = desktopAuth(

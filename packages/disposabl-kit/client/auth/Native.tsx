@@ -3,9 +3,16 @@ import { InMemoryStorage } from '@convex-dev/auth/browser'
 import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/react'
 import { One, Slot } from 'one'
 import { Dialog } from 'one/ui'
-import type { ComponentType, ReactNode } from 'react'
-import type { ConnectionApi } from '../welcome/Mobile'
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import mobile, { type ConnectionApi } from '../welcome/Mobile'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from 'react'
 import { authenticationEnabled, mobileCallback } from '../../features'
 import { AppLogo } from '../AppLogo'
 import { Account, AuthForm } from './Form'
@@ -20,7 +27,11 @@ import {
   type Provider,
 } from './client'
 
-const mobile = One.platform === 'ios' || One.platform === 'android'
+if (process.env.ONE_PLATFORM === 'macos') {
+  void import('@disposabl/kit/macos').then(({ AppMenu }) => AppMenu.install())
+}
+
+const useMobileScheme = mobile?.useScheme ?? (() => undefined)
 
 function tokenStorage(): TokenStorage {
   const memory = new InMemoryStorage()
@@ -46,15 +57,16 @@ function tokenStorage(): TokenStorage {
   }
 }
 
-function MobileSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
-  const config = useQuery(api.providers)
+type SignInProps = { api: AuthApi; loading: boolean; config?: AuthApi['providers']['_returnType'] }
+
+function MobileSignIn({ api, loading, config }: SignInProps) {
   const [mode, setMode] = useState<Mode>('sign-in')
   const startGoogle = useMutation(api.startSignInWithGoogle)
   const startApple = useMutation(api.startSignInWithApple)
   const finishGoogle = useMutation(api.completeSignInWithGoogle)
   const finishApple = useMutation(api.completeSignInWithApple)
   const { setSession } = useAuthActions()
-  const supported = mobile && typeof One.Browser?.openAuthSession === 'function'
+  const supported = typeof One.Browser?.openAuthSession === 'function'
 
   async function signIn(provider: Provider) {
     if (!config?.[provider] || !supported) return
@@ -90,8 +102,7 @@ function MobileSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
 
 type Request = AuthApi['startDesktop']['_returnType'] & { privateKey: CryptoKey; url: string }
 
-function DesktopSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
-  const config = useQuery(api.providers)
+function DesktopSignIn({ api, loading, config }: SignInProps) {
   const start = useMutation(api.startDesktop)
   const take = useMutation(api.takeDesktop)
   const refresh = useMutation(api.refreshSession)
@@ -221,12 +232,11 @@ function DesktopSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
   )
 }
 
-function CloseButton({ onClose }: { onClose: () => void }) {
-  const scheme = useMobileScheme()
+function CloseButton({ onClose, scheme }: { onClose: () => void; scheme?: string }) {
   const style = {
     position: 'absolute',
-    right: -12,
-    top: mobile ? -32 : -10,
+    right: mobile ? 0 : -12,
+    top: mobile ? 0 : -10,
     width: 48,
     height: 48,
   } as const
@@ -268,27 +278,24 @@ function CloseButton({ onClose }: { onClose: () => void }) {
   )
 }
 
-type HomeOptions = { home: ComponentType<{ actions?: ReactNode }>; connections: ConnectionApi }
+type HomeOptions = { home: ComponentType<{ actions?: ReactNode }> }
+type NativeApi = { auth: AuthApi; platformKeys: ConnectionApi }
 
-function Menu({
+function ConnectedHome({
   home: Home,
-  connections,
-  api,
-  site,
-  signedIn = false,
-  loading = false,
-}: HomeOptions & {
-  api: AuthApi
-  site?: string
-  signedIn?: boolean
-  loading?: boolean
-}) {
+  auth: api,
+  platformKeys: connections,
+}: HomeOptions & NativeApi) {
+  const { isAuthenticated: signedIn, isLoading: loading } = useConvexAuth()
+  const methods = useQuery(api.providers)
+  const site = methods?.site
   const scheme = useMobileScheme()
   const [open, setOpen] = useState(false)
   useEffect(() => {
     if (mobile) setOpen(false)
   }, [signedIn])
   const { action, dismiss } = useDialogClose(() => setOpen(false))
+  if (methods?.enabled === false) return <OfflineHome home={Home} />
   return (
     <Dialog.Root
       open={open}
@@ -296,7 +303,7 @@ function Menu({
       presentation={mobile ? 'sheet' : 'adaptive'}
     >
       {mobile ? (
-        <MobileScreen
+        <mobile.Screen
           api={api}
           connections={connections}
           home={Home}
@@ -332,7 +339,7 @@ function Menu({
         <Dialog.Popup
           className={mobile ? 'mobile-' + scheme : undefined}
           style={{
-            padding: mobile ? '38px 22px 24px' : 24,
+            padding: mobile ? '6px 22px 24px' : 24,
             paddingBottom: 'calc(24px + env(safe-area-inset-bottom, 0px))',
             ...(mobile ? { borderTopLeftRadius: 28, borderTopRightRadius: 28 } : {}),
             backgroundColor: 'var(--app-background)',
@@ -347,21 +354,22 @@ function Menu({
                   width: '100%',
                   alignItems: 'center',
                   flexDirection: 'column',
+                  paddingTop: mobile ? 32 : 0,
                   marginBottom: 10,
                 }}
               >
                 <AppLogo />
-                <CloseButton onClose={dismiss} />
+                <CloseButton onClose={dismiss} scheme={scheme} />
               </div>
               {signedIn && !loading ? (
                 <Account api={api} desktop={!mobile} />
               ) : mobile ? (
                 <>
-                  <MobileSignIn api={api} loading={loading} />
-                  <Agreement site={site} />
+                  <MobileSignIn api={api} loading={loading} config={methods} />
+                  <mobile.Agreement site={site} />
                 </>
               ) : (
-                <DesktopSignIn api={api} loading={loading} />
+                <DesktopSignIn api={api} loading={loading} config={methods} />
               )}
             </CancelAction.Provider>
           )}
@@ -371,40 +379,22 @@ function Menu({
   )
 }
 
-// Only phone builds need the example art and the mobile settings sheet.
-const { MobileScreen, Agreement, MobileLayout, useMobileScheme } = (
-  process.env.ONE_PLATFORM === 'ios' || process.env.ONE_PLATFORM === 'android'
-    ? require('../welcome/Mobile')
-    : { useMobileScheme: () => undefined }
-) as typeof import('../welcome/Mobile')
-
-function OfflineHome({ home: Home, connections }: HomeOptions) {
-  return mobile ? <MobileScreen home={Home} connections={connections} /> : <Home />
+function OfflineHome({ home: Home }: HomeOptions) {
+  return mobile ? <mobile.Screen home={Home} /> : <Home />
 }
 
-function ConnectedHome({ api, ...props }: HomeOptions & { api: AuthApi }) {
-  const { isAuthenticated, isLoading } = useConvexAuth()
-  const methods = useQuery(api.providers)
-  if (methods?.enabled === false) return <OfflineHome {...props} />
-  return (
-    <Menu
-      {...props}
-      api={api}
-      site={methods?.site}
-      signedIn={isAuthenticated}
-      loading={isLoading}
-    />
-  )
-}
-
-const AccountApi = createContext<AuthApi | null>(null)
+const AccountApi = createContext<NativeApi | null>(null)
 
 export function NativeHome(props: HomeOptions) {
   const api = useContext(AccountApi)
-  return api ? <ConnectedHome {...props} api={api} /> : <OfflineHome {...props} />
+  return api ? (
+    <ConnectedHome {...props} auth={api.auth} platformKeys={api.platformKeys} />
+  ) : (
+    <OfflineHome {...props} />
+  )
 }
 
-export function NativeLayout({ api }: { api: AuthApi }) {
+export function NativeLayout({ api }: { api: NativeApi }) {
   const client = useAppClient()
   useEffect(() => {
     if (!One.Updates.isEnabled) return
@@ -418,11 +408,11 @@ export function NativeLayout({ api }: { api: AuthApi }) {
   }, [])
 
   const [storage] = useState(() => (authenticationEnabled && client ? tokenStorage() : undefined))
-  const screen = mobile ? <MobileLayout /> : <Slot />
+  const screen = mobile ? <mobile.Layout /> : <Slot />
   if (!client) return screen
   if (!authenticationEnabled) return <ConvexProvider client={client}>{screen}</ConvexProvider>
   return (
-    <ConvexAuthProvider client={client} api={api} storage={storage} ambientSignIns={[]}>
+    <ConvexAuthProvider client={client} api={api.auth} storage={storage} ambientSignIns={[]}>
       <AccountApi.Provider value={api}>{screen}</AccountApi.Provider>
     </ConvexAuthProvider>
   )
