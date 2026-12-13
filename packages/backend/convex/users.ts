@@ -1,25 +1,27 @@
+import { providerLabel } from "@disposabl/kit/server/auth/providers";
 import { internalQuery } from "@disposabl/kit/server/lib/functions";
-import { getAuthUserId } from "@convex-dev/auth/server";
+import { ConvexError, v } from "convex/values";
+import { api, components } from "./_generated/api";
 import { query } from "./_generated/server";
-import { components, internal } from "./_generated/api";
-import { v } from "convex/values";
 
 export const me = internalQuery({
   platforms: true,
-  description: "Read your username.",
+  description: "Read your user ID, account label and username if set.",
   args: { userId: v.id("users") },
-  returns: v.object({ username: v.union(v.string(), v.null()) }),
-  handler: async (ctx, { userId }) => ({
-    username: await ctx.runQuery(components.authUsername.public.getUsername, { userId }),
-  }),
+  returns: v.object({ userId: v.id("users"), label: v.string(), username: v.union(v.string(), v.null()) }),
+  handler: async (ctx, { userId }) => {
+    const user = await ctx.db.get("users", userId);
+    if (!user) throw new ConvexError("Account unavailable");
+    const username = user.provider
+      ? null
+      : await ctx.runQuery(components.authUsername.public.getUsername, { userId });
+    // Connected apps get a stable ID and a label without the account's email.
+    return { userId, username, label: username ?? providerLabel(user.provider) };
+  },
 });
 
 export const viewer = query({
   args: {},
   returns: v.union(v.string(), v.null()),
-  handler: async (ctx): Promise<string | null> => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) return null;
-    return (await ctx.runQuery(internal.users.me, { userId })).username;
-  },
+  handler: async (ctx): Promise<string | null> => (await ctx.runQuery(api.auth.account, {}))?.label ?? null,
 });

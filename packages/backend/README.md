@@ -101,24 +101,14 @@ Check both settings when updating the dependency.
 ## Exposing an internal function
 
 Use the kit builders in a TypeScript module under `convex/`. For example,
-`convex/users.ts` exposes this query at `GET /api/users/me` and as the
-`users_me` MCP tool.
+[`users.me`](convex/users.ts) is available at `GET /api/users/me` and as the
+`users_me` MCP tool. Use `userId` as the stable identifier. Password accounts
+have a username. Google and Apple accounts return `username: null` and a
+provider label such as `"Apple account"`. Neither endpoint shares the email.
 
-```ts
-import { internalQuery } from "@disposabl/kit/server/lib/functions";
-import { v } from "convex/values";
-import { components } from "./_generated/api";
-
-export const me = internalQuery({
-  platforms: true,
-  description: "Read your username.",
-  args: { userId: v.id("users") },
-  returns: v.object({ username: v.union(v.string(), v.null()) }),
-  handler: async (ctx, { userId }) => ({
-    username: await ctx.runQuery(components.authUsername.public.getUsername, { userId }),
-  }),
-});
-```
+The app's `users.viewer` query returns the same display label as the account
+screen, including a verified email when available for social sign-in. It returns
+`null` when signed out. Display labels can change and need not be unique.
 
 Omit `platforms` or set it to `false` to keep a function private. Set it to
 `true` for both platforms, or select them individually with

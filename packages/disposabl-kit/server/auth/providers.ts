@@ -4,6 +4,12 @@ import type { authEnv } from "./install";
 
 type Environment = EnvFromDefinition<typeof authEnv> & { CONVEX_SITE_URL: string };
 
+export function providerLabel(provider?: string) {
+  if (provider === "apple") return "Apple account";
+  if (provider === "google") return "Google account";
+  return "Account";
+}
+
 function validateOrigin(url: URL) {
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (

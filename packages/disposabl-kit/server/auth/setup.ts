@@ -11,7 +11,7 @@ import {
 } from "convex/server";
 import { ConvexError, type PropertyValidators, v } from "convex/values";
 import { authenticationEnabled } from "../../features";
-import { providerSettings } from "./providers";
+import { providerLabel, providerSettings } from "./providers";
 
 type Components = {
   auth: Parameters<typeof setupConvexAuth>[0]["component"];
@@ -117,9 +117,10 @@ export function setupAuth(
       if (!userId) return null;
       const user = await ctx.db.get("users", userId);
       if (!user) return null;
-      const username = await ctx.runQuery(components.authUsername.public.getUsername, { userId });
-      const provider = user.provider === "apple" ? "Apple" : "Google";
-      return { username, label: username ?? user.verifiedEmail ?? provider + " account" };
+      const username = user.provider
+        ? null
+        : await ctx.runQuery(components.authUsername.public.getUsername, { userId });
+      return { username, label: username ?? user.verifiedEmail ?? providerLabel(user.provider) };
     },
   });
   return {
