@@ -1,11 +1,6 @@
-import { NativeAuth } from '@disposabl/kit/client/auth/native'
-import { api } from '../../../packages/backend/convex/_generated/api'
+import { NativeAuthMenu } from '@disposabl/kit/client/auth/native'
 import Home from '../components/Home'
 
 export default function Index() {
-  return (
-    <NativeAuth api={api.auth} url={process.env.VITE_CONVEX_URL}>
-      {(menu) => <Home actions={menu} />}
-    </NativeAuth>
-  )
+  return <Home actions={<NativeAuthMenu />} />
 }

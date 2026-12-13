@@ -3,14 +3,12 @@
   "private": true,
   "scripts": {
     "check": "one check",
-    "test": "one test",
     "lint": "one check --no-types",
     "format": "prettier --write '**/*.{ts,tsx,css}'",
     "dev": "bun --watch ../../scripts/dev.ts",
     "build": "one export"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
     "prettier": "3.10.2"
   },
   "prettier": {

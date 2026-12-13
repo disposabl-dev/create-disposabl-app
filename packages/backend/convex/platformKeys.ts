@@ -7,7 +7,7 @@ import { env } from "./_generated/server";
 const platforms = createPlatforms(components.mcp, modules, {
   name: project.name,
   version: "0.1.0",
-  consentUrl: new URL("/connect", env.SITE_URL ?? env.CONVEX_SITE_URL).href,
+  consentUrl: new URL("/connect", env.CONVEX_SITE_URL).href,
 });
 
 export const { registerRoutes } = platforms;

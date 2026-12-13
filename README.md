@@ -28,9 +28,11 @@ Copy [`.env.example`](.env.example) to `.env.local` at the project root. Set `CO
 
 See the [backend guide](packages/backend/README.md) to create a deployment. GitHub Actions gets the production URL from the deployment automatically.
 
+For new static pages, list their clean URLs in [the HTTP router](packages/backend/convex/http.ts). For example, pass `["/about"]` as the third argument to `createHttpRouter` to serve `about.html` at `/about` on Convex.
+
 ## Accounts and API access
 
-Set `name` in [disposabl.json](disposabl.json) to change the name shown in the app, on the login and consent pages, and in MCP clients.
+Set `name` in [disposabl.json](disposabl.json) to change the name shown in the app, on the login and consent pages, and in MCP clients. Replace [app-icon.png](apps/app/public/app-icon.png) to change the logo.
 
 Include `"authentication"` in `features` for accounts, desktop browser sign-in and authenticated API access. Omit it to run the app without sign-in. See [authentication setup](packages/backend/README.md#authentication) for provider settings and how to change this later.
 
@@ -50,9 +52,9 @@ Native builds and over-the-air updates use the same Convex deployment as the pro
 
 ## GitHub Actions
 
-The [pipeline](.github/workflows/pipeline.yml) runs checks and tests before building the app.
+The [pipeline](.github/workflows/pipeline.yml) runs checks before building the app.
 
-- **Pull requests** deploy only a web preview. Set the repository secret `CONVEX_DEPLOY_KEY_PREVIEW` to a [Convex preview deploy key](https://docs.convex.dev/production/multiple-deployments). Each PR reuses its own `<branch>-<number>` deployment, for example `feat-search-42` for branch `feat/search` on PR #42. The workflow summary links to the preview. Forks and repositories without a preview key only build and test the website.
+- **Pull requests** deploy only a web preview. Set the repository secret `CONVEX_DEPLOY_KEY_PREVIEW` to a [Convex preview deploy key](https://docs.convex.dev/production/multiple-deployments). Each PR reuses its own `<branch>-<number>` deployment, for example `feat-search-42` for branch `feat/search` on PR #42. The workflow summary links to the preview. Forks and repositories without a preview key check and build the website without deploying it.
 - **Merges and direct pushes to `main`** build the website and the selected native apps. Set `CONVEX_DEPLOY_KEY` to the production deploy key to publish the website and its Convex backend. Native builds are uploaded as workflow artifacts. Only these pushes can publish signed mobile updates.
 
 Artifact filenames use the app name from `disposabl.json`, which defaults to `Disposabl`.

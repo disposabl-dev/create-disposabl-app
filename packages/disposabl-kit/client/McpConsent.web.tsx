@@ -7,7 +7,7 @@ import { useState, type ReactNode } from 'react'
 
 type McpApi = ApiFromModules<{ mcp: ReturnType<McpServer['api']> }>['mcp']
 
-type ConsentProps = {
+export type ConsentProps = {
   api: Pick<McpApi, 'getAuthRequest' | 'authorize'>
   requestId: string
   signedOut: ReactNode

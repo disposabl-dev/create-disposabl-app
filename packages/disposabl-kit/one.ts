@@ -1,3 +1,17 @@
+import { resolveSync, type BunPlugin } from "bun";
+
+// One follows Convex's source maps on native. Resolve its .js specifiers
+// against the original TypeScript files just as Bun does on the web.
+const convexImports: BunPlugin = {
+  name: "convex-imports",
+  setup(build) {
+    build.onResolve({ filter: /\.js$/ }, ({ importer, path, resolveDir }) => {
+      if (importer.includes("/convex/src/"))
+        return { path: resolveSync(path, resolveDir) };
+    });
+  },
+};
+
 const supported = ["web", "android", "ios", "macos"] as const;
 
 type Project = {
@@ -39,12 +53,17 @@ export function resolveApp({
   return {
     targets,
     options: {
+      bun: { plugins: [convexImports] },
       app: {
         name,
         scheme,
         icon: { source: "./public/app-icon.png", backgroundColor: "#F8F5EF" },
       },
-      web: { defaultRenderMode: "ssg", hydrate: "load", linkPrefetch: "viewport" },
+      web: {
+        defaultRenderMode: "ssg",
+        hydrate: "load",
+        linkPrefetch: "viewport",
+      },
       native:
         apple || android
           ? {

@@ -5,7 +5,7 @@ import { useAuthActions } from '@convex-dev/auth/react'
 import { useMutation, useQuery } from 'convex/react'
 import { useState, type ReactNode } from 'react'
 import project from '../../../../disposabl.json'
-import type { AuthApi, Mode, Social } from './types'
+import type { AuthApi, Mode, Social } from './client'
 
 type Props = {
   mode: Mode

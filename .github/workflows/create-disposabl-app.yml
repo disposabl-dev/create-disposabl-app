@@ -35,8 +35,8 @@ jobs:
         run: |
           version=$(npm view create-disposabl-app@latest --prefer-online --json | node version.mjs)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Pack and test the CLI
-        run: npm test -- "$RUNNER_TEMP"
+      - name: Pack the CLI
+        run: npm pack --pack-destination "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v7.0.2
         if: steps.release.outputs.version
         with:

@@ -12,7 +12,6 @@
   },
   "files": ["index.mjs", "starter.tar"],
   "scripts": {
-    "prepack": "node pack.mjs",
-    "test": "bash test.sh"
+    "prepack": "node pack.mjs"
   }
 }

@@ -38,7 +38,13 @@ export function AccountDialog({
       }}
     >
       <div className="auth-card">
-        <button className="auth-close" type="button" aria-label="Close" onClick={close}>
+        <button
+          className="auth-close"
+          type="button"
+          data-choice="close"
+          aria-label="Close"
+          onClick={close}
+        >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path
               d="M3.5 3.5l9 9m0-9-9 9"

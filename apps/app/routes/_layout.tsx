@@ -1,17 +1,6 @@
-import { One, Slot } from 'one'
-import { useEffect } from 'react'
+import { NativeLayout } from '@disposabl/kit/client/auth/native'
+import { api } from '../../../packages/backend/convex/_generated/api'
 
 export default function Layout() {
-  useEffect(() => {
-    if (!One.Updates.isEnabled) return
-
-    // Stage verified updates for the next launch. Offline starts use the installed app.
-    const download = () => void One.Updates.fetch().catch(() => {})
-    download()
-    return One.AppState.subscribe((state) => {
-      if (state === 'active') download()
-    })
-  }, [])
-
-  return <Slot />
+  return <NativeLayout api={api.auth} />
 }

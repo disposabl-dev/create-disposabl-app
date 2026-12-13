@@ -8,7 +8,6 @@ import type apple from "@convex-dev/auth/components/apple/convex.config.js";
 
 const optional = v.optional(v.string());
 export const authEnv = {
-  SITE_URL: optional,
   AUTH_GOOGLE_CLIENT_ID: optional,
   AUTH_GOOGLE_CLIENT_SECRET: optional,
   AUTH_APPLE_CLIENT_ID: optional,

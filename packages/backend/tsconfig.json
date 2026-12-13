@@ -1,5 +1,0 @@
-{
-  "extends": "./convex/tsconfig.json",
-  "compilerOptions": { "types": ["bun", "node"] },
-  "include": ["scripts/**/*.ts", "tests/**/*.ts"]
-}

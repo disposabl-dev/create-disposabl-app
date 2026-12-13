@@ -8,7 +8,9 @@ bun run generate:platforms
 bunx convex dev --once
 ```
 
-Commit the generated files and keep `.env.local` private. For local development,
+Commit the generated API types and keep `.env.local` private. Convex agent
+skills are local to your checkout. Run `bunx convex ai-files install` in this
+package to refresh them. For local development,
 use the [root environment file](../../.env.example). Copy the deployment name
 from Convex’s `CONVEX_DEPLOYMENT` and use its `CONVEX_URL` value for
 `VITE_CONVEX_URL`. Run `bun run dev` from the project root.
@@ -42,9 +44,12 @@ Still-valid sessions and keys may work again when the feature returns.
 After either change, push the backend and rebuild the web and native apps.
 
 Convex hosting and the pipeline supply the deployment URL automatically
-for web, native and over-the-air builds. Set `SITE_URL`
-on Convex to the web app's HTTPS origin if it differs from `CONVEX_SITE_URL`.
-HTTP loopback is for local testing. A second device needs a reachable URL.
+for web, native and over-the-air builds. Sign-in and consent use
+the deployment’s built-in `CONVEX_SITE_URL`.
+The local One server supports username and password sign-in. For social sign-in,
+desktop approval and MCP consent, run `bun run upload:web` from `packages/backend`
+after deploying the backend and open the resulting site. A second device needs
+a reachable URL.
 
 The homepage opens under the sign-up dialog at `/get-started`, `/signup` and
 `/sign-up`. The sign-in dialog opens at `/login`, `/signin` and `/sign-in`,
@@ -57,7 +62,7 @@ no email recovery or automatic linking of accounts by email.
 
 Set these variables only on the Convex deployment. Each button requires a
 complete configuration and a supported browser or native system auth session.
-For browser sign-in, the current origin must match `SITE_URL` or its default.
+For browser sign-in, the current origin must match `CONVEX_SITE_URL`.
 
 | Provider | Convex environment variables | Registered return URL |
 | --- | --- | --- |
@@ -169,21 +174,9 @@ key or OAuth. OAuth grants apply only to the requested MCP tools.
 For Convex hosting, push the backend to your selected development or preview
 deployment first. Then run `bun run upload:web` from `packages/backend`.
 The hosting CLI supplies the deployment's `VITE_CONVEX_URL` to the web build.
-Consent defaults to `$CONVEX_SITE_URL/connect`, so no extra variables are
-needed when the app and the HTTP actions share an origin. The backend serves
-`/connect` and `/login` with framing disabled. The `bun run deploy`
-command deploys the backend and web app together and targets production by
-default.
-
-For a separately hosted web app, configure both origins explicitly.
-
-1. Set `SITE_URL` on the Convex deployment to the web app origin, for example
-   `bunx convex env set SITE_URL https://app.example.com`.
-2. Set `VITE_CONVEX_URL` to the matching Convex client URL
-   when running or building the web app. Use origins reachable from the
-   browser, including when opening the link on a phone.
-3. Serve `/connect` and `/login` from the web app with `Content-Security-Policy: frame-ancestors 'none'`.
-   The static export includes `_headers` for hosts that support it.
+Consent opens at `$CONVEX_SITE_URL/connect`. The backend serves `/connect`
+and `/login` with framing disabled. The `bun run deploy` command deploys
+the backend and web app together and targets production by default.
 
 The consent page uses the app's name, theme, and current Convex Auth session.
 For a pending request, signed-out users go to `/login` with the original

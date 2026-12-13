@@ -89,14 +89,13 @@ export function setupAuth(
     usernameComponent: components.authUsername,
   }).attachUserCallbacks(callbacks);
   // With no allowed origins the library declines all start requests.
-  const origins = [site, new URL(settings.mobileReturn).origin];
   const googleAuth = setupGoogle(auth, {
     component: components.authGoogle,
-    allowedRedirectOrigins: google ? origins : [],
+    allowedRedirectOrigins: google ? [site] : [],
   }).attachUserCallbacks(callbacks);
   const appleAuth = setupApple(auth, {
     component: components.authApple,
-    allowedRedirectOrigins: apple ? origins : [],
+    allowedRedirectOrigins: apple ? [site] : [],
   }).attachUserCallbacks(callbacks);
 
   const providers = queryGeneric({

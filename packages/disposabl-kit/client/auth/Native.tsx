@@ -1,14 +1,14 @@
 import { ConvexAuthProvider, useAuthActions, type TokenStorage } from '@convex-dev/auth/react'
 import { InMemoryStorage } from '@convex-dev/auth/browser'
-import { ConvexReactClient, useConvexAuth, useMutation, useQuery } from 'convex/react'
-import { One } from 'one'
+import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/react'
+import { One, Slot } from 'one'
 import { Dialog } from 'one/ui'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { authenticationEnabled, mobileCallback } from '../../features'
 import { AppLogo } from '../AppLogo'
 import { Account, AuthForm } from './Form'
 import { deviceKeys, openSession } from './transfer'
-import type { AuthApi, Mode, Provider } from './types'
+import { client, type AuthApi, type Mode, type Provider } from './client'
 
 const mobile = One.platform === 'ios' || One.platform === 'android'
 
@@ -267,31 +267,38 @@ function ConnectedMenu({ api }: { api: AuthApi }) {
   return <Menu api={api} signedIn={isAuthenticated} loading={isLoading} />
 }
 
-export function NativeAuth({
-  url,
-  api,
-  children,
-}: {
-  url?: string
-  api: AuthApi
-  children: (menu: ReactNode) => ReactNode
-}) {
-  const [storage] = useState(() =>
-    authenticationEnabled && url ? tokenStorage() : new InMemoryStorage(),
-  )
-  const [client, setClient] = useState<ConvexReactClient>()
+const AccountApi = createContext<AuthApi | null>(null)
+
+export function NativeAuthMenu() {
+  const api = useContext(AccountApi)
+  return api ? <ConnectedMenu api={api} /> : null
+}
+
+export function NativeLayout({ api }: { api: AuthApi }) {
   useEffect(() => {
-    if (!url || !authenticationEnabled) return
-    const convex = new ConvexReactClient(url)
-    setClient(convex)
-    return () => {
-      void convex.close()
-    }
-  }, [url])
-  if (!authenticationEnabled || !url || !client) return children(null)
+    if (!One.Updates.isEnabled) return
+
+    // Stage verified updates for the next launch. Offline starts use the installed app.
+    const download = () => void One.Updates.fetch().catch(() => {})
+    download()
+    return One.AppState.subscribe((state) => {
+      if (state === 'active') download()
+    })
+  }, [])
+
+  const [storage] = useState(() => (authenticationEnabled && client ? tokenStorage() : undefined))
+  if (!client) return <Slot />
+  if (!authenticationEnabled)
+    return (
+      <ConvexProvider client={client}>
+        <Slot />
+      </ConvexProvider>
+    )
   return (
     <ConvexAuthProvider client={client} api={api} storage={storage} ambientSignIns={[]}>
-      {children(<ConnectedMenu api={api} />)}
+      <AccountApi.Provider value={api}>
+        <Slot />
+      </AccountApi.Provider>
     </ConvexAuthProvider>
   )
 }

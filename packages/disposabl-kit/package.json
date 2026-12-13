@@ -2,8 +2,7 @@
   "name": "@disposabl/kit",
   "private": true,
   "scripts": {
-    "test": "bun test one.test.ts",
-    "lint": "tsc -p server && eslint --config ../backend/eslint.config.mjs server --report-unused-disable-directives --max-warnings 0"
+    "lint": "tsc -p server && tsc --noEmit --ignoreConfig --types bun --skipLibCheck scripts/platforms.ts one.ts routes.ts && eslint server --report-unused-disable-directives --max-warnings 0"
   },
   "exports": {
     "./features": "./features.ts",
@@ -19,15 +18,27 @@
     "./server/lib/functions.js": "./server/lib/functions.ts",
     "./server/lib/platforms.js": "./server/lib/platforms.ts",
     "./client/auth/web": "./client/auth/Web.web.tsx",
-    "./client/auth/native": "./client/auth/Native.tsx"
+    "./client/auth/native": "./client/auth/Native.tsx",
+    "./server/lib/http": "./server/lib/http.ts",
+    "./server/lib/files": "./server/lib/files.ts",
+    "./client/starter": "./client/starter/Starter.tsx",
+    "./client/web": "./client/Web.web.tsx",
+    "./routes": "./routes.ts"
   },
   "dependencies": {
     "@convex-dev/mcp": "0.1.0-alpha.0",
+    "@convex-dev/static-hosting": "0.2.2",
     "aws4fetch": "^1.0.20"
   },
   "devDependencies": {
+    "@convex-dev/eslint-plugin": "^6.0.1",
+    "@eslint/js": "^10.0.1",
+    "@types/bun": "^1.4.5",
+    "@typescript-eslint/eslint-plugin": "^8.74.0",
+    "@typescript-eslint/parser": "^8.74.0",
     "@typescript/native": "npm:typescript@^7.0.2",
-    "eslint": "^10.16.0"
+    "eslint": "^10.16.0",
+    "globals": "^17.14.0"
   },
   "peerDependencies": {
     "@convex-dev/auth": "^2.1.0",

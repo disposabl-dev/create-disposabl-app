@@ -9,21 +9,22 @@ import {
 import { useSignInWithApple } from '@convex-dev/auth/methods/apple/react'
 import { useSignInWithGoogle } from '@convex-dev/auth/methods/google/react'
 import { useOauth } from '@convex-dev/auth/methods/oauth/react'
-import { ConvexReactClient, useConvexAuth, useMutation, useQuery } from 'convex/react'
+import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/react'
 import { Link, usePathname, useRouter, useSearchParams } from 'one'
 import {
   createContext,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import { authenticationEnabled } from '../../features'
+import { signupPaths } from '../../routes'
 import { Account, AuthForm, Credentials } from './Form'
 import { sealSession } from './transfer'
-import type { AuthApi, Mode } from './types'
+import { client, type AuthApi, type Mode } from './client'
 
 // Isolate a fresh desktop login from any browser account. Only OAuth state
 // survives the provider redirect, and only in the initiating tab.
@@ -49,45 +50,18 @@ function desktopStorage() {
   }
 }
 
-// undefined while connecting, null when authentication is unavailable.
-const Connection = createContext<
-  | {
-      api: AuthApi
-      storage?: ReturnType<typeof desktopStorage>
-    }
-  | null
-  | undefined
->(null)
+const Connection = createContext<{
+  api: AuthApi
+  storage?: ReturnType<typeof desktopStorage>
+} | null>(null)
 export const useWebAuth = () => useContext(Connection)
 
-export function WebAuthProvider({
-  url,
-  api,
-  children,
-}: {
-  url: string | null
-  api: AuthApi
-  children: ReactNode
-}) {
+export function WebAuthProvider({ api, children }: { api: AuthApi; children: ReactNode }) {
   const request = useSearchParams().get('request')
   const device = usePathname() === '/device' ? request : null
-  const [client, setClient] = useState<ConvexReactClient | null>()
   const storage = useMemo(desktopStorage, [device])
-  useLayoutEffect(() => {
-    if (!authenticationEnabled || !url) return
-    if (window.top !== window.self) {
-      setClient(null)
-      return
-    }
-    const convex = new ConvexReactClient(url)
-    setClient(convex)
-    return () => {
-      void convex.close()
-    }
-  }, [url])
-  if (!authenticationEnabled || !url || client === null) return children
-  if (client === undefined)
-    return <Connection.Provider value={undefined}>{children}</Connection.Provider>
+  if (!client || (typeof window !== 'undefined' && window.top !== window.self)) return children
+  if (!authenticationEnabled) return <ConvexProvider client={client}>{children}</ConvexProvider>
   return (
     <ConvexAuthProvider
       key={device ?? 'web'}
@@ -280,18 +254,30 @@ function ConnectedMenu({ api }: { api: AuthApi }) {
 
 export function WebAuthMenu() {
   const connection = useWebAuth()
-  if (!authenticationEnabled || connection === null) return null
-  return connection ? <ConnectedMenu api={connection.api} /> : <Menu signedIn={false} />
+  return connection ? <ConnectedMenu api={connection.api} /> : null
+}
+
+// Static HTML has no query string. Keep the first browser render identical,
+// while the provider above isolates device sessions from the very start.
+const subscribe = () => () => {}
+export function usePageParams() {
+  const params = useSearchParams()
+  const ready = useSyncExternalStore(
+    subscribe,
+    () => true,
+    () => false,
+  )
+  return ready ? params : null
 }
 
 export function WebAuthOverlay({ appName, returnTo }: { appName: string; returnTo?: string }) {
   const path = usePathname()
-  const params = useSearchParams()
+  const params = usePageParams()
   const device = path === '/device'
-  const request = params.get('request')
-  const signup = ['/sign-up', '/signup', '/get-started'].includes(path)
-  const initial = signup && !returnTo && params.get('mode') !== 'sign-in' ? 'sign-up' : 'sign-in'
-  const [mode, setMode] = useState<Mode>(initial)
+  const request = params?.get('request')
+  const signup = signupPaths.includes(path)
+  const initial = signup && !returnTo && params?.get('mode') !== 'sign-in' ? 'sign-up' : 'sign-in'
+  const [mode, setMode] = useState<Mode>()
   const connection = useWebAuth()
   if (!authenticationEnabled) return null
   return (
@@ -299,27 +285,25 @@ export function WebAuthOverlay({ appName, returnTo }: { appName: string; returnT
       label={appName + ' account'}
       onClose={device ? () => window.location.replace('/') : undefined}
     >
-      {device && !request ? (
+      {device && !params ? (
+        <p role="status">Checking request…</p>
+      ) : device && !request ? (
         <p role="status">
-          {params.has('complete')
+          {params?.has('complete')
             ? 'Desktop authorized. You can close this tab.'
             : 'Start sign-in from the desktop app.'}
         </p>
-      ) : device && connection === undefined ? (
-        <p role="status">Checking request…</p>
       ) : !connection ? (
         <Credentials
-          mode={mode}
+          mode={mode ?? initial}
           onMode={setMode}
           agreement={<LegalAgreement />}
-          unavailable={
-            connection === null ? 'Sign-in is unavailable. Check the app configuration.' : undefined
-          }
+          unavailable="Sign-in is unavailable. Check the app configuration."
         />
       ) : device && request && connection.storage ? (
         <DesktopApproval api={connection.api} request={request} token={connection.storage.token} />
       ) : (
-        <ActivePanel api={connection.api} mode={mode} returnTo={returnTo} />
+        <ActivePanel key={initial} api={connection.api} mode={initial} returnTo={returnTo} />
       )}
     </AccountDialog>
   )
