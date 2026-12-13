@@ -1,3 +1,4 @@
 {
-  "name": "My One app"
+  "name": "My One app",
+  "features": ["authentication"]
 }

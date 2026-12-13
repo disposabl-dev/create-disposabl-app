@@ -1,25 +1,8 @@
-import { internalMutation, internalQuery } from "@disposabl/kit/server/lib/functions";
+import { internalQuery } from "@disposabl/kit/server/lib/functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { query } from "./_generated/server";
 import { components, internal } from "./_generated/api";
 import { v } from "convex/values";
-
-/**
- * Create the user row for a new password account and return its id. This
- * example keeps no data in the row, but your app can put a profile here.
- */
-export const createUser = internalMutation({
-  args: {
-    method: v.object({
-      name: v.literal("usernamePassword"),
-      profile: v.object({}),
-    }),
-  },
-  returns: v.id("users"),
-  handler: async (ctx) => {
-    return await ctx.db.insert("users", {});
-  },
-});
 
 export const me = internalQuery({
   platforms: true,

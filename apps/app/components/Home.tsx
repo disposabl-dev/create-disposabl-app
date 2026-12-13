@@ -1,5 +1,5 @@
 import './theme.css'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import project from '../../../disposabl.json'
 
 const pageStyle = {
@@ -12,14 +12,27 @@ const pageStyle = {
   padding: 24,
   paddingTop: 'calc(24px + env(safe-area-inset-top, 0px))',
   paddingBottom: 'calc(24px + env(safe-area-inset-bottom, 0px))',
-} satisfies One.CSSProperties
+} as const
 
-export default function Home() {
+export default function Home({ actions }: { actions?: ReactNode }) {
   const [count, setCount] = useState(0)
 
   return (
     <main style={pageStyle}>
-      <h1 style={{ margin: '0 0 16px', fontSize: 34, lineHeight: '41px' }}>{project.name}</h1>
+      <header
+        style={{
+          display: 'flex',
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 12,
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: 24,
+        }}
+      >
+        <h1 style={{ margin: 0, fontSize: 34, lineHeight: '41px' }}>{project.name}</h1>
+        {actions}
+      </header>
       <button
         type="button"
         style={{

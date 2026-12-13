@@ -1,65 +1,15 @@
-import { ConvexAuthProvider } from '@convex-dev/auth/react'
-import { ConsentPage } from '@disposabl/kit/client/mcp-consent'
-import { ConvexReactClient } from 'convex/react'
-import { Head } from 'one'
-import { useEffect, useState, type ReactNode } from 'react'
+import { WebAuthMenu, WebAuthOverlay } from '@disposabl/kit/client/auth/web'
+import { useSearchParams } from 'one'
 import project from '../../../disposabl.json'
-import { api } from '../../../packages/backend/convex/_generated/api'
-import './theme.css'
+import { afterLogin } from './loginRedirect'
+import Home from './Home'
 
-export function AuthPage({ title, children }: { title: string; children: ReactNode }) {
-  const [inBrowser, setInBrowser] = useState<boolean>()
-  useEffect(() => setInBrowser(window.top === window.self), [])
-
+export default function AuthPage() {
+  const redirect = afterLogin(useSearchParams().get('redirectTo'))
   return (
     <>
-      <Head>
-        <title>{title}</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="no-referrer" />
-      </Head>
-      <ConsentPage appName={project.name}>
-        {inBrowser === undefined ? (
-          <p role="status">Loading…</p>
-        ) : inBrowser ? (
-          children
-        ) : (
-          <p role="status">Open this page in your browser to continue.</p>
-        )}
-      </ConsentPage>
+      <Home actions={<WebAuthMenu />} />
+      <WebAuthOverlay appName={project.name} returnTo={redirect === '/' ? undefined : redirect} />
     </>
   )
-}
-
-export function Session({
-  convexUrl,
-  children,
-}: {
-  convexUrl: string | null
-  children: ReactNode
-}) {
-  const [client, setClient] = useState<ConvexReactClient>()
-  useEffect(() => {
-    if (!convexUrl) return
-    const convex = new ConvexReactClient(convexUrl)
-    setClient(convex)
-    return () => {
-      void convex.close()
-    }
-  }, [convexUrl])
-
-  if (!convexUrl) return <p role="alert">Sign-in is unavailable. Contact the app owner.</p>
-  if (!client) return <p role="status">Checking session…</p>
-  return (
-    <ConvexAuthProvider client={client} api={api.auth} ambientSignIns={[]}>
-      {children}
-    </ConvexAuthProvider>
-  )
-}
-
-export function Redirect({ to }: { to: string }) {
-  useEffect(() => {
-    window.location.replace(to)
-  }, [to])
-  return <p role="status">Redirecting…</p>
 }

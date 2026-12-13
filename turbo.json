@@ -1,12 +1,12 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
-  "globalDependencies": ["disposabl.json"],
+  "globalDependencies": ["disposabl.json", "patches/**"],
   "tasks": {
     "check": { "dependsOn": ["^check"] },
     "test": { "dependsOn": ["^build"] },
     "lint": {},
     "format": { "cache": false },
-    "dev": { "cache": false, "persistent": true, "env": ["VITE_CONVEX_URL", "CONVEX_URL"] },
-    "build": { "dependsOn": ["^build"], "outputs": ["dist/**"], "env": ["VITE_CONVEX_URL", "CONVEX_URL"] }
+    "dev": { "cache": false, "persistent": true, "env": ["ONE_PUBLIC_CONVEX_URL", "VITE_CONVEX_URL", "CONVEX_URL"] },
+    "build": { "dependsOn": ["^build"], "outputs": ["dist/**"], "env": ["ONE_PUBLIC_CONVEX_URL", "VITE_CONVEX_URL", "CONVEX_URL"] }
   }
 }

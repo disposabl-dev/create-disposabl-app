@@ -1,3 +1,5 @@
+import { mobileReturn } from "@disposabl/kit/server/auth/providers";
+import { authenticationEnabled } from "@disposabl/kit/features";
 import { registerStaticRoutes } from "@convex-dev/static-hosting";
 import { httpRouter } from "convex/server";
 import { components } from "./_generated/api";
@@ -5,7 +7,10 @@ import { httpAction } from "./_generated/server";
 import { registerRoutes } from "./platformKeys";
 
 const http = httpRouter();
-registerRoutes(http);
+if (authenticationEnabled) {
+  registerRoutes(http);
+  http.route({ path: "/auth/mobile", method: "GET", handler: mobileReturn });
+}
 
 // Serve One's extensionless routes and their HTML files with the same headers.
 const authPage = httpAction(async (ctx, request) => {
@@ -27,7 +32,17 @@ const authPage = httpAction(async (ctx, request) => {
     },
   });
 });
-for (const path of ["/connect", "/connect.html", "/login", "/login.html"]) {
+for (const path of [
+  "/connect",
+  "/device",
+  "/login",
+  "/get-started",
+  "/sign-up",
+  "/signup",
+  "/sign-in",
+  "/signin",
+]) {
+  http.route({ path: path + ".html", method: "GET", handler: authPage });
   http.route({ path, method: "GET", handler: authPage });
 }
 registerStaticRoutes(http, components.staticHosting, { spaFallback: false });

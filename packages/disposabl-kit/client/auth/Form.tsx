@@ -1,0 +1,316 @@
+import './auth.css'
+import googleMark from './google.png'
+import { DEFAULT_MIN_PASSWORD_LENGTH } from '@convex-dev/auth/methods/username-password'
+import { useAuthActions } from '@convex-dev/auth/react'
+import { useMutation, useQuery } from 'convex/react'
+import { useState } from 'react'
+import type { AuthApi, Mode, Social } from './types'
+
+type Props = {
+  mode: Mode
+  onMode: (mode: Mode) => void
+}
+
+function message(error: {
+  error: string
+  retryAfterMs?: number
+  minimumLength?: number
+  maximumLength?: number
+}) {
+  switch (error.error) {
+    case 'USERNAME_TAKEN':
+      return 'That username is taken. Try another one.'
+    case 'USERNAME_TOO_SHORT':
+      return 'Enter a username.'
+    case 'USERNAME_TOO_LONG':
+      return 'Choose a shorter username.'
+    case 'USERNAME_HAS_INVALID_CHARACTERS':
+    case 'USERNAME_HAS_SURROUNDING_WHITESPACE':
+      return 'Check your username for spaces or special characters.'
+    case 'PASSWORD_TOO_SHORT':
+      return 'Use at least ' + error.minimumLength + ' characters.'
+    case 'PASSWORD_TOO_LONG':
+      return 'Use at most ' + error.maximumLength + ' characters.'
+    case 'PASSWORD_HAS_SURROUNDING_WHITESPACE':
+      return 'Remove spaces at the start or end of the password.'
+    case 'PASSWORD_TOO_COMMON':
+      return 'This password is too common. Choose a less predictable one.'
+    case 'RATE_LIMITED':
+      return (
+        'Too many attempts. Try again in ' +
+        Math.ceil((error.retryAfterMs ?? 1000) / 1000) +
+        ' seconds.'
+      )
+    case 'NOT_LOGGED_IN':
+      return 'Your session has ended. Sign in again.'
+    default:
+      return 'Check your username and password and try again.'
+  }
+}
+
+export function Credentials({
+  mode,
+  onMode,
+  submit,
+  social,
+  unavailable,
+}: Props & {
+  submit?: (username: string, password: string) => Promise<string | undefined>
+  social?: Social
+  unavailable?: string
+}) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string>()
+  const signup = mode === 'sign-up'
+  const disabled = !submit || pending
+  const hasSocial = social?.google || social?.apple
+  const alert = error || unavailable || social?.error
+
+  async function run(action: () => Promise<string | void>) {
+    if (disabled) return
+    setError(undefined)
+    setPending(true)
+    try {
+      const failure = await action()
+      if (failure) setError(failure)
+    } catch {
+      setError('Couldn’t sign in. Please try again.')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div className="auth-body">
+      <h2>{signup ? 'Create your account' : 'Sign in'}</h2>
+      {hasSocial && (
+        <>
+          {social.google && (
+            <button
+              type="button"
+              className="auth-social auth-provider"
+              disabled={disabled}
+              onClick={() => run(() => social.signIn('google'))}
+            >
+              <img width={20} height={20} src={googleMark} alt="" />
+              Sign in with Google
+            </button>
+          )}
+          {social.apple && (
+            <button
+              type="button"
+              className="auth-social auth-provider"
+              disabled={disabled}
+              onClick={() => run(() => social.signIn('apple'))}
+            >
+              <svg width={20} height={20} viewBox="18 15 20 21" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M28.2226562,20.3846154 C29.0546875,20.3846154 30.0976562,19.8048315 30.71875,19.0317864 C31.28125,18.3312142 31.6914062,17.352829 31.6914062,16.3744437 C31.6914062,16.2415766 31.6796875,16.1087095 31.65625,16 C30.7304687,16.0362365 29.6171875,16.640178 28.9492187,17.4494596 C28.421875,18.06548 27.9414062,19.0317864 27.9414062,20.0222505 C27.9414062,20.1671964 27.9648438,20.3121424 27.9765625,20.3604577 C28.0351562,20.3725366 28.1289062,20.3846154 28.2226562,20.3846154 Z M25.2929688,35 C26.4296875,35 26.9335938,34.214876 28.3515625,34.214876 C29.7929688,34.214876 30.109375,34.9758423 31.375,34.9758423 C32.6171875,34.9758423 33.4492188,33.792117 34.234375,32.6325493 C35.1132812,31.3038779 35.4765625,29.9993643 35.5,29.9389701 C35.4179688,29.9148125 33.0390625,28.9122695 33.0390625,26.0979021 C33.0390625,23.6579784 34.9140625,22.5588048 35.0195312,22.474253 C33.7773438,20.6382708 31.890625,20.5899555 31.375,20.5899555 C29.9804688,20.5899555 28.84375,21.4596313 28.1289062,21.4596313 C27.3554688,21.4596313 26.3359375,20.6382708 25.1289062,20.6382708 C22.8320312,20.6382708 20.5,22.5950413 20.5,26.2911634 C20.5,28.5861411 21.3671875,31.013986 22.4335938,32.5842339 C23.3476562,33.9129053 24.1445312,35 25.2929688,35 Z"
+                />
+              </svg>
+              Sign in with Apple
+            </button>
+          )}
+          <div className="auth-divider">
+            <div />
+            or
+            <div />
+          </div>
+        </>
+      )}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (submit) void run(() => submit(username, password))
+        }}
+      >
+        <label>
+          Username
+          <input
+            name="username"
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            required
+            disabled={disabled}
+            value={username}
+            onChange={(e) => setUsername(e.currentTarget.value)}
+          />
+        </label>
+        <label>
+          Password
+          <input
+            type="password"
+            name="password"
+            autoComplete={signup ? 'new-password' : 'current-password'}
+            placeholder={
+              signup ? 'At least ' + DEFAULT_MIN_PASSWORD_LENGTH + ' characters' : undefined
+            }
+            required
+            disabled={disabled}
+            value={password}
+            onChange={(e) => setPassword(e.currentTarget.value)}
+          />
+        </label>
+        {alert && <p role="alert">{alert}</p>}
+        <button className="auth-primary" disabled={disabled} type="submit">
+          {pending ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}
+        </button>
+      </form>
+      <div className="auth-switch">
+        <span>{signup ? 'Already have an account?' : 'New here?'}</span>
+        <button
+          type="button"
+          className="auth-link"
+          disabled={pending}
+          onClick={() => {
+            setPassword('')
+            setError(undefined)
+            onMode(signup ? 'sign-in' : 'sign-up')
+          }}
+        >
+          {signup ? 'Sign in' : 'Sign up'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function AuthForm({ api, social, ...props }: Props & { api: AuthApi; social?: Social }) {
+  const { setSession } = useAuthActions()
+  const signIn = useMutation(api.signInWithUsernamePassword)
+  const signUp = useMutation(api.signUpWithUsernamePassword)
+  return (
+    <Credentials
+      {...props}
+      social={social}
+      submit={async (username, password) => {
+        const authenticate = props.mode === 'sign-up' ? signUp : signIn
+        const result = await authenticate({ username, password })
+        if (result.status === 'error') return message(result.userError)
+        await setSession(result.tokens)
+      }}
+    />
+  )
+}
+
+export function Account({ api, desktop = false }: { api: AuthApi; desktop?: boolean }) {
+  const account = useQuery(api.account)
+  const { signOut } = useAuthActions()
+  const changePassword = useMutation(api.changePassword)
+  const [changing, setChanging] = useState(false)
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string>()
+  const [changed, setChanged] = useState(false)
+
+  function clear() {
+    setCurrent('')
+    setNext('')
+    setError(undefined)
+    setChanging(false)
+  }
+
+  async function save() {
+    if (pending) return
+    setPending(true)
+    setError(undefined)
+    try {
+      const result = await changePassword({
+        currentPassword: current,
+        newPassword: next,
+        signOutOtherSessions: true,
+      })
+      if (result.success) {
+        clear()
+        setChanged(true)
+      } else {
+        setError(
+          result.userError.error === 'INVALID_CREDENTIALS'
+            ? 'Incorrect current password.'
+            : message(result.userError),
+        )
+      }
+    } catch {
+      setError('Couldn’t update your password. Try again.')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div className="auth-body">
+      <h2>{changing ? 'Change password' : 'Your account'}</h2>
+      {account && (
+        <p>
+          Signed in as <strong>{account.label}</strong>
+        </p>
+      )}
+      {changed && <p role="status">Password changed. Other sessions have been signed out.</p>}
+      {changing ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            void save()
+          }}
+        >
+          <label>
+            Current password
+            <input
+              type="password"
+              name="current-password"
+              autoComplete="current-password"
+              required
+              value={current}
+              disabled={pending}
+              onChange={(e) => setCurrent(e.currentTarget.value)}
+            />
+          </label>
+          <label>
+            New password
+            <input
+              type="password"
+              name="new-password"
+              autoComplete="new-password"
+              required
+              placeholder={'At least ' + DEFAULT_MIN_PASSWORD_LENGTH + ' characters'}
+              value={next}
+              disabled={pending}
+              onChange={(e) => setNext(e.currentTarget.value)}
+            />
+          </label>
+          <p>Changing your password signs you out on other devices.</p>
+          {error && <p role="alert">{error}</p>}
+          <button type="submit" className="auth-primary" disabled={pending}>
+            {pending ? 'Saving…' : 'Save password'}
+          </button>
+          <button type="button" className="auth-link" disabled={pending} onClick={clear}>
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <>
+          {!desktop && account?.username && (
+            <button
+              type="button"
+              className="auth-social"
+              onClick={() => {
+                setChanged(false)
+                setChanging(true)
+              }}
+            >
+              Change password
+            </button>
+          )}
+          <button type="button" className="auth-primary" onClick={() => void signOut()}>
+            Sign out
+          </button>
+        </>
+      )}
+    </div>
+  )
+}

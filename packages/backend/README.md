@@ -15,6 +15,73 @@ without creating an account, run the auth query. It should return `false`.
 bunx convex run auth:isAuthenticated '{}'
 ```
 
+## Authentication
+
+The app and Convex read the same [disposabl.json](../../disposabl.json).
+
+```json
+{
+  "name": "My One app",
+  "features": ["authentication"]
+}
+```
+
+Remove `"authentication"` or omit `features` to hide the account UI and stop
+sign-in, refresh, desktop approvals and the authenticated HTTP API and MCP
+routes. Protected functions still require a user. The component registrations
+and tables stay in place so adding the feature again preserves existing accounts.
+Disabling the feature does not delete credentials or revoke existing sessions.
+Still-valid sessions and keys may work again when the feature returns.
+After either change, push the backend and rebuild the web and native apps.
+
+Set `ONE_PUBLIC_CONVEX_URL` or `VITE_CONVEX_URL` to the client URL when
+building the app. The web loader also accepts `CONVEX_URL`. Set `SITE_URL`
+on Convex to the web app's HTTPS origin if it differs from `CONVEX_SITE_URL`.
+HTTP loopback is for local testing. A second device needs a reachable URL.
+
+All six account aliases open signup over the homepage. The homepage sign-in
+link opens the returning-user form, as does a validated MCP consent request.
+Username and password work without extra provider credentials. Password
+changes require the current password and sign out other sessions. There is
+no email recovery or automatic linking of accounts by email.
+
+### Optional providers
+
+Set these variables only on the Convex deployment. Each button requires a
+complete configuration and a supported browser or native system auth session.
+For browser sign-in, the current origin must match `SITE_URL` or its default.
+
+| Provider | Convex environment variables | Registered return URL |
+| --- | --- | --- |
+| Google web client | `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` | `$CONVEX_SITE_URL/oauth/google/callback` |
+| Apple Services ID | `AUTH_APPLE_CLIENT_ID`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID`, `AUTH_APPLE_PRIVATE_KEY` (PEM from the .p8 file) | `$CONVEX_SITE_URL/oauth/apple/callback` |
+
+Apple requires a public HTTPS domain for its callback. iOS and Android use a
+system browser session. The backend passes only a one-time code from
+`/auth/mobile` to the fixed app callback. The initiating app keeps the matching
+state. Before distributing a fork, replace the starter scheme
+`app.disposabl.starter` in [features.ts](../disposabl-kit/features.ts) with a
+reverse DNS identifier you control. One also uses it as the Android application ID.
+
+### Desktop sign-in
+
+Choose **Continue in browser** or copy the sign-in link to a trusted browser
+on another device. Sign in, check the account, then enter the eight-character
+code from the requesting computer. Only approve a computer you intend to give
+account access to. Anyone controlling that computer can use the resulting session.
+
+The link contains a request ID. A fresh browser session is encrypted to the
+requesting app's temporary public key. The desktop proves possession of a
+separate secret to collect the result once, decrypts it and rotates the refresh
+token. The request expires after five minutes or five incorrect attempts.
+Native clients use the OS secure store where available and memory otherwise.
+
+Shared [client](../disposabl-kit/client/auth) and [server](../disposabl-kit/server/auth)
+code lives in the kit. Convex entry points and component imports stay in the
+backend for discovery and code generation. The [Bun patch](../../patches/convex-auth-optional-oauth.patch)
+for Convex Auth 2.1.0 makes the provider environment declarations optional so
+password-only deployments can start. Check it when updating the dependency.
+
 ## Exposing an internal function
 
 Use the kit builders in a TypeScript module under `convex/`. For example,
