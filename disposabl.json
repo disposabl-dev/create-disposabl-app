@@ -1,0 +1,8 @@
+{
+  "name": "Disposabl",
+  "id": "dev.disposabl.starter",
+  "scheme": "disposabl-starter",
+  "features": ["authentication"],
+  "platforms": ["web", "android", "ios", "macos"],
+  "updates": { "runtimeVersion": "1.0" }
+}

@@ -1,4 +1,17 @@
 {
   "name": "create-disposabl-app",
-  "private": true
+  "version": "3.0.0",
+  "description": "Create a Disposabl app from the One and Convex starter",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/disposabl-dev/create-disposabl-app.git",
+    "directory": "packages/create-disposabl-app"
+  },
+  "bin": {
+    "create-disposabl-app": "index.mjs"
+  },
+  "files": ["index.mjs", "starter.tar"],
+  "scripts": {
+    "prepack": "node pack.mjs"
+  }
 }
