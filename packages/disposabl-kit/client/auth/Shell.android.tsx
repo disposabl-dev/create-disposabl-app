@@ -1,12 +1,33 @@
 import { useEffect } from 'react'
-import { useReducedMotion, useWindowSize, useKeyboardValues } from 'one'
+import { useReducedMotion, useWindowSize, useKeyboardValues, useSystemScheme } from 'one'
 import { Android } from 'one/android'
 import { addAndroidBackHandler } from 'one/android/back'
 import { Button, Focus } from 'one/ui'
 import { useValue, Values } from 'one/values'
 import type { PanelProps } from './Native'
+import { Layout as MobileLayout } from '../welcome/Mobile'
 
-export { Layout, mobile } from '../welcome/Mobile'
+export { mobile } from '../welcome/Mobile'
+
+// Android chooses status bar icons from the system theme, even with an in-app override.
+export function Layout() {
+  const system = useSystemScheme()
+  return (
+    <>
+      <MobileLayout />
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          inset: '0 0 auto',
+          height: 'env(safe-area-inset-top, 0px)',
+          pointerEvents: 'none',
+          backgroundColor: system === 'dark' ? '#000' : '#faf9f6',
+        }}
+      />
+    </>
+  )
+}
 
 export function CloseButton({ onClose, scheme }: { onClose: () => void; scheme?: string }) {
   return (

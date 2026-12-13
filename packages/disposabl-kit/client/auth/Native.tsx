@@ -249,11 +249,19 @@ function ConnectedHome({ home: Home, api }: HomeOptions & { api: AuthApi }) {
   const site = methods?.site
   const scheme = useMobileScheme()
   const [open, setOpen] = useState(false)
+  // Let guests explore if restoring a session is slow. Submitting still waits for auth.
+  const [restoring, setRestoring] = useState(Boolean(mobile && loading))
+  useEffect(() => {
+    if (!restoring) return
+    if (!loading) return setRestoring(false)
+    const timer = setTimeout(() => setRestoring(false), 500)
+    return () => clearTimeout(timer)
+  }, [loading, restoring])
   useEffect(() => {
     if (mobile) setOpen(false)
   }, [signedIn])
   const { action, dismiss } = useDialogClose(() => setOpen(false))
-  if (mobile && loading && !open)
+  if (restoring && loading)
     return (
       <div
         className={'mobile-shell mobile-' + scheme}
