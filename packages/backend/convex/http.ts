@@ -7,16 +7,16 @@ import { registerRoutes } from "./platformKeys";
 const http = httpRouter();
 registerRoutes(http);
 
-// One exports /connect as connect.html. Serve both URLs with the consent
-// page's headers, keeping the root OAuth discovery paths on this router.
-const consent = httpAction(async (ctx) => {
+// Serve One's extensionless routes and their HTML files with the same headers.
+const authPage = httpAction(async (ctx, request) => {
+  const path = new URL(request.url).pathname;
   const page = await ctx.runQuery(components.staticHosting.lib.resolveAssetForHttp, {
-    path: "/connect.html",
+    path: path.endsWith(".html") ? path : `${path}.html`,
     spaFallback: false,
   });
-  if (!page?.storageUrl) return new Response("Consent page unavailable", { status: 503 });
+  if (!page?.storageUrl) return new Response("Page unavailable", { status: 503 });
   const html = await fetch(page.storageUrl);
-  if (!html.ok) return new Response("Consent page unavailable", { status: 502 });
+  if (!html.ok) return new Response("Page unavailable", { status: 502 });
   return new Response(html.body, {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
@@ -27,8 +27,9 @@ const consent = httpAction(async (ctx) => {
     },
   });
 });
-http.route({ path: "/connect", method: "GET", handler: consent });
-http.route({ path: "/connect.html", method: "GET", handler: consent });
+for (const path of ["/connect", "/connect.html", "/login", "/login.html"]) {
+  http.route({ path, method: "GET", handler: authPage });
+}
 registerStaticRoutes(http, components.staticHosting, { spaFallback: false });
 
 export default http;

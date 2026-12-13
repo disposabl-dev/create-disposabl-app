@@ -132,10 +132,9 @@ export function createPlatforms(
     });
   }
 
-  const config = { ...options, path: "/api/mcp" };
-  const server = new McpServer(component, { ...config, tools, scopes });
+  const server = new McpServer(component, { ...options, tools, scopes });
   // Personal keys may also grant API-only operations. Never advertise those to OAuth clients.
-  const keys = new McpServer(component, { ...config, tools: {}, scopes: keyScopes });
+  const keys = new McpServer(component, { ...options, tools: {}, scopes: keyScopes });
   // The plugin types only auth, but passes the full Convex context including runQuery.
   const auth = {
     getUserId: (ctx: Pick<ToolCtx, "auth">) => getAuthUserId(ctx as Parameters<typeof getAuthUserId>[0]),

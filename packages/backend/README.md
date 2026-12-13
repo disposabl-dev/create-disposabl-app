@@ -81,7 +81,7 @@ curl "$CONVEX_SITE_URL/api/items/save" -H "Authorization: Bearer $API_KEY" \
 
 ## MCP and browser consent
 
-Point the MCP client at `$CONVEX_SITE_URL/api/mcp`. It accepts a personal
+Point the MCP client at `$CONVEX_SITE_URL/mcp`. It accepts a personal
 key or OAuth. OAuth grants apply only to the requested MCP tools.
 
 For Convex hosting, push the backend to your selected development or preview
@@ -89,7 +89,7 @@ deployment first. Then run `bun run upload:web` from `packages/backend`.
 The hosting CLI supplies the deployment's `VITE_CONVEX_URL` to the web build.
 Consent defaults to `$CONVEX_SITE_URL/connect`, so no extra variables are
 needed when the app and the HTTP actions share an origin. The backend serves
-`/connect` and `/connect.html` with framing disabled. The `bun run deploy`
+`/connect` and `/login` with framing disabled. The `bun run deploy`
 command deploys the backend and web app together and targets production by
 default.
 
@@ -100,9 +100,11 @@ For a separately hosted web app, configure both origins explicitly.
 2. Set `VITE_CONVEX_URL` (or `CONVEX_URL`) to the matching Convex client URL
    when running or building the web app. Use origins reachable from the
    browser, including when opening the link on a phone.
-3. Serve `/connect` from the web app with `Content-Security-Policy: frame-ancestors 'none'`.
+3. Serve `/connect` and `/login` from the web app with `Content-Security-Policy: frame-ancestors 'none'`.
    The static export includes `_headers` for hosts that support it.
 
-The browser page uses the app's name and theme. It reuses the current
-Convex Auth session or lets an existing user sign in within the request.
-The agent receives the decision through its registered redirect URI.
+The consent page uses the app's name, theme, and current Convex Auth session.
+For a pending request, signed-out users go to `/login` with the original
+`/connect?request=…` path encoded in `redirectTo`. Signing in returns them to
+that request for an explicit decision. Only local consent requests are accepted
+as return paths. The agent receives the decision through its registered redirect URI.

@@ -55,6 +55,9 @@ export function McpConsent({ api, requestId, signedOut, account }: ConsentProps)
     )
   }
 
+  if (isLoading) return <p role="status">Checking session…</p>
+  if (!isAuthenticated) return <>{signedOut}</>
+
   const redirect = new URL(request.redirectUri)
   return (
     <>
@@ -74,24 +77,16 @@ export function McpConsent({ api, requestId, signedOut, account }: ConsentProps)
           <li key={name}>{description}</li>
         ))}
       </ul>
-      {isLoading ? (
-        <p role="status">Checking session…</p>
-      ) : isAuthenticated ? (
-        <>
-          {account}
-          {failed && <p role="alert">Couldn’t save your choice. Please try again.</p>}
-          <footer>
-            <button type="button" onClick={() => decide(false)}>
-              Deny
-            </button>
-            <button type="button" className="primary" onClick={() => decide(true)}>
-              Allow access
-            </button>
-          </footer>
-        </>
-      ) : (
-        signedOut
-      )}
+      {account}
+      {failed && <p role="alert">Couldn’t save your choice. Please try again.</p>}
+      <footer>
+        <button type="button" onClick={() => decide(false)}>
+          Deny
+        </button>
+        <button type="button" className="primary" onClick={() => decide(true)}>
+          Allow access
+        </button>
+      </footer>
     </>
   )
 }

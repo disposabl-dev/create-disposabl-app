@@ -75,7 +75,7 @@ async function setup() {
   const key = await signedIn.action(api.platformKeys.createApiKey, { name: "test" });
   const headers = { Authorization: `Bearer ${key.apiKey}`, "Content-Type": "application/json" };
   const rpc = async (method: string, params = {}) => {
-    const res = await t.fetch("/api/mcp", {
+    const res = await t.fetch("/mcp", {
       method: "POST",
       headers,
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
@@ -165,10 +165,19 @@ test("OAuth discovery and consent bind the decision to a signed-in user and a si
   const { t, signedIn } = await setup();
   const code_verifier = randomBytes(32).toString("base64url");
   const code_challenge = createHash("sha256").update(code_verifier).digest("base64url");
-  const discovery = await t.fetch("/.well-known/oauth-protected-resource/api/mcp");
-  expect((await discovery.json()).scopes_supported).not.toContain("items_save");
+  const discovery = await t.fetch("/.well-known/oauth-protected-resource/mcp");
+  const resource = await discovery.json();
+  expect(resource.resource).toBe(`${options.siteUrl}/mcp`);
+  expect(resource.scopes_supported).not.toContain("items_save");
+  const metadata = await t.fetch("/.well-known/oauth-authorization-server");
+  expect(await metadata.json()).toMatchObject({
+    registration_endpoint: `${options.siteUrl}/mcp/oauth/register`,
+    authorization_endpoint: `${options.siteUrl}/mcp/oauth/authorize`,
+    token_endpoint: `${options.siteUrl}/mcp/oauth/token`,
+    revocation_endpoint: `${options.siteUrl}/mcp/oauth/revoke`,
+  });
   const redirect_uri = "https://client.example/callback";
-  const registered = await t.fetch("/api/mcp/oauth/register", {
+  const registered = await t.fetch("/mcp/oauth/register", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ client_name: "Agent", redirect_uris: [redirect_uri] }),
@@ -184,7 +193,7 @@ test("OAuth discovery and consent bind the decision to a signed-in user and a si
       code_challenge,
       code_challenge_method: "S256",
     });
-    const res = await t.fetch(`/api/mcp/oauth/authorize?${query}`);
+    const res = await t.fetch(`/mcp/oauth/authorize?${query}`);
     const consent = new URL(res.headers.get("Location")!);
     expect(consent.origin + consent.pathname).toBe(options.consentUrl);
     const requestId = consent.searchParams.get("request")!;
@@ -201,7 +210,7 @@ test("OAuth discovery and consent bind the decision to a signed-in user and a si
     await expect(signedIn.action(api.platformKeys.authorize, decision)).rejects.toThrow("expired");
     if (!approve) continue;
 
-    const token = await t.fetch("/api/mcp/oauth/token", {
+    const token = await t.fetch("/mcp/oauth/token", {
       method: "POST",
       body: new URLSearchParams({
         grant_type: "authorization_code",
@@ -214,7 +223,7 @@ test("OAuth discovery and consent bind the decision to a signed-in user and a si
     expect(token.status).toBe(200);
     const { access_token } = await token.json();
     const headers = { Authorization: `Bearer ${access_token}` };
-    const listing = await t.fetch("/api/mcp", {
+    const listing = await t.fetch("/mcp", {
       method: "POST",
       headers,
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
