@@ -1,6 +1,7 @@
 import './Web.web.css'
 import { useRouter } from 'one'
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { Dialog } from 'one/ui'
+import type { ReactNode } from 'react'
 import { CancelAction, useDialogClose } from './client'
 import { AppLogo } from '../AppLogo'
 
@@ -13,51 +14,33 @@ export function AccountDialog({
   children: ReactNode
   onClose?: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const router = useRouter()
   const { action, dismiss } = useDialogClose(onClose ?? (() => router.replace('/')))
-  useLayoutEffect(() => {
-    const element = dialog.current
-    if (!element) return
-    // The static page already shows the dialog. Promote it to a modal before paint.
-    element.open = false
-    element.showModal()
-    return () => element.close()
-  }, [])
   return (
-    <dialog
+    <Dialog.Root
       open
-      className="auth-dialog"
-      aria-label={label}
-      ref={dialog}
-      onCancel={(event) => {
-        event.preventDefault()
-        dismiss()
+      onOpenChange={(open) => {
+        if (!open) dismiss()
       }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) dismiss()
-      }}
+      initialFocus="popup"
     >
-      <div className="auth-card">
-        <button
-          className="auth-close"
-          type="button"
-          data-choice="close"
-          aria-label="Close"
-          onClick={dismiss}
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M3.5 3.5l9 9m0-9-9 9"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-          </svg>
-        </button>
-        <AppLogo />
-        <CancelAction.Provider value={action}>{children}</CancelAction.Provider>
-      </div>
-    </dialog>
+      <Dialog.Viewport className="auth-overlay" aria-label={label}>
+        <Dialog.Backdrop className="auth-backdrop" />
+        <Dialog.Popup className="auth-dialog">
+          <Dialog.Close className="auth-close" data-choice="close" aria-label="Close">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M3.5 3.5l9 9m0-9-9 9"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+            </svg>
+          </Dialog.Close>
+          <AppLogo />
+          <CancelAction.Provider value={action}>{children}</CancelAction.Provider>
+        </Dialog.Popup>
+      </Dialog.Viewport>
+    </Dialog.Root>
   )
 }

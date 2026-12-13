@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { useReducedMotion, useWindowSize, useKeyboardValues } from 'one'
 import { Android } from 'one/android'
 import { addAndroidBackHandler } from 'one/android/back'
-import { Focus } from 'one/ui'
+import { Button, Focus } from 'one/ui'
 import { useValue, Values } from 'one/values'
 import type { PanelProps } from './Native'
 
@@ -53,7 +53,7 @@ function Sheet({ children, scheme, dismiss }: PanelProps) {
         backgroundColor: 'rgba(0,0,0,0.48)',
       }}
     >
-      <button
+      <Button
         aria-label="Dismiss"
         onClick={dismiss}
         style={{ flex: 1, backgroundColor: 'transparent', border: 0 }}

@@ -2,6 +2,7 @@ import './McpConsent.web.css'
 import { AccountDialog } from './auth/Dialog.web'
 import type { McpServer } from '@convex-dev/mcp'
 import { useAction, useConvexAuth, useQuery } from 'convex/react'
+import { Button } from 'one/ui'
 import type { ApiFromModules } from 'convex/server'
 import { useState, type ReactNode } from 'react'
 
@@ -78,12 +79,10 @@ export function McpConsent({ api, requestId, signedOut, account }: ConsentProps)
       {account}
       {submission === 'failed' && <p role="alert">Couldn’t save your choice. Please try again.</p>}
       <footer>
-        <button type="button" onClick={() => decide(false)}>
-          Deny
-        </button>
-        <button type="button" className="primary" onClick={() => decide(true)}>
+        <Button onClick={() => decide(false)}>Deny</Button>
+        <Button className="primary" onClick={() => decide(true)}>
           Allow access
-        </button>
+        </Button>
       </footer>
     </>
   )

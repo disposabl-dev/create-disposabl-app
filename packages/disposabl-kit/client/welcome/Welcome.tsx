@@ -1,6 +1,6 @@
 import './welcome.css'
 import { One, useUserScheme, useReducedMotion, useWindowSize, type ScrollHandle } from 'one'
-import { Menu, Scroll } from 'one/ui'
+import { Button, Menu, Scroll } from 'one/ui'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AppLogo } from '../AppLogo'
 import project from '../../../../disposabl.json'
@@ -10,7 +10,7 @@ import inbox from './inbox-zero.jpg'
 import studio from './pulse-studio.jpg'
 import scout from './codebase-scout.jpg'
 
-export const examples = [
+const examples = [
   [chef, 'Pocket Chef', 'Make your own software', 'Crea tu propio software'],
   [drift, 'Neon Drift', 'Build games for every screen', 'Crea juegos para todos'],
   [inbox, 'Inbox Zero', 'Run AI agents on autopilot', 'Automatiza tareas con IA'],
@@ -111,15 +111,14 @@ export function Welcome({
   return (
     <main aria-hidden={paused} className={'welcome mobile-' + scheme}>
       <header className="welcome-header">
-        <button
+        <Button
           className="welcome-brand"
-          type="button"
           aria-label={spanish ? 'Inicio' : 'Home'}
           onClick={onExplore}
         >
           <AppLogo size={28} />
           <strong>{project.name}</strong>
-        </button>
+        </Button>
         <Menu.Root>
           <Menu.Trigger className="welcome-language">
             <svg
@@ -181,9 +180,8 @@ export function Welcome({
               style={{ gap, padding: '0 ' + (width - cardWidth) / 2 + 'px' }}
             >
               {examples.map(([image, name], i) => (
-                <button
+                <Button
                   key={name}
-                  type="button"
                   className="welcome-card"
                   style={{ width: cardWidth, height: cardHeight }}
                   aria-label={name}
@@ -195,16 +193,16 @@ export function Welcome({
                   }}
                 >
                   <img src={image} alt="" />
-                </button>
+                </Button>
               ))}
             </div>
           </Scroll>
         </div>
       </div>
       <div className="welcome-footer">
-        <button type="button" className="welcome-continue" onClick={proceed}>
+        <Button className="welcome-continue" onClick={proceed}>
           {spanish ? 'Continuar' : 'Continue'}
-        </button>
+        </Button>
       </div>
     </main>
   )

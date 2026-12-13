@@ -10,8 +10,10 @@
   width: min(calc(100% - 20px), 364px);
   max-width: none;
   max-height: calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-  padding: 0;
-  margin: auto;
+  position: relative;
+  padding: 21px;
+  overflow: auto;
+  outline: none;
   border: 1px solid light-dark(#c1c9db, #46556c);
   border-radius: 14px;
   box-sizing: border-box;
@@ -19,25 +21,20 @@
   overscroll-behavior: contain;
   box-shadow: 0 16px 64px #050b1a24;
 }
-.auth-dialog[open]:not(:modal) {
+/* Show the static card until One moves the dialog to the top layer. */
+.auth-overlay[data-open]:not([open]) {
+  display: block;
   z-index: 2;
-  position: fixed;
-  inset: 0;
-  box-shadow: 0 0 0 100vmax light-dark(#101a3260, #010716ac);
 }
-.auth-dialog::backdrop {
-  background-color: light-dark(#101a3260, #010716ac);
+.auth-backdrop {
+  background: light-dark(#101a3260, #010716ac);
 }
-body:has(.auth-dialog[open]) {
+body:has(.auth-overlay[data-open]) {
   position: fixed;
   inset: 0;
   overflow: hidden;
 }
-.auth-card {
-  position: relative;
-  padding: 21px;
-}
-.auth-card > [role='status'],
+.auth-dialog > [role='status'],
 .mcp-consent > [role='status'] {
   display: grid;
   place-items: center;
@@ -47,7 +44,7 @@ body:has(.auth-dialog[open]) {
   text-align: center;
   font-size: 14px;
 }
-.auth-card > .app-logo {
+.auth-dialog > .app-logo {
   display: block;
   margin: 0 auto 8px;
 }
@@ -88,8 +85,7 @@ body:has(.auth-dialog[open]) {
 .auth-dialog .auth-body form {
   gap: 8px;
 }
-.auth-dialog .auth-body .auth-password,
-.auth-dialog .auth-body label {
+.auth-dialog .auth-body .auth-field {
   font-size: 12px;
   line-height: 16px;
   font-weight: 650;
@@ -108,7 +104,7 @@ body:has(.auth-dialog[open]) {
 .auth-dialog .auth-body .auth-provider {
   padding: 10px 12px;
 }
-.auth-dialog .auth-secret input,
+.auth-dialog .auth-secret .auth-input,
 .auth-dialog .auth-secret .auth-eye {
   min-height: 42px;
 }
@@ -193,31 +189,6 @@ body:has(.auth-dialog[open]) {
   color: var(--app-background);
 }
 
-.auth-dialog .auth-primary[aria-busy='true'] {
-  position: relative;
-}
-.auth-dialog .auth-primary[aria-busy='true']::after {
-  content: '';
-  position: absolute;
-  right: 16px;
-  top: calc(50% - 8px);
-  width: 12px;
-  height: 12px;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: auth-spin 0.8s linear infinite;
-}
-@keyframes auth-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .auth-dialog .auth-primary[aria-busy='true']::after {
-    animation: none;
-  }
-}
 .auth-dialog .auth-secret input:focus-visible {
   outline: none;
 }

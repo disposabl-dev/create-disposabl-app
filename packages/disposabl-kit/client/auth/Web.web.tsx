@@ -10,6 +10,7 @@ import { useSignInWithApple } from '@convex-dev/auth/methods/apple/react'
 import { useSignInWithGoogle } from '@convex-dev/auth/methods/google/react'
 import { useOauth } from '@convex-dev/auth/methods/oauth/react'
 import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/react'
+import { Field, Form, Input } from 'one/ui'
 import { Link, usePathname, useRouter, useSearchParams } from 'one'
 import {
   createContext,
@@ -167,9 +168,8 @@ function DesktopApproval({
         This will sign the requesting computer in as <strong>{account?.label}</strong>. Only approve
         a computer you trust.
       </p>
-      <form
-        onSubmit={async (event) => {
-          event.preventDefault()
+      <Form.Root
+        onFormSubmit={async () => {
           if (pending || !account) return
           setPending(true)
           setError(undefined)
@@ -192,26 +192,22 @@ function DesktopApproval({
           setPending(false)
         }}
       >
-        <label>
-          Code shown in the desktop app
-          <input
-            name="code"
+        <Field.Root className="auth-field" name="code">
+          <Field.Label>Code shown in the desktop app</Field.Label>
+          <Input
+            className="auth-input"
             value={code}
-            onChange={(e) => setCode(e.currentTarget.value)}
+            onValueChange={setCode}
             autoComplete="off"
             maxLength={8}
             required
           />
-        </label>
+        </Field.Root>
         {error && <p role="alert">{error}</p>}
-        <button
-          className="auth-primary"
-          type="submit"
-          disabled={!account || pending || code.length !== 8}
-        >
+        <Form.Submit className="auth-primary" disabled={!account || pending || code.length !== 8}>
           Authorize desktop
-        </button>
-      </form>
+        </Form.Submit>
+      </Form.Root>
     </div>
   )
 }

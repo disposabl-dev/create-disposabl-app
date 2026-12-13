@@ -3,6 +3,8 @@ import googleMark from './google.png'
 import { DEFAULT_MIN_PASSWORD_LENGTH } from '@convex-dev/auth/methods/username-password'
 import { useAuthActions } from '@convex-dev/auth/react'
 import { useMutation, useQuery } from 'convex/react'
+import { useReducedMotion } from 'one'
+import { Button, Field, Form, Input, Spinner } from 'one/ui'
 import { useState, type ReactNode } from 'react'
 import project from '../../../../disposabl.json'
 import { useCancel, type AuthApi, type Mode, type Social } from './client'
@@ -70,9 +72,9 @@ function PasswordField({
     name === 'password' ? 'Password' : name === 'new-password' ? 'New password' : 'Current password'
   const hint = 'At least ' + DEFAULT_MIN_PASSWORD_LENGTH + ' characters'
   return (
-    <div className="auth-password">
+    <Field.Root className="auth-field" name={name}>
       <div className="auth-password-label">
-        <label htmlFor={name}>{label}</label>
+        <Field.Label>{label}</Field.Label>
         {name === 'password' && (
           <span
             id="password-hint"
@@ -85,10 +87,9 @@ function PasswordField({
         )}
       </div>
       <div className="auth-secret">
-        <input
+        <Input
+          className="auth-input"
           type={visible ? 'text' : 'password'}
-          id={name}
-          name={name}
           aria-describedby={signup ? 'password-hint' : undefined}
           autoComplete={signup || name === 'new-password' ? 'new-password' : 'current-password'}
           autoCapitalize="none"
@@ -97,10 +98,9 @@ function PasswordField({
           required
           disabled={disabled}
           value={value}
-          onChange={(event) => onChange(event.currentTarget.value)}
+          onValueChange={onChange}
         />
-        <button
-          type="button"
+        <Button
           className="auth-eye"
           aria-label={(visible ? 'Hide ' : 'Show ') + label.toLowerCase()}
           onClick={() => setVisible(!visible)}
@@ -125,9 +125,9 @@ function PasswordField({
               </>
             )}
           </svg>
-        </button>
+        </Button>
       </div>
-    </div>
+    </Field.Root>
   )
 }
 
@@ -148,6 +148,7 @@ export function Credentials({
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string>()
   const signup = mode === 'sign-up'
+  const reduced = useReducedMotion()
   const inputsDisabled = !submit || pending || !!unavailable
   const actionsDisabled = inputsDisabled || waiting
   const ready =
@@ -177,19 +178,17 @@ export function Credentials({
       {hasSocial && (
         <>
           {social.google && (
-            <button
-              type="button"
+            <Button
               className="auth-social auth-provider"
               disabled={actionsDisabled}
               onClick={() => run(() => social.signIn('google'))}
             >
               <img width={20} height={20} src={googleMark} alt="" />
               Continue with Google
-            </button>
+            </Button>
           )}
           {social.apple && (
-            <button
-              type="button"
+            <Button
               className="auth-social auth-provider"
               disabled={actionsDisabled}
               onClick={() => run(() => social.signIn('apple'))}
@@ -201,7 +200,7 @@ export function Credentials({
                 />
               </svg>
               Continue with Apple
-            </button>
+            </Button>
           )}
           <div className="auth-divider">
             <div />
@@ -210,16 +209,15 @@ export function Credentials({
           </div>
         </>
       )}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault()
+      <Form.Root
+        onFormSubmit={() => {
           if (ready && submit) void run(() => submit(username, password))
         }}
       >
-        <label>
-          Username
-          <input
-            name="username"
+        <Field.Root className="auth-field" name="username">
+          <Field.Label>Username</Field.Label>
+          <Input
+            className="auth-input"
             placeholder="Username"
             autoComplete="username"
             autoCapitalize="none"
@@ -227,9 +225,9 @@ export function Credentials({
             required
             disabled={inputsDisabled}
             value={username}
-            onChange={(e) => setUsername(e.currentTarget.value)}
+            onValueChange={setUsername}
           />
-        </label>
+        </Field.Root>
         <PasswordField
           key={mode}
           name="password"
@@ -239,13 +237,17 @@ export function Credentials({
           disabled={inputsDisabled}
         />
         {alert && <p role="alert">{alert}</p>}
-        <button className="auth-primary" disabled={!ready} aria-busy={pending} type="submit">
+        <Form.Submit className="auth-primary" disabled={!ready} aria-busy={pending}>
           {signup ? 'Create account' : 'Continue'}
-        </button>
-      </form>
+          {pending && !reduced && (
+            <span className="auth-spinner">
+              <Spinner aria-label={signup ? 'Creating account' : 'Signing in'} />
+            </span>
+          )}
+        </Form.Submit>
+      </Form.Root>
       <div className="auth-switch">
-        <button
-          type="button"
+        <Button
           className="auth-link"
           data-choice={signup ? 'sign-in' : 'sign-up'}
           disabled={pending}
@@ -256,7 +258,7 @@ export function Credentials({
           }}
         >
           {signup ? 'Back to sign in' : 'Create an account'}
-        </button>
+        </Button>
       </div>
       {agreement}
     </div>
@@ -344,12 +346,7 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
       )}
       {changed && <p role="status">Password changed. Other sessions have been signed out.</p>}
       {changing ? (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            void save()
-          }}
-        >
+        <Form.Root onFormSubmit={save}>
           <PasswordField
             name="current-password"
             value={current}
@@ -359,15 +356,14 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
           <PasswordField name="new-password" value={next} onChange={setNext} disabled={pending} />
           <p>Changing your password signs you out on other devices.</p>
           {error && <p role="alert">{error}</p>}
-          <button type="submit" className="auth-primary" disabled={pending}>
+          <Form.Submit className="auth-primary" disabled={pending}>
             Save password
-          </button>
-        </form>
+          </Form.Submit>
+        </Form.Root>
       ) : (
         <>
           {!desktop && account?.username && (
-            <button
-              type="button"
+            <Button
               className="auth-social"
               onClick={() => {
                 setChanged(false)
@@ -375,11 +371,11 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
               }}
             >
               Change password
-            </button>
+            </Button>
           )}
-          <button type="button" className="auth-primary" onClick={() => void signOut()}>
+          <Button className="auth-primary" onClick={() => void signOut()}>
             Sign out
-          </button>
+          </Button>
         </>
       )}
     </div>

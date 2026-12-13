@@ -2,8 +2,7 @@ import { ConvexAuthProvider, useAuthActions, type TokenStorage } from '@convex-d
 import { InMemoryStorage } from '@convex-dev/auth/browser'
 import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/react'
 import { One } from 'one'
-import { Dialog } from 'one/ui'
-import type { ConnectionApi } from '../welcome/Mobile'
+import { Button, Dialog } from 'one/ui'
 import { CloseButton, Layout, mobile, Panel } from './Shell'
 import {
   createContext,
@@ -192,11 +191,10 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
             Enter this code in your browser within five minutes. Only approve a computer you trust.
           </p>
           <strong style={{ fontSize: 28, letterSpacing: 3 }}>{request.code}</strong>
-          <button type="button" className="auth-primary" onClick={() => open(request.url)}>
+          <Button className="auth-primary" onClick={() => open(request.url)}>
             Open browser
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
             className="auth-social"
             onClick={async () => {
               try {
@@ -209,19 +207,18 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
             }}
           >
             {copied ? 'Link copied' : 'Copy sign-in link'}
-          </button>
+          </Button>
         </>
       ) : (
         <>
           <p>Use your browser here or on another device to sign in.</p>
-          <button
-            type="button"
+          <Button
             className="auth-primary"
             disabled={loading || pending || !config?.enabled}
             onClick={begin}
           >
             Continue in browser
-          </button>
+          </Button>
         </>
       )}
       {error && <p role="alert">{error}</p>}
@@ -236,13 +233,8 @@ export type PanelProps = {
   children: ReactNode
 }
 type HomeOptions = { home: ComponentType<{ actions?: ReactNode }> }
-type NativeApi = { auth: AuthApi; platformKeys: ConnectionApi }
 
-function ConnectedHome({
-  home: Home,
-  auth: api,
-  platformKeys: connections,
-}: HomeOptions & NativeApi) {
+function ConnectedHome({ home: Home, api }: HomeOptions & { api: AuthApi }) {
   const { isAuthenticated: signedIn, isLoading: loading } = useConvexAuth()
   const methods = useQuery(api.providers)
   const site = methods?.site
@@ -262,7 +254,6 @@ function ConnectedHome({
       {mobile ? (
         <mobile.Screen
           api={api}
-          connections={connections}
           home={Home}
           signedIn={signedIn}
           paused={open}
@@ -326,18 +317,14 @@ function OfflineHome({ home: Home }: HomeOptions) {
   return mobile ? <mobile.Screen home={Home} /> : <Home />
 }
 
-const AccountApi = createContext<NativeApi | null>(null)
+const AccountApi = createContext<AuthApi | null>(null)
 
 export function NativeHome(props: HomeOptions) {
   const api = useContext(AccountApi)
-  return api ? (
-    <ConnectedHome {...props} auth={api.auth} platformKeys={api.platformKeys} />
-  ) : (
-    <OfflineHome {...props} />
-  )
+  return api ? <ConnectedHome {...props} api={api} /> : <OfflineHome {...props} />
 }
 
-export function NativeLayout({ api }: { api: NativeApi }) {
+export function NativeLayout({ auth }: { auth: AuthApi }) {
   const client = useAppClient()
   useEffect(() => {
     if (!One.Updates.isEnabled) return
@@ -355,8 +342,8 @@ export function NativeLayout({ api }: { api: NativeApi }) {
   if (!client) return screen
   if (!authenticationEnabled) return <ConvexProvider client={client}>{screen}</ConvexProvider>
   return (
-    <ConvexAuthProvider client={client} api={api.auth} storage={storage} ambientSignIns={[]}>
-      <AccountApi.Provider value={api}>{screen}</AccountApi.Provider>
+    <ConvexAuthProvider client={client} api={auth} storage={storage} ambientSignIns={[]}>
+      <AccountApi.Provider value={auth}>{screen}</AccountApi.Provider>
     </ConvexAuthProvider>
   )
 }

@@ -1,19 +1,14 @@
 import { useAuthActions } from '@convex-dev/auth/react'
-import type { McpServer } from '@convex-dev/mcp'
-import { useMutation, useQuery } from 'convex/react'
-import type { ApiFromModules } from 'convex/server'
+import { useQuery } from 'convex/react'
 import { One, SchemeProvider, Slot, useUserScheme, getUserScheme, setUserScheme } from 'one'
-import { Menu, Scroll, Sheet, Switch } from 'one/ui'
+import { Button, Menu, Scroll, Sheet, Switch } from 'one/ui'
 import { useEffect, useState, type ComponentType } from 'react'
 import { billingEnabled } from '../../features'
 import type { AuthApi } from '../auth/client'
-import { examples, Welcome } from './Welcome'
+import { Welcome } from './Welcome'
 
-type Mcp = ApiFromModules<{ mcp: ReturnType<McpServer['api']> }>['mcp']
-export type ConnectionApi = Pick<Mcp, 'listConnections' | 'revokeConnection'>
 type Props = {
   home: ComponentType
-  connections?: ConnectionApi
   api?: AuthApi
   site?: string
   signedIn?: boolean
@@ -34,9 +29,6 @@ export function Layout() {
 }
 
 const paths = {
-  Home: 'M2 11 12 3l10 8M4 10v11h6v-6h4v6h6V10',
-  Apps: 'm2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
-  Guides: 'M12 6Q7 2 2 5v15q5-3 10 0 5-3 10 0V5q-5-3-10 1v14',
   person: 'M17 8a5 5 0 1 1-10 0 5 5 0 1 1 10 0M3 22a9 7 0 0 1 18 0',
   gear: 'm10 2-.6 2.5-2 .9L5 4.1 2.7 7l1.5 2-.6 2.2L1.5 12l.7 3.6 2.5.2 1.4 1.8-.6 2.5L9 21.7l1.5-1.9h3l1.5 1.9 3.5-1.6-.6-2.5 1.4-1.8 2.5-.2.7-3.6-2.1-.8-.6-2.2 1.5-2L19 4.1l-2.4 1.3-2-.9L14 2zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 7v.3m-2 4h2v5m-2 0h4',
@@ -45,7 +37,6 @@ const paths = {
   globe:
     'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M16 12a4 10 0 1 1-8 0 4 10 0 1 1 8 0M2 12h20M5 5h14M5 19h14',
   haptics: 'M2 11v2m4-6v10m4-14v18m4-14v10m4-12v14m4-8v2',
-  link: 'M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7-7L11 5m3 6a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7 7l2-2',
   logout: 'M11 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6m-1-9h11m-5-5 5 5-5 5',
   star: 'm12 2 2.6 7.4L22 12l-7.4 2.6L12 22l-2.6-7.4L2 12l7.4-2.6z',
   restore: 'M12 2l4 4-4 4m4-4h-5a8 8 0 1 0 9 9',
@@ -86,13 +77,13 @@ function Agreement({ site }: { site?: string }) {
       {error}
       <span>By continuing, you agree to our</span>
       <div className="mobile-inline">
-        <button disabled={!site} onClick={() => site && legal(site, privacy)}>
+        <Button disabled={!site} onClick={() => site && legal(site, privacy)}>
           Privacy Policy
-        </button>
+        </Button>
         <span>and</span>
-        <button disabled={!site} onClick={() => site && legal(site, terms)}>
+        <Button disabled={!site} onClick={() => site && legal(site, terms)}>
           Terms of Use
-        </button>
+        </Button>
       </div>
     </div>
   )
@@ -160,7 +151,7 @@ function Profile({
       ? 'Registrarse / Iniciar sesión'
       : 'Sign up / Sign in'
   return (
-    <button className="settings-profile" aria-label={label} onClick={open}>
+    <Button className="settings-profile" aria-label={label} onClick={open}>
       <div className="settings-avatar" aria-hidden="true">
         {account ? (
           <strong>{account.label.slice(0, 2).toUpperCase()}</strong>
@@ -170,47 +161,7 @@ function Profile({
       </div>
       <strong className="settings-label">{label}</strong>
       <span aria-hidden="true">›</span>
-    </button>
-  )
-}
-
-function Connections({ api, es }: { api: ConnectionApi; es: boolean }) {
-  const [open, setOpen] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const list = useQuery(api.listConnections, open ? {} : 'skip')
-  const revoke = useMutation(api.revokeConnection)
-  return (
-    <div className="settings-group">
-      <button className="settings-row" onClick={() => setOpen(!open)}>
-        <Icon name="link" />
-        <span className="settings-label">{es ? 'Conexiones' : 'Connections'}</span>
-        <span>{open ? '⌄' : '›'}</span>
-      </button>
-      {failed && <span role="alert">{es ? 'Inténtalo de nuevo' : 'Couldn’t revoke access.'}</span>}
-      {open && list?.length === 0 && (
-        <span className="settings-row">{es ? 'Sin conexiones' : 'No connected apps or keys'}</span>
-      )}
-      {open &&
-        list?.map(({ id, name }) => (
-          <div key={id} className="settings-row">
-            <span className="settings-label">{name}</span>
-            <Menu.Root>
-              <Menu.Trigger className="accent-text">{es ? 'Revocar' : 'Revoke'}</Menu.Trigger>
-              <Menu.Popup>
-                <Menu.Item
-                  destructive
-                  onClick={() => {
-                    setFailed(false)
-                    void revoke({ id }).catch(() => setFailed(true))
-                  }}
-                >
-                  {es ? 'Confirmar revocación' : 'Confirm revocation'}
-                </Menu.Item>
-              </Menu.Popup>
-            </Menu.Root>
-          </div>
-        ))}
-    </div>
+    </Button>
   )
 }
 
@@ -218,7 +169,7 @@ function SignOut({ es, close }: { es: boolean; close: () => void }) {
   const { signOut } = useAuthActions()
   const [failed, setFailed] = useState(false)
   return (
-    <button
+    <Button
       className="settings-row settings-exit"
       onClick={() => void signOut().then(close, () => setFailed(true))}
     >
@@ -226,7 +177,7 @@ function SignOut({ es, close }: { es: boolean; close: () => void }) {
       <strong>
         {failed ? (es ? 'Reintentar' : 'Retry sign out') : es ? 'Cerrar sesión' : 'Sign out'}
       </strong>
-    </button>
+    </Button>
   )
 }
 
@@ -257,7 +208,7 @@ function Purchases({ es }: { es: boolean }) {
   }, [])
   return (
     <div className="settings-group">
-      <button
+      <Button
         className="settings-row"
         onClick={() =>
           void One.Purchases.showManageSubscriptions().then(
@@ -269,11 +220,11 @@ function Purchases({ es }: { es: boolean }) {
         <Icon name="star" />
         <span className="settings-label">{es ? 'Suscripción' : 'Subscription'}</span>
         <span>{plan ?? (es ? 'Gratis' : 'Free')} ›</span>
-      </button>
-      <button className="settings-row" onClick={() => void read(true)}>
+      </Button>
+      <Button className="settings-row" onClick={() => void read(true)}>
         <Icon name="restore" />
         <span>{es ? 'Restaurar compras' : 'Restore purchases'}</span>
-      </button>
+      </Button>
       {notice && (
         <span role="status" className="settings-row">
           {notice}
@@ -283,23 +234,20 @@ function Purchases({ es }: { es: boolean }) {
   )
 }
 
-const tabs = ['Home', 'Apps', 'Guides'] as const
 const colors = { Coral: '#ff4549', Blue: '#358aff', Violet: '#aa73ff' }
 const languages = ['System', 'English', 'Español']
 
-function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin, connections }: Props) {
+function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin }: Props) {
   const { setting, set, value: scheme } = useUserScheme()
   const { legal, error } = useLegal()
   const locale = Intl.DateTimeFormat().resolvedOptions().locale
   const [language, setLanguage] = usePreference('language', 'System')
   const [color, setColor] = usePreference('accent', 'Coral')
   const [feedback, setFeedback] = usePreference('haptics', 'on')
-  const [tab, setTab] = useState(0)
   const [guest, setGuest] = useState(false)
   const [settings, setSettings] = useState(false)
   const es = language === 'Español' || (language === 'System' && locale.startsWith('es'))
   const haptics = feedback === 'on'
-  const titles = es ? ['Inicio', 'Apps', 'Guías'] : tabs
   const accent =
     scheme === 'light' && color === 'Coral'
       ? '#c32a32'
@@ -316,7 +264,6 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin, connec
   useEffect(() => {
     if (signedIn) {
       setGuest(false)
-      setTab(0)
       setSettings(false)
     }
   }, [signedIn])
@@ -332,14 +279,14 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin, connec
       />
     )
   return (
-    <main
+    <div
       aria-hidden={paused}
       className={'mobile-shell mobile-' + scheme}
       style={{ '--accent': accent }}
     >
       <header className="mobile-heading">
-        <h1>{titles[tab]}</h1>
-        <button
+        <h1>{es ? 'Inicio' : 'Home'}</h1>
+        <Button
           className="mobile-circle"
           aria-label={es ? 'Ajustes' : 'Settings'}
           onClick={() => {
@@ -348,66 +295,17 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin, connec
           }}
         >
           <Icon name="gear" size={27} />
-        </button>
+        </Button>
       </header>
-      <div className="mobile-body">
-        {tab === 0 ? (
-          <Home />
-        ) : (
-          <Scroll style={{ flex: 1 }}>
-            {tab === 1 ? (
-              examples.map(([image, title]) => (
-                <div className="app-example" key={title}>
-                  <img src={image} alt="" />
-                  <strong>{title}</strong>
-                </div>
-              ))
-            ) : (
-              <div className="app-example">
-                <strong>{es ? 'Personaliza tu app' : 'Make it yours'}</strong>
-                <p>
-                  {es
-                    ? 'Edita Home.tsx para cambiar la pantalla de inicio.'
-                    : 'Edit Home.tsx to change the Home screen.'}
-                </p>
-                <p>
-                  {es
-                    ? 'Cambia el nombre en disposabl.json y el logo en app-icon.png.'
-                    : 'Set the name in disposabl.json and replace app-icon.png with your logo.'}
-                </p>
-              </div>
-            )}
-          </Scroll>
-        )}
-      </div>
-      <nav className="mobile-tabs">
-        {tabs.map((item, i) => (
-          <button
-            key={item}
-            aria-pressed={tab === i}
-            className={tab === i ? 'tab-active' : 'tab'}
-            onClick={() => {
-              if (tab !== i && haptics) One.Haptics.selection()
-              setTab(i)
-            }}
-          >
-            <Icon name={item} size={26} />
-            <span>{titles[i]}</span>
-          </button>
-        ))}
-      </nav>
+      <Home />
       <Sheet.Root open={settings} onOpenChange={setSettings} snapPoints={[0.93]}>
         <Sheet.Viewport>
           <Sheet.Backdrop />
           <Sheet.Popup className={'settings-sheet mobile-' + scheme} style={{ '--accent': accent }}>
             <header className="settings-header">
-              <button
-                className="mobile-circle"
-                aria-label={es ? 'Cerrar' : 'Close'}
-                onClick={() => setSettings(false)}
-              >
+              <Sheet.Close className="mobile-circle" aria-label={es ? 'Cerrar' : 'Close'}>
                 <Icon name="close" size={25} />
-              </button>
+              </Sheet.Close>
               <strong>{es ? 'Ajustes' : 'Settings'}</strong>
               <Menu.Root>
                 <Menu.Trigger className="mobile-circle" aria-label={es ? 'Información' : 'Info'}>
@@ -438,7 +336,6 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin, connec
                 {error}
                 {api && onLogin && <Profile api={api} signedIn={signedIn} es={es} open={login} />}
                 {billingEnabled && settings && One.platform === 'ios' && <Purchases es={es} />}
-                {signedIn && connections && <Connections api={connections} es={es} />}
                 <div className="settings-group">
                   <Picker
                     icon="moon"
@@ -484,7 +381,7 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin, connec
           </Sheet.Popup>
         </Sheet.Viewport>
       </Sheet.Root>
-    </main>
+    </div>
   )
 }
 

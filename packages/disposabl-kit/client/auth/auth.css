@@ -22,20 +22,18 @@
   color: light-dark(#54565d, #c6c7cd);
 }
 .auth-body form,
-.auth-body .auth-password,
-.auth-body label {
+.auth-body .auth-field {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
-.auth-body .auth-password,
-.auth-body label {
+.auth-body .auth-field {
   gap: 7px;
   font-size: 14px;
   font-weight: 550;
 }
 .auth-body button,
-.auth-body input,
+.auth-body .auth-input,
 .auth-secret {
   box-sizing: border-box;
   border-radius: 10px;
@@ -48,7 +46,7 @@
   font-size: 16px;
   line-height: 22px;
 }
-.auth-body input {
+.auth-body .auth-input {
   width: 100%;
   font-weight: 400;
 }
@@ -57,9 +55,15 @@
   cursor: pointer;
 }
 .auth-body .auth-primary {
+  position: relative;
   background-color: var(--app-foreground);
   color: var(--app-background);
   border: 0;
+}
+.auth-spinner {
+  position: absolute;
+  right: 12px;
+  top: calc(50% - 10px);
 }
 .auth-body .auth-link {
   background-color: transparent;
@@ -124,7 +128,7 @@
   align-items: center;
   padding: 0;
 }
-.auth-body .auth-secret input {
+.auth-body .auth-secret .auth-input {
   flex: 1;
   min-width: 0;
   min-height: 44px;
