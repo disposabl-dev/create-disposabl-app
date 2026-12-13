@@ -1,16 +1,16 @@
-name: Build
+name: Pipeline
 
 on:
   pull_request:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  ONE_PUBLIC_CONVEX_URL: ${{ vars.ONE_PUBLIC_CONVEX_URL }}
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   web:
@@ -41,10 +41,51 @@ jobs:
       - name: Check formatting
         run: bun run --cwd apps/app format --no-write --check
       - run: bun run test
-      - name: Build web
+
+      - name: Deploy web preview
+        id: preview
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        working-directory: packages/backend
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY_PREVIEW }}
+          CONVEX_PREVIEW_NAME: pr-${{ github.event.number }}
+        run: |
+          if [[ -z "$CONVEX_DEPLOY_KEY" ]]; then
+            echo "::notice::Set CONVEX_DEPLOY_KEY_PREVIEW to enable web previews."
+            exit 0
+          fi
+          [[ "$CONVEX_DEPLOY_KEY" == preview:*:*"|"* ]] || { echo "::error::Expected a Convex preview key"; exit 1; }
+          bun run generate:platforms
+          bunx convex deploy --preview-name "$CONVEX_PREVIEW_NAME"
+          bun run upload:web
+          site=$(bunx convex run --preview-name "$CONVEX_PREVIEW_NAME" --component staticHosting lib:getUrls '{}' | jq -er .siteUrl)
+          echo "[Open web preview]($site)" >> "$GITHUB_STEP_SUMMARY"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy production web
+        id: production
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        working-directory: packages/backend
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: |
+          if [[ -z "$CONVEX_DEPLOY_KEY" ]]; then
+            echo "::notice::Set CONVEX_DEPLOY_KEY to enable production web deployment."
+            exit 0
+          fi
+          [[ "$CONVEX_DEPLOY_KEY" == prod:* ]] || { echo "::error::Expected a Convex production key"; exit 1; }
+          bun run deploy
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build web without deployment
+        if: steps.preview.outputs.deployed != 'true' && steps.production.outputs.deployed != 'true'
+        env:
+          ONE_PUBLIC_CONVEX_URL: ${{ github.event_name == 'push' && vars.ONE_PUBLIC_CONVEX_URL || '' }}
         run: bun run build --filter=app
+
       - name: Select native platforms
         id: platforms
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           bun -e '
             import project from "./disposabl.json";
@@ -57,11 +98,11 @@ jobs:
 
   native:
     needs: web
-    if: needs.web.outputs.native != '[]'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.web.outputs.native != '[]'
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(needs.web.outputs.native) }}
+        platform: ${{ fromJSON(needs.web.outputs.native || '[]') }}
     runs-on: ${{ matrix.platform == 'android' && 'ubuntu-24.04' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
@@ -81,6 +122,7 @@ jobs:
         working-directory: apps/app
         env:
           PLATFORM: ${{ matrix.platform }}
+          ONE_PUBLIC_CONVEX_URL: ${{ vars.ONE_PUBLIC_CONVEX_URL }}
           ONE_UPDATES_PUBLIC_KEY: ${{ vars.ONE_UPDATES_PUBLIC_KEY }}
         run: |
           one check --target "$PLATFORM"
@@ -105,10 +147,9 @@ jobs:
 
   ota:
     needs: [web, native]
-    if: github.ref == 'refs/heads/main' && needs.web.outputs.runtime != ''
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.web.outputs.runtime != ''
     runs-on: xcode-27
     timeout-minutes: 20
-    concurrency: ota-production
     steps:
       - *checkout
       - uses: oven-sh/setup-bun@v2.2.0
@@ -120,6 +161,7 @@ jobs:
         env:
           PLATFORMS: ${{ join(fromJSON(needs.web.outputs.native), ' ') }}
           RUNTIME: ${{ needs.web.outputs.runtime }}
+          ONE_PUBLIC_CONVEX_URL: ${{ vars.ONE_PUBLIC_CONVEX_URL }}
           ONE_UPDATES_PUBLIC_KEY: ${{ vars.ONE_UPDATES_PUBLIC_KEY }}
           OTA_SIGNING_KEY_PEM: ${{ secrets.OTA_SIGNING_KEY_PEM }}
         shell: bash

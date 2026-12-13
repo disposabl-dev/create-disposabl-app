@@ -40,7 +40,12 @@ Set the GitHub Actions repository variable `ONE_PUBLIC_CONVEX_URL` to your publi
 - `bun run dev` restarts One when you save the manifest. The config is read directly on startup.
 - `bun run build` exports the website to `apps/app/dist/static` for every platform selection.
 
-The [GitHub Actions workflow](.github/workflows/web.yml) runs checks, tests, and a web build on pull requests, pushes to `main`, and manual runs. It then builds each selected native platform and uploads the results as workflow artifacts.
+## GitHub Actions
+
+The [pipeline](.github/workflows/pipeline.yml) runs checks and tests before building the app.
+
+- **Pull requests** deploy only a web preview. Set the repository secret `CONVEX_DEPLOY_KEY_PREVIEW` to a [Convex preview deploy key](https://docs.convex.dev/production/multiple-deployments). Each PR reuses its own `pr-<number>` deployment. The workflow summary links to the preview. Forks and repositories without a preview key only build and test the website.
+- **Merges and direct pushes to `main`** build the website and the selected native apps. Set `CONVEX_DEPLOY_KEY` to the production deploy key to publish the website and its Convex backend. Native builds are uploaded as workflow artifacts. Only these pushes can publish signed mobile updates.
 
 Artifact filenames use the app name from `disposabl.json`, which defaults to `My One app`.
 

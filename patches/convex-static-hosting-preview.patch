@@ -1,0 +1,13 @@
+--- a/dist/cli/upload.js
++++ b/dist/cli/upload.js
+@@ -112,7 +112,9 @@
+         serializedArgs,
+         "--typecheck=disable",
+         "--codegen=disable",
+-        ...(useProd ? ["--prod"] : []),
++        ...(process.env.CONVEX_PREVIEW_NAME && !useProd
++            ? ["--preview-name", process.env.CONVEX_PREVIEW_NAME]
++            : useProd ? ["--prod"] : []),
+     ], options);
+ }
+ function errorMessage(error) {

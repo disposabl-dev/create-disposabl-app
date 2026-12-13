@@ -152,6 +152,10 @@ curl "$CONVEX_SITE_URL/api/items/save" -H "Authorization: Bearer $API_KEY" \
   --json '{"title":"Draft","tags":["work"]}'
 ```
 
+## Web previews
+
+The [pipeline](../../.github/workflows/pipeline.yml) uses a preview key to deploy the backend with `convex deploy --preview-name pr-<number>` and upload the web app to that same deployment. The [static hosting patch](../../patches/convex-static-hosting-preview.patch) passes `CONVEX_PREVIEW_NAME` to each Convex command during upload. Remove it when the hosting CLI supports named previews. The production key and OTA signing key are only used on pushes to `main`.
+
 ## MCP and browser consent
 
 Point the MCP client at `$CONVEX_SITE_URL/mcp`. It accepts a personal

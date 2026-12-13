@@ -71,6 +71,7 @@
     },
   },
   "patchedDependencies": {
+    "@convex-dev/static-hosting@0.2.2": "patches/convex-static-hosting-preview.patch",
     "@convex-dev/auth@2.1.0": "patches/convex-auth.patch",
   },
   "packages": {
