@@ -6,8 +6,9 @@
     "test": "one test",
     "lint": "one check --no-types",
     "format": "prettier --write '**/*.{ts,tsx,css}'",
-    "dev": "one dev",
-    "build": "one export"
+    "dev": "bun --watch ../../scripts/dev.ts",
+    "build": "one export",
+    "build:native": "bun ../../scripts/build-native.ts"
   },
   "devDependencies": {
     "prettier": "3.10.2"

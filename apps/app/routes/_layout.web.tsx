@@ -1,10 +1,11 @@
-import { Head, Slot } from 'one'
+import { Head, One, Slot } from 'one'
 
 export default function Layout() {
   return (
     <>
       <Head>
-        <title>My One app</title>
+        <title>{One.AppInfo.name}</title>
+        <link rel="icon" href="/app-icon.png" />
       </Head>
       <Slot />
     </>

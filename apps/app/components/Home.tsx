@@ -1,7 +1,7 @@
 import './Home.css'
+import { One } from 'one'
 import { useState } from 'react'
 
-const title = 'My One app'
 const pageStyle = {
   colorScheme: 'light dark',
   color: 'light-dark(#000, #fff)',
@@ -19,7 +19,7 @@ export default function Home() {
 
   return (
     <main style={pageStyle}>
-      <h1 style={{ margin: '0 0 16px', fontSize: 34, lineHeight: '41px' }}>{title}</h1>
+      <h1 style={{ margin: '0 0 16px', fontSize: 34, lineHeight: '41px' }}>{One.AppInfo.name}</h1>
       <button
         type="button"
         style={{

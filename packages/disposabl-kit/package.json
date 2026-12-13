@@ -2,6 +2,7 @@
   "name": "@disposabl/kit",
   "private": true,
   "scripts": {
+    "test": "bun test one.test.ts",
     "lint": "tsc -p server && eslint --config ../backend/eslint.config.mjs server --report-unused-disable-directives --max-warnings 0"
   },
   "exports": {
