@@ -4,10 +4,7 @@ import Home from '../components/Home'
 
 export default function Index() {
   return (
-    <NativeAuth
-      api={api.auth}
-      url={process.env.ONE_PUBLIC_CONVEX_URL || process.env.VITE_CONVEX_URL}
-    >
+    <NativeAuth api={api.auth} url={process.env.VITE_CONVEX_URL}>
       {(menu) => <Home actions={menu} />}
     </NativeAuth>
   )

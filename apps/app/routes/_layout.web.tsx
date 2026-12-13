@@ -1,17 +1,7 @@
 import { WebAuthProvider } from '@disposabl/kit/client/auth/web'
-import { Head, Slot, useLoader, usePathname } from 'one'
+import { Head, Slot, usePathname } from 'one'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import project from '../../../disposabl.json'
-
-export function loader() {
-  return {
-    url:
-      process.env.ONE_PUBLIC_CONVEX_URL ||
-      process.env.VITE_CONVEX_URL ||
-      process.env.CONVEX_URL ||
-      null,
-  }
-}
 
 const pageTitles: Record<string, string> = {
   '/connect': 'Connect an agent',
@@ -21,7 +11,6 @@ const pageTitles: Record<string, string> = {
 
 export default function Layout() {
   const title = pageTitles[usePathname()]
-  const url = useLoader(loader)?.url ?? null
   return (
     <>
       <Head>
@@ -30,7 +19,7 @@ export default function Layout() {
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta name="referrer" content="no-referrer" />
       </Head>
-      <WebAuthProvider api={api.auth} url={url}>
+      <WebAuthProvider api={api.auth} url={process.env.VITE_CONVEX_URL || null}>
         <Slot />
       </WebAuthProvider>
     </>

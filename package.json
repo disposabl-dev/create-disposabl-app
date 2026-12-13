@@ -8,8 +8,9 @@
     "test": "turbo run test",
     "lint": "turbo run lint",
     "format": "turbo run format",
-    "dev": "turbo run dev",
-    "build": "turbo run build"
+    "dev": "bun --env-file=.env --env-file=.env.local turbo run dev",
+    "dev:web": "bun --env-file=.env --env-file=.env.local turbo run dev --filter=app",
+    "build": "bun --env-file=.env --env-file=.env.local turbo run build"
   },
   "devDependencies": {
     "turbo": "2.11.14"

@@ -11,6 +11,8 @@ type Props = {
   mode: Mode
   onMode: (mode: Mode) => void
   agreement?: ReactNode
+  waiting?: boolean
+  unavailable?: string
 }
 
 function message(error: {
@@ -56,27 +58,28 @@ export function Credentials({
   agreement,
   submit,
   social,
+  waiting,
   unavailable,
 }: Props & {
   submit?: (username: string, password: string) => Promise<string | undefined>
   social?: Social
-  unavailable?: string
 }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string>()
   const signup = mode === 'sign-up'
-  const disabled = !submit || pending
+  const inputsDisabled = !submit || pending || !!unavailable
+  const actionsDisabled = inputsDisabled || waiting
   const ready =
-    !disabled &&
+    !actionsDisabled &&
     !!username.trim() &&
     [...password].length >= (signup ? DEFAULT_MIN_PASSWORD_LENGTH : 1)
   const hasSocial = social?.google || social?.apple
   const alert = error || unavailable || social?.error
 
   async function run(action: () => Promise<string | void>) {
-    if (disabled) return
+    if (actionsDisabled) return
     setError(undefined)
     setPending(true)
     try {
@@ -98,7 +101,7 @@ export function Credentials({
             <button
               type="button"
               className="auth-social auth-provider"
-              disabled={disabled}
+              disabled={actionsDisabled}
               onClick={() => run(() => social.signIn('google'))}
             >
               <img width={20} height={20} src={googleMark} alt="" />
@@ -109,7 +112,7 @@ export function Credentials({
             <button
               type="button"
               className="auth-social auth-provider"
-              disabled={disabled}
+              disabled={actionsDisabled}
               onClick={() => run(() => social.signIn('apple'))}
             >
               <svg width={20} height={20} viewBox="18 15 20 21" aria-hidden="true">
@@ -143,7 +146,7 @@ export function Credentials({
             autoCapitalize="none"
             spellCheck={false}
             required
-            disabled={disabled}
+            disabled={inputsDisabled}
             value={username}
             onChange={(e) => setUsername(e.currentTarget.value)}
           />
@@ -168,14 +171,14 @@ export function Credentials({
             autoComplete={signup ? 'new-password' : 'current-password'}
             placeholder="Password"
             required
-            disabled={disabled}
+            disabled={inputsDisabled}
             value={password}
             onChange={(e) => setPassword(e.currentTarget.value)}
           />
         </div>
         {alert && <p role="alert">{alert}</p>}
-        <button className="auth-primary" disabled={!ready} type="submit">
-          {pending ? 'Please wait…' : signup ? 'Create account' : 'Continue'}
+        <button className="auth-primary" disabled={!ready} aria-busy={pending} type="submit">
+          {signup ? 'Create account' : 'Continue'}
         </button>
       </form>
       <div className="auth-switch">

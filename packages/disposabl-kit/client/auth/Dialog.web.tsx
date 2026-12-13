@@ -1,6 +1,6 @@
 import './Web.web.css'
 import { useRouter } from 'one'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { AppLogo } from '../AppLogo'
 
 export function AccountDialog({
@@ -15,13 +15,17 @@ export function AccountDialog({
   const dialog = useRef<HTMLDialogElement>(null)
   const router = useRouter()
   const close = onClose ?? (() => router.replace('/'))
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current
-    element?.showModal()
-    return () => element?.close()
+    if (!element) return
+    // The static page already shows the dialog. Promote it to a modal before paint.
+    element.open = false
+    element.showModal()
+    return () => element.close()
   }, [])
   return (
     <dialog
+      open
       className="auth-dialog"
       aria-label={label}
       ref={dialog}

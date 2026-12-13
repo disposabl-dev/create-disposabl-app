@@ -8,7 +8,12 @@ bun run generate:platforms
 bunx convex dev --once
 ```
 
-Commit the generated files and keep `.env.local` private. To check the backend
+Commit the generated files and keep `.env.local` private. For local development,
+use the [root environment file](../../.env.example). Copy the deployment name
+from Convex’s `CONVEX_DEPLOYMENT` and use its `CONVEX_URL` value for
+`VITE_CONVEX_URL`. Run `bun run dev` from the project root.
+
+To check the backend
 without creating an account, run the auth query. It should return `false`.
 
 ```sh
@@ -21,7 +26,7 @@ The app and Convex read the same [disposabl.json](../../disposabl.json).
 
 ```json
 {
-  "name": "My One app",
+  "name": "Disposabl",
   "id": "dev.disposabl.starter",
   "scheme": "disposabl-starter",
   "features": ["authentication"]
@@ -36,8 +41,8 @@ Disabling the feature does not delete credentials or revoke existing sessions.
 Still-valid sessions and keys may work again when the feature returns.
 After either change, push the backend and rebuild the web and native apps.
 
-Set `ONE_PUBLIC_CONVEX_URL` or `VITE_CONVEX_URL` to the client URL when
-building the app. The web loader also accepts `CONVEX_URL`. Set `SITE_URL`
+Convex hosting and the pipeline supply the deployment URL automatically
+for web, native and over-the-air builds. Set `SITE_URL`
 on Convex to the web app's HTTPS origin if it differs from `CONVEX_SITE_URL`.
 HTTP loopback is for local testing. A second device needs a reachable URL.
 
@@ -85,7 +90,7 @@ code lives in the kit. Convex entry points and component imports stay in the
 backend for discovery and code generation. The [Bun patch](../../patches/convex-auth.patch)
 for Convex Auth 2.1.0 makes the provider environment declarations optional so
 password-only deployments can start. It also sets the shared minimum for new
-passwords to 15 characters. Existing passwords still work for sign-in.
+passwords to 8 characters. Existing passwords still work for sign-in.
 Check both settings when updating the dependency.
 
 ## Exposing an internal function
@@ -154,7 +159,7 @@ curl "$CONVEX_SITE_URL/api/items/save" -H "Authorization: Bearer $API_KEY" \
 
 ## Web previews
 
-The [pipeline](../../.github/workflows/pipeline.yml) uses a preview key to deploy the backend with `convex deploy --preview-name pr-<number>` and upload the web app to that same deployment. The [static hosting patch](../../patches/convex-static-hosting-preview.patch) passes `CONVEX_PREVIEW_NAME` to each Convex command during upload. Remove it when the hosting CLI supports named previews. The production key and OTA signing key are only used on pushes to `main`.
+The [pipeline](../../.github/workflows/pipeline.yml) uses a preview key to deploy the backend with `convex deploy --preview-name <branch>-<number>` and upload the web app to that same deployment. The [static hosting patch](../../patches/convex-static-hosting-preview.patch) passes `CONVEX_PREVIEW_NAME` to each Convex command during upload. Remove it when the hosting CLI supports named previews. The production key and OTA signing key are only used on pushes to `main`.
 
 ## MCP and browser consent
 
@@ -174,7 +179,7 @@ For a separately hosted web app, configure both origins explicitly.
 
 1. Set `SITE_URL` on the Convex deployment to the web app origin, for example
    `bunx convex env set SITE_URL https://app.example.com`.
-2. Set `VITE_CONVEX_URL` (or `CONVEX_URL`) to the matching Convex client URL
+2. Set `VITE_CONVEX_URL` to the matching Convex client URL
    when running or building the web app. Use origins reachable from the
    browser, including when opening the link on a phone.
 3. Serve `/connect` and `/login` from the web app with `Content-Security-Policy: frame-ancestors 'none'`.

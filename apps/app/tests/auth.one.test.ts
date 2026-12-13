@@ -17,10 +17,12 @@ for (const path of [
       const account = app.getByRole('heading', { name: 'Continue to ' + project.name })
       if (!authenticationEnabled) {
         await expect(account).toHaveCount(0)
-        await expect(app.getByRole('button', { name: 'Count 0' })).toExist()
+        await expect(app.getByRole('heading', { name: 'Your app is running' })).toExist()
         return
       }
       await expect(account).toExist()
+      await expect(app.getByText('Loading sign-in options…')).toHaveCount(0)
+      await expect(app.getByText('Checking session…')).toHaveCount(0)
       const signup = ['/sign-up', '/signup', '/get-started'].includes(path)
       const create = app.getByRole('button', { name: 'Create an account' })
       const login = app.getByRole('button', { name: 'Back to sign in' })
@@ -29,12 +31,12 @@ for (const path of [
       if (signup) await login.tap()
       await expect(app.getByRole('button', { name: 'Continue' })).toExist()
       await create.tap()
-      await expect(app.getByText('At least 15 characters')).toExist()
+      await expect(app.getByText('At least 8 characters')).toExist()
       await expect(app.getByRole('button', { name: 'Create account' })).toExist()
       await login.tap()
       await expect(create).toExist()
       await app.getByRole('button', { name: 'Close' }).tap()
-      await expect(app.getByRole('button', { name: 'Count 0' })).toExist()
+      await expect(app.getByRole('heading', { name: 'Your app is running' })).toExist()
     },
     { targets: ['web'] },
   )
@@ -56,23 +58,36 @@ for (const [path, name] of [
 }
 
 test(
-  'mobile opens username sign-in by default',
+  'embedded web hides account links and mobile opens the configured sign-in form',
   async () => {
     const app = await open('/')
+    await app.clock.settle()
     const signIn = app.getByRole('button', { name: 'Sign in' })
-    if (!authenticationEnabled) {
-      await expect(signIn).toHaveCount(0)
+    // One's default headless target is a frame. The iOS bundle uses the native sheet.
+    await expect(app.getByRole('link', { name: 'Sign in' })).toHaveCount(0)
+    if (!(await signIn.count())) {
+      await expect(app.getByRole('heading', { name: 'Open your website' })).toExist()
       return
     }
-    if (await signIn.count()) await signIn.tap()
-    else {
-      await expect(app.getByRole('link', { name: 'Sign in' })).toExist()
-      return
-    }
+    expect(authenticationEnabled && !!process.env.VITE_CONVEX_URL).toBe(true)
+    await signIn.tap()
+    await app.clock.settle()
     await expect(app.getByText('Username')).toExist()
     await expect(app.getByText('Password')).toExist()
     await app.getByRole('button', { name: 'Create an account' }).tap()
+    await app.clock.settle()
     await expect(app.getByRole('button', { name: 'Create account' })).toExist()
   },
   { targets: ['headless', 'ios'] },
+)
+
+test(
+  'the homepage only links to accounts when connected',
+  async () => {
+    const app = await open('/')
+    const links = authenticationEnabled && process.env.VITE_CONVEX_URL ? 1 : 0
+    await expect(app.getByRole('link', { name: 'Sign in' })).toHaveCount(links)
+    await expect(app.getByRole('link', { name: 'Get started' })).toHaveCount(links)
+  },
+  { targets: ['web'] },
 )

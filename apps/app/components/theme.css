@@ -1,12 +1,13 @@
 :root {
   color-scheme: light dark;
-  --app-background: light-dark(#fff, #1c1c1e);
-  --app-foreground: light-dark(#000, #fff);
-  --app-control: light-dark(#eee, #3a3a3c);
+  --app-background: light-dark(#faf9f6, #0c1220);
+  --app-foreground: light-dark(#101a32, #faf9f6);
+  --app-control: light-dark(#eae9e6, #222c40);
   --app-font: system-ui;
   --app-radius: 12px;
 }
 
 body {
+  background-color: var(--app-background);
   margin: 0;
 }

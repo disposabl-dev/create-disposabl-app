@@ -19,10 +19,18 @@
   overscroll-behavior: contain;
   box-shadow: 0 16px 64px #050b1a24;
 }
+.auth-dialog[open]:not(:modal) {
+  z-index: 2;
+  position: fixed;
+  inset: 0;
+  box-shadow: 0 0 0 100vmax light-dark(#101a3260, #010716ac);
+}
 .auth-dialog::backdrop {
   background-color: light-dark(#101a3260, #010716ac);
 }
 body:has(.auth-dialog[open]) {
+  position: fixed;
+  inset: 0;
   overflow: hidden;
 }
 .auth-card {
@@ -173,4 +181,30 @@ body:has(.auth-dialog[open]) {
 .auth-menu .auth-cta {
   background: var(--app-foreground);
   color: var(--app-background);
+}
+
+.auth-dialog .auth-primary[aria-busy='true'] {
+  position: relative;
+}
+.auth-dialog .auth-primary[aria-busy='true']::after {
+  content: '';
+  position: absolute;
+  right: 16px;
+  top: calc(50% - 8px);
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: auth-spin 0.8s linear infinite;
+}
+@keyframes auth-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-dialog .auth-primary[aria-busy='true']::after {
+    animation: none;
+  }
 }

@@ -10,8 +10,16 @@ import { useSignInWithApple } from '@convex-dev/auth/methods/apple/react'
 import { useSignInWithGoogle } from '@convex-dev/auth/methods/google/react'
 import { useOauth } from '@convex-dev/auth/methods/oauth/react'
 import { ConvexReactClient, useConvexAuth, useMutation, useQuery } from 'convex/react'
-import { usePathname, useRouter, useSearchParams } from 'one'
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Link, usePathname, useRouter, useSearchParams } from 'one'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 import { authenticationEnabled } from '../../features'
 import { Account, AuthForm, Credentials } from './Form'
 import { sealSession } from './transfer'
@@ -65,7 +73,7 @@ export function WebAuthProvider({
   const device = usePathname() === '/device' ? request : null
   const [client, setClient] = useState<ConvexReactClient | null>()
   const storage = useMemo(desktopStorage, [device])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!authenticationEnabled || !url) return
     if (window.top !== window.self) {
       setClient(null)
@@ -95,25 +103,36 @@ export function WebAuthProvider({
   )
 }
 
-function WebSignIn({ api, initialMode }: { api: AuthApi; initialMode: Mode }) {
+function WebSignIn({
+  api,
+  initialMode,
+  waiting,
+}: {
+  api: AuthApi
+  initialMode: Mode
+  waiting?: boolean
+}) {
   const [mode, setMode] = useState(initialMode)
   const methods = useQuery(api.providers)
   const google = useSignInWithGoogle(api)
   const apple = useSignInWithApple(api)
   const { flowError } = useOauth()
-  if (methods === undefined) return <p role="status">Loading sign-in options…</p>
-  if (!methods.enabled) return <p role="alert">Sign-in is unavailable.</p>
   const supported =
-    window.isSecureContext && !!window.crypto?.subtle && methods.site === window.location.origin
+    !!methods?.enabled &&
+    window.isSecureContext &&
+    !!window.crypto?.subtle &&
+    methods.site === window.location.origin
   return (
     <AuthForm
       api={api}
       agreement={<LegalAgreement />}
+      waiting={waiting || methods === undefined}
+      unavailable={methods?.enabled === false ? 'Sign-in is unavailable.' : undefined}
       mode={mode}
       onMode={setMode}
       social={{
-        google: methods.google && supported,
-        apple: methods.apple && supported,
+        google: supported && methods.google,
+        apple: supported && methods.apple,
         async signIn(provider) {
           const result = await (provider === 'google' ? google : apple).signIn()
           if (result.status !== 'redirect') throw new Error('Provider unavailable')
@@ -228,38 +247,41 @@ function ActivePanel({ api, mode, returnTo }: { api: AuthApi; mode: Mode; return
   const { isLoading, isAuthenticated } = useConvexAuth()
   const router = useRouter()
   useEffect(() => {
-    if (isAuthenticated && returnTo) router.replace(returnTo)
-  }, [isAuthenticated, returnTo, router])
-  if (isLoading || (isAuthenticated && returnTo)) return <p role="status">Checking session…</p>
-  return isAuthenticated ? <Account api={api} /> : <WebSignIn api={api} initialMode={mode} />
+    if (!isLoading && isAuthenticated && returnTo) router.replace(returnTo)
+  }, [isLoading, isAuthenticated, returnTo, router])
+  if (!isLoading && isAuthenticated && !returnTo) return <Account api={api} />
+  return <WebSignIn api={api} initialMode={mode} waiting={isLoading || isAuthenticated} />
 }
 
 function Menu({ signedIn }: { signedIn: boolean }) {
   return (
     <div className="auth-menu">
       {signedIn ? (
-        <a href="/sign-in">Account</a>
+        <Link href="/sign-in">Account</Link>
       ) : (
         <>
-          <a href="/sign-in">Sign in</a>
-          <a href="/get-started" className="auth-cta">
+          <Link href="/sign-in">Sign in</Link>
+          <Link href="/get-started" className="auth-cta">
             Get started
-          </a>
+          </Link>
         </>
       )}
     </div>
   )
 }
 
-function ConnectedMenu() {
+function ConnectedMenu({ api }: { api: AuthApi }) {
   const { isAuthenticated } = useConvexAuth()
+  // Keep the provider query warm while the user is on the home page.
+  const methods = useQuery(api.providers)
+  if (methods?.enabled === false) return null
   return <Menu signedIn={isAuthenticated} />
 }
 
 export function WebAuthMenu() {
   const connection = useWebAuth()
-  if (!authenticationEnabled) return null
-  return connection ? <ConnectedMenu /> : <Menu signedIn={false} />
+  if (!authenticationEnabled || connection === null) return null
+  return connection ? <ConnectedMenu api={connection.api} /> : <Menu signedIn={false} />
 }
 
 export function WebAuthOverlay({ appName, returnTo }: { appName: string; returnTo?: string }) {
@@ -283,14 +305,16 @@ export function WebAuthOverlay({ appName, returnTo }: { appName: string; returnT
             ? 'Desktop authorized. You can close this tab.'
             : 'Start sign-in from the desktop app.'}
         </p>
-      ) : connection === undefined ? (
-        <p role="status">Checking session…</p>
+      ) : device && connection === undefined ? (
+        <p role="status">Checking request…</p>
       ) : !connection ? (
         <Credentials
           mode={mode}
           onMode={setMode}
           agreement={<LegalAgreement />}
-          unavailable="Sign-in is unavailable. Check the app configuration."
+          unavailable={
+            connection === null ? 'Sign-in is unavailable. Check the app configuration.' : undefined
+          }
         />
       ) : device && request && connection.storage ? (
         <DesktopApproval api={connection.api} request={request} token={connection.storage.token} />

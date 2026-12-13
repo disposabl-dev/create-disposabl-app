@@ -1,5 +1,5 @@
 {
-  "name": "My One app",
+  "name": "Disposabl",
   "id": "dev.disposabl.starter",
   "scheme": "disposabl-starter",
   "features": ["authentication"],

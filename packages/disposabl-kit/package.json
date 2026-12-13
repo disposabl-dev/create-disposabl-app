@@ -7,6 +7,7 @@
   },
   "exports": {
     "./features": "./features.ts",
+    "./client/logo": "./client/AppLogo.tsx",
     "./server/auth/*": "./server/auth/*.ts",
     "./client/legal": "./client/legal/Legal.web.tsx",
     "./client/mcp-consent": "./client/McpConsent.web.tsx",

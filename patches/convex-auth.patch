@@ -34,18 +34,18 @@
   * `validateNewPassword`.
   */
 -export const DEFAULT_MIN_PASSWORD_LENGTH = 10;
-+export const DEFAULT_MIN_PASSWORD_LENGTH = 15;
++export const DEFAULT_MIN_PASSWORD_LENGTH = 8;
 --- a/dist/lib/password.d.ts
 +++ b/dist/lib/password.d.ts
 @@ -8,3 +8,3 @@
   * `validateNewPassword`.
   */
 -export declare const DEFAULT_MIN_PASSWORD_LENGTH = 10;
-+export declare const DEFAULT_MIN_PASSWORD_LENGTH = 15;
++export declare const DEFAULT_MIN_PASSWORD_LENGTH = 8;
 --- a/src/lib/password.ts
 +++ b/src/lib/password.ts
 @@ -10,3 +10,3 @@
   * `validateNewPassword`.
   */
 -export const DEFAULT_MIN_PASSWORD_LENGTH = 10;
-+export const DEFAULT_MIN_PASSWORD_LENGTH = 15;
++export const DEFAULT_MIN_PASSWORD_LENGTH = 8;

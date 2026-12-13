@@ -1,7 +1,18 @@
 import { expect, open, test } from 'one/test'
+import project from '../../../disposabl.json'
 
-test('the counter increments', async () => {
+test('the starter guides work without a backend', async () => {
   const app = await open('/')
-  await app.getByRole('button', { name: 'Count 0' }).tap()
-  await expect(app.getByRole('button', { name: 'Count 1' })).toExist()
+  await expect(app.getByTestId('app-name')).toHaveText(project.name)
+  await expect(app.getByRole('heading', { name: 'Your app is running' })).toExist()
+  await expect(app.getByRole('heading', { name: 'Open your website' })).toExist()
+  for (const [name, heading] of [
+    ['Native apps', 'Build for iOS, Android and macOS'],
+    ['Accounts', 'Add sign-in with Convex'],
+    ['API & MCP', 'Connect an AI assistant'],
+    ['Web', 'Open your website'],
+  ]) {
+    await app.getByRole('button', { name }).tap()
+    await expect(app.getByRole('heading', { name: heading })).toExist()
+  }
 })

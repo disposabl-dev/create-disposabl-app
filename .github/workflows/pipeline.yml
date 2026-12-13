@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
+      convex_url: ${{ steps.production.outputs.convex_url }}
       native: ${{ steps.platforms.outputs.native }}
       runtime: ${{ steps.platforms.outputs.runtime }}
     steps:
@@ -48,13 +49,15 @@ jobs:
         working-directory: packages/backend
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY_PREVIEW }}
-          CONVEX_PREVIEW_NAME: pr-${{ github.event.number }}
+          PR_NUMBER: ${{ github.event.number }}
         run: |
           if [[ -z "$CONVEX_DEPLOY_KEY" ]]; then
             echo "::notice::Set CONVEX_DEPLOY_KEY_PREVIEW to enable web previews."
             exit 0
           fi
           [[ "$CONVEX_DEPLOY_KEY" == preview:*:*"|"* ]] || { echo "::error::Expected a Convex preview key"; exit 1; }
+          branch=$(printf '%s' "$GITHUB_HEAD_REF" | LC_ALL=C tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g')
+          export CONVEX_PREVIEW_NAME="${branch:-preview}-$PR_NUMBER"
           bun run generate:platforms
           bunx convex deploy --preview-name "$CONVEX_PREVIEW_NAME"
           bun run upload:web
@@ -75,12 +78,12 @@ jobs:
           fi
           [[ "$CONVEX_DEPLOY_KEY" == prod:* ]] || { echo "::error::Expected a Convex production key"; exit 1; }
           bun run deploy
+          url=$(bunx convex run --component staticHosting lib:getUrls '{}' | jq -er .cloudUrl)
+          echo "convex_url=$url" >> "$GITHUB_OUTPUT"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
 
       - name: Build web without deployment
         if: steps.preview.outputs.deployed != 'true' && steps.production.outputs.deployed != 'true'
-        env:
-          ONE_PUBLIC_CONVEX_URL: ${{ github.event_name == 'push' && vars.ONE_PUBLIC_CONVEX_URL || '' }}
         run: bun run build --filter=app
 
       - name: Select native platforms
@@ -122,7 +125,7 @@ jobs:
         working-directory: apps/app
         env:
           PLATFORM: ${{ matrix.platform }}
-          ONE_PUBLIC_CONVEX_URL: ${{ vars.ONE_PUBLIC_CONVEX_URL }}
+          VITE_CONVEX_URL: ${{ needs.web.outputs.convex_url }}
           ONE_UPDATES_PUBLIC_KEY: ${{ vars.ONE_UPDATES_PUBLIC_KEY }}
         run: |
           one check --target "$PLATFORM"
@@ -161,7 +164,7 @@ jobs:
         env:
           PLATFORMS: ${{ join(fromJSON(needs.web.outputs.native), ' ') }}
           RUNTIME: ${{ needs.web.outputs.runtime }}
-          ONE_PUBLIC_CONVEX_URL: ${{ vars.ONE_PUBLIC_CONVEX_URL }}
+          VITE_CONVEX_URL: ${{ needs.web.outputs.convex_url }}
           ONE_UPDATES_PUBLIC_KEY: ${{ vars.ONE_UPDATES_PUBLIC_KEY }}
           OTA_SIGNING_KEY_PEM: ${{ secrets.OTA_SIGNING_KEY_PEM }}
         shell: bash

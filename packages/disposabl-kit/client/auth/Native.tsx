@@ -6,7 +6,7 @@ import { Dialog } from 'one/ui'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { authenticationEnabled, mobileCallback } from '../../features'
 import { AppLogo } from '../AppLogo'
-import { Account, AuthForm, Credentials } from './Form'
+import { Account, AuthForm } from './Form'
 import { deviceKeys, openSession } from './transfer'
 import type { AuthApi, Mode, Provider } from './types'
 
@@ -36,7 +36,7 @@ function tokenStorage(): TokenStorage {
   }
 }
 
-function MobileSignIn({ api }: { api: AuthApi }) {
+function MobileSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
   const config = useQuery(api.providers)
   const [mode, setMode] = useState<Mode>('sign-in')
   const startGoogle = useMutation(api.startSignInWithGoogle)
@@ -65,6 +65,8 @@ function MobileSignIn({ api }: { api: AuthApi }) {
     <AuthForm
       api={api}
       mode={mode}
+      waiting={loading || config === undefined}
+      unavailable={config?.enabled === false ? 'Sign-in is unavailable.' : undefined}
       onMode={setMode}
       social={{
         google: supported && !!config?.google,
@@ -77,7 +79,7 @@ function MobileSignIn({ api }: { api: AuthApi }) {
 
 type Request = AuthApi['startDesktop']['_returnType'] & { privateKey: CryptoKey; url: string }
 
-function DesktopSignIn({ api }: { api: AuthApi }) {
+function DesktopSignIn({ api, loading }: { api: AuthApi; loading: boolean }) {
   const config = useQuery(api.providers)
   const start = useMutation(api.startDesktop)
   const take = useMutation(api.takeDesktop)
@@ -99,7 +101,7 @@ function DesktopSignIn({ api }: { api: AuthApi }) {
   }
 
   async function begin() {
-    if (pending || !config?.enabled) return
+    if (loading || pending || !config?.enabled) return
     setPending(true)
     setError(undefined)
     setCopied(false)
@@ -194,7 +196,7 @@ function DesktopSignIn({ api }: { api: AuthApi }) {
           <button
             type="button"
             className="auth-primary"
-            disabled={pending || !config?.enabled}
+            disabled={loading || pending || !config?.enabled}
             onClick={begin}
           >
             {pending ? 'Opening…' : 'Continue in browser'}
@@ -211,12 +213,11 @@ function Menu({
   signedIn = false,
   loading = false,
 }: {
-  api?: AuthApi
+  api: AuthApi
   signedIn?: boolean
   loading?: boolean
 }) {
   const [open, setOpen] = useState(false)
-  const [mode, setMode] = useState<Mode>('sign-in')
   return (
     <Dialog.Root open={open} onOpenChange={setOpen} presentation="adaptive">
       <Dialog.Trigger
@@ -245,22 +246,12 @@ function Menu({
             </div>
           )}
           {open &&
-            (loading ? (
-              <p role="status">Checking session…</p>
-            ) : !api && !mobile ? (
-              <p role="alert">Sign-in is unavailable. Check the app configuration.</p>
-            ) : !api ? (
-              <Credentials
-                mode={mode}
-                onMode={setMode}
-                unavailable="Sign-in is unavailable. Check the app configuration."
-              />
-            ) : signedIn ? (
+            (signedIn && !loading ? (
               <Account api={api} desktop={!mobile} />
             ) : mobile ? (
-              <MobileSignIn api={api} />
+              <MobileSignIn api={api} loading={loading} />
             ) : (
-              <DesktopSignIn api={api} />
+              <DesktopSignIn api={api} loading={loading} />
             ))}
           <Dialog.Close style={{ minHeight: 44 }}>Close</Dialog.Close>
         </Dialog.Popup>
@@ -271,6 +262,8 @@ function Menu({
 
 function ConnectedMenu({ api }: { api: AuthApi }) {
   const { isAuthenticated, isLoading } = useConvexAuth()
+  const methods = useQuery(api.providers)
+  if (methods?.enabled === false) return null
   return <Menu api={api} signedIn={isAuthenticated} loading={isLoading} />
 }
 
@@ -295,8 +288,7 @@ export function NativeAuth({
       void convex.close()
     }
   }, [url])
-  if (!authenticationEnabled) return children(null)
-  if (!client) return children(<Menu />)
+  if (!authenticationEnabled || !url || !client) return children(null)
   return (
     <ConvexAuthProvider client={client} api={api} storage={storage} ambientSignIns={[]}>
       {children(<ConnectedMenu api={api} />)}

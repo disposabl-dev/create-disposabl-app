@@ -11,7 +11,7 @@ import { internal } from "../convex/_generated/api";
 import schema from "../convex/schema";
 
 test("the installed password method matches the signup hint", () => {
-  expect(DEFAULT_MIN_PASSWORD_LENGTH).toBe(15);
+  expect(DEFAULT_MIN_PASSWORD_LENGTH).toBe(8);
 });
 
 test("authentication is opt-in and can be toggled without a schema change", () => {
