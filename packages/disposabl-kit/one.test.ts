@@ -19,9 +19,48 @@ test.each([
   const { targets, options } = resolveApp({
     ...project,
     platforms: [...native].reverse(),
+    updates: undefined,
   });
   expect(targets).toEqual(platforms);
   expect(options.native).toEqual(app && { reactNative: false, app });
+});
+
+const updates = {
+  url: "https://example.convex.site/ota",
+  runtimeVersion: "1.0",
+};
+
+test.each(["ios", "android", "macos"])("OTA settings for %s", (platform) => {
+  const { native } = resolveApp({
+    ...project,
+    platforms: [platform],
+    updates,
+  }).options;
+  expect(native && native.app.updates).toEqual(
+    platform === "macos" ? undefined : updates,
+  );
+});
+
+test("an empty update URL disables OTA", () => {
+  const { native } = resolveApp({
+    ...project,
+    platforms: ["ios"],
+    updates: { ...updates, url: "" },
+  }).options;
+  expect(native && native.app.updates).toBeUndefined();
+});
+
+test("reject insecure update hosts and unsafe runtime paths", () => {
+  const app = { ...project, platforms: ["android"] };
+  expect(() =>
+    resolveApp({
+      ...app,
+      updates: { ...updates, url: "http://example.org/ota" },
+    }),
+  ).toThrow("updates.url");
+  expect(() =>
+    resolveApp({ ...app, updates: { ...updates, runtimeVersion: "../other" } }),
+  ).toThrow("runtimeVersion");
 });
 
 test("the starter includes the configured app icon", async () => {

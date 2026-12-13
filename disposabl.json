@@ -2,5 +2,6 @@
   "name": "My One app",
   "id": "dev.disposabl.starter",
   "scheme": "disposabl-starter",
-  "platforms": ["web", "android", "ios", "macos"]
+  "platforms": ["web", "android", "ios", "macos"],
+  "updates": { "url": "", "runtimeVersion": "1.0" }
 }

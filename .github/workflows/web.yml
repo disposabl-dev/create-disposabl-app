@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       native: ${{ steps.platforms.outputs.native }}
+      runtime: ${{ steps.platforms.outputs.runtime }}
     steps:
       - &checkout
         uses: actions/checkout@v7.0.1
@@ -45,8 +46,10 @@ jobs:
           bun -e '
             import project from "./disposabl.json";
             import { resolveApp } from "./packages/disposabl-kit/one";
-            const native = resolveApp(project).targets.filter(p => p !== "web");
-            console.log("native=" + JSON.stringify(native));
+            const { targets, options } = resolveApp(project);
+            console.log("native=" + JSON.stringify(targets.filter(p => p !== "web")));
+            const updates = options.native && options.native.app.updates;
+            if (updates) console.log("runtime=" + updates.runtimeVersion);
           ' >> "$GITHUB_OUTPUT"
 
   native:
@@ -67,13 +70,15 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "cmdline-tools;22.0"
-      - name: Select Xcode 27.2
+      - &select-xcode
+        name: Select Xcode 27.2
         if: runner.os == 'macOS'
         run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
       - name: Build and package
         working-directory: apps/app
         env:
           PLATFORM: ${{ matrix.platform }}
+          ONE_UPDATES_PUBLIC_KEY: ${{ vars.ONE_UPDATES_PUBLIC_KEY }}
         run: |
           one check --target "$PLATFORM"
           one build --target "$PLATFORM"
@@ -94,3 +99,56 @@ jobs:
           path: apps/app/artifacts/*
           archive: false
           if-no-files-found: error
+
+  ota:
+    needs: [web, native]
+    if: github.ref == 'refs/heads/main' && needs.web.outputs.runtime != ''
+    runs-on: xcode-27
+    timeout-minutes: 20
+    concurrency: ota-production
+    steps:
+      - *checkout
+      - uses: oven-sh/setup-bun@v2.2.0
+      - *install-one
+      - *select-xcode
+      - run: bun install --frozen-lockfile
+      - name: Sign mobile updates
+        working-directory: apps/app
+        env:
+          PLATFORMS: ${{ join(fromJSON(needs.web.outputs.native), ' ') }}
+          RUNTIME: ${{ needs.web.outputs.runtime }}
+          ONE_UPDATES_PUBLIC_KEY: ${{ vars.ONE_UPDATES_PUBLIC_KEY }}
+          OTA_SIGNING_KEY_PEM: ${{ secrets.OTA_SIGNING_KEY_PEM }}
+        shell: bash
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/ota.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$OTA_SIGNING_KEY_PEM" > "$key"
+          unset OTA_SIGNING_KEY_PEM
+          bun -e '
+            import { createPublicKey } from "node:crypto";
+            const key = createPublicKey(await Bun.file(process.argv[1]).text());
+            const raw = key.export({ type: "spki", format: "der" }).subarray(-32);
+            if (key.asymmetricKeyType !== "ed25519" || raw.toString("base64") !== process.env.ONE_UPDATES_PUBLIC_KEY)
+              throw new Error("OTA signing key does not match ONE_UPDATES_PUBLIC_KEY");
+          ' "$key"
+          mkdir "$RUNNER_TEMP/ota"
+          echo '<!doctype html><title>Updates</title>' > "$RUNNER_TEMP/ota/index.html"
+          for platform in $PLATFORMS; do
+            [[ "$platform" == ios || "$platform" == android ]] || continue
+            one updates publish --target "$platform" --out "$RUNNER_TEMP/ota/$platform/$RUNTIME" \
+              --signing-key "$key" --metadata "gitCommit=$GITHUB_SHA"
+          done
+      - name: Publish updates to Convex
+        working-directory: packages/backend
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        shell: bash
+        run: |
+          site=$(bunx convex run --component otaHosting lib:getUrls '{}' | jq -r .siteUrl)
+          if [[ "$site" != "$(jq -r .updates.url ../../disposabl.json)" ]]; then
+            echo "::error::updates.url must match the Convex otaHosting URL"
+            exit 1
+          fi
+          bun run static-hosting upload --component otaHosting --dist "$RUNNER_TEMP/ota" --no-spa
