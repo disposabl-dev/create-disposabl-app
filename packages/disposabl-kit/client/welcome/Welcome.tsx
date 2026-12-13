@@ -109,7 +109,7 @@ export function Welcome({
   }
 
   return (
-    <main className={'welcome mobile-' + scheme}>
+    <main aria-hidden={paused} className={'welcome mobile-' + scheme}>
       <header className="welcome-header">
         <button
           className="welcome-brand"

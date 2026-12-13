@@ -1,9 +1,10 @@
 import { ConvexAuthProvider, useAuthActions, type TokenStorage } from '@convex-dev/auth/react'
 import { InMemoryStorage } from '@convex-dev/auth/browser'
 import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/react'
-import { One, Slot } from 'one'
+import { One } from 'one'
 import { Dialog } from 'one/ui'
-import mobile, { type ConnectionApi } from '../welcome/Mobile'
+import type { ConnectionApi } from '../welcome/Mobile'
+import { CloseButton, Layout, mobile, Panel } from './Shell'
 import {
   createContext,
   useContext,
@@ -26,10 +27,6 @@ import {
   type Mode,
   type Provider,
 } from './client'
-
-if (process.env.ONE_PLATFORM === 'macos') {
-  void import('@disposabl/kit/macos').then(({ AppMenu }) => AppMenu.install())
-}
 
 const useMobileScheme = mobile?.useScheme ?? (() => undefined)
 
@@ -232,52 +229,12 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
   )
 }
 
-function CloseButton({ onClose, scheme }: { onClose: () => void; scheme?: string }) {
-  const style = {
-    position: 'absolute',
-    right: mobile ? 0 : -12,
-    top: mobile ? 0 : -10,
-    width: 48,
-    height: 48,
-  } as const
-  if (process.env.ONE_PLATFORM === 'android') {
-    const { Android } = require('one/android') as typeof import('one/android')
-    return (
-      <Android.IconButton
-        colors={{ contentColor: scheme === 'dark' ? '#f8f5ef' : '#101a32' }}
-        accessibilityLabel="Close"
-        onClick={onClose}
-        style={style}
-      >
-        <Android.Icon name="close" />
-      </Android.IconButton>
-    )
-  }
-  if (process.env.ONE_PLATFORM === 'ios') {
-    const { iOS } = require('one/ios') as typeof import('one/ios')
-    return (
-      <iOS.Button
-        accessibilityLabel="Close"
-        systemImage="xmark"
-        onPress={onClose}
-        swiftStyle={{ buttonStyle: 'glass', buttonBorderShape: 'circle' }}
-        style={style}
-      />
-    )
-  }
-  const { macOS } = require('one/macos') as typeof import('one/macos')
-  return (
-    <macOS.Button
-      title=""
-      accessibilityLabel="Close"
-      systemImage="xmark"
-      bordered={false}
-      onPress={onClose}
-      style={style}
-    />
-  )
+export type PanelProps = {
+  open: boolean
+  scheme?: string
+  dismiss: () => void
+  children: ReactNode
 }
-
 type HomeOptions = { home: ComponentType<{ actions?: ReactNode }> }
 type NativeApi = { auth: AuthApi; platformKeys: ConnectionApi }
 
@@ -331,50 +288,36 @@ function ConnectedHome({
           }
         />
       )}
-      <Dialog.Viewport
-        nativeSheet={mobile ? { presentationDragIndicator: 'visible' } : undefined}
-        style={One.platform === 'macos' ? { backgroundColor: 'var(--app-background)' } : undefined}
-      >
-        <Dialog.Backdrop />
-        <Dialog.Popup
-          className={mobile ? 'mobile-' + scheme : undefined}
-          style={{
-            padding: mobile ? '6px 22px 24px' : 24,
-            paddingBottom: 'calc(24px + env(safe-area-inset-bottom, 0px))',
-            ...(mobile ? { borderTopLeftRadius: 28, borderTopRightRadius: 28 } : {}),
-            backgroundColor: 'var(--app-background)',
-          }}
-        >
-          {open && (
-            <CancelAction.Provider value={action}>
-              <div
-                style={{
-                  position: 'relative',
-                  display: 'flex',
-                  width: '100%',
-                  alignItems: 'center',
-                  flexDirection: 'column',
-                  paddingTop: mobile ? 32 : 0,
-                  marginBottom: 10,
-                }}
-              >
-                <AppLogo />
-                <CloseButton onClose={dismiss} scheme={scheme} />
-              </div>
-              {signedIn && !loading ? (
-                <Account api={api} desktop={!mobile} />
-              ) : mobile ? (
-                <>
-                  <MobileSignIn api={api} loading={loading} config={methods} />
-                  <mobile.Agreement site={site} />
-                </>
-              ) : (
-                <DesktopSignIn api={api} loading={loading} config={methods} />
-              )}
-            </CancelAction.Provider>
-          )}
-        </Dialog.Popup>
-      </Dialog.Viewport>
+      <Panel open={open} scheme={scheme} dismiss={dismiss}>
+        {open && (
+          <CancelAction.Provider value={action}>
+            <div
+              style={{
+                position: 'relative',
+                display: 'flex',
+                width: '100%',
+                alignItems: 'center',
+                flexDirection: 'column',
+                paddingTop: mobile ? 32 : 0,
+                marginBottom: 10,
+              }}
+            >
+              <AppLogo />
+              <CloseButton onClose={dismiss} scheme={scheme} />
+            </div>
+            {signedIn && !loading ? (
+              <Account api={api} desktop={!mobile} />
+            ) : mobile ? (
+              <>
+                <MobileSignIn api={api} loading={loading} config={methods} />
+                <mobile.Agreement site={site} />
+              </>
+            ) : (
+              <DesktopSignIn api={api} loading={loading} config={methods} />
+            )}
+          </CancelAction.Provider>
+        )}
+      </Panel>
     </Dialog.Root>
   )
 }
@@ -408,7 +351,7 @@ export function NativeLayout({ api }: { api: NativeApi }) {
   }, [])
 
   const [storage] = useState(() => (authenticationEnabled && client ? tokenStorage() : undefined))
-  const screen = mobile ? <mobile.Layout /> : <Slot />
+  const screen = <Layout />
   if (!client) return screen
   if (!authenticationEnabled) return <ConvexProvider client={client}>{screen}</ConvexProvider>
   return (

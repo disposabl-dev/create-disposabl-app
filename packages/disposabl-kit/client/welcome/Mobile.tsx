@@ -21,7 +21,7 @@ type Props = {
   onLogin?: () => void
 }
 
-function MobileLayout() {
+export function Layout() {
   useEffect(() => {
     // Apply the stored appearance to the system sheet on cold launch.
     setUserScheme(getUserScheme().setting)
@@ -332,7 +332,11 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin, connec
       />
     )
   return (
-    <main className={'mobile-shell mobile-' + scheme} style={{ '--accent': accent }}>
+    <main
+      aria-hidden={paused}
+      className={'mobile-shell mobile-' + scheme}
+      style={{ '--accent': accent }}
+    >
       <header className="mobile-heading">
         <h1>{titles[tab]}</h1>
         <button
@@ -484,8 +488,7 @@ function MobileScreen({ home: Home, api, site, signedIn, paused, onLogin, connec
   )
 }
 
-export default {
-  Layout: MobileLayout,
+export const mobile = {
   Screen: MobileScreen,
   Agreement,
   useScheme: () => useUserScheme().value,
