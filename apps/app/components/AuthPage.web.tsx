@@ -3,8 +3,8 @@ import { ConsentPage } from '@disposabl/kit/client/mcp-consent'
 import { ConvexReactClient } from 'convex/react'
 import { Head } from 'one'
 import { useEffect, useState, type ReactNode } from 'react'
+import project from '../../../disposabl.json'
 import { api } from '../../../packages/backend/convex/_generated/api'
-import { appName } from '../brand'
 import './theme.css'
 
 export function AuthPage({ title, children }: { title: string; children: ReactNode }) {
@@ -18,7 +18,7 @@ export function AuthPage({ title, children }: { title: string; children: ReactNo
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta name="referrer" content="no-referrer" />
       </Head>
-      <ConsentPage appName={appName}>
+      <ConsentPage appName={project.name}>
         {inBrowser === undefined ? (
           <p role="status">Loading…</p>
         ) : inBrowser ? (

@@ -1,11 +1,11 @@
 import { Head, Slot } from 'one'
-import { appName } from '../brand'
+import project from '../../../disposabl.json'
 
 export default function Layout() {
   return (
     <>
       <Head>
-        <title>{appName}</title>
+        <title>{project.name}</title>
       </Head>
       <Slot />
     </>

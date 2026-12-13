@@ -4,7 +4,7 @@ This starter kit is being rebuilt around the [Disposabl app](https://github.com/
 
 The starter will contain the app code. A small CLI in `packages/create-disposabl-app` will handle installation and provisioning through `npm create disposabl-app@latest`.
 
-Apps will use `disposabl.json` to configure automatic updates, authentication, and payments.
+Set `name` in [disposabl.json](disposabl.json) to change the name shown in the app, on the login and consent pages, and in MCP clients.
 
 See the [backend guide](packages/backend/README.md) to expose internal functions through the HTTP API and MCP, create API keys, and configure browser consent.
 

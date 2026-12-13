@@ -1,6 +1,6 @@
 import './theme.css'
 import { useState } from 'react'
-import { appName } from '../brand'
+import project from '../../../disposabl.json'
 
 const pageStyle = {
   colorScheme: 'light dark',
@@ -19,7 +19,7 @@ export default function Home() {
 
   return (
     <main style={pageStyle}>
-      <h1 style={{ margin: '0 0 16px', fontSize: 34, lineHeight: '41px' }}>{appName}</h1>
+      <h1 style={{ margin: '0 0 16px', fontSize: 34, lineHeight: '41px' }}>{project.name}</h1>
       <button
         type="button"
         style={{
