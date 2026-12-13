@@ -2,5 +2,5 @@
   "name": "My One app",
   "id": "dev.disposabl.starter",
   "scheme": "disposabl-starter",
-  "platforms": ["web"]
+  "platforms": ["web", "android", "ios", "macos"]
 }
