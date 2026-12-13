@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  ONE_PUBLIC_CONVEX_URL: ${{ vars.ONE_PUBLIC_CONVEX_URL }}
+
 jobs:
   web:
     runs-on: ubuntu-24.04

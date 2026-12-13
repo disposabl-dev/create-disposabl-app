@@ -20,11 +20,13 @@
   color: light-dark(#54565d, #c6c7cd);
 }
 .auth-body form,
+.auth-body .auth-password,
 .auth-body label {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
+.auth-body .auth-password,
 .auth-body label {
   gap: 7px;
   font-size: 14px;
@@ -94,4 +96,23 @@
   align-items: center;
   justify-content: center;
   font-weight: 500;
+}
+.auth-credentials h2 {
+  text-align: center;
+  font-size: 23px;
+  line-height: 28px;
+  font-weight: 750;
+}
+.auth-password-label {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.auth-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: light-dark(#535a68, #c1c9db);
 }

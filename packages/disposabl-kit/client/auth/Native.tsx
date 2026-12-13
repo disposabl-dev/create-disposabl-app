@@ -5,6 +5,7 @@ import { One } from 'one'
 import { Dialog } from 'one/ui'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { authenticationEnabled, mobileCallback } from '../../features'
+import { AppLogo } from '../AppLogo'
 import { Account, AuthForm, Credentials } from './Form'
 import { deviceKeys, openSession } from './transfer'
 import type { AuthApi, Mode, Provider } from './types'
@@ -238,6 +239,11 @@ function Menu({
             backgroundColor: 'var(--app-background)',
           }}
         >
+          {open && (
+            <div style={{ alignSelf: 'center', marginBottom: 10 }}>
+              <AppLogo />
+            </div>
+          )}
           {open &&
             (loading ? (
               <p role="status">Checking session…</p>

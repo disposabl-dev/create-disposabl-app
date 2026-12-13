@@ -28,11 +28,14 @@ Include `"authentication"` in `features` for accounts, desktop browser sign-in a
 
 See the [backend guide](packages/backend/README.md) to expose internal functions through the HTTP API and MCP, create API keys, and configure browser consent.
 
+The web sign-in dialog links to `/legal/privacy` and `/legal/terms-of-use`. Before launch, adapt the [starter policies](packages/disposabl-kit/client/legal/Legal.web.tsx) to your app’s operator, contact information, data practices and terms.
+
 ## Platforms
 
 Edit [disposabl.json](disposabl.json) to set the app name, ID, URL scheme, and platforms.
 Web is always included. Remove any unwanted native targets from `"platforms": ["web", "android", "ios", "macos"]`.
-Replace [app-icon.png](apps/app/public/app-icon.png) to change the default Disposabl icon.
+Replace [app-icon.png](apps/app/public/app-icon.png) to update the logo on account, consent and legal pages, the favicon and the native app icon.
+Set the GitHub Actions repository variable `ONE_PUBLIC_CONVEX_URL` to your public Convex client URL to connect builds and over-the-air updates to the same backend.
 
 - `bun run dev` restarts One when you save the manifest. The config is read directly on startup.
 - `bun run build` exports the website to `apps/app/dist/static` for every platform selection.

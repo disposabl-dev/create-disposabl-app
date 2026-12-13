@@ -15,6 +15,6 @@
     "turbo": "2.11.14"
   },
   "patchedDependencies": {
-    "@convex-dev/auth@2.1.0": "patches/convex-auth-optional-oauth.patch"
+    "@convex-dev/auth@2.1.0": "patches/convex-auth.patch"
   }
 }

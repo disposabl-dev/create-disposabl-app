@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { DEFAULT_MIN_PASSWORD_LENGTH } from "@convex-dev/auth/methods/username-password";
 import { defineTestApp } from "convex-test";
 import { defineSchema, httpRouter, queryGeneric } from "convex/server";
 import { v } from "convex/values";
@@ -8,6 +9,10 @@ import { mobileReturn, providerSettings } from "@disposabl/kit/server/auth/provi
 import { deviceKeys, openSession, sealSession } from "../../disposabl-kit/client/auth/transfer";
 import { internal } from "../convex/_generated/api";
 import schema from "../convex/schema";
+
+test("the installed password method matches the signup hint", () => {
+  expect(DEFAULT_MIN_PASSWORD_LENGTH).toBe(15);
+});
 
 test("authentication is opt-in and can be toggled without a schema change", () => {
   for (const config of [

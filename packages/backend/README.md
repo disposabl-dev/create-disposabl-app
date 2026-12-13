@@ -41,8 +41,9 @@ building the app. The web loader also accepts `CONVEX_URL`. Set `SITE_URL`
 on Convex to the web app's HTTPS origin if it differs from `CONVEX_SITE_URL`.
 HTTP loopback is for local testing. A second device needs a reachable URL.
 
-All six account aliases open signup over the homepage. The homepage sign-in
-link opens the returning-user form, as does a validated MCP consent request.
+The homepage opens under the sign-up dialog at `/get-started`, `/signup` and
+`/sign-up`. The sign-in dialog opens at `/login`, `/signin` and `/sign-in`,
+including when returning to a pending MCP request.
 Username and password work without extra provider credentials. Password
 changes require the current password and sign out other sessions. There is
 no email recovery or automatic linking of accounts by email.
@@ -81,9 +82,11 @@ Native clients use the OS secure store where available and memory otherwise.
 
 Shared [client](../disposabl-kit/client/auth) and [server](../disposabl-kit/server/auth)
 code lives in the kit. Convex entry points and component imports stay in the
-backend for discovery and code generation. The [Bun patch](../../patches/convex-auth-optional-oauth.patch)
+backend for discovery and code generation. The [Bun patch](../../patches/convex-auth.patch)
 for Convex Auth 2.1.0 makes the provider environment declarations optional so
-password-only deployments can start. Check it when updating the dependency.
+password-only deployments can start. It also sets the shared minimum for new
+passwords to 15 characters. Existing passwords still work for sign-in.
+Check both settings when updating the dependency.
 
 ## Exposing an internal function
 

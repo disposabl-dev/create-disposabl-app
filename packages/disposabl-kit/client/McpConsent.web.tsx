@@ -1,4 +1,5 @@
 import './McpConsent.web.css'
+import { AccountDialog } from './auth/Dialog.web'
 import type { McpServer } from '@convex-dev/mcp'
 import { useAction, useConvexAuth, useQuery } from 'convex/react'
 import type { ApiFromModules } from 'convex/server'
@@ -15,12 +16,12 @@ type ConsentProps = {
 
 export function ConsentPage({ appName, children }: { appName: string; children: ReactNode }) {
   return (
-    <main className="mcp-consent">
-      <section>
-        <header>{appName}</header>
+    <AccountDialog label={'Connect to ' + appName}>
+      <section className="mcp-consent">
+        <header>Connect to {appName}</header>
         {children}
       </section>
-    </main>
+    </AccountDialog>
   )
 }
 

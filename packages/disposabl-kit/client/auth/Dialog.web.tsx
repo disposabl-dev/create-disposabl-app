@@ -1,0 +1,52 @@
+import './Web.web.css'
+import { useRouter } from 'one'
+import { useEffect, useRef, type ReactNode } from 'react'
+import { AppLogo } from '../AppLogo'
+
+export function AccountDialog({
+  label,
+  children,
+  onClose,
+}: {
+  label: string
+  children: ReactNode
+  onClose?: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const router = useRouter()
+  const close = onClose ?? (() => router.replace('/'))
+  useEffect(() => {
+    const element = dialog.current
+    element?.showModal()
+    return () => element?.close()
+  }, [])
+  return (
+    <dialog
+      className="auth-dialog"
+      aria-label={label}
+      ref={dialog}
+      onCancel={(event) => {
+        event.preventDefault()
+        close()
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) close()
+      }}
+    >
+      <div className="auth-card">
+        <button className="auth-close" type="button" aria-label="Close" onClick={close}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M3.5 3.5l9 9m0-9-9 9"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+        <AppLogo />
+        {children}
+      </div>
+    </dialog>
+  )
+}

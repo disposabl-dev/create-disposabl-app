@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import project from "../../disposabl.json";
+import { mobileCallback } from "./features";
 import { resolveApp } from "./one";
 
 const apple = { ios: { bundleId: project.id } };
@@ -61,6 +62,11 @@ test("reject insecure update hosts and unsafe runtime paths", () => {
   expect(() =>
     resolveApp({ ...app, updates: { ...updates, runtimeVersion: "../other" } }),
   ).toThrow("runtimeVersion");
+});
+
+test("mobile sign-in returns to the scheme registered by One", () => {
+  const { app } = resolveApp(project).options;
+  expect(mobileCallback).toBe(app.scheme + "://auth/callback");
 });
 
 test("the starter includes the configured app icon", async () => {

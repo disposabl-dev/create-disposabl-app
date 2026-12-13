@@ -3,12 +3,14 @@ import googleMark from './google.png'
 import { DEFAULT_MIN_PASSWORD_LENGTH } from '@convex-dev/auth/methods/username-password'
 import { useAuthActions } from '@convex-dev/auth/react'
 import { useMutation, useQuery } from 'convex/react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import project from '../../../../disposabl.json'
 import type { AuthApi, Mode, Social } from './types'
 
 type Props = {
   mode: Mode
   onMode: (mode: Mode) => void
+  agreement?: ReactNode
 }
 
 function message(error: {
@@ -51,6 +53,7 @@ function message(error: {
 export function Credentials({
   mode,
   onMode,
+  agreement,
   submit,
   social,
   unavailable,
@@ -65,6 +68,10 @@ export function Credentials({
   const [error, setError] = useState<string>()
   const signup = mode === 'sign-up'
   const disabled = !submit || pending
+  const ready =
+    !disabled &&
+    !!username.trim() &&
+    [...password].length >= (signup ? DEFAULT_MIN_PASSWORD_LENGTH : 1)
   const hasSocial = social?.google || social?.apple
   const alert = error || unavailable || social?.error
 
@@ -83,8 +90,8 @@ export function Credentials({
   }
 
   return (
-    <div className="auth-body">
-      <h2>{signup ? 'Create your account' : 'Sign in'}</h2>
+    <div className="auth-body auth-credentials">
+      <h2>Continue to {project.name}</h2>
       {hasSocial && (
         <>
           {social.google && (
@@ -95,7 +102,7 @@ export function Credentials({
               onClick={() => run(() => social.signIn('google'))}
             >
               <img width={20} height={20} src={googleMark} alt="" />
-              Sign in with Google
+              Continue with Google
             </button>
           )}
           {social.apple && (
@@ -111,7 +118,7 @@ export function Credentials({
                   d="M28.2226562,20.3846154 C29.0546875,20.3846154 30.0976562,19.8048315 30.71875,19.0317864 C31.28125,18.3312142 31.6914062,17.352829 31.6914062,16.3744437 C31.6914062,16.2415766 31.6796875,16.1087095 31.65625,16 C30.7304687,16.0362365 29.6171875,16.640178 28.9492187,17.4494596 C28.421875,18.06548 27.9414062,19.0317864 27.9414062,20.0222505 C27.9414062,20.1671964 27.9648438,20.3121424 27.9765625,20.3604577 C28.0351562,20.3725366 28.1289062,20.3846154 28.2226562,20.3846154 Z M25.2929688,35 C26.4296875,35 26.9335938,34.214876 28.3515625,34.214876 C29.7929688,34.214876 30.109375,34.9758423 31.375,34.9758423 C32.6171875,34.9758423 33.4492188,33.792117 34.234375,32.6325493 C35.1132812,31.3038779 35.4765625,29.9993643 35.5,29.9389701 C35.4179688,29.9148125 33.0390625,28.9122695 33.0390625,26.0979021 C33.0390625,23.6579784 34.9140625,22.5588048 35.0195312,22.474253 C33.7773438,20.6382708 31.890625,20.5899555 31.375,20.5899555 C29.9804688,20.5899555 28.84375,21.4596313 28.1289062,21.4596313 C27.3554688,21.4596313 26.3359375,20.6382708 25.1289062,20.6382708 C22.8320312,20.6382708 20.5,22.5950413 20.5,26.2911634 C20.5,28.5861411 21.3671875,31.013986 22.4335938,32.5842339 C23.3476562,33.9129053 24.1445312,35 25.2929688,35 Z"
                 />
               </svg>
-              Sign in with Apple
+              Continue with Apple
             </button>
           )}
           <div className="auth-divider">
@@ -124,13 +131,14 @@ export function Credentials({
       <form
         onSubmit={(event) => {
           event.preventDefault()
-          if (submit) void run(() => submit(username, password))
+          if (ready && submit) void run(() => submit(username, password))
         }}
       >
         <label>
           Username
           <input
             name="username"
+            placeholder="Username"
             autoComplete="username"
             autoCapitalize="none"
             spellCheck={false}
@@ -140,28 +148,37 @@ export function Credentials({
             onChange={(e) => setUsername(e.currentTarget.value)}
           />
         </label>
-        <label>
-          Password
+        <div className="auth-password">
+          <div className="auth-password-label">
+            <label htmlFor="account-password">Password</label>
+            <span
+              id="password-hint"
+              className="auth-hint"
+              aria-hidden={!signup}
+              style={{ opacity: signup ? 1 : 0 }}
+            >
+              At least {DEFAULT_MIN_PASSWORD_LENGTH} characters
+            </span>
+          </div>
           <input
             type="password"
             name="password"
+            id="account-password"
+            aria-describedby={signup ? 'password-hint' : undefined}
             autoComplete={signup ? 'new-password' : 'current-password'}
-            placeholder={
-              signup ? 'At least ' + DEFAULT_MIN_PASSWORD_LENGTH + ' characters' : undefined
-            }
+            placeholder="Password"
             required
             disabled={disabled}
             value={password}
             onChange={(e) => setPassword(e.currentTarget.value)}
           />
-        </label>
+        </div>
         {alert && <p role="alert">{alert}</p>}
-        <button className="auth-primary" disabled={disabled} type="submit">
-          {pending ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}
+        <button className="auth-primary" disabled={!ready} type="submit">
+          {pending ? 'Please wait…' : signup ? 'Create account' : 'Continue'}
         </button>
       </form>
       <div className="auth-switch">
-        <span>{signup ? 'Already have an account?' : 'New here?'}</span>
         <button
           type="button"
           className="auth-link"
@@ -172,9 +189,10 @@ export function Credentials({
             onMode(signup ? 'sign-in' : 'sign-up')
           }}
         >
-          {signup ? 'Sign in' : 'Sign up'}
+          {signup ? 'Back to sign in' : 'Create an account'}
         </button>
       </div>
+      {agreement}
     </div>
   )
 }

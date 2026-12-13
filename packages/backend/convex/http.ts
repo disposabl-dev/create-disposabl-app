@@ -13,7 +13,7 @@ if (authenticationEnabled) {
 }
 
 // Serve One's extensionless routes and their HTML files with the same headers.
-const authPage = httpAction(async (ctx, request) => {
+const webPage = httpAction(async (ctx, request) => {
   const path = new URL(request.url).pathname;
   const page = await ctx.runQuery(components.staticHosting.lib.resolveAssetForHttp, {
     path: path.endsWith(".html") ? path : `${path}.html`,
@@ -36,14 +36,16 @@ for (const path of [
   "/connect",
   "/device",
   "/login",
+  "/legal/privacy",
+  "/legal/terms-of-use",
   "/get-started",
   "/sign-up",
   "/signup",
   "/sign-in",
   "/signin",
 ]) {
-  http.route({ path: path + ".html", method: "GET", handler: authPage });
-  http.route({ path, method: "GET", handler: authPage });
+  http.route({ path: path + ".html", method: "GET", handler: webPage });
+  http.route({ path, method: "GET", handler: webPage });
 }
 registerStaticRoutes(http, components.staticHosting, { spaFallback: false });
 

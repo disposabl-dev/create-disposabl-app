@@ -8,6 +8,7 @@
   "exports": {
     "./features": "./features.ts",
     "./server/auth/*": "./server/auth/*.ts",
+    "./client/legal": "./client/legal/Legal.web.tsx",
     "./client/mcp-consent": "./client/McpConsent.web.tsx",
     "./server/files/_generated/component.js": "./server/files/_generated/component.ts",
     "./server/files/convex.config.js": "./server/files/convex.config.ts",
