@@ -5,7 +5,7 @@
     "test": { "dependsOn": ["^build"] },
     "lint": {},
     "format": { "cache": false },
-    "dev": { "cache": false, "persistent": true },
-    "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] }
+    "dev": { "cache": false, "persistent": true, "env": ["VITE_CONVEX_URL", "CONVEX_URL"] },
+    "build": { "dependsOn": ["^build"], "outputs": ["dist/**"], "env": ["VITE_CONVEX_URL", "CONVEX_URL"] }
   }
 }

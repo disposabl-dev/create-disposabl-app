@@ -5,12 +5,17 @@
     "lint": "tsc -p server && eslint --config ../backend/eslint.config.mjs server --report-unused-disable-directives --max-warnings 0"
   },
   "exports": {
-    "./server/lib/auth.js": "./server/lib/auth.ts",
+    "./client/mcp-consent": "./client/McpConsent.web.tsx",
+    "./server/files/_generated/component.js": "./server/files/_generated/component.ts",
     "./server/files/convex.config.js": "./server/files/convex.config.ts",
     "./server/files/schema.js": "./server/files/schema.ts",
-    "./server/files/_generated/component.js": "./server/files/_generated/component.ts"
+    "./server/lib/auth.js": "./server/lib/auth.ts",
+    "./server/lib/functions": "./server/lib/functions.ts",
+    "./server/lib/functions.js": "./server/lib/functions.ts",
+    "./server/lib/platforms.js": "./server/lib/platforms.ts"
   },
   "dependencies": {
+    "@convex-dev/mcp": "0.1.0-alpha.0",
     "aws4fetch": "^1.0.20"
   },
   "devDependencies": {
@@ -19,6 +24,7 @@
   },
   "peerDependencies": {
     "@convex-dev/auth": "^2.1.0",
-    "convex": "^1.51.2"
+    "convex": "^1.51.2",
+    "react": "^19.0.0"
   }
 }

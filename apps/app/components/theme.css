@@ -1,0 +1,12 @@
+:root {
+  color-scheme: light dark;
+  --app-background: light-dark(#fff, #1c1c1e);
+  --app-foreground: light-dark(#000, #fff);
+  --app-control: light-dark(#eee, #3a3a3c);
+  --app-font: system-ui;
+  --app-radius: 12px;
+}
+
+body {
+  margin: 0;
+}

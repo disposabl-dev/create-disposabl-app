@@ -1,10 +1,11 @@
 import { Head, Slot } from 'one'
+import { appName } from '../brand'
 
 export default function Layout() {
   return (
     <>
       <Head>
-        <title>My One app</title>
+        <title>{appName}</title>
       </Head>
       <Slot />
     </>

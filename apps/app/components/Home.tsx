@@ -1,13 +1,13 @@
-import './Home.css'
+import './theme.css'
 import { useState } from 'react'
+import { appName } from '../brand'
 
-const title = 'My One app'
 const pageStyle = {
   colorScheme: 'light dark',
-  color: 'light-dark(#000, #fff)',
-  backgroundColor: 'light-dark(#fff, #1c1c1e)',
+  color: 'var(--app-foreground)',
+  backgroundColor: 'var(--app-background)',
   boxSizing: 'border-box',
-  fontFamily: 'system-ui',
+  fontFamily: 'var(--app-font)',
   minHeight: '100vh',
   padding: 24,
   paddingTop: 'calc(24px + env(safe-area-inset-top, 0px))',
@@ -19,14 +19,14 @@ export default function Home() {
 
   return (
     <main style={pageStyle}>
-      <h1 style={{ margin: '0 0 16px', fontSize: 34, lineHeight: '41px' }}>{title}</h1>
+      <h1 style={{ margin: '0 0 16px', fontSize: 34, lineHeight: '41px' }}>{appName}</h1>
       <button
         type="button"
         style={{
-          color: 'light-dark(#000, #fff)',
-          backgroundColor: 'light-dark(#eee, #3a3a3c)',
+          color: 'var(--app-foreground)',
+          backgroundColor: 'var(--app-control)',
           border: 0,
-          borderRadius: 12,
+          borderRadius: 'var(--app-radius)',
           minHeight: 44,
           minWidth: 64,
           padding: '10px 16px',

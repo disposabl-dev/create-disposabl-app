@@ -1,0 +1,13 @@
+import { createPlatforms } from "@disposabl/kit/server/lib/platforms.js";
+import modules from "../platforms.generated";
+import { components } from "./_generated/api";
+import { env } from "./_generated/server";
+
+const platforms = createPlatforms(components.mcp, modules, {
+  name: "disposabl",
+  version: "0.1.0",
+  consentUrl: new URL("/connect", env.SITE_URL ?? env.CONVEX_SITE_URL).href,
+});
+
+export const { registerRoutes } = platforms;
+export const { createApiKey, listConnections, revokeConnection, getAuthRequest, authorize } = platforms.api;
