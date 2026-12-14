@@ -11,7 +11,7 @@ import {
 } from './auth/Web.web'
 import type { AuthApi } from './auth/client'
 import { PrivacyPolicy, TermsOfUse } from './legal/Legal.web'
-import { ConsentPage, McpConsent, type ConsentProps } from './McpConsent.web'
+import { ConsentPage, LogoLoading, McpConsent, type ConsentProps } from './McpConsent.web'
 
 const pageTitles: Record<string, string> = {
   '/connect': 'Connect an agent',
@@ -60,18 +60,19 @@ function Connect({ api }: { api: ConsentProps['api'] }) {
   return (
     <ConsentPage appName={project.name}>
       {requestId === undefined ? (
-        <div role="status" aria-busy="true" />
+        <LogoLoading />
       ) : !requestId ? (
         <>
-          <h1>No connection request</h1>
-          <p>Start a connection from your MCP client to review its access here.</p>
+          <h1>No request found</h1>
+          <p>Start a connection from your app to continue.</p>
         </>
       ) : !connection ? (
-        <p role="status">A connection requires authentication in a top-level browser window.</p>
+        <p role="status">Open this link in your browser to continue.</p>
       ) : (
         <McpConsent
           key={requestId}
           api={api}
+          appName={project.name}
           requestId={requestId}
           account={<Account api={connection.api} />}
           signedOut={<Login requestId={requestId} />}
