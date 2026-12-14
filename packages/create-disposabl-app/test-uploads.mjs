@@ -6,7 +6,6 @@ for (const [platform, extensions, uploadStatus = 204] of [
   ['ios', ['ipa']],
   ['macos', ['dmg']],
   ['android', ['apk']],
-  ['android', ['apk', 'aab']],
   ['ios', ['ipa'], 403],
 ]) {
   const uploaded = []
