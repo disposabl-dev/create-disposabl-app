@@ -19,6 +19,7 @@ jobs:
         working-directory: packages/create-disposabl-app
     outputs:
       version: ${{ steps.release.outputs.version }}
+      digest: ${{ steps.pack.outputs.digest }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -36,7 +37,11 @@ jobs:
           version=$(npm view create-disposabl-app@latest --prefer-online --json | node version.mjs)
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Pack the CLI
-        run: npm pack --pack-destination "$RUNNER_TEMP"
+        id: pack
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          digest=$(sha256sum "$RUNNER_TEMP"/create-disposabl-app-*.tgz)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
       - name: Install One
         shell: bash
         env:
@@ -54,13 +59,7 @@ jobs:
           bun run check
           bun run build
           test -s apps/app/dist/static/index.html
-      - uses: actions/upload-artifact@v7.0.2
-        if: steps.release.outputs.version
-        with:
-          name: create-disposabl-app
-          path: ${{ runner.temp }}/create-disposabl-app-*.tgz
-          if-no-files-found: error
-          retention-days: 1
+          bun "$GITHUB_WORKSPACE/packages/create-disposabl-app/test-uploads.mjs"
 
   publish:
     needs: package
@@ -70,12 +69,23 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    defaults:
+      run:
+        working-directory: packages/create-disposabl-app
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
           package-manager-cache: false
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: create-disposabl-app
+      - name: Reproduce the tested CLI before publishing
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          DIGEST: ${{ needs.package.outputs.digest }}
+        run: |
+          npm pkg set "version=${VERSION#v}" "gitHead=$GITHUB_SHA"
+          npm pack
+          echo "$DIGEST  create-disposabl-app-${VERSION#v}.tgz" | sha256sum -c -
       - run: npm publish ./create-disposabl-app-*.tgz --provenance --access public
