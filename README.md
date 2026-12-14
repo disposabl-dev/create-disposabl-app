@@ -60,23 +60,28 @@ Native builds and over-the-air updates use the same Convex deployment as the pro
 
 ## GitHub Actions
 
-The [pipeline](.github/workflows/pipeline.yml) builds the starter without secrets. Pull requests only build the web app and can deploy a web preview. Merges and direct pushes to `main` build web and the platforms selected in [disposabl.json](disposabl.json). Only these pushes can deploy production or publish mobile and macOS updates.
+The [pipeline](.github/workflows/pipeline.yml) builds the web app without secrets. Pull requests can deploy a web preview. Merges and direct pushes to `main` deploy the production backend and website when a production key is configured. Only after that deployment succeeds do the native builds selected in [disposabl.json](disposabl.json) run. Mobile OTA publishing also requires those builds to succeed.
 
 Add the secrets for the features you want under **Settings → Secrets and variables → Actions**. No repository variables are required.
 
 | Repository secret | Purpose |
 | --- | --- |
-| `CONVEX_DEPLOY_KEY` | Deploy the production backend and website. The workflow reads the cloud and site URLs from Convex for the native builds. |
+| `CONVEX_DEPLOY_KEY` | Use your app's Convex production key. The workflow reads the cloud and site URLs from that deployment for native builds and OTA. |
 | `CONVEX_DEPLOY_KEY_PREVIEW` | Deploy same-repository PRs using a [Convex preview key](https://docs.convex.dev/production/multiple-deployments). Branch `feat/search` on PR #42 reuses `feat-search-42`. The workflow summary links to the preview. |
-| `ANDROID_KEYSTORE_BASE64` | Base64 contents of a single-key Android keystore. |
-| `ONE_ANDROID_KEYSTORE_PASSWORD` | Password shared by the keystore and its signing key. |
+| `ANDROID_KEYSTORE_BASE64` | Base64 contents of your Android keystore. |
+| `ANDROID_KEYSTORE_PASSWORD` | Password shared by the keystore and its signing key. |
+| `ANDROID_KEY_ALIAS` | Optional name of the signing key to use when the keystore contains multiple keys. |
 | `OTA_SIGNING_KEY_PEM` | Ed25519 private key in PEM format for signing mobile updates and deriving a separate macOS update key. |
 
 ### Native builds
 
+Native uploads require a repository registered with Disposabl for deployment tracking. Creating the starter locally only copies files. If your repository isn't connected yet, set `"platforms": ["web"]` in [disposabl.json](disposabl.json) before deploying to production to skip native jobs.
+
+Each native job uses GitHub OIDC to request upload URLs from Disposabl and sends its files directly to private Backblaze B2 storage. The workflow's `DISPOSABL_CLOUD_URL` points to Disposabl for this step only. Keep it separate from your app's Convex URL. Disposabl handles tracking and owner downloads, so your app needs no deployment tables or storage keys. A failed upload fails the job and blocks mobile OTA. The workflow does not store native builds as GitHub Actions artifacts.
+
 - iOS produces an IPA for physical devices. Re-sign it with your Apple certificate and provisioning profile before installing.
 - macOS produces a ZIP with an ad hoc signed Apple silicon app. The pipeline does not perform Developer ID signing or notarization.
-- Android produces a debug APK by default. With both Android secrets, it produces a release-signed APK and a signed AAB for Google Play. It uses the workflow run number as the Android version code. The workflow uploads these files as artifacts.
+- Android produces a debug APK by default. With the keystore and password, it produces a release-signed APK and a signed AAB for Google Play. It uses the workflow run number as the Android version code.
 
 Keep the same [Android signing key](https://developer.android.com/studio/publish/app-signing) for future releases. For a new app, run the following outside the project and keep a secure backup of the keystore and password.
 
@@ -84,11 +89,11 @@ Keep the same [Android signing key](https://developer.android.com/studio/publish
 keytool -genkeypair -alias upload -keyalg RSA -keysize 3072 -validity 10000 -storetype PKCS12 -keystore upload.p12
 ```
 
-Use `openssl base64 -A -in upload.p12` for `ANDROID_KEYSTORE_BASE64`. Set both Android secrets together. Switching from a debug APK to a release APK requires uninstalling the debug copy first, which removes its local data.
+Use `openssl base64 -A -in upload.p12` for `ANDROID_KEYSTORE_BASE64`. Set the keystore and password together. If you used the previous workflow, rename the `ONE_ANDROID_KEYSTORE_PASSWORD` secret to `ANDROID_KEYSTORE_PASSWORD`. Switching from a debug APK to a release APK requires uninstalling the debug copy first, which removes its local data.
 
 ### Over-the-air updates
 
-With `CONVEX_DEPLOY_KEY` and `OTA_SIGNING_KEY_PEM`, the pipeline enables iOS updates. Android updates also require both Android signing secrets. Debug APKs skip OTA. Generate a new OTA key once outside the repository. Store the entire `ota.pem` file as the PEM secret and keep a secure backup.
+With `CONVEX_DEPLOY_KEY` and `OTA_SIGNING_KEY_PEM`, the pipeline enables iOS updates. Android updates also require the keystore and password. Debug APKs skip OTA. Generate a new OTA key once outside the repository. Store the entire `ota.pem` file as the PEM secret and keep a secure backup.
 
 ```sh
 bun -e '

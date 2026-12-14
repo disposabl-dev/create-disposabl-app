@@ -54,6 +54,7 @@ jobs:
           bun run check
           bun run build
           test -s apps/app/dist/static/index.html
+          bun "$GITHUB_WORKSPACE/packages/create-disposabl-app/test-uploads.mjs"
       - uses: actions/upload-artifact@v7.0.2
         if: steps.release.outputs.version
         with:
