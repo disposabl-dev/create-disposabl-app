@@ -10,6 +10,7 @@ import {
   usePageParams,
 } from './auth/Web.web'
 import type { AuthApi } from './auth/client'
+import { FeedbackButton, type FeedbackApi } from './feedback/Feedback'
 import { PrivacyPolicy, TermsOfUse } from './legal/Legal.web'
 import { ConsentPage, LogoLoading, McpConsent, type ConsentProps } from './McpConsent.web'
 
@@ -104,9 +105,11 @@ const earlyChoice = `
 export function WebPage({
   home: Home,
   mcp,
+  feedback,
 }: {
   home: ComponentType<{ actions?: ReactNode }>
   mcp: ConsentProps['api']
+  feedback?: FeedbackApi
 }) {
   const path = usePathname()
   const redirect = usePageParams()?.get('redirectTo')
@@ -116,7 +119,19 @@ export function WebPage({
 
   if (path === '/legal/privacy') return <PrivacyPolicy />
   if (path === '/legal/terms-of-use') return <TermsOfUse />
-  if (!authenticationEnabled) return <Home />
+  if (!authenticationEnabled) {
+    return (
+      <Home
+        actions={
+          feedback ? (
+            <div className="auth-menu">
+              <FeedbackButton api={feedback} />
+            </div>
+          ) : undefined
+        }
+      />
+    )
+  }
 
   // Only return to a local consent request with an opaque, URL-safe MCP request ID.
   const returnTo =
@@ -124,7 +139,14 @@ export function WebPage({
   return (
     <>
       {path !== '/' && path !== '/connect' && <script>{earlyChoice}</script>}
-      <Home actions={<WebAuthMenu />} />
+      <Home
+        actions={
+          <div className="auth-menu">
+            <WebAuthMenu />
+            {feedback ? <FeedbackButton api={feedback} /> : null}
+          </div>
+        }
+      />
       {path === '/connect' ? (
         <Connect api={mcp} />
       ) : path !== '/' ? (
