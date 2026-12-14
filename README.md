@@ -80,7 +80,7 @@ Native uploads require a repository registered with Disposabl for deployment tra
 Each native job uses GitHub OIDC to request upload URLs from Disposabl and sends its files directly to private Backblaze B2 storage. The [upload script](.github/scripts/upload-native.mjs) contacts Disposabl directly. Your app needs no upload URL, storage keys or deployment tables. A failed upload fails the job and blocks mobile OTA. The workflow does not store native builds as GitHub Actions artifacts.
 
 - iOS produces an IPA for physical devices. Re-sign it with your Apple certificate and provisioning profile before installing.
-- macOS produces a ZIP with an ad hoc signed Apple silicon app. The pipeline does not perform Developer ID signing or notarization.
+- macOS produces a DMG containing the ad hoc signed Apple silicon app alongside an `Applications` shortcut so users can drag it into Applications for updates. The pipeline does not perform Developer ID signing or notarization.
 - Android produces a debug APK by default. With the keystore and password, it produces a release-signed APK and a signed AAB for Google Play. It uses the workflow run number as the Android version code.
 
 Keep the same [Android signing key](https://developer.android.com/studio/publish/app-signing) for future releases. For a new app, run the following outside the project and keep a secure backup of the keystore and password.
@@ -115,6 +115,6 @@ To retire unsupported versions, add a list such as `"retire": ["ios/1.0", "andro
 
 Keep `macos` in `platforms` and `updates` in [disposabl.json](disposabl.json). With `CONVEX_DEPLOY_KEY` and `OTA_SIGNING_KEY_PEM` set, pushes to `main` publish the full app ZIP and a signed [Sparkle 2](https://sparkle-project.org/) feed at `/updates/macos/appcast.xml` on your production Convex site. The `macosHosting` component keeps these files separate from the website and mobile bundles. The build number uses the workflow run number and attempt. Convex can serve ZIPs up to 100 MiB through this component.
 
-Unzip the first configured build and move the app to Applications. In the app menu, **About** shows the installed version. Choose **Check for Updates…** to check immediately. Sparkle also checks periodically. Builds without update settings still run with **Check for Updates…** disabled.
+Open the first configured DMG and drag the app into Applications. In the app menu, **About** shows the installed version. Choose **Check for Updates…** to check immediately. Sparkle also checks periodically. Builds without update settings still run with **Check for Updates…** disabled.
 
 Keep the app ID, production site and signing key stable. The [macOS build](packages/disposabl-kit/macos/build.mjs) uses HKDF with the app ID and a Sparkle-specific label to derive a separate Ed25519 key. Changing the ID or key requires installing a new build manually.
