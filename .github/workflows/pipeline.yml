@@ -78,7 +78,10 @@ jobs:
             echo "::notice::Set CONVEX_DEPLOY_KEY to enable production web deployment."
             exit 0
           fi
-          [[ "$CONVEX_DEPLOY_KEY" =~ ^prod:[a-zA-Z0-9-]+\|.+$ ]] || { echo "::error::Expected a Convex production key"; exit 1; }
+          if [[ ! "$CONVEX_DEPLOY_KEY" =~ ^prod:([a-z0-9-]+)\|[^[:space:]\|]+$ || "$CONVEX_DEPLOY_KEY" == prod:patient-giraffe-483"|"* ]]; then
+            echo "::error::Use this app's own Convex production key"
+            exit 1
+          fi
           bun run deploy
           urls=$(bunx convex run --component staticHosting lib:getUrls '{}')
           cloud=$(jq -er .cloudUrl <<< "$urls")
@@ -216,11 +219,7 @@ jobs:
               ;;
           esac
       - name: Upload native builds to Backblaze
-        working-directory: packages/backend
-        env:
-          PLATFORM: ${{ matrix.platform }}
-          DISPOSABL_CLOUD_URL: https://patient-giraffe-483.convex.cloud
-        run: bun scripts/upload-native.mjs
+        run: bun .github/scripts/upload-native.mjs "${{ matrix.platform }}"
 
       - name: Publish signed macOS updates
         if: matrix.platform == 'macos' && steps.build.outputs.sparkle == 'true'

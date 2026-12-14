@@ -77,7 +77,7 @@ Add the secrets for the features you want under **Settings → Secrets and varia
 
 Native uploads require a repository registered with Disposabl for deployment tracking. Creating the starter locally only copies files. If your repository isn't connected yet, set `"platforms": ["web"]` in [disposabl.json](disposabl.json) before deploying to production to skip native jobs.
 
-Each native job uses GitHub OIDC to request upload URLs from Disposabl and sends its files directly to private Backblaze B2 storage. The workflow's `DISPOSABL_CLOUD_URL` points to Disposabl for this step only. Keep it separate from your app's Convex URL. Disposabl handles tracking and owner downloads, so your app needs no deployment tables or storage keys. A failed upload fails the job and blocks mobile OTA. The workflow does not store native builds as GitHub Actions artifacts.
+Each native job uses GitHub OIDC to request upload URLs from Disposabl and sends its files directly to private Backblaze B2 storage. The [upload script](.github/scripts/upload-native.mjs) contacts Disposabl directly. Your app needs no upload URL, storage keys or deployment tables. A failed upload fails the job and blocks mobile OTA. The workflow does not store native builds as GitHub Actions artifacts.
 
 - iOS produces an IPA for physical devices. Re-sign it with your Apple certificate and provisioning profile before installing.
 - macOS produces a ZIP with an ad hoc signed Apple silicon app. The pipeline does not perform Developer ID signing or notarization.
@@ -107,7 +107,7 @@ The pipeline derives `ONE_UPDATES_PUBLIC_KEY` from that private key and sets the
 
 Install the first release build to receive updates. After successful native builds, the pipeline publishes signed mobile bundles. The app downloads updates on launch or return to the foreground and applies them on the next cold start. For native code, permission, One runtime or OTA key changes, bump `updates.runtimeVersion` and ship new binaries.
 
-Each release replaces only the platform and runtime pairs it publishes. An iOS-only release keeps the last signed Android update, and older runtimes stay available to installed apps. Omitting `updates` from `disposabl.json` disables OTA for new builds and leaves published updates in place.
+The publisher verifies the signature, app ID, runtime, GitHub commit and asset hashes before uploading. Each release replaces only the platform and runtime pairs it publishes. An iOS-only release keeps the last signed Android update, and older runtimes stay available to installed apps. Omitting `updates` from `disposabl.json` disables OTA for new builds and leaves published updates in place.
 
 To retire unsupported versions, add a list such as `"retire": ["ios/1.0", "android/1.0"]` under `updates` in `disposabl.json`. Remove the list after the next successful mobile release. The pipeline rejects a path being published in the same release and stops if the combined manifest would exceed 1,800 files.
 

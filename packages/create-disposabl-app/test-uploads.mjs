@@ -55,14 +55,12 @@ for (const [platform, extensions, uploadStatus = 204] of [
   try {
     for (const extension of extensions)
       await Bun.write(`${artifacts}/app.${extension}`, `build-${extension}`)
-    const job = Bun.spawn([process.execPath, 'scripts/upload-native.mjs'], {
-      cwd: 'packages/backend',
+    const command = [process.execPath, '.github/scripts/upload-native.mjs', platform, server.url.origin]
+    const job = Bun.spawn(command, {
       env: {
         PATH: process.env.PATH,
-        PLATFORM: platform,
         ACTIONS_ID_TOKEN_REQUEST_URL: `${server.url.origin}/oidc`,
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'job-token',
-        DISPOSABL_CLOUD_URL: server.url.origin,
       },
       stdout: 'pipe',
       stderr: 'pipe',
