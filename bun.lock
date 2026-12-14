@@ -39,6 +39,13 @@
         "typescript": "npm:@typescript/typescript6@^6.0.2",
       },
     },
+    "packages/cli": {
+      "name": "@disposabl/cli",
+      "version": "0.1.0",
+      "bin": {
+        "disposabl-starter": "./index.mjs",
+      },
+    },
     "packages/disposabl-kit": {
       "name": "@disposabl/kit",
       "dependencies": {
@@ -83,6 +90,8 @@
     "@convex-dev/rate-limiter": ["@convex-dev/rate-limiter@0.4.3", "", { "dependencies": { "@convex-dev/batch-worker": "0.3.5" }, "peerDependencies": { "convex": "^1.43.0", "react": "^18.2.0 || ^19.0.0" }, "optionalPeers": ["react"] }, "sha512-IXIEGbZBANC5B23pGmIui7p49kSiltNWyJ7wX7nFmkR396X/Oj9ebgScgxSJMAW7DkhpUtt1NAnQHhjB0v6a/A=="],
 
     "@convex-dev/static-hosting": ["@convex-dev/static-hosting@0.2.2", "", { "peerDependencies": { "convex": "^1.37.0", "react": "^18.3.1 || ^19.0.0" }, "bin": { "static-hosting": "dist/cli/index.js" } }, "sha512-lLg3RIlRN3JazGrQPhGUJZm1zD986JKunnM7XFZsGcZfULN8CFByXaHzphPq7WRq3BBo8IbOxum9RhrsVrwpAA=="],
+
+    "@disposabl/cli": ["@disposabl/cli@workspace:packages/cli"],
 
     "@disposabl/kit": ["@disposabl/kit@workspace:packages/disposabl-kit"],
 

@@ -1,0 +1,119 @@
+{
+  "name": "Disposabl",
+  "bin": "disposabl-starter",
+  "scheme": "disposabl-starter",
+  "operations": [
+    {
+      "path": "feedback/createUploadUrlForAgent",
+      "name": "feedback_createUploadUrlForAgent",
+      "command": [
+        "feedback",
+        "create-upload-url-for-agent"
+      ],
+      "aliases": [
+        "",
+        "createUploadUrlForAgent"
+      ],
+      "method": "POST",
+      "kind": "mutation",
+      "destructive": false,
+      "description": "Get a one-time upload URL for attaching a file to a bug or feedback report.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "path": "feedback/report",
+      "name": "feedback_report",
+      "command": [
+        "feedback",
+        "report"
+      ],
+      "aliases": [
+        "",
+        ""
+      ],
+      "method": "POST",
+      "kind": "mutation",
+      "destructive": false,
+      "description": "Submit a bug report or feedback with optional attachments.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "bug",
+              "feedback"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "human",
+              "agent"
+            ]
+          },
+          "platform": {
+            "type": "string"
+          },
+          "context": {
+            "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "storageId": {
+                  "type": "string",
+                  "description": "ID of a document in \"_storage\""
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "contentType": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "storageId",
+                "filename"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "path": "users/me",
+      "name": "users_me",
+      "command": [
+        "users",
+        "me"
+      ],
+      "aliases": [
+        "",
+        ""
+      ],
+      "method": "GET",
+      "kind": "query",
+      "destructive": false,
+      "description": "Read your user ID, account label and username if set.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  ]
+}

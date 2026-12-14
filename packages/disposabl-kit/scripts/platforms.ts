@@ -1,9 +1,11 @@
 import { existsSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
-import { basename, dirname, extname, join, sep } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 
 const backend = process.cwd();
+const root = resolve(backend, "../..");
 const convex = join(backend, "convex");
 const output = join(backend, "platforms.generated.ts");
+const cliManifestScript = join(import.meta.dir, "cli-manifest.ts");
 const files = new Bun.Glob("**/*.{ts,tsx,mts,cts}");
 const ts = new Bun.Transpiler({ loader: "ts" });
 const tsx = new Bun.Transpiler({ loader: "tsx" });
@@ -60,23 +62,51 @@ function generate() {
     "};",
     "",
   ].join("\n");
-  if (Bun.file(output).size && readFileSync(output, "utf8") === source) return;
-  const temporary = `${output}.${process.pid}.tmp`;
-  writeFileSync(temporary, source);
-  renameSync(temporary, output);
+  if (!Bun.file(output).size || readFileSync(output, "utf8") !== source) {
+    const temporary = `${output}.${process.pid}.tmp`;
+    writeFileSync(temporary, source);
+    renameSync(temporary, output);
+  }
+  generateCliManifest();
+}
+
+function generateCliManifest() {
+  const result = Bun.spawnSync([process.execPath, cliManifestScript], {
+    cwd: backend,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`Failed to generate CLI manifest (exit ${result.exitCode}).`);
+  }
 }
 
 generate();
 
 if (process.argv[2] === "--dev") {
-  const watcher = watch(convex, { recursive: true }, (_, path) => {
-    if (path && modulePath(path).startsWith("_generated/")) return;
-    try {
-      generate();
-    } catch (error) {
-      console.error(error);
+  const watchers = [
+    watch(convex, { recursive: true }, (_, path) => {
+      if (path && modulePath(path).startsWith("_generated/")) return;
+      try {
+        generate();
+      } catch (error) {
+        console.error(error);
+      }
+    }),
+  ];
+  for (const watchedFile of [join(root, "disposabl.json"), resolve(backend, "../cli/package.json")]) {
+    if (existsSync(watchedFile)) {
+      watchers.push(
+        watch(watchedFile, () => {
+          try {
+            generateCliManifest();
+          } catch (error) {
+            console.error(error);
+          }
+        }),
+      );
     }
-  });
+  }
   const child = Bun.spawn(["bunx", "convex", "dev", ...process.argv.slice(3)], {
     cwd: backend,
     stdin: "inherit",
@@ -85,5 +115,5 @@ if (process.argv[2] === "--dev") {
   });
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
   process.exitCode = await child.exited;
-  watcher.close();
+  for (const watcher of watchers) watcher.close();
 }

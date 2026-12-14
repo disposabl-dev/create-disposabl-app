@@ -1,8 +1,10 @@
 import { registerStaticRoutes } from "@convex-dev/static-hosting";
 import { httpActionGeneric, httpRouter, type HttpRouter } from "convex/server";
+import { cliConfig } from "../../cli.generated";
 import { authenticationEnabled } from "../../features";
 import { webPaths } from "../../routes";
 import { mobileReturn } from "../auth/providers";
+import { createInstallHandler } from "./install";
 
 export function createHttpRouter(
   hosting: Parameters<typeof registerStaticRoutes>[1],
@@ -13,6 +15,9 @@ export function createHttpRouter(
   if (authenticationEnabled) {
     registerRoutes(http);
     http.route({ path: "/auth/mobile", method: "GET", handler: mobileReturn });
+  }
+  if (cliConfig) {
+    http.route({ path: "/install.sh", method: "GET", handler: createInstallHandler(cliConfig) });
   }
 
   // Serve One's extensionless routes and their HTML files with the same headers.
