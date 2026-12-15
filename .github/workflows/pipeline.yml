@@ -391,7 +391,7 @@ jobs:
             macos) mv .one/native/macos/release.dmg "$artifact.dmg" ;;
             android) mv .one/native/android/app.apk "$artifact.apk" ;;
           esac
-      - name: Upload native builds to Backblaze
+      - name: Upload native builds
         run: bun .github/scripts/upload-native.mjs "${{ matrix.platform }}"
 
       - name: Publish signed macOS updates
