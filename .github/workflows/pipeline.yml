@@ -21,7 +21,7 @@ concurrency:
 jobs:
   web:
     name: ${{ github.event_name == 'pull_request' && format('web (PR {0})', github.event.number) || 'web' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 15
     outputs:
       deployed: ${{ steps.production.outputs.deployed }}
@@ -168,7 +168,7 @@ jobs:
       needs.web.outputs.deployed == 'true' &&
       needs.web.outputs.public_key != '' &&
       needs.web.outputs.ota_first != ''
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - &checkout
@@ -236,7 +236,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.ota.result == 'failure' && needs.web.outputs.native_fallback || needs.web.outputs.native_required || '[]') }}
-    runs-on: ${{ matrix.platform == 'android' && 'ubuntu-24.04' || (vars.APPLE_RUNNER || 'xcode-27') }}
+    runs-on: ${{ matrix.platform == 'android' && 'blacksmith-8vcpu-ubuntu-2404' || (vars.APPLE_RUNNER || 'blacksmith-6vcpu-macos-27') }}
     timeout-minutes: 30
     steps:
       - name: Note OTA fallback
@@ -254,9 +254,11 @@ jobs:
             ~/.one/cache
             ~/.bun/install/cache
             ~/.local/bin/one
+            ~/android-sdk
             /usr/local/lib/android/sdk/cmdline-tools/22.0
-          key: native-${{ runner.os }}-${{ matrix.platform }}-one-3.9.1-v2-${{ hashFiles('bun.lock') }}
+          key: native-${{ runner.os }}-${{ matrix.platform }}-one-3.9.1-v3-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            native-${{ runner.os }}-${{ matrix.platform }}-one-3.9.1-v3-
             native-${{ runner.os }}-${{ matrix.platform }}-one-3.9.1-v2-
             native-${{ runner.os }}-${{ matrix.platform }}-one-3.9.1-
       - run: bun install --frozen-lockfile
@@ -264,6 +266,25 @@ jobs:
       - name: Install Android build tools
         if: matrix.platform == 'android'
         run: |
+          if ! command -v java >/dev/null 2>&1 || ! command -v zip >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq openjdk-21-jdk-headless zip unzip >/dev/null
+          fi
+          if [[ -z "${ANDROID_HOME:-}" || ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+            if [[ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]]; then
+              export ANDROID_HOME="$HOME/android-sdk"
+              mkdir -p "$ANDROID_HOME/cmdline-tools"
+              tmpzip=$(mktemp)
+              curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$tmpzip"
+              unzip -q -o "$tmpzip" -d "$ANDROID_HOME/cmdline-tools"
+              rm -f "$tmpzip"
+              rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+              mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+            fi
+            echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          fi
           missing=()
           [[ -f "$ANDROID_HOME/cmdline-tools/22.0/lib/build-system/manifest-merger/tools.manifest-merger.jar" ]] || missing+=("cmdline-tools;22.0")
           [[ -d "$ANDROID_HOME/platforms/android-37.0" ]] || missing+=("platforms;android-37.0")
@@ -271,16 +292,23 @@ jobs:
           ndk="${ANDROID_NDK_ROOT:-$ANDROID_HOME/ndk/27.1.12297006}"
           [[ -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" ]] || missing+=("ndk;27.1.12297006")
           if (( ${#missing[@]} )); then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "${missing[@]}"
           fi
       - &select-xcode
         name: Select Xcode 27.2
         if: runner.os == 'macOS'
         run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
           if [[ -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
             echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
           elif [[ -d /Applications/Xcode_27.2.0.app/Contents/Developer ]]; then
             echo "DEVELOPER_DIR=/Applications/Xcode_27.2.0.app/Contents/Developer" >> "$GITHUB_ENV"
+          else
+            latest=$(ls -d /Applications/Xcode_27*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [[ -n "$latest" && -d "$latest/Contents/Developer" ]]; then
+              echo "DEVELOPER_DIR=$latest/Contents/Developer" >> "$GITHUB_ENV"
+            fi
           fi
           xcodebuild -version
       - name: Check native app
@@ -392,7 +420,7 @@ jobs:
       needs.web.outputs.deployed == 'true' &&
       needs.web.outputs.public_key != '' &&
       needs.web.outputs.ota_post_native != ''
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - *checkout
