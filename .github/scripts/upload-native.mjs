@@ -28,24 +28,18 @@ const uploads = await client.mutation(disposabl.deployments.index.generateUpload
   includeBundle: false,
 });
 
-for (const { fileId, method = "POST", extension, contentType, disposition, url } of uploads) {
+for (const { extension, contentType, disposition, url } of uploads) {
   const body = artifact(extension);
   if (!body.size) throw new Error(`Missing or empty ${extension} build.`);
-  const headers =
-    method === "PUT"
-      ? { "Content-Type": contentType, "Content-Disposition": disposition }
-      : { "Content-Type": contentType };
-  const response = await fetch(url, { method, headers, body, redirect: "error" }).catch(() => null);
-  if (!response?.ok) {
-    throw new Error(`Storage upload failed for ${extension} (${response?.status ?? "network error"}).`);
-  }
-  if (method === "POST") {
-    const data = await response.json().catch(() => null);
-    if (!data?.storageId) throw new Error(`Convex storage did not return a storageId for ${extension}.`);
-    await client.mutation(disposabl.deployments.index.completeUpload, {
-      fileId,
-      storageId: data.storageId,
-    });
-  }
-  console.log(`Uploaded ${extension} to Convex storage.`);
+  const response = await fetch(url, {
+    method: "PUT",
+    headers: { "Content-Type": contentType, "Content-Disposition": disposition },
+    body,
+    redirect: "error",
+  }).catch(() => null); // A network error can contain the signed URL.
+  if (!response?.ok)
+    throw new Error(
+      `Backblaze upload failed for ${extension} (${response?.status ?? "network error"}).`,
+    );
+  console.log(`Uploaded ${extension} to Backblaze.`);
 }

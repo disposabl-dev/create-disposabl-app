@@ -236,7 +236,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.ota.result == 'failure' && needs.web.outputs.native_fallback || needs.web.outputs.native_required || '[]') }}
-    runs-on: ${{ matrix.platform == 'android' && 'blacksmith-8vcpu-ubuntu-2404' || (vars.APPLE_RUNNER || 'blacksmith-6vcpu-macos-27') }}
+    runs-on: ${{ matrix.platform == 'android' && 'blacksmith-16vcpu-ubuntu-2404' || (vars.APPLE_RUNNER || 'blacksmith-6vcpu-macos-27') }}
     timeout-minutes: 30
     steps:
       - name: Note OTA fallback
@@ -391,7 +391,7 @@ jobs:
             macos) mv .one/native/macos/release.dmg "$artifact.dmg" ;;
             android) mv .one/native/android/app.apk "$artifact.apk" ;;
           esac
-      - name: Upload native builds
+      - name: Upload native builds to Backblaze
         run: bun .github/scripts/upload-native.mjs "${{ matrix.platform }}"
 
       - name: Publish signed macOS updates

@@ -2,14 +2,13 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, rmSync } from 'node:fs'
 
-for (const [platform, extensions, uploadStatus = 200] of [
+for (const [platform, extensions, uploadStatus = 204] of [
   ['ios', ['ipa']],
   ['macos', ['dmg']],
   ['android', ['apk']],
   ['ios', ['ipa'], 403],
 ]) {
   const uploaded = []
-  const completed = []
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
@@ -24,35 +23,29 @@ for (const [platform, extensions, uploadStatus = 200] of [
       if (pathname === '/api/mutation') {
         assert.equal(auth, 'Bearer identity-token')
         const { path, args } = await request.json()
-        if (path === 'deployments/index:generateUploadUrls') {
-          assert.deepEqual(args, [{ platform, includeBundle: extensions.includes('aab') }])
-          return Response.json({
-            status: 'success',
-            value: extensions.map((extension) => ({
-              fileId: `file_${extension}`,
-              method: 'POST',
-              extension,
-              contentType: 'application/octet-stream; disposabl-upload=key123',
-              disposition: `attachment; filename="sample.${extension}"`,
-              url: `${origin}/${extension}?signature=private-signature`,
-            })),
-          })
-        }
-        if (path === 'deployments/index:completeUpload') {
-          completed.push(args[0])
-          return Response.json({ status: 'success', value: null })
-        }
-        throw new Error(`Unexpected mutation ${path}`)
+        assert.equal(path, 'deployments/index:generateUploadUrls')
+        assert.deepEqual(args, [{ platform, includeBundle: extensions.includes('aab') }])
+        return Response.json({
+          status: 'success',
+          value: extensions.map((extension) => ({
+            extension,
+            contentType: 'application/octet-stream',
+            disposition: `attachment; filename="sample.${extension}"`,
+            url: `${origin}/${extension}?signature=private-signature`,
+          })),
+        })
       }
       const extension = pathname.slice(1)
-      assert.equal(request.method, 'POST')
+      assert.equal(request.method, 'PUT')
       assert.equal(auth, null)
-      assert.equal(request.headers.get('content-type'), 'application/octet-stream; disposabl-upload=key123')
+      assert.equal(request.headers.get('content-type'), 'application/octet-stream')
+      assert.equal(
+        request.headers.get('content-disposition'),
+        `attachment; filename="sample.${extension}"`,
+      )
       assert.equal(await request.text(), `build-${extension}`)
       uploaded.push(extension)
-      return uploadStatus === 200
-        ? Response.json({ storageId: `storage_${extension}` }, { status: 200 })
-        : new Response(null, { status: uploadStatus })
+      return new Response(null, { status: uploadStatus })
     },
   })
 
@@ -72,16 +65,10 @@ for (const [platform, extensions, uploadStatus = 200] of [
       stderr: 'pipe',
     })
     const output = (await job.stdout.text()) + (await job.stderr.text())
-    assert.equal(await job.exited, uploadStatus === 200 ? 0 : 1, output)
-    if (uploadStatus === 403) assert.match(output, /Storage upload failed for ipa \(403\)/)
+    assert.equal(await job.exited, uploadStatus === 204 ? 0 : 1, output)
+    if (uploadStatus === 403) assert.match(output, /Backblaze upload failed for ipa \(403\)/)
     assert.doesNotMatch(output, /private-signature|job-token|identity-token/)
     assert.deepEqual(uploaded, extensions)
-    if (uploadStatus === 200) {
-      assert.deepEqual(
-        completed,
-        extensions.map((ext) => ({ fileId: `file_${ext}`, storageId: `storage_${ext}` })),
-      )
-    }
   } finally {
     server.stop(true)
     rmSync(artifacts, { recursive: true })
