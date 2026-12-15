@@ -42,21 +42,15 @@ jobs:
           npm pack --pack-destination "$RUNNER_TEMP"
           digest=$(sha256sum "$RUNNER_TEMP"/create-disposabl-app-*.tgz)
           echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
-      - name: Install One
-        shell: bash
-        env:
-          ONE_VERSION: '3.5.0'
-          ONE_NO_MODIFY_PATH: '1'
-        run: |
-          curl -fsSL https://onestack.dev/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Generate, check and export the packed starter
         working-directory: ${{ runner.temp }}
         run: |
           npm exec --yes --offline -- ./create-disposabl-app-*.tgz starter
           cd starter
           bun install --frozen-lockfile
+          ./node_modules/.bin/one version
           bun run check
+          bun run lint
           bun run build
           test -s apps/app/dist/static/index.html
           bun "$GITHUB_WORKSPACE/packages/create-disposabl-app/test-uploads.mjs"
