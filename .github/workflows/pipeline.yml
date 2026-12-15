@@ -21,7 +21,7 @@ concurrency:
 jobs:
   web:
     name: ${{ github.event_name == 'pull_request' && format('web (PR {0})', github.event.number) || 'web' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     outputs:
       deployed: ${{ steps.production.outputs.deployed }}
@@ -236,7 +236,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.ota.result == 'failure' && needs.web.outputs.native_fallback || needs.web.outputs.native_required || '[]') }}
-    runs-on: ${{ matrix.platform == 'android' && 'blacksmith-16vcpu-ubuntu-2404' || (vars.APPLE_RUNNER || 'blacksmith-6vcpu-macos-27') }}
+    runs-on: ${{ matrix.platform == 'android' && 'blacksmith-4vcpu-ubuntu-2404' || (vars.APPLE_RUNNER || 'blacksmith-6vcpu-macos-27') }}
     timeout-minutes: 30
     steps:
       - name: Note OTA fallback
