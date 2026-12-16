@@ -400,6 +400,9 @@ jobs:
               mkdir Payload
               mv .one/native/ios/*.app Payload/
               zip -qry "$artifact.ipa" Payload
+              if one build --target ios-simulator; then
+                (cd .one/native/ios-simulator && zip -qry "../../../$artifact.sim.zip" *.app)
+              fi
               ;;
             macos) mv .one/native/macos/release.dmg "$artifact.dmg" ;;
             android) mv .one/native/android/app.apk "$artifact.apk" ;;
