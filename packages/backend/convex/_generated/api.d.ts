@@ -11,9 +11,12 @@
 import type * as auth from "../auth.js";
 import type * as feedback from "../feedback.js";
 import type * as files from "../files.js";
+import type * as functions from "../functions.js";
 import type * as http from "../http.js";
+import type * as machines from "../machines.js";
 import type * as platformKeys from "../platformKeys.js";
 import type * as users from "../users.js";
+import type * as viewer from "../viewer.js";
 
 import type {
   ApiFromModules,
@@ -25,9 +28,12 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   feedback: typeof feedback;
   files: typeof files;
+  functions: typeof functions;
   http: typeof http;
+  machines: typeof machines;
   platformKeys: typeof platformKeys;
   users: typeof users;
+  viewer: typeof viewer;
 }>;
 
 /**
@@ -63,6 +69,7 @@ export declare const components: {
   authGoogle: import("@convex-dev/auth/components/google/_generated/component.js").ComponentApi<"authGoogle">;
   authApple: import("@convex-dev/auth/components/apple/_generated/component.js").ComponentApi<"authApple">;
   mcp: import("@convex-dev/mcp/_generated/component.js").ComponentApi<"mcp">;
+  stateMachines: import("@convex-dev/state-machines/_generated/component.js").ComponentApi<"stateMachines">;
   staticHosting: import("@convex-dev/static-hosting/_generated/component.js").ComponentApi<"staticHosting">;
   macosHosting: import("@convex-dev/static-hosting/_generated/component.js").ComponentApi<"macosHosting">;
   otaHosting: import("@convex-dev/static-hosting/_generated/component.js").ComponentApi<"otaHosting">;

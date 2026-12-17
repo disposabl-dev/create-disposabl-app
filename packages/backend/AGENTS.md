@@ -15,3 +15,11 @@ work.
 
 <!-- To turn this off, run npx convex ai-files disable. -->
 <!-- END:convex-agent-rules -->
+
+## Native State Machines
+
+This backend uses `@convex-dev/state-machines` natively (`convex/machines.ts`, `convex/functions.ts`, `convex/viewer.ts`, and `docs/diagrams.md`).
+- Model multi-stage entity lifecycles with `defineMachine` and tagged `state: v.union(...)` schemas; register every machine in `convex/machines.ts`.
+- Use the guarded builders from `convex/functions.ts` (`mutation`, `internalMutation`, `internalQuery`, `platform`) instead of raw `_generated/server` mutation builders.
+- Run `bun run diagrams` after changing machine rules so `docs/diagrams.md` stays in sync (`diagrams:check` runs in `lint` and `check`).
+- Read `.agents/skills/convex-state-machines/SKILL.md` for full conventions and testing patterns.

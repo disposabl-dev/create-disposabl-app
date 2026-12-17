@@ -22,6 +22,15 @@ without creating an account, run the auth query. It should return `false`.
 bunx convex run auth:isAuthenticated '{}'
 ```
 
+## State machines
+
+`@convex-dev/state-machines` is installed natively in [convex.config.ts](convex/convex.config.ts) and wired through [machines.ts](convex/machines.ts), [functions.ts](convex/functions.ts), and [viewer.ts](convex/viewer.ts). The built-in desktop sign-in flow (`desktopRequests`) runs as a state machine with indexed 5-minute expiration timers and zero polling.
+
+- Model new multi-stage lifecycles with `defineMachine(...)` and a tagged `state: v.union(...)` field on the table.
+- Import `mutation`, `internalMutation`, `internalQuery`, and `platform` from [functions.ts](convex/functions.ts) so writes to machine tables are guarded at compile time, runtime, and lint time.
+- Regenerate [docs/diagrams.md](docs/diagrams.md) with `bun run diagrams` whenever rules change (`diagrams:check` runs in `bun run check` and `bun run lint`).
+- Run backend state machine tests with `bun run test` (`vitest` + `convex-test` + `@convex-dev/state-machines/test`).
+
 ## Authentication
 
 The app and Convex read the same [disposabl.json](../../disposabl.json).

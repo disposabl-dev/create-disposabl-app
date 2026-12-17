@@ -6,6 +6,7 @@ import apple from "@convex-dev/auth/components/apple/convex.config.js";
 
 import { defineApp } from "convex/server";
 import mcp from "@convex-dev/mcp/convex.config.js";
+import stateMachines from "@convex-dev/state-machines/convex.config.js";
 import staticHosting from "@convex-dev/static-hosting/convex.config.js";
 import { authEnv, installAuth } from "@disposabl/kit/server/auth/install";
 import { feedbackEnv } from "@disposabl/kit/server/feedback";
@@ -15,6 +16,7 @@ import { fileEnv } from "@disposabl/kit/server/files/schema.js";
 const app = defineApp({ env: { ...fileEnv, ...authEnv, ...feedbackEnv } });
 installAuth(app, { auth, password, username, google, apple });
 app.use(mcp);
+app.use(stateMachines);
 app.use(staticHosting);
 app.use(staticHosting, { name: "macosHosting", httpPrefix: "/updates/macos/" });
 app.use(staticHosting, { name: "otaHosting", httpPrefix: "/ota/" });
