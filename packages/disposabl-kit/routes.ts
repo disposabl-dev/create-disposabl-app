@@ -3,8 +3,10 @@ import { authenticationEnabled } from './features'
 // Shared by One's static export and Convex's HTTP router.
 export const signupPaths = ['/sign-up', '/signup', '/get-started']
 const accountPaths = [...signupPaths, '/sign-in', '/signin', '/login', '/device', '/connect']
+export const changelogPaths = ['/changelog', '/changelog-full']
 export const webPaths = [
   ...(authenticationEnabled ? accountPaths : []),
+  ...changelogPaths,
   '/legal/privacy',
   '/legal/terms-of-use',
 ]

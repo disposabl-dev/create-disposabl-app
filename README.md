@@ -48,6 +48,15 @@ See the [backend guide](packages/backend/README.md) to expose internal functions
 
 Web and mobile sign-in link to `/legal/privacy` and `/legal/terms-of-use`. Before launch, adapt the [starter policies](packages/disposabl-kit/client/legal/Legal.web.tsx) to your app’s operator, contact information, data practices and terms.
 
+## Changelog
+
+The website serves a unified, static changelog automatically with no database tables and no CI API keys:
+
+- **`/changelog`** (`/changelog.md`, `/changelog.json`) — Clean, non-technical **What’s new** updates built from root [CHANGELOG.md](CHANGELOG.md) (see `.agents/skills/disposabl-changelog/SKILL.md`), with a **Developer** switch next to search to reveal developer updates (`API`, `MCP`, `CLI`, `SDK`, plugins) and the full commit log.
+- **`/changelog-full`** (`/changelog-full.md`, `/changelog-full.json`, `/changelog-full/<YYYY-MM-DD>.md`) — Opens with the **Developer** switch enabled and serves the full deterministic git commit log (`git log`) directly for agents and developers.
+
+Both are regenerated automatically on `bun install`, `dev`, `lint`, `build`, and `deploy`.
+
 ## Platforms
 
 Edit [disposabl.json](disposabl.json) to set the app name, ID, URL scheme, and platforms.

@@ -15,3 +15,6 @@ node_modules/
 
 # Local verification proofs
 .verify/
+
+# Generated changelog
+packages/disposabl-kit/changelog.generated.ts
