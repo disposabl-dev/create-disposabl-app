@@ -12,3 +12,6 @@ node_modules/
 
 # One native bindings
 .one-native-source.*
+
+# Local verification proofs
+.verify/
