@@ -484,7 +484,13 @@ async function main() {
       const addWt = runCmd(['git', 'worktree', 'add', '--detach', wtDir, baseRef], repoRoot, 30_000)
       if (addWt.ok) {
         try {
-          for (const rel of ['node_modules', 'apps/app/node_modules', 'packages/disposabl-kit/node_modules']) {
+          for (const rel of [
+            'node_modules',
+            'apps/app/node_modules',
+            'packages/disposabl-kit/node_modules',
+            'packages/backend/node_modules',
+            'packages/cli/node_modules',
+          ]) {
             const src = join(repoRoot, rel)
             const dst = join(wtDir, rel)
             if (existsSync(src) && !existsSync(dst)) {
