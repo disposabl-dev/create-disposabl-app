@@ -8,6 +8,7 @@ const platforms = createPlatforms(components.mcp, modules, {
   name: project.name,
   version: "0.1.0",
   consentUrl: new URL("/connect", env.CONVEX_SITE_URL).href,
+  hosting: components.staticHosting,
 });
 
 export const { registerRoutes } = platforms;

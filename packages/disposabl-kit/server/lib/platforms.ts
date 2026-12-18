@@ -3,6 +3,13 @@ import { checkValue, McpServer, tool, type McpServerOptions, type ToolCtx } from
 import { httpActionGeneric, makeFunctionReference, type FunctionType, type HttpRouter } from "convex/server";
 import { ConvexError, convexToJson, v, type Value } from "convex/values";
 import { exposed } from "./functions";
+import {
+  buildMcpAppRegistry,
+  createStaticHostingUiLoader,
+  registerMcpRoutesWithApps,
+  type McpUiHtmlLoader,
+  type StaticHostingLike,
+} from "./mcpApps";
 
 type Modules = Record<string, Record<string, unknown>>;
 
@@ -11,7 +18,7 @@ function operations(modules: Modules) {
     Object.entries(exports).flatMap(([name, fn]) => {
       const definition = exposed.get(fn as object);
       if (!definition?.platforms) return [];
-      const { platforms, kind, destructive = false } = definition;
+      const { platforms, kind, destructive = false, ui } = definition;
       const { userId, ...args } = definition.args;
       const id = `${module}:${name}`;
       if (userId?.kind !== "id" || userId.tableName !== "users" || userId.isOptional !== "required") {
@@ -27,6 +34,7 @@ function operations(modules: Modules) {
           destructive,
           api: platforms === true || platforms.api === true,
           mcp: platforms === true || platforms.mcp === true,
+          ui,
           name: path.replaceAll("/", "_"),
           description: definition.description?.trim() || path,
           returns: definition.returns,
@@ -108,15 +116,29 @@ function apiHandler(server: McpServer, op: Operation) {
   });
 }
 
+export type CreatePlatformsOptions = Pick<McpServerOptions, "name" | "version" | "consentUrl" | "siteUrl"> & {
+  /** Static hosting component used to serve built MCP App HTML bundles from `/_mcp-apps/<name>.html`. */
+  hosting?: StaticHostingLike;
+  /** Optional custom loader for MCP App HTML bundles (overrides `hosting`; useful in tests). */
+  readUiHtml?: McpUiHtmlLoader;
+};
+
 export function createPlatforms(
   component: McpServer["component"],
   modules: Modules,
-  options: Pick<McpServerOptions, "name" | "version" | "consentUrl" | "siteUrl">,
+  options: CreatePlatformsOptions,
 ) {
+  const { hosting, readUiHtml, ...mcpOptions } = options;
   const all = operations(modules);
   const tools: McpServerOptions["tools"] = {};
   const scopes: Record<string, string> = {};
   const keyScopes: Record<string, string> = {};
+  const uiBindings: Array<{
+    toolName: string;
+    scope: string;
+    description: string;
+    ui: NonNullable<Operation["ui"]>;
+  }> = [];
   for (const op of all) {
     if (Object.hasOwn(keyScopes, op.name)) throw new Error(`Duplicate platform name: ${op.name}`);
     keyScopes[op.name] = op.destructive ? `${op.description} (destructive)` : op.description;
@@ -130,22 +152,35 @@ export function createPlatforms(
       annotations: { readOnlyHint: op.kind === "query" && !op.destructive, destructiveHint: op.destructive },
       handler: (ctx, args, user) => invoke(ctx, op, args, user.userId),
     });
+    if (op.ui) {
+      uiBindings.push({ toolName: op.name, scope: op.name, description: op.description, ui: op.ui });
+    }
   }
 
+  const mcpApps = buildMcpAppRegistry(mcpOptions.name, uiBindings);
+  const uiHtmlLoader = readUiHtml ?? (hosting ? createStaticHostingUiLoader(hosting) : undefined);
+
   const server = new McpServer(component, {
-    ...options, tools, scopes,
-    allowedOrigins: [new URL(options.consentUrl).origin],
+    ...mcpOptions,
+    tools,
+    scopes,
+    allowedOrigins: [new URL(mcpOptions.consentUrl).origin],
   });
   // Personal keys may also grant API-only operations. Never advertise those to OAuth clients.
-  const keys = new McpServer(component, { ...options, tools: {}, scopes: keyScopes });
+  const keys = new McpServer(component, { ...mcpOptions, tools: {}, scopes: keyScopes });
   // The plugin types only auth, but passes the full Convex context including runQuery.
   const auth = {
     getUserId: (ctx: Pick<ToolCtx, "auth">) => getAuthUserId(ctx as Parameters<typeof getAuthUserId>[0]),
   };
   return {
     api: { ...server.api(auth), createApiKey: keys.api(auth).createApiKey },
+    mcpApps,
     registerRoutes: (http: HttpRouter) => {
-      server.registerRoutes(http);
+      registerMcpRoutesWithApps(http, server, {
+        toolMeta: mcpApps.toolMeta,
+        resources: mcpApps.resources,
+        readHtml: uiHtmlLoader,
+      });
       for (const op of all) {
         if (!op.api) continue;
         http.route({
