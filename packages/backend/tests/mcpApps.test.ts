@@ -13,7 +13,7 @@ import { describe, expect, test } from "vitest";
 
 const SITE_URL = "https://starter.convex.site";
 const RESOURCE = `${SITE_URL}/mcp`;
-const WIDGET_URI = "ui://starter-app/items-list.html";
+const WIDGET_URI = "ui://starter-app/items-list-view.html";
 const WIDGET_HTML = "<!doctype html><html><body><div id=\"root\"></div></body></html>";
 
 async function sha256Hex(input: string): Promise<string> {
@@ -67,13 +67,13 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
       toolName: "items_list",
       scope: "items_list",
       description: "List items",
-      ui: { resource: "items-list", title: "Items" },
+      ui: { component: "components/items/ItemsListView", title: "Items" },
     },
     {
       toolName: "items_get",
       scope: "items_get",
       description: "Get item",
-      ui: "items-list",
+      ui: "components/items/ItemsListView",
     },
   ]);
 
@@ -122,10 +122,11 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
 }
 
 describe("Starter MCP Apps support", () => {
-  test("normalizeResourceName validates widget slugs and blocks traversal", () => {
+  test("normalizeResourceName validates component paths and blocks traversal", () => {
+    expect(normalizeResourceName("components/items/ItemsListView")).toBe("items-list-view");
+    expect(normalizeResourceName("items/ItemsListView.tsx")).toBe("items-list-view");
     expect(normalizeResourceName("items-list")).toBe("items-list");
-    expect(normalizeResourceName("/items-list.html")).toBe("items-list");
-    expect(() => normalizeResourceName("../evil")).toThrow(/Invalid MCP App UI resource name/);
+    expect(() => normalizeResourceName("../evil")).toThrow(/Invalid MCP App UI target/);
   });
 
   test("serves MCP Apps capabilities, tool metadata, resources/list, resources/read, and scope checks", async () => {
@@ -185,7 +186,7 @@ describe("Starter MCP Apps support", () => {
     expect(listJson.result.resources).toEqual([
       expect.objectContaining({
         uri: WIDGET_URI,
-        name: "items-list",
+        name: "items-list-view",
         title: "Items",
         mimeType: MCP_APP_MIME_TYPE,
       }),
