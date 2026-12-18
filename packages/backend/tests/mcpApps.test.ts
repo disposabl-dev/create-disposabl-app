@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { McpServer, tool, type ToolCtx } from "@convex-dev/mcp";
 import {
   buildMcpAppRegistry,
@@ -9,7 +10,10 @@ import {
 } from "@disposabl/kit/server/lib/mcpApps";
 import { httpRouter } from "convex/server";
 import { v } from "convex/values";
+import { Linter } from "eslint";
+import tsParser from "@typescript-eslint/parser";
 import { describe, expect, test } from "vitest";
+import { disposablMcpUiPlugin } from "../../disposabl-kit/eslint-mcp-ui.mjs";
 
 const SITE_URL = "https://starter.convex.site";
 const RESOURCE = `${SITE_URL}/mcp`;
@@ -224,5 +228,76 @@ describe("Starter MCP Apps support", () => {
     expect(batchJson).toHaveLength(2);
     expect(batchJson[0].result.tools.find((t: any) => t.name === "items_list")._meta.ui.resourceUri).toBe(WIDGET_URI);
     expect(batchJson[1].result.resources[0].uri).toBe(WIDGET_URI);
+  });
+
+  test("disposabl/valid-mcp-ui ESLint rule catches missing or invalid MCP UI targets", () => {
+    const lintFile = resolve(process.cwd(), "convex/users.ts");
+    const linter = new Linter();
+    const lint = (code: string) =>
+      linter.verify(
+        code,
+        [
+          {
+            files: ["**/*.ts"],
+            languageOptions: { parser: tsParser },
+            plugins: { disposabl: disposablMcpUiPlugin },
+            rules: { "disposabl/valid-mcp-ui": "error" },
+          },
+        ],
+        { filename: lintFile },
+      );
+
+    // Existing starter component passes
+    expect(
+      lint(`
+        export const home = internalQuery({
+          platforms: true,
+          ui: "components/Home",
+          args: {},
+          returns: v.null(),
+          handler: async () => null,
+        });
+      `),
+    ).toEqual([]);
+
+    // Missing component fails with suggestions
+    const missing = lint(`
+      export const home = internalQuery({
+        platforms: true,
+        ui: "components/MissingView",
+        args: {},
+        returns: v.null(),
+        handler: async () => null,
+      });
+    `);
+    expect(missing).toHaveLength(1);
+    expect(missing[0]!.message).toContain("was not found");
+    expect(missing[0]!.message).toContain("components/Home");
+
+    // Wrong export fails
+    const badExport = lint(`
+      export const home = internalQuery({
+        platforms: true,
+        ui: { component: "components/Home", export: "Nope" },
+        args: {},
+        returns: v.null(),
+        handler: async () => null,
+      });
+    `);
+    expect(badExport).toHaveLength(1);
+    expect(badExport[0]!.message).toContain('does not export "Nope"');
+
+    // Non-MCP function with ui fails
+    const noMcp = lint(`
+      export const home = internalQuery({
+        platforms: { api: true, mcp: false },
+        ui: "components/Home",
+        args: {},
+        returns: v.null(),
+        handler: async () => null,
+      });
+    `);
+    expect(noMcp).toHaveLength(1);
+    expect(noMcp[0]!.message).toContain("without enabling MCP");
   });
 });
