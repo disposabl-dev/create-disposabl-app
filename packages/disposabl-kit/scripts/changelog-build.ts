@@ -91,22 +91,17 @@ function splitFrontmatter(source: string): { meta: Record<string, string | strin
   const end = text.indexOf("\n---", 4);
   if (end < 0) return { meta: {}, body: text };
   const meta: Record<string, string | string[]> = {};
-  let listKey: string | null = null;
-  for (const raw of text.slice(4, end).split("\n")) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    if (listKey && /^-\s+/.test(line)) {
-      meta[listKey] = [...(Array.isArray(meta[listKey]) ? meta[listKey] : []), stripQuotes(line.slice(1))];
-      continue;
+  try {
+    const parsed = Bun.YAML.parse(text.slice(4, end));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        const key = k.trim().toLowerCase();
+        if (Array.isArray(v)) meta[key] = v.map((item) => stripQuotes(String(item)));
+        else if (v instanceof Date) meta[key] = v.toISOString().slice(0, 10);
+        else if (v != null) meta[key] = stripQuotes(String(v));
+      }
     }
-    listKey = null;
-    const colon = line.indexOf(":");
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim().toLowerCase();
-    const val = line.slice(colon + 1).trim();
-    meta[key] = val ? stripQuotes(val) : [];
-    if (!val) listKey = key;
-  }
+  } catch { /* ignore malformed frontmatter */ }
   const rest = text.slice(end + 4);
   return { meta, body: rest.startsWith("\n") ? rest.slice(1) : rest };
 }
@@ -399,29 +394,46 @@ export function collectChangelogs(rootDir: string): { changelog: ChangelogDocume
   };
 }
 
+function writeAtomicGenerated(path: string, source: string) {
+  if (existsSync(path)) {
+    const current = readFileSync(path, "utf8");
+    if (current === source) return;
+    if (!current.startsWith(GENERATED_HEADER)) throw new Error(`Move ${path} before generating changelog code.`);
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, source);
+  renameSync(temp, path);
+}
+
 export function writeChangelogGenerated(rootDir: string, options: { outputPath?: string } = {}) {
   const { changelog, fullChangelog } = collectChangelogs(rootDir);
   const outputPath = options.outputPath ?? resolve(rootDir, "packages/disposabl-kit/changelog.generated.ts");
-  const source = [
+  const fullOutputPath = outputPath.replace(/\.generated\.ts$/, "-full.generated.ts");
+
+  const cleanSource = [
     GENERATED_HEADER,
-    'import type { ChangelogDocument, FullChangelogDocument } from "./client/changelog/types";',
+    'import type { ChangelogDocument } from "./client/changelog/types";',
     "",
     `export const changelog: ChangelogDocument = ${JSON.stringify(changelog, null, 2)};`,
     "",
-    `export const fullChangelog: FullChangelogDocument = ${JSON.stringify(fullChangelog, null, 2)};`,
+    `export const hasFullCommits = ${fullChangelog.totalCommits > 0};`,
     "",
     "export default changelog;",
     "",
   ].join("\n");
 
-  if (existsSync(outputPath)) {
-    const current = readFileSync(outputPath, "utf8");
-    if (current === source) return { changelog, fullChangelog };
-    if (!current.startsWith(GENERATED_HEADER)) throw new Error(`Move ${outputPath} before generating changelog code.`);
-  }
-  mkdirSync(dirname(outputPath), { recursive: true });
-  const temp = `${outputPath}.${process.pid}.tmp`;
-  writeFileSync(temp, source);
-  renameSync(temp, outputPath);
+  const fullSource = [
+    GENERATED_HEADER,
+    'import type { FullChangelogDocument } from "./client/changelog/types";',
+    "",
+    `export const fullChangelog: FullChangelogDocument = ${JSON.stringify(fullChangelog, null, 2)};`,
+    "",
+    "export default fullChangelog;",
+    "",
+  ].join("\n");
+
+  writeAtomicGenerated(outputPath, cleanSource);
+  writeAtomicGenerated(fullOutputPath, fullSource);
   return { changelog, fullChangelog };
 }

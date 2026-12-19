@@ -18,3 +18,4 @@ node_modules/
 
 # Generated changelog
 packages/disposabl-kit/changelog.generated.ts
+packages/disposabl-kit/changelog-full.generated.ts

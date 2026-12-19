@@ -1,6 +1,7 @@
 import { registerStaticRoutes } from "@convex-dev/static-hosting";
 import { httpActionGeneric, httpRouter, type HttpRouter } from "convex/server";
-import changelog, { fullChangelog } from "../../changelog.generated";
+import changelog from "../../changelog.generated";
+import { fullChangelog } from "../../changelog-full.generated";
 import { cliConfig } from "../../cli.generated";
 import { authenticationEnabled } from "../../features";
 import { changelogPaths, legalPaths, webPaths } from "../../routes";
@@ -9,7 +10,9 @@ import { resolveChangelogResponse, resolveFullChangelogResponse } from "./change
 import { createInstallHandler } from "./install";
 
 const HTML_CACHE_MAX = 32;
+const ASSET_META_TTL_MS = 15_000;
 const htmlCache = new Map<string, string>();
+const assetMetaCache = new Map<string, { etag?: string; storageUrl: string; expiresAt: number }>();
 const PUBLIC_STATIC_PATHS = new Set<string>([...legalPaths, ...changelogPaths]);
 
 function etagMatches(ifNoneMatch: string | null, etag?: string): boolean {
@@ -49,11 +52,21 @@ export function createHttpRouter(
     assetPath: string,
     opts: { publicCache?: boolean; varyAccept?: boolean } = {},
   ): Promise<Response | null> => {
-    const page = await ctx.runQuery(hosting.lib.resolveAssetForHttp, {
-      path: assetPath,
-      spaFallback: false,
-    });
-    if (!page?.storageUrl) return null;
+    const now = Date.now();
+    let page = assetMetaCache.get(assetPath);
+    if (!page || page.expiresAt <= now) {
+      const resolved = await ctx.runQuery(hosting.lib.resolveAssetForHttp, {
+        path: assetPath,
+        spaFallback: false,
+      });
+      if (!resolved?.storageUrl) return null;
+      page = { etag: resolved.etag, storageUrl: resolved.storageUrl, expiresAt: now + ASSET_META_TTL_MS };
+      if (assetMetaCache.size >= HTML_CACHE_MAX) {
+        const oldest = assetMetaCache.keys().next().value;
+        if (oldest !== undefined) assetMetaCache.delete(oldest);
+      }
+      assetMetaCache.set(assetPath, page);
+    }
 
     const headers: Record<string, string> = {
       "Content-Type": "text/html; charset=utf-8",
@@ -61,13 +74,13 @@ export function createHttpRouter(
       "Referrer-Policy": "no-referrer",
       "Cache-Control": opts.publicCache
         ? "public, max-age=60, stale-while-revalidate=300"
-        : "no-store",
+        : "public, max-age=0, must-revalidate",
       "X-Content-Type-Options": "nosniff",
       ...(opts.varyAccept ? { Vary: "Accept" } : {}),
       ...(page.etag ? { ETag: page.etag } : {}),
     };
 
-    if (opts.publicCache && etagMatches(request.headers.get("If-None-Match"), page.etag)) {
+    if (etagMatches(request.headers.get("If-None-Match"), page.etag)) {
       return new Response(null, { status: 304, headers });
     }
 

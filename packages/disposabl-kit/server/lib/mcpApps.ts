@@ -130,13 +130,24 @@ export function buildMcpAppRegistry(
 }
 
 export function createStaticHostingUiLoader(hosting: StaticHostingLike): McpUiHtmlLoader {
+  const metaCache = new Map<string, { etag?: string; storageUrl: string; expiresAt: number }>();
   const cache = new Map<string, string>();
   return async (ctx, resource) => {
-    const asset = await ctx.runQuery(hosting.lib.resolveAssetForHttp, {
-      path: resource.assetPath,
-      spaFallback: false,
-    });
-    if (!asset?.storageUrl) return null;
+    const now = Date.now();
+    let asset = metaCache.get(resource.assetPath);
+    if (!asset || asset.expiresAt <= now) {
+      const resolved = await ctx.runQuery(hosting.lib.resolveAssetForHttp, {
+        path: resource.assetPath,
+        spaFallback: false,
+      });
+      if (!resolved?.storageUrl) return null;
+      asset = { etag: resolved.etag, storageUrl: resolved.storageUrl, expiresAt: now + 15_000 };
+      if (metaCache.size >= UI_HTML_CACHE_MAX) {
+        const oldest = metaCache.keys().next().value;
+        if (oldest !== undefined) metaCache.delete(oldest);
+      }
+      metaCache.set(resource.assetPath, asset);
+    }
     if (asset.etag) {
       const cached = cache.get(asset.etag);
       if (cached !== undefined) return cached;

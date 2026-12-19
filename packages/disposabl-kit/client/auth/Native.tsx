@@ -1,6 +1,7 @@
 import { ConvexAuthProvider, useAuthActions, type TokenStorage } from '@convex-dev/auth/react'
 import { InMemoryStorage } from '@convex-dev/auth/browser'
 import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/react'
+import type { FunctionReturnType } from 'convex/server'
 import { One } from 'one'
 import { Button, Dialog, SafeArea } from 'one/ui'
 import { CloseButton, Layout, mobile, Panel } from './Shell'
@@ -68,7 +69,7 @@ function tokenStorage(): TokenStorage {
   }
 }
 
-type SignInProps = { api: AuthApi; loading: boolean; config?: AuthApi['providers']['_returnType'] }
+type SignInProps = { api: AuthApi; loading: boolean; config?: FunctionReturnType<AuthApi['providers']> }
 
 function MobileSignIn({ api, loading, config }: SignInProps) {
   const [mode, setMode] = useState<Mode>('sign-in')
@@ -112,7 +113,7 @@ function MobileSignIn({ api, loading, config }: SignInProps) {
   )
 }
 
-type Request = AuthApi['startDesktop']['_returnType'] & { privateKey: CryptoKey; url: string }
+type Request = FunctionReturnType<AuthApi['startDesktop']> & { privateKey: CryptoKey; url: string }
 
 function DesktopSignIn({ api, loading, config }: SignInProps) {
   const start = useMutation(api.startDesktop)

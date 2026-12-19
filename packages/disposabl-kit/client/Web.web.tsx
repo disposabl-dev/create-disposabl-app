@@ -1,149 +1,83 @@
-import { useQuery } from 'convex/react'
-import { Head, Slot, usePathname, useRouter } from 'one'
-import { useEffect, type ComponentType, type ReactNode } from 'react'
+import { Head, MetaTheme, SchemeProvider, Slot } from 'one'
+import { lazy, Suspense, useState, type ComponentType, type ReactNode } from 'react'
 import { authenticationEnabled, project } from '../features'
-import {
-  WebAuthMenu,
-  WebAuthOverlay,
-  WebAuthProvider,
-  useWebAuth,
-  usePageParams,
-} from './auth/Web.web'
+import { WebAuthMenu, WebAuthProvider } from './auth/Provider.web'
 import type { AuthApi } from './auth/client'
-import { FeedbackButton, type FeedbackApi } from './feedback/Feedback'
-import { ConsentPage, LogoLoading, McpConsent, type ConsentProps } from './McpConsent.web'
+import type { FeedbackApi } from './feedback/Feedback'
 
-const pageTitles: Record<string, string> = {
-  '/connect': 'Connect an agent',
-}
+const LazyFeedbackDialog = lazy(() =>
+  import('./feedback/Feedback').then((m) => ({ default: m.FeedbackDialog })),
+)
 
-export function WebLayout({ auth }: { auth: AuthApi }) {
-  const title = pageTitles[usePathname()]
+function WebFeedbackButton({ api }: { api: FeedbackApi }) {
+  const [mounted, setMounted] = useState(false)
+  const [open, setOpen] = useState(false)
   return (
     <>
-      <Head>
-        <title>{title ? title + ' · ' + project.name : project.name}</title>
-        <link rel="icon" href="/app-icon.png" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="no-referrer" />
-      </Head>
-      <WebAuthProvider api={auth}>
-        <Slot />
-      </WebAuthProvider>
+      <button
+        type="button"
+        className="feedback-trigger"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => {
+          setMounted(true)
+          setOpen(true)
+        }}
+      >
+        Feedback
+      </button>
+      {mounted ? (
+        <Suspense fallback={null}>
+          <LazyFeedbackDialog api={api} open={open} onOpenChange={setOpen} />
+        </Suspense>
+      ) : null}
     </>
   )
 }
 
-function Account({ api }: { api: AuthApi }) {
-  const account = useQuery(api.account)
-  return account ? (
-    <p>
-      Signed in as <strong>{account.label}</strong>
-    </p>
-  ) : null
-}
-
-function Login({ requestId }: { requestId: string }) {
-  const router = useRouter()
-  useEffect(() => {
-    const redirectTo = `/connect?request=${encodeURIComponent(requestId)}`
-    router.replace(`/login?redirectTo=${encodeURIComponent(redirectTo)}`)
-  }, [router, requestId])
-  return null
-}
-
-function Connect({ api }: { api: ConsentProps['api'] }) {
-  const requestId = usePageParams()?.get('request')
-  const connection = useWebAuth()
+export function WebLayout({ auth }: { auth: AuthApi }) {
   return (
-    <ConsentPage appName={project.name}>
-      {requestId === undefined ? (
-        <LogoLoading />
-      ) : !requestId ? (
-        <>
-          <h1>No request found</h1>
-          <p>Start a connection from your app to continue.</p>
-        </>
-      ) : !connection ? (
-        <p role="status">Open this link in your browser to continue.</p>
-      ) : (
-        <McpConsent
-          key={requestId}
-          api={api}
-          appName={project.name}
-          requestId={requestId}
-          account={<Account api={connection.api} />}
-          signedOut={<Login requestId={requestId} />}
-        />
-      )}
-    </ConsentPage>
+    <html lang="en">
+      <head>
+        <meta charSet="utf-8" />
+        <link rel="icon" href="/app-icon.png" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <MetaTheme lightColor="#f8f7f5" darkColor="#000000" />
+      </head>
+      <body>
+        <SchemeProvider>
+          <WebAuthProvider api={auth}>
+            <Slot />
+          </WebAuthProvider>
+        </SchemeProvider>
+      </body>
+    </html>
   )
 }
 
-const earlyChoice = `
-  (() => {
-    let choice
-    const remember = event => {
-      const next = event.target?.closest?.('button[data-choice]')?.dataset.choice
-      if (next) choice = next
-    }
-    document.addEventListener('click', remember)
-    document.addEventListener('starter-ready', () => {
-      document.removeEventListener('click', remember)
-      if (choice) {
-        document.querySelector('button[data-choice="' + CSS.escape(choice) + '"]')?.click()
-      }
-    }, { once: true })
-  })()
-`
-
-export function WebPage({
+export function WebHomePage({
   home: Home,
-  mcp,
   feedback,
 }: {
   home: ComponentType<{ actions?: ReactNode }>
-  mcp: ConsentProps['api']
   feedback?: FeedbackApi
 }) {
-  const path = usePathname()
-  const redirect = usePageParams()?.get('redirectTo')
-  useEffect(() => {
-    document.dispatchEvent(new Event('starter-ready'))
-  }, [])
-
-  if (!authenticationEnabled) {
-    return (
+  return (
+    <>
+      <Head>
+        <title>{project.name}</title>
+      </Head>
       <Home
         actions={
-          feedback ? (
+          authenticationEnabled || feedback ? (
             <div className="auth-menu">
-              <FeedbackButton api={feedback} />
+              {authenticationEnabled ? <WebAuthMenu /> : null}
+              {feedback ? <WebFeedbackButton api={feedback} /> : null}
             </div>
           ) : undefined
         }
       />
-    )
-  }
-
-  const returnTo =
-    redirect && /^\/connect\?request=[A-Za-z0-9_-]+$/.test(redirect) ? redirect : undefined
-  return (
-    <>
-      {path !== '/' && path !== '/connect' && <script>{earlyChoice}</script>}
-      <Home
-        actions={
-          <div className="auth-menu">
-            <WebAuthMenu />
-            {feedback ? <FeedbackButton api={feedback} /> : null}
-          </div>
-        }
-      />
-      {path === '/connect' ? (
-        <Connect api={mcp} />
-      ) : path !== '/' ? (
-        <WebAuthOverlay key={path} appName={project.name} returnTo={returnTo} />
-      ) : null}
     </>
   )
 }

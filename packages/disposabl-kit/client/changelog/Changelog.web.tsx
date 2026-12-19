@@ -1,6 +1,6 @@
 import './Changelog.web.css'
-import { useEffect, useMemo, useState } from 'react'
-import generatedChangelog, { fullChangelog as generatedFullChangelog } from '../../changelog.generated'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
+import generatedChangelog, { hasFullCommits } from '../../changelog.generated'
 import { project } from '../../features'
 import { AppLogo } from '../AppLogo'
 import {
@@ -81,16 +81,24 @@ function DayRail({ date, label }: { date: string; label: string }) {
   )
 }
 
+const EMPTY_FULL_CHANGELOG: FullChangelogDocument = {
+  appName: '',
+  totalCommits: 0,
+  types: [],
+  days: [],
+}
+
 export function ChangelogPage({
   defaultTechnical = false,
   document = generatedChangelog,
-  fullDocument = generatedFullChangelog,
+  fullDocument: initialFullDocument,
 }: {
   defaultTechnical?: boolean
   document?: ChangelogDocument
   fullDocument?: FullChangelogDocument
 }) {
   const [showTechnical, setShowTechnical] = useState(defaultTechnical)
+  const [loadedFull, setLoadedFull] = useState<FullChangelogDocument | undefined>(initialFullDocument)
   const [query, setQuery] = useState('')
   const [selectedPlatform, setSelectedPlatform] = useState('')
   const [selectedType, setSelectedType] = useState('')
@@ -101,30 +109,44 @@ export function ChangelogPage({
   }, [defaultTechnical])
 
   useEffect(() => {
+    if (!showTechnical || loadedFull) return
+    let cancelled = false
+    void import('../../changelog-full.generated').then((mod) => {
+      if (!cancelled) setLoadedFull(mod.fullChangelog)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [showTechnical, loadedFull])
+
+  const fullDocument = initialFullDocument ?? loadedFull ?? EMPTY_FULL_CHANGELOG
+
+  useEffect(() => {
     if (!copied) return
     const timer = window.setTimeout(() => setCopied(false), 1800)
     return () => window.clearTimeout(timer)
   }, [copied])
 
+  const deferredQuery = useDeferredValue(query)
   const consumerPlatforms = useMemo(
     () => document.platforms.filter((o) => !o.technical),
     [document.platforms],
   )
   const visiblePlatforms = showTechnical ? document.platforms : consumerPlatforms
   const filteredCleanDays = useMemo(
-    () => filterChangelogDays(document.days, selectedPlatform, query, false),
-    [document.days, selectedPlatform, query],
+    () => (showTechnical ? [] : filterChangelogDays(document.days, selectedPlatform, deferredQuery, false)),
+    [showTechnical, document.days, selectedPlatform, deferredQuery],
   )
   const filteredFullDays = useMemo(
-    () => filterFullChangelogDays(fullDocument.days, selectedPlatform, selectedType, query),
-    [fullDocument.days, selectedPlatform, selectedType, query],
+    () => (showTechnical ? filterFullChangelogDays(fullDocument.days, selectedPlatform, selectedType, deferredQuery) : []),
+    [showTechnical, fullDocument.days, selectedPlatform, selectedType, deferredQuery],
   )
   const hasCleanUpdates = useMemo(
     () => document.days.some((d) => d.entries.some((e) => !e.technical)),
     [document.days],
   )
   const hasTechnicalData =
-    fullDocument.totalCommits > 0 || document.platforms.some((o) => o.technical)
+    hasFullCommits || fullDocument.totalCommits > 0 || document.platforms.some((o) => o.technical)
 
   const handleToggleTechnical = () => {
     setShowTechnical((prev) => {

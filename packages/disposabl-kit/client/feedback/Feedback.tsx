@@ -1,7 +1,7 @@
 import './feedback.css'
 import { useMutation } from 'convex/react'
 import type { FunctionReference } from 'convex/server'
-import { One, usePathname } from 'one'
+import { platform as onePlatform, usePathname } from 'one'
 import { Button, Dialog, TextArea } from 'one/ui'
 import { useState } from 'react'
 import { pickFiles, type PickedFile } from './picker'
@@ -43,17 +43,17 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
     setBusy(true)
     setError('')
     try {
-      const attachments = []
-      for (const file of files.slice(0, MAX_FILES)) {
-        const { uploadUrl, maxBytes } = await getUploadUrl({})
-        const bytes = await file.read()
-        if (!bytes.byteLength || bytes.byteLength > maxBytes) throw new Error(`${file.name} exceeds 10 MB.`)
-        const up = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': file.type }, body: bytes })
-        const json = up.ok ? ((await up.json().catch(() => null)) as { storageId?: string } | null) : null
-        if (!json?.storageId) throw new Error(`Couldn’t upload ${file.name}.`)
-        attachments.push({ storageId: json.storageId, filename: file.name, contentType: file.type })
-      }
-      const platform = One.platform ?? 'web'
+      const attachments = await Promise.all(
+        files.slice(0, MAX_FILES).map(async (file) => {
+          const [{ uploadUrl, maxBytes }, bytes] = await Promise.all([getUploadUrl({}), file.read()])
+          if (!bytes.byteLength || bytes.byteLength > maxBytes) throw new Error(`${file.name} exceeds 10 MB.`)
+          const up = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': file.type }, body: bytes })
+          const json = up.ok ? ((await up.json().catch(() => null)) as { storageId?: string } | null) : null
+          if (!json?.storageId) throw new Error(`Couldn’t upload ${file.name}.`)
+          return { storageId: json.storageId, filename: file.name, contentType: file.type }
+        }),
+      )
+      const platform = onePlatform ?? 'web'
       const res = await submitReport({
         kind,
         message: trimmed,
@@ -125,17 +125,35 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
   )
 }
 
-export function FeedbackButton({ api, className = 'feedback-trigger', label = 'Feedback' }: { api: FeedbackApi; className?: string; label?: string }) {
-  const [open, setOpen] = useState(false)
+export function FeedbackDialog({
+  api,
+  open,
+  onOpenChange,
+}: {
+  api: FeedbackApi
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger className={className}>{label}</Dialog.Trigger>
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Viewport className="auth-overlay" aria-label="Report a bug or feedback">
         <Dialog.Backdrop className="auth-backdrop" />
         <Dialog.Popup className="auth-dialog">
-          {open ? <FeedbackForm api={api} onClose={() => setOpen(false)} /> : null}
+          {open ? <FeedbackForm api={api} onClose={() => onOpenChange(false)} /> : null}
         </Dialog.Popup>
       </Dialog.Viewport>
     </Dialog.Root>
+  )
+}
+
+export function FeedbackButton({ api, className = 'feedback-trigger', label = 'Feedback' }: { api: FeedbackApi; className?: string; label?: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" className={className} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+        {label}
+      </button>
+      {open ? <FeedbackDialog api={api} open={open} onOpenChange={setOpen} /> : null}
+    </>
   )
 }

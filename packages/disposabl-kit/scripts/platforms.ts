@@ -88,28 +88,31 @@ function generateCliManifest() {
 generate();
 
 if (process.argv[2] === "--dev") {
-  const watchers = [
-    watch(convex, { recursive: true }, (_, path) => {
-      if (path && modulePath(path).startsWith("_generated/")) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let needsFull = false;
+  const schedule = (full: boolean) => {
+    needsFull = needsFull || full;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      const runFull = needsFull;
+      needsFull = false;
+      timer = undefined;
       try {
-        generate();
+        if (runFull) generate();
+        else generateCliManifest();
       } catch (error) {
         console.error(error);
       }
+    }, 150);
+  };
+  const watchers = [
+    watch(convex, { recursive: true }, (_, path) => {
+      if (path && modulePath(path).startsWith("_generated/")) return;
+      schedule(true);
     }),
   ];
   for (const watchedFile of [join(root, "disposabl.json"), resolve(backend, "../cli/package.json")]) {
-    if (existsSync(watchedFile)) {
-      watchers.push(
-        watch(watchedFile, () => {
-          try {
-            generateCliManifest();
-          } catch (error) {
-            console.error(error);
-          }
-        }),
-      );
-    }
+    if (existsSync(watchedFile)) watchers.push(watch(watchedFile, () => schedule(false)));
   }
   const child = Bun.spawn(["bunx", "convex", "dev", ...process.argv.slice(3)], {
     cwd: backend,
@@ -119,5 +122,6 @@ if (process.argv[2] === "--dev") {
   });
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
   process.exitCode = await child.exited;
+  if (timer) clearTimeout(timer);
   for (const watcher of watchers) watcher.close();
 }

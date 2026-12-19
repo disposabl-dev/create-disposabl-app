@@ -12,6 +12,7 @@
     "./client/logo": "./client/AppLogo.tsx",
     "./client/ui": "./client/ui/index.ts",
     "./client/changelog": "./client/changelog/Changelog.web.tsx",
+    "./client/changelog-full": "./client/changelog/FullChangelog.web.tsx",
     "./client/feedback": "./client/feedback/Feedback.tsx",
     "./server/auth/*": "./server/auth/*.ts",
     "./server/feedback": "./server/feedback.ts",
@@ -36,6 +37,7 @@
     "./cli": "./cli.generated.ts",
     "./server/lib/files": "./server/lib/files.ts",
     "./client/web": "./client/Web.web.tsx",
+    "./client/web-account": "./client/WebAccount.web.tsx",
     "./client/web-static": "./client/WebStatic.web.tsx",
     "./routes": "./routes.ts"
   },

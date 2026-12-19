@@ -70,6 +70,25 @@ function runCmd(cmd: string[], cwd: string, timeoutMs = 180_000): { ok: boolean;
   }
 }
 
+async function runCmdAsync(
+  cmd: string[],
+  cwd: string,
+  timeoutMs = 180_000,
+): Promise<{ ok: boolean; code: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' })
+  const timer = setTimeout(() => proc.kill(), timeoutMs)
+  try {
+    const [code, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    return { ok: code === 0, code, stdout, stderr }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function parseJsonSafe(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
@@ -242,31 +261,33 @@ async function runStage(opts: {
   const shaRes = runCmd(['git', 'rev-parse', '--short', 'HEAD'], repoRoot, 10_000)
   const commitSha = shaRes.ok ? shaRes.stdout.trim() : ref
 
-  const checkRes = runCmd(['bunx', 'one', 'check', '--format', 'json'], appDir, 120_000)
-  const checkErrors = countDiagnostics(parseJsonSafe(checkRes.stdout), checkRes.ok, `${checkRes.stdout}\n${checkRes.stderr}`)
-
-  let verifyMetrics: Pick<CheckMetrics, 'verifyPassed' | 'verifyFailed' | 'overflows' | 'slowFramePct'> = {
-    verifyPassed: 0,
-    verifyFailed: 0,
-    overflows: 0,
-    slowFramePct: null,
-  }
-  if (!skipVerify) {
-    const verifyRes = runCmd(['bunx', 'one', 'verify', '--fps', '--json'], appDir, 180_000)
-    verifyMetrics = parseVerifyOutput(parseJsonSafe(verifyRes.stdout), verifyRes.ok)
-  }
-
-  let propertyTestsPassed: number | null = null
-  let propertyTestsFailed: number | null = null
   const unitTests = findTestFiles(repoRoot)
-  if (unitTests.length > 0) {
-    const tRes = runCmd(['bun', 'test', ...unitTests], repoRoot, 120_000)
-    const combined = `${tRes.stdout}\n${tRes.stderr}`
-    const passMatch = combined.match(/(\d+)\s+pass/i)
-    const failMatch = combined.match(/(\d+)\s+fail/i)
-    propertyTestsPassed = passMatch ? Number(passMatch[1]) : tRes.ok ? unitTests.length : 0
-    propertyTestsFailed = failMatch ? Number(failMatch[1]) : tRes.ok ? 0 : 1
-  }
+  const [checkRes, verifyMetrics, unitTestMetrics] = await Promise.all([
+    runCmdAsync(['bunx', 'one', 'check', '--format', 'json'], appDir, 120_000),
+    skipVerify
+      ? Promise.resolve<Pick<CheckMetrics, 'verifyPassed' | 'verifyFailed' | 'overflows' | 'slowFramePct'>>({
+          verifyPassed: 0,
+          verifyFailed: 0,
+          overflows: 0,
+          slowFramePct: null,
+        })
+      : runCmdAsync(['bunx', 'one', 'verify', '--fps', '--json'], appDir, 180_000).then((verifyRes) =>
+          parseVerifyOutput(parseJsonSafe(verifyRes.stdout), verifyRes.ok),
+        ),
+    unitTests.length > 0
+      ? runCmdAsync(['bun', 'test', ...unitTests], repoRoot, 120_000).then((tRes) => {
+          const combined = `${tRes.stdout}\n${tRes.stderr}`
+          const passMatch = combined.match(/(\d+)\s+pass/i)
+          const failMatch = combined.match(/(\d+)\s+fail/i)
+          return {
+            propertyTestsPassed: passMatch ? Number(passMatch[1]) : tRes.ok ? unitTests.length : 0,
+            propertyTestsFailed: failMatch ? Number(failMatch[1]) : tRes.ok ? 0 : 1,
+          }
+        })
+      : Promise.resolve({ propertyTestsPassed: null as number | null, propertyTestsFailed: null as number | null }),
+  ])
+  const checkErrors = countDiagnostics(parseJsonSafe(checkRes.stdout), checkRes.ok, `${checkRes.stdout}\n${checkRes.stderr}`)
+  const { propertyTestsPassed, propertyTestsFailed } = unitTestMetrics
 
   const peach = skipPeach
     ? { consoleErrors: null, images: [] }
@@ -380,22 +401,23 @@ async function attachToPreview(
   if (!appId || !previewSlug) throw new Error('--attach-preview expects <appId>:<previewSlug>')
 
   const allImages = [...(before?.images ?? []), ...after.images]
-  const uploaded: Array<{ storageId: string; label: string; device: string; stage: 'before' | 'after' }> = []
+  const uploaded = (
+    await Promise.all(
+      allImages.map(async (img) => {
+        const upUrlRes = await runCmdAsync(['disposabl', 'previews', 'create-proof-upload-url', '--no-update'], repoRoot, 30_000)
+        const upJson = parseJsonSafe(upUrlRes.stdout)
+        const uploadUrl = typeof upJson?.uploadUrl === 'string' ? upJson.uploadUrl : undefined
+        if (!uploadUrl) return null
 
-  for (const img of allImages) {
-    const upUrlRes = runCmd(['disposabl', 'previews', 'create-proof-upload-url', '--no-update'], repoRoot, 30_000)
-    const upJson = parseJsonSafe(upUrlRes.stdout)
-    const uploadUrl = typeof upJson?.uploadUrl === 'string' ? upJson.uploadUrl : undefined
-    if (!uploadUrl) continue
-
-    const bytes = readFileSync(img.file)
-    const put = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes })
-    const resJson = (await put.json().catch(() => null)) as { storageId?: string } | null
-    if (resJson?.storageId) {
-      img.storageId = resJson.storageId
-      uploaded.push({ storageId: resJson.storageId, label: img.label, device: img.device, stage: img.stage })
-    }
-  }
+        const bytes = readFileSync(img.file)
+        const put = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes })
+        const resJson = (await put.json().catch(() => null)) as { storageId?: string } | null
+        if (!resJson?.storageId) return null
+        img.storageId = resJson.storageId
+        return { storageId: resJson.storageId, label: img.label, device: img.device, stage: img.stage }
+      }),
+    )
+  ).filter((x): x is { storageId: string; label: string; device: string; stage: 'before' | 'after' } => x !== null)
 
   const payload = {
     appId,

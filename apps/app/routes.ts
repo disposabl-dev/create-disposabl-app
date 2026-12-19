@@ -9,7 +9,7 @@ export default [
     children: accountPaths.map((path) => ({
       kind: 'route' as const,
       path: path.slice(1),
-      file: './routes/index.web.tsx',
+      file: './web/account.web.tsx',
     })),
   },
   {
@@ -19,7 +19,8 @@ export default [
       ...changelogPaths.map((path) => ({
         kind: 'route' as const,
         path: path.slice(1),
-        file: './web/changelog.web.tsx',
+        file:
+          path === '/changelog-full' ? './web/changelog-full.web.tsx' : './web/changelog.web.tsx',
       })),
       ...legalPaths.map((path) => ({
         kind: 'route' as const,
