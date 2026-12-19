@@ -19,8 +19,7 @@ export default [
       ...changelogPaths.map((path) => ({
         kind: 'route' as const,
         path: path.slice(1),
-        file:
-          path === '/changelog-full' ? './web/changelog-full.web.tsx' : './web/changelog.web.tsx',
+        file: './web/changelog.web.tsx',
       })),
       ...legalPaths.map((path) => ({
         kind: 'route' as const,
