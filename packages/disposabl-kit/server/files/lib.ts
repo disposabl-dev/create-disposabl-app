@@ -9,8 +9,18 @@ const hour = 60 * 60 * 1000;
 const uploadTag = "; disposabl-upload=";
 const job = { fileId: v.id("files"), state: v.union(v.literal("pending"), v.literal("deleting")) };
 
+type BucketTarget = {
+  url: string;
+  client: AwsClient;
+  key: (userId: string, fileId: string) => URL;
+  sign: (userId: string, fileId: string, contentType?: string, disposition?: string) => Promise<string>;
+  versioned: boolean;
+};
+
+const bucketCache = new Map<string, BucketTarget>();
+
 // New files use the first configured bucket. Existing files keep their original location.
-function bucket(original?: string) {
+function bucket(original?: string): BucketTarget | undefined {
   for (const prefix of ["B2", "R2"] as const) {
     const name = env[`${prefix}_BUCKET`]?.trim();
     const endpoint = env[`${prefix}_ENDPOINT`]?.trim();
@@ -27,6 +37,10 @@ function bucket(original?: string) {
     if (host.protocol !== "https:" || (prefix === "B2" && !region)) {
       throw new ConvexError(`Invalid ${prefix} endpoint`);
     }
+    const cacheKey = `${url}|${region ?? "auto"}|${accessKeyId}|${secretAccessKey}`;
+    const cached = bucketCache.get(cacheKey);
+    if (cached) return cached;
+
     const client = new AwsClient({
       accessKeyId,
       secretAccessKey,
@@ -52,7 +66,9 @@ function bucket(original?: string) {
       });
       return signed.url;
     }
-    return { url, client, key, sign, versioned: !!region };
+    const target: BucketTarget = { url, client, key, sign, versioned: !!region };
+    bucketCache.set(cacheKey, target);
+    return target;
   }
   if (original) throw new ConvexError("File bucket is no longer configured");
 }
@@ -150,9 +166,7 @@ async function deletePage(ctx: MutationCtx, { userId, cursor }: { userId: string
     .query("files")
     .withIndex("by_userId", (q) => q.eq("userId", userId))
     .paginate({ numItems: 50, cursor: cursor ?? null });
-  for (const file of batch.page) {
-    if (file.state !== "deleting") await cleanup(ctx, file, "deleting");
-  }
+  await Promise.all(batch.page.filter((f) => f.state !== "deleting").map((f) => cleanup(ctx, f, "deleting")));
   if (!batch.isDone)
     await ctx.scheduler.runAfter(0, internal.lib.deleteBatch, { userId, cursor: batch.continueCursor });
 }
@@ -223,10 +237,13 @@ export const sweep = internalMutation({
       .query("files")
       .withIndex("by_cleanupAt", (q) => q.gt("cleanupAt", undefined).lte("cleanupAt", before))
       .take(50);
-    for (const file of files) {
-      if (file.state === "ready") await ctx.db.patch("files", file._id, { cleanupAt: undefined });
-      else await cleanup(ctx, file, file.state);
-    }
+    await Promise.all(
+      files.map((file) =>
+        file.state === "ready"
+          ? ctx.db.patch("files", file._id, { cleanupAt: undefined })
+          : cleanup(ctx, file, file.state),
+      ),
+    );
     if (files.length === 50) await ctx.scheduler.runAfter(0, internal.lib.sweep, { before });
   },
 });
