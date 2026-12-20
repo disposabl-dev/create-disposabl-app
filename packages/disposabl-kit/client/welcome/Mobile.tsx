@@ -21,7 +21,11 @@ type Props = {
 export function Layout() {
   useEffect(() => {
     // Apply the stored appearance to the system sheet on cold launch.
-    setUserScheme(getUserScheme().setting)
+    try {
+      setUserScheme(getUserScheme().setting)
+    } catch {
+      // Appearance bridge may be unavailable on some Android simulators.
+    }
   }, [])
   return (
     <SchemeProvider>
@@ -379,9 +383,13 @@ function MobileScreen({ home: Home, api, feedback: feedbackApi, site, signedIn, 
                             label={es ? 'Apariencia' : 'Appearance'}
                             items={['System', 'Light', 'Dark']}
                             value={setting[0]!.toUpperCase() + setting.slice(1)}
-                            select={(value) =>
-                              set(value === 'Light' ? 'light' : value === 'Dark' ? 'dark' : 'system')
-                            }
+                            select={(value) => {
+                              try {
+                                set(value === 'Light' ? 'light' : value === 'Dark' ? 'dark' : 'system')
+                              } catch {
+                                // Appearance bridge may be unavailable on some Android simulators.
+                              }
+                            }}
                           />
                           <Picker
                             label={es ? 'Color de acento' : 'Accent color'}
