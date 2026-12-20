@@ -6,8 +6,8 @@ import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const usage = `Usage: create-disposabl-app [directory] [--platforms web,android,ios,macos] [--features authentication,billing]
-Web is always included. Use --features none to disable all optional features.`
+const usage = `Usage: create-disposabl-app [directory] [--platforms web,android,ios,macos,api] [--features authentication,billing]
+Web is always included. Add Markdown files to docs/ or blog/ to enable /docs and /blog automatically. Use --features none to disable all optional features.`
 
 function choose(input, allowed) {
   if (input === undefined || !input.trim()) return
@@ -50,7 +50,7 @@ try {
   ) {
     const terminal = createInterface({ input: process.stdin, output: process.stdout })
     try {
-      values.platforms = await terminal.question('Platforms (web,android,ios,macos) [all]: ')
+      values.platforms = await terminal.question('Platforms (web,android,ios,macos,api) [all]: ')
       values.features = await terminal.question(
         'Features (authentication,billing or none) [authentication]: ',
       )
@@ -58,7 +58,7 @@ try {
       terminal.close()
     }
   }
-  const platforms = choose(values.platforms, ['web', 'android', 'ios', 'macos'])
+  const platforms = choose(values.platforms, ['web', 'android', 'ios', 'macos', 'api'])
   const features =
     values.features?.trim().toLowerCase() === 'none'
       ? []

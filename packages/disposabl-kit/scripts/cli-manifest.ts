@@ -4,12 +4,15 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { exposed } from "../server/lib/functions";
+import { buildOpenApiSpec, type OpenApiSourceOperation } from "./openapi-build";
 import { verifyMcpUiEntries } from "./verify-mcp-apps";
 
 type Project = {
   name?: string;
+  version?: string;
   scheme?: string;
   features?: string[];
+  platforms?: string[];
 };
 
 type CliPackage = {
@@ -66,6 +69,69 @@ if (uiErrors.length > 0) {
   process.exit(1);
 }
 
+const projectPath = resolve(backend, "../../disposabl.json");
+const project: Project = existsSync(projectPath) ? readJson(projectPath) : {};
+
+const openApiOps: OpenApiSourceOperation[] = [];
+const operations: Operation[] = [];
+for (const [module, exports] of Object.entries(modules)) {
+  for (const [exportName, fn] of Object.entries(exports)) {
+    if (!fn || (typeof fn !== "object" && typeof fn !== "function")) continue;
+    const definition = exposed.get(fn as object);
+    if (!definition?.platforms) continue;
+    const apiEnabled = definition.platforms === true || definition.platforms.api === true;
+    const mcpEnabled = definition.platforms === true || definition.platforms.mcp === true;
+    if (!apiEnabled && !mcpEnabled) continue;
+
+    const { userId: _userId, ...args } = definition.args;
+    const path = [module.replace(/(^|\/)internal$/, ""), exportName].filter(Boolean).join("/");
+    const destructive = Boolean(definition.destructive);
+    const method = destructive ? "DELETE" : definition.kind === "query" ? "GET" : "POST";
+    const inputSchema = toJsonSchema(v.object(args as Record<string, GenericValidator>)) as Record<
+      string,
+      unknown
+    >;
+    const outputSchema = toJsonSchema(definition.returns) as Record<string, unknown>;
+
+    openApiOps.push({
+      path,
+      name: path.replaceAll("/", "_"),
+      kind: definition.kind,
+      method,
+      destructive,
+      description: definition.description?.trim() || path,
+      platforms: { api: apiEnabled, mcp: mcpEnabled },
+      inputSchema,
+      outputSchema,
+    });
+
+    if (!apiEnabled) continue;
+    const segments = path.split("/");
+    const command = segments.map(toKebab);
+    const aliases = segments.map((segment, index) => (segment === command[index] ? "" : segment));
+    operations.push({
+      path,
+      name: path.replaceAll("/", "_"),
+      command,
+      aliases,
+      method,
+      kind: definition.kind,
+      destructive,
+      description: definition.description?.trim() || path,
+      inputSchema,
+    });
+  }
+}
+
+openApiOps.sort((a, b) => a.path.localeCompare(b.path));
+operations.sort((a, b) => a.path.localeCompare(b.path));
+
+const openApiSpec = buildOpenApiSpec(openApiOps, {
+  name: project.name || "App",
+  version: project.version || "1.0.0",
+});
+writeAtomic(resolve(backend, "openapi.generated.json"), JSON.stringify(openApiSpec, null, 2) + "\n");
+
 if (!existsSync(cliDir)) {
   writeAtomic(
     cliGeneratedPath,
@@ -80,8 +146,6 @@ if (!existsSync(cliDir)) {
   process.exit(0);
 }
 
-const projectPath = resolve(backend, "../../disposabl.json");
-const project: Project = existsSync(projectPath) ? readJson(projectPath) : {};
 const pkgPath = join(cliDir, "package.json");
 const pkg: CliPackage = existsSync(pkgPath) ? readJson(pkgPath) : {};
 
@@ -108,42 +172,6 @@ writeAtomic(
     "",
   ].join("\n"),
 );
-
-const operations: Operation[] = [];
-for (const [module, exports] of Object.entries(modules)) {
-  for (const [exportName, fn] of Object.entries(exports)) {
-    if (!fn || (typeof fn !== "object" && typeof fn !== "function")) continue;
-    const definition = exposed.get(fn as object);
-    if (!definition?.platforms) continue;
-    const apiEnabled = definition.platforms === true || definition.platforms.api === true;
-    if (!apiEnabled) continue;
-
-    const { userId: _userId, ...args } = definition.args;
-    const path = [module.replace(/(^|\/)internal$/, ""), exportName].filter(Boolean).join("/");
-    const segments = path.split("/");
-    const command = segments.map(toKebab);
-    const aliases = segments.map((segment, index) => (segment === command[index] ? "" : segment));
-    const destructive = Boolean(definition.destructive);
-    const method = destructive ? "DELETE" : definition.kind === "query" ? "GET" : "POST";
-
-    operations.push({
-      path,
-      name: path.replaceAll("/", "_"),
-      command,
-      aliases,
-      method,
-      kind: definition.kind,
-      destructive,
-      description: definition.description?.trim() || path,
-      inputSchema: toJsonSchema(v.object(args as Record<string, GenericValidator>)) as Record<
-        string,
-        unknown
-      >,
-    });
-  }
-}
-
-operations.sort((a, b) => a.path.localeCompare(b.path));
 
 const manifest = {
   name: project.name || "App",
