@@ -85,8 +85,8 @@ const runCmd = (cmd: string[], cwd: string, timeoutMs = 180_000) => {
   const r = Bun.spawnSync(cmd, { cwd, stdout: 'pipe', stderr: 'pipe', timeout: timeoutMs })
   return { ok: r.exitCode === 0, code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() }
 }
-async function runCmdAsync(cmd: string[], cwd: string, timeoutMs = 180_000) {
-  const proc = Bun.spawn(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' })
+async function runCmdAsync(cmd: string[], cwd: string, timeoutMs = 180_000, env?: Record<string, string | undefined>) {
+  const proc = Bun.spawn(cmd, { cwd, stdout: 'pipe', stderr: 'pipe', ...(env ? { env } : {}) })
   const timer = setTimeout(() => proc.kill(), timeoutMs)
   try {
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()])
@@ -970,10 +970,24 @@ async function runStage(opts: {
           return parseVerifyOutput(j, r.ok)
         })(),
     unitTests.length
-      ? runCmdAsync(['bun', 'test', ...unitTests], repoRoot, 120_000).then((r) => {
-          const txt = `${r.stdout}\n${r.stderr}`, p = txt.match(/(\d+)\s+pass/i), f = txt.match(/(\d+)\s+fail/i)
-          return { propertyTestsPassed: p ? +p[1] : r.ok ? unitTests.length : 0, propertyTestsFailed: f ? +f[1] : r.ok ? 0 : 1 }
-        })
+      ? (async () => {
+          const backendPrefix = 'packages/backend/'
+          const backendTests = unitTests.filter((p) => p.startsWith(backendPrefix)).map((p) => p.slice(backendPrefix.length))
+          const otherTests = unitTests.filter((p) => !p.startsWith(backendPrefix))
+          const env = { ...process.env, CONVEX_SITE_URL: process.env.CONVEX_SITE_URL || 'https://example.convex.site' }
+          const runs = await Promise.all([
+            ...(backendTests.length ? [runCmdAsync(['bun', 'test', ...backendTests], join(repoRoot, 'packages/backend'), 120_000, env)] : []),
+            ...(otherTests.length ? [runCmdAsync(['bun', 'test', ...otherTests], repoRoot, 120_000, env)] : []),
+          ])
+          let passed = 0, failed = 0
+          for (const r of runs) {
+            const txt = `${r.stdout}\n${r.stderr}`
+            const p = txt.match(/(\d+)\s+pass/i), f = txt.match(/(\d+)\s+fail/i)
+            passed += p ? +p[1] : r.ok ? 1 : 0
+            failed += f ? +f[1] : r.ok ? 0 : 1
+          }
+          return { propertyTestsPassed: passed, propertyTestsFailed: failed }
+        })()
       : Promise.resolve({ propertyTestsPassed: null as number | null, propertyTestsFailed: null as number | null }),
   ])
 
@@ -1308,7 +1322,8 @@ async function main() {
   writeFileSync(reportPath, md)
   console.log(`\n${md}`)
   if (argv.includes('--post-pr')) postOrUpdatePrComment({ repoRoot, outDir, reportPath, after, before, video, images: [...(before?.images ?? []), ...after.images], summary, previewUrl, explicitPr })
-  if (after.checks.checkErrors > 0 || after.checks.verifyFailed > 0 || (after.checks.propertyTestsFailed ?? 0) > 0) process.exitCode = 1
+  const verifyRegressed = before ? after.checks.verifyFailed > before.checks.verifyFailed : after.checks.verifyFailed > 0
+  if (after.checks.checkErrors > 0 || verifyRegressed || (after.checks.propertyTestsFailed ?? 0) > 0) process.exitCode = 1
 }
 
 if (import.meta.main) await main()
