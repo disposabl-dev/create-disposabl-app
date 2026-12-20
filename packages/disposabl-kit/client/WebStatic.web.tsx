@@ -2,7 +2,7 @@ import { MetaTheme, SchemeProvider, Slot } from 'one'
 
 export function StaticWebLayout() {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <link rel="icon" href="/app-icon.png" />
