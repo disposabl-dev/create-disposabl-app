@@ -1,0 +1,102 @@
+import { describe, expect, test } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+const ROOT = resolve(import.meta.dir, '../../..')
+const UI_DIR = resolve(ROOT, 'packages/disposabl-kit/client/ui')
+
+describe('@disposabl/kit/client/ui contract', () => {
+  test('exports the full auto-native component surface', () => {
+    const barrel = readFileSync(resolve(UI_DIR, 'index.ts'), 'utf8')
+    const requiredExports = [
+      'Screen',
+      'HScroll',
+      'ActionMenu',
+      'AlertDialog',
+      'Avatar',
+      'Badge',
+      'Banner',
+      'Button',
+      'Card',
+      'Dialog',
+      'Disclosure',
+      'EmptyState',
+      'Field',
+      'FilterChips',
+      'GlassCard',
+      'GroupedList',
+      'Input',
+      'ListRow',
+      'Metric',
+      'SearchField',
+      'Section',
+      'Segmented',
+      'Select',
+      'Separator',
+      'Sheet',
+      'Skeleton',
+      'SwitchRow',
+      'Tabs',
+      'TextArea',
+    ]
+    for (const name of requiredExports) {
+      expect(barrel).toContain(name)
+    }
+  })
+
+  test('ships native platform overrides for core controls', () => {
+    const expectedPlatformFiles = [
+      'Button.ios.tsx',
+      'Button.android.tsx',
+      'Button.macos.tsx',
+      'Segmented.ios.tsx',
+      'Segmented.android.tsx',
+      'Segmented.macos.tsx',
+      'FilterChips.ios.tsx',
+      'FilterChips.android.tsx',
+      'FilterChips.macos.tsx',
+      'Select.macos.tsx',
+      'SwitchRow.macos.tsx',
+      'ModalClose.ios.tsx',
+      'ModalClose.macos.tsx',
+      'Screen.web.tsx',
+    ]
+    for (const file of expectedPlatformFiles) {
+      expect(existsSync(resolve(UI_DIR, file))).toBe(true)
+    }
+  })
+
+  test('keeps ui.css and starter theme.css 100% One-portable and token-linked', () => {
+    const uiCss = readFileSync(resolve(UI_DIR, 'ui.css'), 'utf8')
+    const themeCss = readFileSync(resolve(ROOT, 'apps/app/components/theme.css'), 'utf8')
+
+    for (const [label, css] of [
+      ['ui.css', uiCss],
+      ['theme.css', themeCss],
+    ] as const) {
+      expect(css, `${label} must use light-dark()`).toContain('light-dark(')
+      expect(css, `${label} must avoid backdrop-filter`).not.toContain('backdrop-filter')
+      expect(css, `${label} must avoid -webkit- prefixes`).not.toContain('-webkit-')
+      expect(css, `${label} must avoid appearance`).not.toMatch(/\bappearance\s*:/)
+      expect(css, `${label} must avoid scroll-behavior`).not.toContain('scroll-behavior')
+      expect(css, `${label} must avoid font-smoothing`).not.toContain('font-smoothing')
+    }
+
+    expect(uiCss).toContain('var(--app-background')
+    expect(uiCss).toContain('var(--app-surface')
+    expect(uiCss).toContain('var(--app-accent')
+    expect(themeCss).toContain('--app-accent:')
+    expect(themeCss).toContain('--app-surface:')
+  })
+
+  test('ships design-craft skill and one mcp config', () => {
+    expect(existsSync(resolve(ROOT, '.agents/skills/design-craft/SKILL.md'))).toBe(true)
+    expect(existsSync(resolve(ROOT, '.agents/skills/design-craft/references/ui-kit.md'))).toBe(true)
+    expect(existsSync(resolve(ROOT, '.agents/skills/design-craft/references/surface-modes.md'))).toBe(true)
+    const mcp = JSON.parse(readFileSync(resolve(ROOT, '.mcp.json'), 'utf8')) as {
+      mcpServers?: { one?: { command?: string; args?: string[] } }
+    }
+    expect(mcp.mcpServers?.one?.command).toBe('one')
+    expect(mcp.mcpServers?.one?.args).toEqual(['mcp'])
+  })
+})
