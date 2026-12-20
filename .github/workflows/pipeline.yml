@@ -124,10 +124,11 @@ jobs:
           ./node_modules/.bin/one version
       - run: bun run check
       - run: bun run lint
+      - run: bun test packages/disposabl-kit/tests
       - name: Check formatting
         run: bun run --cwd apps/app format --check
       - name: Check customer changelog
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.repository != 'disposabl-dev/create-disposabl-app'
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -229,7 +230,7 @@ jobs:
         run: |
           if ! gh pr comment --help 2>/dev/null | grep -q -- '--attach'; then
             ver=$(gh api repos/cli/cli/releases/latest --jq '.tag_name | ltrimstr("v")')
-            curl -fsSL "https://github.com/cli/cli/releases/download/v${ver}/gh_${ver}_linux_amd64.tar.gz" | tar -xz -C /tmp
+            curl -fsSL --retry 3 "https://github.com/cli/cli/releases/download/v${ver}/gh_${ver}_linux_amd64.tar.gz" | tar -xz -C /tmp
             mkdir -p "$HOME/.local/bin"
             install -m 755 "/tmp/gh_${ver}_linux_amd64/bin/gh" "$HOME/.local/bin/gh"
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -334,18 +335,20 @@ jobs:
     steps: &native-steps
       - *checkout
       - uses: oven-sh/setup-bun@v2.2.0
-      - name: Cache One runtime, dex cache, and Bun packages
+      - name: Cache One runtime, Gradle/dex cache, and Bun packages
         uses: actions/cache@v4
         with:
           path: |
             ~/.one/native
             ~/.one/cache
+            ~/.gradle/caches
             ~/.bun/install/cache
             ~/.local/bin/one
             ~/android-sdk
             /usr/local/lib/android/sdk/cmdline-tools/22.0
-          key: native-${{ runner.os }}-${{ matrix.platform }}-one-3.14.0-v3-${{ hashFiles('bun.lock') }}
+          key: native-${{ runner.os }}-${{ matrix.platform }}-one-3.14.0-v4-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            native-${{ runner.os }}-${{ matrix.platform }}-one-3.14.0-v4-
             native-${{ runner.os }}-${{ matrix.platform }}-one-3.14.0-v3-
             native-${{ runner.os }}-${{ matrix.platform }}-one-3.14.0-v2-
             native-${{ runner.os }}-${{ matrix.platform }}-one-3.14.0-
@@ -424,6 +427,21 @@ jobs:
               echo "sparkle=true" >> "$GITHUB_OUTPUT"
             fi
           elif [[ "$PLATFORM" == android ]]; then
+            build_android() {
+              if one build --target android "$@"; then
+                return 0
+              fi
+              echo "::warning::one build --target android failed; retrying directly via @one/native-compiler with full Gradle logs..."
+              local cli="${ONE_CLI_PREFIX:-$HOME/.local}/bin/one"
+              local installed
+              installed=$(ls -td "$HOME/.one/native/installed"/* 2>/dev/null | head -n 1 || true)
+              if [[ -x "$cli" && -n "$installed" && -f "$installed/node_modules/@one/native-compiler/bin/one-android.js" && -f "$installed/node_modules/@one/runtime-android-arm64/runtime.json" ]]; then
+                BUN_BE_BUN=1 "$cli" "$installed/node_modules/@one/native-compiler/bin/one-android.js" android \
+                  --runtime "$installed/node_modules/@one/runtime-android-arm64" "$@"
+              else
+                one build --target android "$@"
+              fi
+            }
             # Build APK without --signing-key so One skips bundletool + jarsigner (.aab),
             # then re-sign the aligned APK directly with apksigner when a release keystore is configured.
             if [[ -n "$ANDROID_KEYSTORE_BASE64" || -n "$ONE_ANDROID_KEYSTORE_PASSWORD" ]]; then
@@ -431,7 +449,7 @@ jobs:
                 echo "::error::Set both ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD."
                 exit 1
               fi
-              one build --target android --build-number "$GITHUB_RUN_NUMBER"
+              build_android --build-number "$GITHUB_RUN_NUMBER"
               store=$(mktemp "$RUNNER_TEMP/release.keystore.XXXXXX")
               trap 'rm -f "$store"' EXIT
               printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$store"
@@ -463,7 +481,7 @@ jobs:
               mv .one/native/android/app-release.apk .one/native/android/app.apk
             else
               echo "::notice::Building a debug APK. Configure Android signing to enable Android OTA."
-              one build --target android --build-number "$GITHUB_RUN_NUMBER"
+              build_android --build-number "$GITHUB_RUN_NUMBER"
             fi
           else
             one build --target "$PLATFORM"
