@@ -1,6 +1,7 @@
 import { Head, MetaTheme, SchemeProvider, Slot } from 'one'
 import { lazy, Suspense, useState, type ComponentType, type ReactNode } from 'react'
-import { authenticationEnabled, project } from '../features'
+import { hasBlog, hasDocs } from '../content.generated'
+import { apiEnabled, authenticationEnabled, project } from '../features'
 import { WebAuthMenu, WebAuthProvider } from './auth/Provider.web'
 import type { AuthApi } from './auth/client'
 import type { FeedbackApi } from './feedback/Feedback'
@@ -70,9 +71,12 @@ export function WebHomePage({
       </Head>
       <Home
         actions={
-          authenticationEnabled || feedback ? (
+          authenticationEnabled || feedback || hasDocs || hasBlog || apiEnabled ? (
             <div className="auth-menu">
               {authenticationEnabled ? <WebAuthMenu /> : null}
+              {hasDocs ? <a href="/docs">Docs</a> : null}
+              {hasBlog ? <a href="/blog">Blog</a> : null}
+              {apiEnabled ? <a href="/openapi">API</a> : null}
               {feedback ? <WebFeedbackButton api={feedback} /> : null}
             </div>
           ) : undefined
