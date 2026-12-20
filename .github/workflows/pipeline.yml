@@ -474,8 +474,22 @@ jobs:
             ios)
               mkdir Payload
               mv .one/native/ios/*.app Payload/
+              for app in Payload/*.app; do
+                if [[ -f "$app/Info.plist" ]] && ! plutil -extract DTPlatformName raw "$app/Info.plist" >/dev/null 2>&1; then
+                  if ! codesign -v "$app" >/dev/null 2>&1; then
+                    plutil -insert DTPlatformName -string iphoneos "$app/Info.plist"
+                  fi
+                fi
+              done
               zip -qry "$artifact.ipa" Payload
               if one build --target ios-simulator; then
+                for sim_app in .one/native/ios-simulator/*.app; do
+                  if [[ -f "$sim_app/Info.plist" ]] && ! plutil -extract DTPlatformName raw "$sim_app/Info.plist" >/dev/null 2>&1; then
+                    if ! codesign -v "$sim_app" >/dev/null 2>&1; then
+                      plutil -insert DTPlatformName -string iphonesimulator "$sim_app/Info.plist"
+                    fi
+                  fi
+                done
                 (cd .one/native/ios-simulator && zip -qry "../../../$artifact.sim.zip" *.app)
               fi
               ;;
