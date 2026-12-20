@@ -38,7 +38,7 @@ function WebFeedbackButton({ api }: { api: FeedbackApi }) {
 
 export function WebLayout({ auth }: { auth: AuthApi }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <link rel="icon" href="/app-icon.png" />
