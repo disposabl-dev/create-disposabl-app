@@ -18,6 +18,7 @@ import { authenticationEnabled, mobileCallback } from '../../features'
 import { AppLogo } from '../AppLogo'
 import { FeedbackForm, type FeedbackApi } from '../feedback/Feedback'
 import { Account, AuthForm } from './Form'
+import type { MobileHomeProps } from '../welcome/Mobile'
 import { deviceKeys, openSession } from './transfer'
 import {
   CancelAction,
@@ -257,7 +258,11 @@ export type PanelProps = {
   dismiss: () => void
   children: ReactNode
 }
-type HomeOptions = { home: ComponentType<{ actions?: ReactNode }>; feedback?: FeedbackApi }
+type HomeOptions = {
+  home: ComponentType<MobileHomeProps>
+  feedback?: FeedbackApi
+  customChrome?: boolean
+}
 
 function DesktopFeedback({ api }: { api: FeedbackApi }) {
   const [open, setOpen] = useState(false)
@@ -288,9 +293,15 @@ function DesktopFeedback({ api }: { api: FeedbackApi }) {
   )
 }
 
-function ConnectedHome({ home: Home, api, feedback }: HomeOptions & { api: AuthApi }) {
+function ConnectedHome({
+  home: Home,
+  api,
+  feedback,
+  customChrome,
+}: HomeOptions & { api: AuthApi }) {
   const { isAuthenticated: signedIn, isLoading: loading } = useConvexAuth()
   const methods = useQuery(api.providers)
+  const account = useQuery(api.account, signedIn ? {} : 'skip')
   const site = methods?.site
   const scheme = useMobileScheme()
   const [open, setOpen] = useState(false)
@@ -298,7 +309,8 @@ function ConnectedHome({ home: Home, api, feedback }: HomeOptions & { api: AuthA
     if (mobile) setOpen(false)
   }, [signedIn])
   const { action, dismiss } = useDialogClose(() => setOpen(false))
-  if (methods?.enabled === false) return <OfflineHome home={Home} feedback={feedback} />
+  if (methods?.enabled === false)
+    return <OfflineHome home={Home} feedback={feedback} customChrome={customChrome} />
   return (
     <Dialog.Root
       open={open}
@@ -311,29 +323,37 @@ function ConnectedHome({ home: Home, api, feedback }: HomeOptions & { api: AuthA
           home={Home}
           feedback={feedback}
           signedIn={signedIn}
+          userLabel={account?.label}
           paused={open}
           site={site}
           onLogin={() => setOpen(true)}
+          customChrome={customChrome}
         />
       ) : (
         <Home
+          signedIn={signedIn}
+          userLabel={account?.label}
+          onOpenLogin={() => setOpen(true)}
+          onOpenSettings={() => setOpen(true)}
           actions={
-            <div style={{ display: 'flex', flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-              <Dialog.Trigger
-                style={{
-                  minHeight: 44,
-                  padding: '10px 24px',
-                  border: 0,
-                  fontWeight: 600,
-                  borderRadius: 12,
-                  backgroundColor: 'var(--app-foreground)',
-                  color: 'var(--app-background)',
-                }}
-              >
-                {signedIn ? 'Account' : 'Sign in'}
-              </Dialog.Trigger>
-              {feedback ? <DesktopFeedback api={feedback} /> : null}
-            </div>
+            customChrome ? undefined : (
+              <div style={{ display: 'flex', flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                <Dialog.Trigger
+                  style={{
+                    minHeight: 44,
+                    padding: '10px 24px',
+                    border: 0,
+                    fontWeight: 600,
+                    borderRadius: 12,
+                    backgroundColor: 'var(--app-foreground)',
+                    color: 'var(--app-background)',
+                  }}
+                >
+                  {signedIn ? 'Account' : 'Sign in'}
+                </Dialog.Trigger>
+                {feedback ? <DesktopFeedback api={feedback} /> : null}
+              </div>
+            )
           }
         />
       )}
@@ -378,11 +398,11 @@ function ConnectedHome({ home: Home, api, feedback }: HomeOptions & { api: AuthA
   )
 }
 
-function OfflineHome({ home: Home, feedback }: HomeOptions) {
+function OfflineHome({ home: Home, feedback, customChrome }: HomeOptions) {
   return mobile ? (
-    <mobile.Screen home={Home} feedback={feedback} />
+    <mobile.Screen home={Home} feedback={feedback} customChrome={customChrome} />
   ) : (
-    <Home actions={feedback ? <DesktopFeedback api={feedback} /> : undefined} />
+    <Home actions={customChrome ? undefined : feedback ? <DesktopFeedback api={feedback} /> : undefined} />
   )
 }
 
