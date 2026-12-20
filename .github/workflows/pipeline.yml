@@ -216,11 +216,13 @@ jobs:
             web-${{ runner.os }}-one-3.14.0-
       - run: bun install --frozen-lockfile
       - *install-one
-      - name: Ensure gh CLI supports --attach and ffmpeg is available
+      - name: Ensure gh CLI supports --attach, ffmpeg, and Chromium are available
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_PROOF_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           if ! gh pr comment --help 2>/dev/null | grep -q -- '--attach'; then
-            ver=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | jq -r '.tag_name | ltrimstr("v")')
+            ver=$(gh api repos/cli/cli/releases/latest --jq '.tag_name | ltrimstr("v")')
             curl -fsSL "https://github.com/cli/cli/releases/download/v${ver}/gh_${ver}_linux_amd64.tar.gz" | tar -xz -C /tmp
             mkdir -p "$HOME/.local/bin"
             install -m 755 "/tmp/gh_${ver}_linux_amd64/bin/gh" "$HOME/.local/bin/gh"
@@ -228,6 +230,9 @@ jobs:
           fi
           if ! command -v ffmpeg >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          fi
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            bunx playwright install chromium
           fi
           gh --version
           ffmpeg -version | head -n 1
