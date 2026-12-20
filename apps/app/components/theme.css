@@ -1,14 +1,37 @@
 :root {
   color-scheme: light dark;
-  --app-background: light-dark(#faf9f6, #0c1220);
-  --app-foreground: light-dark(#101a32, #faf9f6);
-  --app-control: light-dark(#eae9e6, #222c40);
+
+  /* Surfaces (stepped dark desktop/web canvas, calm light paper) */
+  --app-background: light-dark(#faf9f6, #0b0c0f);
+  --app-surface: light-dark(#ffffff, #13151a);
+  --app-surface-muted: light-dark(#f2f1ed, #1c1f26);
+  --app-control: light-dark(#eae8e3, #232730);
+
+  /* Ink hierarchy */
+  --app-foreground: light-dark(#111318, #f4f4f6);
+  --app-muted: light-dark(#5b6270, #98a0ae);
+  --app-subtle: light-dark(#767e8c, #737b8a);
+
+  /* Hairline borders */
+  --app-border: light-dark(rgba(17, 19, 24, 0.09), rgba(255, 255, 255, 0.1));
+  --app-border-strong: light-dark(rgba(17, 19, 24, 0.18), rgba(255, 255, 255, 0.18));
+
+  /* Single semantic accent (inherited automatically by @disposabl/kit/client/ui) */
+  --app-accent: light-dark(#111318, #f4f4f6);
+  --app-accent-ink: light-dark(#ffffff, #0b0c0f);
+
+  /* Typography & rhythm (4px grid + nested radii: inner = outer - padding) */
   --app-font: system-ui;
+  --app-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --app-radius-sm: 8px;
   --app-radius: 12px;
+  --app-radius-lg: 16px;
 }
 
 body {
   background-color: var(--app-background);
+  color: var(--app-foreground);
+  font-family: var(--app-font);
   margin: 0;
 }
 
@@ -26,17 +49,21 @@ body {
 }
 .home h1 {
   text-align: center;
-  font-size: 42px;
-  letter-spacing: -1.8px;
-  margin: 12px 0 6px;
+  font-size: 38px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  margin: 16px 0 8px;
   overflow-wrap: anywhere;
 }
 .home p {
-  margin: 0 0 28px;
-  font-size: 16px;
-  color: light-dark(#535a68, #b9c1d0);
+  margin: 0 0 24px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--app-muted);
 }
 .home code {
-  font-size: 14px;
+  font-family: var(--app-font-mono);
+  font-size: 13px;
   color: var(--app-foreground);
 }
