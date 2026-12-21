@@ -18,6 +18,7 @@
     "./client/docs/components": "./client/docs/DocsComponents.tsx",
     "./client/blog": "./client/blog/Blog.web.tsx",
     "./client/feedback": "./client/feedback/Feedback.tsx",
+    "./client/feedback/errors": "./client/feedback/errorReporter.ts",
     "./server/auth/*": "./server/auth/*.ts",
     "./server/feedback": "./server/feedback.ts",
     "./client/legal": "./client/legal/Legal.web.tsx",
