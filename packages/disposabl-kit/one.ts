@@ -13,6 +13,8 @@ type Project = {
   name: string;
   id: string;
   scheme: string;
+  icon?: string;
+  iconBackgroundColor?: string;
   platforms?: string[];
   updates?: { runtimeVersion: string };
 };
@@ -21,6 +23,8 @@ export function resolveApp({
   name,
   id,
   scheme,
+  icon = "./public/app-icon.png",
+  iconBackgroundColor = "#F8F5EF",
   platforms = [],
   updates,
 }: Project) {
@@ -55,7 +59,7 @@ export function resolveApp({
       app: {
         name,
         scheme: scheme.toLowerCase(),
-        icon: { source: "./public/app-icon.png", backgroundColor: "#F8F5EF" },
+        icon: { source: icon, backgroundColor: iconBackgroundColor },
       },
       web: {
         defaultRenderMode: "ssg",
