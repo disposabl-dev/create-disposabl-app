@@ -311,13 +311,44 @@ function ConnectedHome({
   const { action, dismiss } = useDialogClose(() => setOpen(false))
   if (methods?.enabled === false)
     return <OfflineHome home={Home} feedback={feedback} customChrome={customChrome} />
-  return (
-    <Dialog.Root
-      open={open}
-      onOpenChange={(next) => (next ? setOpen(true) : dismiss())}
-      presentation={mobile ? 'sheet' : 'adaptive'}
-    >
-      {mobile ? (
+  const panelContent = open ? (
+    <CancelAction.Provider value={action}>
+      <SafeArea.View
+        edges={{ left: 'maximum', right: 'maximum', bottom: 'maximum' }}
+        style={{ paddingTop: 16, paddingLeft: 16, paddingRight: 16, paddingBottom: 24 }}
+      >
+        <div
+          style={{
+            position: 'relative',
+            display: 'flex',
+            width: '100%',
+            alignItems: 'center',
+            flexDirection: 'column',
+            paddingTop: mobile ? 22 : 0,
+            marginBottom: 10,
+          }}
+        >
+          <AppLogo />
+          <CloseButton onClose={dismiss} scheme={scheme} />
+        </div>
+        <div style={{ paddingInline: 6 }}>
+          {signedIn && !loading ? (
+            <Account api={api} desktop={!mobile} />
+          ) : mobile ? (
+            <>
+              <MobileSignIn api={api} loading={loading} config={methods} />
+              <mobile.Agreement site={site} />
+            </>
+          ) : (
+            <DesktopSignIn api={api} loading={loading} config={methods} />
+          )}
+        </div>
+      </SafeArea.View>
+    </CancelAction.Provider>
+  ) : null
+  if (mobile) {
+    return (
+      <>
         <mobile.Screen
           api={api}
           home={Home}
@@ -329,70 +360,56 @@ function ConnectedHome({
           onLogin={() => setOpen(true)}
           customChrome={customChrome}
         />
-      ) : (
-        <Home
-          signedIn={signedIn}
-          userLabel={account?.label}
-          onOpenLogin={() => setOpen(true)}
-          onOpenSettings={() => setOpen(true)}
-          actions={
-            customChrome ? undefined : (
-              <div style={{ display: 'flex', flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                <Dialog.Trigger
-                  style={{
-                    minHeight: 44,
-                    padding: '10px 24px',
-                    border: 0,
-                    fontWeight: 600,
-                    borderRadius: 12,
-                    backgroundColor: 'var(--app-foreground)',
-                    color: 'var(--app-background)',
-                  }}
-                >
-                  {signedIn ? 'Account' : 'Sign in'}
-                </Dialog.Trigger>
-                {feedback ? <DesktopFeedback api={feedback} /> : null}
-              </div>
-            )
-          }
-        />
-      )}
-      <Panel open={open} scheme={scheme} dismiss={dismiss}>
         {open ? (
-          <CancelAction.Provider value={action}>
-            <SafeArea.View
-              edges={{ left: 'maximum', right: 'maximum', bottom: 'maximum' }}
-              style={{ paddingTop: 16, paddingLeft: 16, paddingRight: 16, paddingBottom: 24 }}
-            >
-              <div
+          <Dialog.Root
+            open
+            onOpenChange={(next) => {
+              if (!next) dismiss()
+            }}
+            presentation="sheet"
+          >
+            <Panel open scheme={scheme} dismiss={dismiss}>
+              {panelContent}
+            </Panel>
+          </Dialog.Root>
+        ) : null}
+      </>
+    )
+  }
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => (next ? setOpen(true) : dismiss())}
+      presentation="adaptive"
+    >
+      <Home
+        signedIn={signedIn}
+        userLabel={account?.label}
+        onOpenLogin={() => setOpen(true)}
+        onOpenSettings={() => setOpen(true)}
+        actions={
+          customChrome ? undefined : (
+            <div style={{ display: 'flex', flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <Dialog.Trigger
                 style={{
-                  position: 'relative',
-                  display: 'flex',
-                  width: '100%',
-                  alignItems: 'center',
-                  flexDirection: 'column',
-                  paddingTop: mobile ? 22 : 0,
-                  marginBottom: 10,
+                  minHeight: 44,
+                  padding: '10px 24px',
+                  border: 0,
+                  fontWeight: 600,
+                  borderRadius: 12,
+                  backgroundColor: 'var(--app-foreground)',
+                  color: 'var(--app-background)',
                 }}
               >
-                <AppLogo />
-                <CloseButton onClose={dismiss} scheme={scheme} />
-              </div>
-              <div style={{ paddingInline: 6 }}>
-                {signedIn && !loading ? (
-                  <Account api={api} desktop={!mobile} />
-                ) : mobile ? (
-                  <>
-                    <MobileSignIn api={api} loading={loading} config={methods} />
-                    <mobile.Agreement site={site} />
-                  </>
-                ) : (
-                  <DesktopSignIn api={api} loading={loading} config={methods} />
-                )}
-              </div>
-            </SafeArea.View>
-          </CancelAction.Provider>
-        ) : null}
+                {signedIn ? 'Account' : 'Sign in'}
+              </Dialog.Trigger>
+              {feedback ? <DesktopFeedback api={feedback} /> : null}
+            </div>
+          )
+        }
+      />
+      <Panel open={open} scheme={scheme} dismiss={dismiss}>
+        {panelContent}
       </Panel>
     </Dialog.Root>
   )

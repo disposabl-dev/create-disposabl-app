@@ -2,7 +2,7 @@ import { useAuthActions } from '@convex-dev/auth/react'
 import { useQuery } from 'convex/react'
 import { One, SchemeProvider, Slot, useUserScheme, getUserScheme, setUserScheme } from 'one'
 import { Button, Menu, SafeArea, Scroll, Sheet, Switch } from 'one/ui'
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { billingEnabled } from '../../features'
 import type { AuthApi } from '../auth/client'
 import { FeedbackForm, type FeedbackApi } from '../feedback/Feedback'
@@ -301,15 +301,40 @@ function MobileScreen({
   const versionText = version
     ? 'v' + version + (build ? ' (' + build + ')' : '')
     : (One.AppInfo.name ?? 'App')
-  const login = () => {
+  const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clearPending = () => {
+    if (pendingTimer.current !== null) {
+      clearTimeout(pendingTimer.current)
+      pendingTimer.current = null
+    }
+  }
+  useEffect(() => clearPending, [])
+  const closeSettings = () => {
     setSettings(false)
-    onLogin?.()
+    setReporting(false)
+  }
+  const afterSettingsClose = (action: () => void) => {
+    clearPending()
+    closeSettings()
+    pendingTimer.current = setTimeout(() => {
+      pendingTimer.current = null
+      action()
+    }, 120)
+  }
+  const login = () => {
+    if (!onLogin) {
+      closeSettings()
+      return
+    }
+    afterSettingsClose(onLogin)
   }
   const explore = () => setGuest(true)
   useEffect(() => {
     if (signedIn) {
+      clearPending()
       setGuest(false)
       setSettings(false)
+      setReporting(false)
     }
   }, [signedIn])
   if (onLogin && !guest && !signedIn)
@@ -324,15 +349,15 @@ function MobileScreen({
       />
     )
   const openSettings = () => {
+    clearPending()
     if (haptics) One.Haptics.selection()
     setSettings(true)
   }
-  const settingsSheet = (
+  const settingsSheet = settings ? (
     <Sheet.Root
-      open={settings}
+      open
       onOpenChange={(next) => {
-        setSettings(next)
-        if (!next) setReporting(false)
+        if (!next) closeSettings()
       }}
       snapPoints={[0.93]}
     >
@@ -372,82 +397,80 @@ function MobileScreen({
               </Menu.Root>
             </header>
             <Scroll style={{ flex: 1 }}>
-              {settings ? (
-                <div className="settings-content">
-                  {reporting && feedbackApi ? (
-                    <FeedbackForm api={feedbackApi} onClose={() => setReporting(false)} />
-                  ) : (
-                    <>
-                      {error}
-                      {api && onLogin && (
-                        <Profile api={api} signedIn={signedIn} es={es} open={login} />
-                      )}
-                      {billingEnabled && One.platform === 'ios' && <Purchases es={es} />}
-                      <div className="settings-group">
-                        <Picker
-                          icon="moon"
-                          label={es ? 'Apariencia' : 'Appearance'}
-                          items={['System', 'Light', 'Dark']}
-                          value={setting[0]!.toUpperCase() + setting.slice(1)}
-                          select={(value) => {
-                            try {
-                              set(value === 'Light' ? 'light' : value === 'Dark' ? 'dark' : 'system')
-                            } catch {
-                              // Appearance bridge may be unavailable on some Android simulators.
-                            }
+              <div className="settings-content">
+                {reporting && feedbackApi ? (
+                  <FeedbackForm api={feedbackApi} onClose={() => setReporting(false)} />
+                ) : (
+                  <>
+                    {error}
+                    {api && onLogin && (
+                      <Profile api={api} signedIn={signedIn} es={es} open={login} />
+                    )}
+                    {billingEnabled && One.platform === 'ios' && <Purchases es={es} />}
+                    <div className="settings-group">
+                      <Picker
+                        icon="moon"
+                        label={es ? 'Apariencia' : 'Appearance'}
+                        items={['System', 'Light', 'Dark']}
+                        value={setting[0]!.toUpperCase() + setting.slice(1)}
+                        select={(value) => {
+                          try {
+                            set(value === 'Light' ? 'light' : value === 'Dark' ? 'dark' : 'system')
+                          } catch {
+                            // Appearance bridge may be unavailable on some Android simulators.
+                          }
+                        }}
+                      />
+                      <Picker
+                        label={es ? 'Color de acento' : 'Accent color'}
+                        items={Object.keys(colors)}
+                        value={color}
+                        select={setColor}
+                      />
+                      <Picker
+                        icon="globe"
+                        label={es ? 'Idioma' : 'App language'}
+                        items={languages}
+                        value={language}
+                        select={setLanguage}
+                      />
+                      <div className="settings-row">
+                        <Icon name="haptics" />
+                        <span className="settings-label">
+                          {es ? 'Vibración' : 'Haptic feedback'}
+                        </span>
+                        <Switch.Root
+                          style={{ accentColor: accent }}
+                          aria-label={es ? 'Vibración' : 'Haptic feedback'}
+                          checked={haptics}
+                          onCheckedChange={(next) => {
+                            setFeedback(next ? 'on' : 'off')
+                            if (next) One.Haptics.selection()
                           }}
-                        />
-                        <Picker
-                          label={es ? 'Color de acento' : 'Accent color'}
-                          items={Object.keys(colors)}
-                          value={color}
-                          select={setColor}
-                        />
-                        <Picker
-                          icon="globe"
-                          label={es ? 'Idioma' : 'App language'}
-                          items={languages}
-                          value={language}
-                          select={setLanguage}
-                        />
-                        <div className="settings-row">
-                          <Icon name="haptics" />
-                          <span className="settings-label">
-                            {es ? 'Vibración' : 'Haptic feedback'}
-                          </span>
-                          <Switch.Root
-                            style={{ accentColor: accent }}
-                            aria-label={es ? 'Vibración' : 'Haptic feedback'}
-                            checked={haptics}
-                            onCheckedChange={(next) => {
-                              setFeedback(next ? 'on' : 'off')
-                              if (next) One.Haptics.selection()
-                            }}
-                          >
-                            <Switch.Thumb />
-                          </Switch.Root>
-                        </div>
-                        {feedbackApi ? (
-                          <Button className="settings-row" onClick={() => setReporting(true)}>
-                            <Icon name="bug" />
-                            <span className="settings-label">
-                              {es ? 'Reportar error o comentario' : 'Report bug or feedback'}
-                            </span>
-                            <span aria-hidden="true">›</span>
-                          </Button>
-                        ) : null}
+                        >
+                          <Switch.Thumb />
+                        </Switch.Root>
                       </div>
-                      {signedIn && <SignOut es={es} close={() => setSettings(false)} />}
-                    </>
-                  )}
-                </div>
-              ) : null}
+                      {feedbackApi ? (
+                        <Button className="settings-row" onClick={() => setReporting(true)}>
+                          <Icon name="bug" />
+                          <span className="settings-label">
+                            {es ? 'Reportar error o comentario' : 'Report bug or feedback'}
+                          </span>
+                          <span aria-hidden="true">›</span>
+                        </Button>
+                      ) : null}
+                    </div>
+                    {signedIn && <SignOut es={es} close={closeSettings} />}
+                  </>
+                )}
+              </div>
             </Scroll>
           </SafeArea.View>
         </Sheet.Popup>
       </Sheet.Viewport>
     </Sheet.Root>
-  )
+  ) : null
   if (customChrome) {
     return (
       <>
