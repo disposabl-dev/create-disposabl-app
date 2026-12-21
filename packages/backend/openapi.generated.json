@@ -165,13 +165,17 @@
                   "source": {
                     "enum": [
                       "human",
-                      "agent"
+                      "agent",
+                      "runtime"
                     ]
                   },
                   "platform": {
                     "type": "string"
                   },
                   "context": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
                     "type": "string"
                   },
                   "attachments": {
