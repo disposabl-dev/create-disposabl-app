@@ -2,6 +2,16 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top using .agents/skills/disposabl-changelog/SKILL.md. -->
 
+## 2026-12-22
+
+### Custom vector icons now replace the starter app icon everywhere
+Platforms: iOS, Android, Mac, Web
+
+Passing a vector icon when creating a new app now automatically generates the matching PNG icon so web favicons, built-in screens, and native builds use your logo instead of the Disposabl mark.
+
+- Automatically converts vector icons into a crisp 1024×1024 app icon when creating a new app, and warns clearly if conversion tools are unavailable.
+- Changing an app's vector icon or icon background color now triggers fresh native app builds automatically.
+
 ## 2026-12-21
 
 ### Real app names, package IDs, and custom icons when creating a new app
