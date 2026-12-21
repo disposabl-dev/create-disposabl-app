@@ -8,6 +8,11 @@ import {
   normalizeResourceName,
   registerMcpRoutesWithApps,
 } from "@disposabl/kit/server/lib/mcpApps";
+import {
+  DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS,
+  resolvePlatformConsentUrl,
+  resolvePlatformSiteUrl,
+} from "@disposabl/kit/server/lib/platforms.js";
 import { httpRouter } from "convex/server";
 import { v } from "convex/values";
 import { Linter } from "eslint";
@@ -36,6 +41,7 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
     consentUrl: `${SITE_URL}/connect`,
     siteUrl: SITE_URL,
     allowedOrigins: [SITE_URL],
+    clientMetadataDocumentHosts: [...DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS],
     scopes: {
       items_list: "List items",
       items_get: "Get item",
@@ -82,11 +88,14 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
   ]);
 
   let postHandler: ((ctx: ToolCtx, req: Request) => Promise<Response>) | null = null;
+  const routes = new Map<string, (ctx: ToolCtx, req: Request) => Promise<Response>>();
   const http = httpRouter();
   const originalRoute = http.route.bind(http);
   http.route = (spec) => {
-    if ("path" in spec && spec.path === "/mcp" && spec.method === "POST") {
-      postHandler = (spec.handler as unknown as { _handler: (ctx: ToolCtx, req: Request) => Promise<Response> })._handler;
+    if ("path" in spec) {
+      const fn = (spec.handler as unknown as { _handler: (ctx: ToolCtx, req: Request) => Promise<Response> })._handler;
+      routes.set(`${spec.method} ${spec.path}`, fn);
+      if (spec.path === "/mcp" && spec.method === "POST") postHandler = fn;
     }
     return originalRoute(spec);
   };
@@ -122,7 +131,14 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
     );
   };
 
-  return { invoke };
+  return {
+    invoke,
+    fetchRoute: (method: string, path: string) => {
+      const handler = routes.get(`${method} ${path}`);
+      if (!handler) throw new Error(`Route not registered: ${method} ${path}`);
+      return handler(fakeCtx, new Request(`${SITE_URL}${path}`, { method }));
+    },
+  };
 }
 
 describe("Starter MCP Apps support", () => {
@@ -228,6 +244,57 @@ describe("Starter MCP Apps support", () => {
     expect(batchJson).toHaveLength(2);
     expect(batchJson[0].result.tools.find((t: any) => t.name === "items_list")._meta.ui.resourceUri).toBe(WIDGET_URI);
     expect(batchJson[1].result.resources[0].uri).toBe(WIDGET_URI);
+  });
+
+  test("OAuth challenges, discovery aliases, CIMD metadata, and branded siteUrl precedence", async () => {
+    const { invoke, fetchRoute } = createHarness({});
+    for (const method of ["initialize", "resources/list"]) {
+      const res = await invoke({ jsonrpc: "2.0", id: 1, method, params: {} });
+      expect(res.status).toBe(401);
+      expect(res.headers.get("WWW-Authenticate")).toBe(
+        `Bearer resource_metadata="${SITE_URL}/.well-known/oauth-protected-resource/mcp"`,
+      );
+      const body = (await res.json()) as any;
+      expect(body.error).toBe("unauthorized");
+      expect(body.error_description).toContain(`${SITE_URL}/connect`);
+      expect(body.authorization_server).toBe(`${SITE_URL}/.well-known/oauth-authorization-server`);
+    }
+
+    const badRes = await invoke(
+      { jsonrpc: "2.0", id: 2, method: "initialize", params: {} },
+      { Authorization: "Bearer invalid_token" },
+    );
+    expect(badRes.status).toBe(401);
+    expect(badRes.headers.get("WWW-Authenticate")).toContain('error="invalid_token"');
+    expect(badRes.headers.get("WWW-Authenticate")).not.toContain("scope=");
+
+    for (const path of [
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-authorization-server/mcp",
+      "/.well-known/openid-configuration",
+      "/.well-known/openid-configuration/mcp",
+    ]) {
+      const res = await fetchRoute("GET", path);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      const meta = (await res.json()) as any;
+      expect(meta.issuer).toBe(SITE_URL);
+      expect(meta.client_id_metadata_document_supported).toBe(true);
+      expect((await fetchRoute("OPTIONS", path)).status).toBe(204);
+    }
+
+    const saved = process.env.DISPOSABL_SITE_URL;
+    try {
+      process.env.DISPOSABL_SITE_URL = "https://my-app.disposabl.xyz";
+      expect(resolvePlatformSiteUrl("https://starter.convex.site")).toBe("https://my-app.disposabl.xyz");
+      expect(resolvePlatformSiteUrl("https://app.example.com")).toBe("https://app.example.com");
+      expect(
+        resolvePlatformConsentUrl("https://starter.convex.site/connect", "https://my-app.disposabl.xyz"),
+      ).toBe("https://my-app.disposabl.xyz/connect");
+    } finally {
+      if (saved === undefined) delete process.env.DISPOSABL_SITE_URL;
+      else process.env.DISPOSABL_SITE_URL = saved;
+    }
   });
 
   test("disposabl/valid-mcp-ui ESLint rule catches missing or invalid MCP UI targets", () => {
