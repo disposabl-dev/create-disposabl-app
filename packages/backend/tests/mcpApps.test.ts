@@ -2,17 +2,16 @@ import { resolve } from "node:path";
 import { McpServer, tool, type ToolCtx } from "@convex-dev/mcp";
 import {
   buildMcpAppRegistry,
+  GATEWAY_ORIGIN_HEADER,
+  GATEWAY_ORIGIN_SIG_HEADER,
   MCP_APP_EXTENSION_ID,
   MCP_APP_LEGACY_URI_KEY,
   MCP_APP_MIME_TYPE,
   normalizeResourceName,
   registerMcpRoutesWithApps,
+  verifyGatewayOrigin,
 } from "@disposabl/kit/server/lib/mcpApps";
-import {
-  DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS,
-  resolvePlatformConsentUrl,
-  resolvePlatformSiteUrl,
-} from "@disposabl/kit/server/lib/platforms.js";
+import { DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS } from "@disposabl/kit/server/lib/platforms.js";
 import { httpRouter } from "convex/server";
 import { v } from "convex/values";
 import { Linter } from "eslint";
@@ -104,6 +103,20 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
     toolMeta: registry.toolMeta,
     resources: registry.resources,
     readHtml: async (_ctx, resource) => (resource.uri === WIDGET_URI ? WIDGET_HTML : null),
+    resolveServer: async (request) => {
+      const origin = request.headers.get("x-test-verified-origin");
+      if (!origin) return server;
+      return new McpServer(fakeComponent, {
+        name: "Starter App",
+        version: "0.1.0",
+        consentUrl: `${origin}/connect`,
+        siteUrl: origin,
+        allowedOrigins: [origin, SITE_URL],
+        clientMetadataDocumentHosts: [...DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS],
+        scopes: server.options.scopes,
+        tools: server.options.tools,
+      });
+    },
   });
 
   const fakeCtx = {
@@ -133,10 +146,10 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
 
   return {
     invoke,
-    fetchRoute: (method: string, path: string) => {
+    fetchRoute: (method: string, path: string, headers: Record<string, string> = {}) => {
       const handler = routes.get(`${method} ${path}`);
       if (!handler) throw new Error(`Route not registered: ${method} ${path}`);
-      return handler(fakeCtx, new Request(`${SITE_URL}${path}`, { method }));
+      return handler(fakeCtx, new Request(`${SITE_URL}${path}`, { method, headers }));
     },
   };
 }
@@ -246,7 +259,7 @@ describe("Starter MCP Apps support", () => {
     expect(batchJson[1].result.resources[0].uri).toBe(WIDGET_URI);
   });
 
-  test("OAuth challenges, discovery aliases, CIMD metadata, and branded siteUrl precedence", async () => {
+  test("OAuth challenges, discovery aliases, CIMD metadata, and verified gateway origin switching", async () => {
     const { invoke, fetchRoute } = createHarness({});
     for (const method of ["initialize", "resources/list"]) {
       const res = await invoke({ jsonrpc: "2.0", id: 1, method, params: {} });
@@ -259,6 +272,23 @@ describe("Starter MCP Apps support", () => {
       expect(body.error_description).toContain(`${SITE_URL}/connect`);
       expect(body.authorization_server).toBe(`${SITE_URL}/.well-known/oauth-authorization-server`);
     }
+
+    // Verified per-request origin overrides WWW-Authenticate, 401 body, and /.well-known/*
+    const branded = "https://my-app--pr-7.disposabl.xyz";
+    const brandedRes = await invoke(
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+      { "x-test-verified-origin": branded },
+    );
+    expect(brandedRes.status).toBe(401);
+    expect(brandedRes.headers.get("WWW-Authenticate")).toBe(
+      `Bearer resource_metadata="${branded}/.well-known/oauth-protected-resource/mcp"`,
+    );
+    expect(((await brandedRes.json()) as any).error_description).toContain(`${branded}/connect`);
+    const brandedPrm = (await (
+      await fetchRoute("GET", "/.well-known/oauth-protected-resource/mcp", { "x-test-verified-origin": branded })
+    ).json()) as any;
+    expect(brandedPrm.resource).toBe(`${branded}/mcp`);
+    expect(brandedPrm.authorization_servers).toEqual([branded]);
 
     const badRes = await invoke(
       { jsonrpc: "2.0", id: 2, method: "initialize", params: {} },
@@ -281,20 +311,42 @@ describe("Starter MCP Apps support", () => {
       expect(meta.issuer).toBe(SITE_URL);
       expect(meta.client_id_metadata_document_supported).toBe(true);
       expect((await fetchRoute("OPTIONS", path)).status).toBe(204);
+      const brandedMeta = (await (await fetchRoute("GET", path, { "x-test-verified-origin": branded })).json()) as any;
+      expect(brandedMeta.issuer).toBe(branded);
     }
 
-    const saved = process.env.DISPOSABL_SITE_URL;
-    try {
-      process.env.DISPOSABL_SITE_URL = "https://my-app.disposabl.xyz";
-      expect(resolvePlatformSiteUrl("https://starter.convex.site")).toBe("https://my-app.disposabl.xyz");
-      expect(resolvePlatformSiteUrl("https://app.example.com")).toBe("https://app.example.com");
-      expect(
-        resolvePlatformConsentUrl("https://starter.convex.site/connect", "https://my-app.disposabl.xyz"),
-      ).toBe("https://my-app.disposabl.xyz/connect");
-    } finally {
-      if (saved === undefined) delete process.env.DISPOSABL_SITE_URL;
-      else process.env.DISPOSABL_SITE_URL = saved;
-    }
+    // ECDSA P-256 attestation rejects spoofing and cross-tenant replay
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const spki = Buffer.from(await crypto.subtle.exportKey("spki", pair.publicKey)).toString("base64");
+    const sig = Buffer.from(
+      await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        pair.privateKey,
+        new TextEncoder().encode(`${SITE_URL}\n${branded}`),
+      ),
+    ).toString("base64url");
+    expect(
+      await verifyGatewayOrigin(
+        new Request(`${SITE_URL}/mcp`, { headers: { [GATEWAY_ORIGIN_HEADER]: branded, [GATEWAY_ORIGIN_SIG_HEADER]: sig } }),
+        spki,
+      ),
+    ).toBe(branded);
+    expect(
+      await verifyGatewayOrigin(
+        new Request("https://other.convex.site/mcp", {
+          headers: { [GATEWAY_ORIGIN_HEADER]: branded, [GATEWAY_ORIGIN_SIG_HEADER]: sig },
+        }),
+        spki,
+      ),
+    ).toBeNull();
+    expect(
+      await verifyGatewayOrigin(
+        new Request(`${SITE_URL}/mcp`, {
+          headers: { [GATEWAY_ORIGIN_HEADER]: "https://evil.example.com", [GATEWAY_ORIGIN_SIG_HEADER]: sig },
+        }),
+        spki,
+      ),
+    ).toBeNull();
   });
 
   test("disposabl/valid-mcp-ui ESLint rule catches missing or invalid MCP UI targets", () => {
