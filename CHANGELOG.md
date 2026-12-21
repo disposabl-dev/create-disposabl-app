@@ -4,6 +4,15 @@
 
 ## 2026-12-21
 
+### Real app names, package IDs, and custom icons when creating a new app
+
+Platforms: iOS, Android, Mac, Web
+
+New apps now start with their own display name, unique package ID, and optional custom logo right out of the box instead of generic starter branding.
+
+- Pass a display name with spaces, package ID, and icon when scaffolding a new app.
+- File downloads preserve their original filenames including spaces across web, mobile, and Mac.
+
 ### Cleaner built-in app design and expanded native controls
 
 Platforms: iOS, Android, Mac, Web

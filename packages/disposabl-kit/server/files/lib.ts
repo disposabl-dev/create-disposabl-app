@@ -57,6 +57,9 @@ function bucket(original?: string): BucketTarget | undefined {
       const method = contentType ? "PUT" : "GET";
       const object = key(userId, fileId);
       object.searchParams.set("X-Amz-Expires", method === "PUT" ? "3600" : "300");
+      if (method === "GET" && disposition) {
+        object.searchParams.set("response-content-disposition", disposition);
+      }
       const signed = await client.sign(object, {
         method,
         headers: contentType
@@ -85,6 +88,7 @@ export const generateUploadUrl = mutation({
     const fileId = await ctx.db.insert("files", {
       userId,
       bucket: target?.url,
+      ...(disposition ? { disposition } : {}),
       uploadKey,
       state: "pending",
       cleanupAt: Date.now() + (target ? 2 : 24) * hour,
@@ -136,7 +140,7 @@ export const getFile = mutation({
     if (!file || file.userId !== userId || file.state === "deleting") throw new ConvexError("File not found");
     // A successful PUT is immediately readable. A POST can attach its blob on first read.
     const blob = storageId === undefined ? file.storageId : await attachBlob(ctx, file, storageId);
-    if (file.bucket) return bucket(file.bucket)!.sign(userId, file._id);
+    if (file.bucket) return bucket(file.bucket)!.sign(userId, file._id, undefined, file.disposition);
     const url = blob && (await ctx.storage.getUrl(blob));
     if (!url) throw new ConvexError("File not found");
     return url;
