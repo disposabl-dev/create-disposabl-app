@@ -30,6 +30,18 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: oven-sh/setup-bun@v2.2.0
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - name: Cache One CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/one
+          key: one-cli-${{ runner.os }}-${{ hashFiles('package.json') }}
       - name: Bump the version from changes since the last npm release
         id: release
         if: github.event_name == 'push' && github.repository == 'disposabl-dev/create-disposabl-app'
