@@ -1,9 +1,19 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, extname, resolve } from 'node:path'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, extname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
 const usage = `Usage: create-disposabl-app [directory] [--name "My App"] [--id com.owner.myapp] [--icon ./logo.png] [--platforms web,android,ios,macos,api] [--features authentication,billing]
@@ -24,6 +34,113 @@ function toDisplayName(dirName) {
 
 function toSlug(value) {
   return value.toLowerCase().match(/[a-z0-9]+/g)?.join('-') || 'my-app'
+}
+
+function isValidPng(path) {
+  if (!existsSync(path)) return false
+  const data = readFileSync(path)
+  if (data.length < 24) return false
+  return (
+    data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
+    data.readUInt32BE(16) > 0 &&
+    data.readUInt32BE(20) > 0
+  )
+}
+
+function commandExists(cmd) {
+  try {
+    execFileSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function rasterizeSvgToPng(svgPath, pngPath) {
+  const workDir = mkdtempSync(join(tmpdir(), 'disposabl-icon-'))
+  try {
+    const outPng = join(workDir, 'app-icon.png')
+    const attempts = []
+    if (commandExists('rsvg-convert')) {
+      attempts.push(() =>
+        execFileSync('rsvg-convert', ['-w', '1024', '-h', '1024', svgPath, '-o', outPng], {
+          stdio: 'ignore',
+        }),
+      )
+    }
+    if (commandExists('resvg')) {
+      attempts.push(() =>
+        execFileSync('resvg', ['-w', '1024', '-h', '1024', svgPath, outPng], { stdio: 'ignore' }),
+      )
+    }
+    for (const chrome of ['google-chrome', 'chromium', 'chromium-browser']) {
+      if (commandExists(chrome)) {
+        attempts.push(() => {
+          const htmlPath = join(workDir, 'icon.html')
+          const svgUrl = pathToFileURL(svgPath).href
+          writeFileSync(
+            htmlPath,
+            `<!doctype html><html><body style="margin:0;width:1024px;height:1024px;overflow:hidden;background:transparent"><img src="${svgUrl}" style="width:1024px;height:1024px;display:block"></body></html>`,
+          )
+          execFileSync(
+            chrome,
+            [
+              '--headless=new',
+              '--no-sandbox',
+              '--disable-gpu',
+              '--hide-scrollbars',
+              '--force-device-scale-factor=1',
+              '--window-size=1024,1024',
+              '--default-background-color=00000000',
+              `--screenshot=${outPng}`,
+              pathToFileURL(htmlPath).href,
+            ],
+            { stdio: 'ignore', timeout: 30_000 },
+          )
+        })
+        break
+      }
+    }
+    if (commandExists('magick')) {
+      attempts.push(() =>
+        execFileSync(
+          'magick',
+          ['-background', 'none', '-density', '384', svgPath, '-resize', '1024x1024', outPng],
+          { stdio: 'ignore' },
+        ),
+      )
+    }
+    if (commandExists('inkscape')) {
+      attempts.push(() =>
+        execFileSync(
+          'inkscape',
+          [svgPath, '--export-type=png', '--export-width=1024', '--export-height=1024', `--export-filename=${outPng}`],
+          { stdio: 'ignore' },
+        ),
+      )
+    }
+    if (process.platform === 'darwin' && commandExists('qlmanage')) {
+      attempts.push(() => {
+        execFileSync('qlmanage', ['-t', '-s', '1024', '-o', workDir, svgPath], { stdio: 'ignore' })
+        const rendered = join(workDir, `${basename(svgPath)}.png`)
+        if (existsSync(rendered)) copyFileSync(rendered, outPng)
+      })
+    }
+    for (const run of attempts) {
+      try {
+        run()
+        if (isValidPng(outPng)) {
+          copyFileSync(outPng, pngPath)
+          return true
+        }
+      } catch {
+        // Try next available SVG rasterizer.
+      }
+    }
+    return false
+  } finally {
+    rmSync(workDir, { recursive: true, force: true })
+  }
 }
 
 function defaultPackageId(slug) {
@@ -75,6 +192,12 @@ try {
   if (iconSource && !existsSync(iconSource)) {
     throw new Error(`Icon file not found: ${iconSource}`)
   }
+  if (iconSource) {
+    const iconExt = extname(iconSource).toLowerCase()
+    if (iconExt !== '.png' && iconExt !== '.svg') {
+      throw new Error(`Unsupported icon format "${iconExt || 'unknown'}". Use a 1024x1024 .png or .svg file.`)
+    }
+  }
 
   if (
     process.stdin.isTTY &&
@@ -113,10 +236,24 @@ try {
   if (features) config.features = features
 
   if (iconSource) {
+    const publicDir = resolve(target, 'apps/app/public')
     const ext = extname(iconSource).toLowerCase()
-    const destName = ext === '.svg' ? 'app-icon.svg' : 'app-icon.png'
-    copyFileSync(iconSource, resolve(target, 'apps/app/public', destName))
-    if (ext === '.svg') config.icon = `./public/${destName}`
+    const pngPath = resolve(publicDir, 'app-icon.png')
+    if (ext === '.svg') {
+      const svgPath = resolve(publicDir, 'app-icon.svg')
+      copyFileSync(iconSource, svgPath)
+      if (rasterizeSvgToPng(svgPath, pngPath)) {
+        config.icon = './public/app-icon.png'
+      } else {
+        config.icon = './public/app-icon.svg'
+        console.warn(
+          'Warning: could not rasterize app-icon.svg to apps/app/public/app-icon.png (no SVG rasterizer found). Replace apps/app/public/app-icon.png with a 1024x1024 PNG before shipping so web favicons and built-in screens do not show the default Disposabl icon.',
+        )
+      }
+    } else {
+      copyFileSync(iconSource, pngPath)
+      config.icon = './public/app-icon.png'
+    }
   }
 
   writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
