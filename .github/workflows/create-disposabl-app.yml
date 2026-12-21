@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  ONE_VERSION: '3.17.0'
+  ONE_VERSION: '3.18.1'
 
 concurrency: create-disposabl-app-${{ github.ref }}
 
