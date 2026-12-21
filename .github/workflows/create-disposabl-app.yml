@@ -15,7 +15,7 @@ concurrency: create-disposabl-app-${{ github.ref }}
 
 jobs:
   package:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -74,7 +74,6 @@ jobs:
   publish:
     needs: package
     if: github.event_name == 'push' && needs.package.outputs.version
-    # npm --provenance OIDC requires a github-hosted runner.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
