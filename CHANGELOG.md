@@ -4,6 +4,14 @@
 
 ## 2026-12-22
 
+### Dropdown menus, pickers, and dialogs now stay neatly hidden when closed on the web
+Platforms: Web
+
+Fixed a layout issue where closed dropdown pickers, action menus, and dialog backdrops stayed visible on top of page content on web browsers.
+
+- Select pickers, action menus, expandable panels, and dialog overlays now appear only when opened and stay hidden when closed.
+- Added subtle hover highlighting, pointer cues, and calmer status banner borders for cleaner desktop and mobile interaction.
+
 ### Clearer options to delete specific data without closing your account
 Platforms: iOS, Android, Mac, Web
 
