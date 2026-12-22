@@ -14,9 +14,6 @@ on:
 permissions:
   contents: read
 
-env:
-  ONE_VERSION: '3.19.1'
-
 concurrency:
   group: pipeline-${{ github.event.pull_request.number || github.ref_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -122,20 +119,38 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
             bun-${{ runner.os }}-
+      - &resolve-one-version
+        name: Resolve One CLI version
+        id: one-version
+        shell: bash
+        env:
+          PINNED_ONE_VERSION: ${{ vars.ONE_VERSION }}
+        run: |
+          ver="${PINNED_ONE_VERSION:-}"
+          if [[ -z "$ver" ]]; then
+            ver=$(curl -fsSL --max-time 5 https://r2.rnxsim.com/one-cli/channels/latest | tr -d '[:space:]' || true)
+          fi
+          echo "version=${ver:-latest}" >> "$GITHUB_OUTPUT"
       - &cache-one-cli
         name: Cache One CLI
         uses: actions/cache@v5
         with:
           path: ~/.local/bin/one
-          key: one-cli-${{ runner.os }}-${{ env.ONE_VERSION }}
-      - run: bun install --frozen-lockfile
+          key: one-cli-${{ runner.os }}-${{ steps.one-version.outputs.version }}
+          restore-keys: |
+            one-cli-${{ runner.os }}-
       - &install-one
         name: Ensure One CLI
         shell: bash
+        env:
+          ONE_VERSION: ${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}
         run: |
           bun scripts/install-one.ts --strict
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          ./node_modules/.bin/one version
+          "$HOME/.local/bin/one" version
+      - run: bun install --frozen-lockfile
+        env:
+          ONE_VERSION: ${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}
       - run: bun run check
       - run: bun run lint
       - name: Run unit tests
@@ -221,14 +236,17 @@ jobs:
           fetch-depth: 1
       - uses: oven-sh/setup-bun@v2.2.0
       - *cache-bun
+      - *resolve-one-version
       - *cache-one-cli
       - name: Cache One OTA runtime support
         uses: actions/cache@v5
         with:
           path: ~/.one/native
-          key: one-ota-${{ runner.os }}-${{ env.ONE_VERSION }}-v1
-      - run: bun install --frozen-lockfile
+          key: one-ota-${{ runner.os }}-${{ steps.one-version.outputs.version }}-v1
       - *install-one
+      - run: bun install --frozen-lockfile
+        env:
+          ONE_VERSION: ${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}
       - name: Sign mobile updates
         working-directory: apps/app
         env:
@@ -280,6 +298,7 @@ jobs:
       - *checkout
       - uses: oven-sh/setup-bun@v2.2.0
       - *cache-bun
+      - *resolve-one-version
       - *cache-one-cli
       - name: Cache One native runtime and dex cache
         uses: actions/cache@v5
@@ -287,7 +306,7 @@ jobs:
           path: |
             ~/.one/native
             ~/.one/cache
-          key: one-native-${{ runner.os }}-${{ matrix.platform }}-${{ env.ONE_VERSION }}-v1
+          key: one-native-${{ runner.os }}-${{ matrix.platform }}-${{ steps.one-version.outputs.version }}-v1
       - name: Cache macOS Sparkle toolchain
         if: matrix.platform == 'macos'
         uses: actions/cache@v5
@@ -313,12 +332,14 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.android/build-cache
-          key: android-gradle-${{ runner.os }}-${{ env.ONE_VERSION }}-${{ hashFiles('bun.lock', 'apps/app/one.config.ts') }}
+          key: android-gradle-${{ runner.os }}-${{ steps.one-version.outputs.version }}-${{ hashFiles('bun.lock', 'apps/app/one.config.ts') }}
           restore-keys: |
-            android-gradle-${{ runner.os }}-${{ env.ONE_VERSION }}-
+            android-gradle-${{ runner.os }}-${{ steps.one-version.outputs.version }}-
             android-gradle-${{ runner.os }}-
-      - run: bun install --frozen-lockfile
       - *install-one
+      - run: bun install --frozen-lockfile
+        env:
+          ONE_VERSION: ${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}
       - name: Install Android build tools
         if: matrix.platform == 'android'
         run: |
