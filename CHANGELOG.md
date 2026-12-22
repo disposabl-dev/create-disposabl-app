@@ -4,6 +4,14 @@
 
 ## 2026-12-22
 
+### Clearer options to delete specific data without closing your account
+Platforms: iOS, Android, Mac, Web
+
+Every new app now clearly explains how to delete specific content, chats, or uploaded files—or request deletion of some or all data—without closing your account.
+
+- Added dedicated guidance for partial data deletion requests processed within 30 days alongside full account deletion.
+- Privacy request and data deletion links now display a focused Data & Account Deletion heading covering both options.
+
 ### Built-in privacy, terms, account deletion, and support pages
 Platforms: iOS, Android, Mac, Web
 
