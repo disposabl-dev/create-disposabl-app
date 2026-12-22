@@ -1,7 +1,6 @@
 name: Create Disposabl app
 
 on:
-  pull_request:
   push:
     branches: [main]
 
