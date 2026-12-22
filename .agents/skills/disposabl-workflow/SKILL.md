@@ -70,6 +70,25 @@ Every **newly generated app** must replace the default starter `apps/app/public/
 bun -e 'const fs=require("node:fs"),c=require("node:crypto"),b=fs.readFileSync("apps/app/public/app-icon.png"),sha=c.createHash("sha256").update(b).digest("hex");if(b.subarray(0,8).toString("hex")!=="89504e470d0a1a0a")throw new Error("app-icon.png is not a valid PNG");const w=b.readUInt32BE(16),h=b.readUInt32BE(20);if(w<512||h<512||w!==h)throw new Error(`app-icon.png must be square >=512x512 (got ${w}x${h})`);if(sha==="8f1e324b5a1865f0d56a120696fe2d3fae62802e4f176baa3840fb9693abdbe3")throw new Error("app-icon.png is still the default Disposabl starter icon!");console.log("app-icon OK:",w+"x"+h,sha.slice(0,12));'
 ```
 
+### Canonical Store Compliance URL Schema (Pre-Submission Gate)
+
+Every Disposabl app automatically serves HTTP `200` public legal and support pages from `@disposabl/kit/routes` (never invent ad-hoc legal or support paths):
+
+| Purpose | Canonical URL | Supported Aliases (HTTP 200) |
+| --- | --- | --- |
+| Privacy Policy | `/legal/privacy` | `/privacy`, `/privacy-policy` |
+| Terms of Use | `/legal/terms-of-use` | `/legal/terms`, `/terms`, `/terms-of-use`, `/terms-of-service` |
+| Account Deletion (Apple & Google Play) | `/legal/delete-account` | `/delete-account`, `/account-deletion`, `/account/delete` |
+| Data Deletion Request (Google Play) | `/legal/privacy-request` | `/privacy-request`, `/legal/data-deletion`, `/data-deletion` |
+| Support & Help | `/legal/support` | `/support`, `/help`, `/contact` |
+
+- Set optional `developerName` and `supportEmail` in `disposabl.json` so privacy, deletion, and support pages display your operator name and contact address.
+- Before submitting to Apple App Store or Google Play, verify every canonical URL and alias is live:
+
+```sh
+disposabl publish check-urls --url https://<domain> --aliases
+```
+
 ## 3. Push Branch & Open PR — Automatic Preview & Hybrid Proof Gate
 
 Commit cleanly, push the worktree branch, and open a PR against `main`:
