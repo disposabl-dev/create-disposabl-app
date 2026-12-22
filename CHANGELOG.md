@@ -4,6 +4,14 @@
 
 ## 2026-12-22
 
+### Built-in privacy, terms, account deletion, and support pages
+Platforms: iOS, Android, Mac, Web
+
+Every new app now includes working Privacy Policy, Terms of Use, Delete Account & Data, and Support pages — including all common short links — so app store submissions never fail on missing URLs.
+
+- Added dedicated Delete Account & Data and Support pages alongside Privacy Policy and Terms of Use.
+- All common short links for privacy, terms, account deletion, and support now serve live pages out of the box.
+
 ### Custom vector icons now replace the starter app icon everywhere
 Platforms: iOS, Android, Mac, Web
 
