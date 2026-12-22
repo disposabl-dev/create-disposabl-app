@@ -11,14 +11,14 @@ import { Button, Menu, SafeArea, Scroll } from 'one/ui'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AppLogo } from '../AppLogo'
 import { project } from '../../features'
-import chef from './pocket-chef.jpg'
+import snowglobe from './snowglobe-3d.jpg'
 import drift from './neon-drift.jpg'
 import inbox from './inbox-zero.jpg'
 import studio from './pulse-studio.jpg'
 import scout from './codebase-scout.jpg'
 
 const examples = [
-  [chef, 'Pocket Chef', 'Make your own software', 'Crea tu propio software'],
+  [snowglobe, 'SnowGlobe 3D', 'Make your own software', 'Crea tu propio software'],
   [drift, 'Neon Drift', 'Build games for every screen', 'Crea juegos para todos'],
   [inbox, 'Inbox Zero', 'Run AI agents on autopilot', 'Automatiza tareas con IA'],
   [studio, 'Pulse Studio', 'Craft apps that feel native', 'Diseña apps nativas'],
