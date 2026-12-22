@@ -41,7 +41,7 @@ if (!changed.some(isUserFacingAppFile)) process.exit(0);
 
 console.error(
   "This PR modifies user-facing app files without updating `CHANGELOG.md`.\n" +
-    "Add a short plain-English update at the top of `CHANGELOG.md` using `.agents/skills/disposabl-changelog/SKILL.md`,\n" +
+    "Add a short plain-English update at the top of `CHANGELOG.md`,\n" +
     "or add the `skip-changelog` label / use an internal PR title prefix (`chore:`, `refactor:`, `ci:`, `docs:`, `test:`).",
 );
 process.exit(1);
