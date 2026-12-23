@@ -161,7 +161,7 @@ function sha256Hex(text: string): string {
 function inferRouteFromPath(file: string): string | null {
   const m = /^apps\/app\/routes\/(.+)\.[cm]?[jt]sx?$/i.exec(file);
   if (!m) return null;
-  const raw = m[1];
+  const raw = m[1].replace(/\.(?:web|ios|android|macos|native)$/i, "");
   const segments = raw.split("/").filter((s) => s && !s.startsWith("(") && !s.startsWith("_"));
   if (raw.split("/").some((s) => s.startsWith("_") || s.includes("["))) return null;
   if (segments.length === 0) return "/";
@@ -176,6 +176,7 @@ function isProtectedPath(file: string): { protected: boolean; reason?: string; c
   if (
     /(?:^|\/)(?:auth|oauth|platformKeys|appSecrets|secrets|signing)[^/]*\.(?:[cm]?[jt]sx?)$/i.test(file) ||
     file.startsWith("packages/disposabl-kit/server/auth/") ||
+    file.startsWith("packages/disposabl-kit/client/auth/") ||
     file.startsWith("packages/backend/convex/connections/")
   ) {
     return { protected: true, reason: `Touches authentication / secrets (${file})`, cls: "auth_or_secrets" };
@@ -379,6 +380,21 @@ export function compileProofContract(options: {
   };
 }
 
+function parseDiffGitPath(line: string): string | null {
+  const rest = line.slice("diff --git ".length).trim();
+  if (rest.startsWith('"')) {
+    const match = /^"a\/((?:[^"\\]|\\.)*)"\s+"b\/((?:[^"\\]|\\.)*)"$/.exec(rest);
+    if (match) return match[2] || match[1];
+  }
+  const samePath = /^a\/(.+) b\/\1$/.exec(rest);
+  if (samePath) return samePath[1];
+  const sep = rest.indexOf(" b/");
+  if (rest.startsWith("a/") && sep > 0) {
+    return rest.slice(sep + 3).trim();
+  }
+  return null;
+}
+
 /**
  * Scan unified git diff for test-skipping, test deletion, lint suppression, silent error swallowing,
  * or self-modification of verification gate files.
@@ -401,11 +417,15 @@ export function scanDiffForTampering(diffText: string, changedFiles: string[]): 
 
   let currentFile = "";
   for (const line of diffText.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      currentFile = parseDiffGitPath(line) ?? "";
+      continue;
+    }
     if (line.startsWith("+++ b/")) {
       currentFile = line.slice(6).trim();
       continue;
     }
-    if (line.startsWith("--- a/") && line.endsWith("/dev/null")) continue;
+    if (line.startsWith("+++ /dev/null") || line.startsWith("--- ")) continue;
     if (line.startsWith("deleted file mode") && /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(currentFile)) {
       deletedTestFiles.add(currentFile);
       continue;
@@ -511,9 +531,13 @@ export function evaluateProofConfidence(input: {
   }
   if (criticVerdict === "ABSTAIN") vetoes.push("Independent critic abstained");
 
+  const verdictById = new Map(claimVerdicts.map((c) => [c.id, c.verdict]));
+  const missingClaims = contract.claims.filter((c) => !verdictById.has(c.id));
   const hasBrokenClaim = claimVerdicts.some((c) => c.verdict === "broken");
-  const hasUnverifiedClaim = claimVerdicts.some((c) => c.verdict === "unverified");
+  const hasUnverifiedClaim =
+    claimVerdicts.some((c) => c.verdict === "unverified") || missingClaims.length > 0;
   const hasNeedsHumanClaim = claimVerdicts.some((c) => c.verdict === "needs_human");
+  const redOnBaseMissing = contract.redOnBaseRequired && (!redOnBase || !redOnBase.checked);
 
   // 1. Deterministic checks (0..40)
   let deterministic = 40;
@@ -532,6 +556,9 @@ export function evaluateProofConfidence(input: {
   if (redOnBase?.checked && !redOnBase.passed) {
     deterministic -= 15;
     reasons.push(`Red-on-base regression gate failed: ${redOnBase.detail}`);
+  } else if (redOnBaseMissing) {
+    deterministic -= 15;
+    reasons.push("Red-on-base regression gate is required but was not executed");
   }
   deterministic = Math.max(0, deterministic);
 
@@ -562,7 +589,10 @@ export function evaluateProofConfidence(input: {
     proofIntegrity -= 10;
     reasons.push(`Failed/missed proof steps (${missedSteps})`);
   }
-  if (hasUnverifiedClaim) {
+  if (missingClaims.length > 0) {
+    proofIntegrity -= 10;
+    reasons.push(`Missing verdicts for required proof claims: ${missingClaims.map((c) => c.id).join(", ")}`);
+  } else if (hasUnverifiedClaim) {
     proofIntegrity -= 10;
     reasons.push("One or more required proof claims remain unverified");
   }
@@ -591,6 +621,7 @@ export function evaluateProofConfidence(input: {
     missedSteps > 0 ||
     (checks.consoleErrors ?? 0) > 0 ||
     networkErrors.length > 0 ||
+    serverErrors.length > 0 ||
     hasBrokenClaim ||
     criticVerdict === "FAIL" ||
     Boolean(redOnBase?.checked && !redOnBase.passed);
@@ -604,9 +635,9 @@ export function evaluateProofConfidence(input: {
   } else if (machineFixableFailure) {
     tier = "auto_fix";
     verdict = "broken";
-  } else if (hasUnverifiedClaim || score < 90) {
+  } else if (hasUnverifiedClaim || redOnBaseMissing || score < 90) {
     tier = "human_review";
-    verdict = hasUnverifiedClaim ? "unverified" : "needs_human";
+    verdict = hasUnverifiedClaim || redOnBaseMissing ? "unverified" : "needs_human";
   } else {
     tier = "auto_merge";
     verdict = "held";
@@ -662,8 +693,22 @@ if (import.meta.main) {
     stdout: "pipe",
     stderr: "pipe",
   });
-  const changedFiles = diffFiles.exitCode === 0 ? diffFiles.stdout.toString().split("\n").map((s) => s.trim()).filter(Boolean) : [];
+  if (diffFiles.exitCode !== 0) {
+    const stderr = diffFiles.stderr.toString().trim();
+    console.error(
+      `proof-contract: git diff --name-only ${baseRef} ${headRef} failed (exit ${diffFiles.exitCode})${stderr ? `: ${stderr}` : ""}`,
+    );
+    process.exit(diffFiles.exitCode || 1);
+  }
+  const changedFiles = diffFiles.stdout.toString().split("\n").map((s) => s.trim()).filter(Boolean);
   const diffStat = Bun.spawnSync(["git", "diff", "--shortstat", baseRef, headRef], { cwd, stdout: "pipe", stderr: "pipe" });
+  if (diffStat.exitCode !== 0) {
+    const stderr = diffStat.stderr.toString().trim();
+    console.error(
+      `proof-contract: git diff --shortstat ${baseRef} ${headRef} failed (exit ${diffStat.exitCode})${stderr ? `: ${stderr}` : ""}`,
+    );
+    process.exit(diffStat.exitCode || 1);
+  }
   const statText = diffStat.stdout.toString();
   const ins = Number(/(\d+)\s+insertion/.exec(statText)?.[1] ?? 0);
   const del = Number(/(\d+)\s+deletion/.exec(statText)?.[1] ?? 0);
