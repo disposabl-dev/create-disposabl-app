@@ -23,7 +23,7 @@ export function Panel({ children, scheme }: PanelProps) {
         className={'mobile-' + scheme}
         style={{
           overflowY: 'auto',
-          backgroundColor: 'var(--card, var(--background, var(--app-background)))',
+          backgroundColor: 'var(--card, var(--background))',
         }}
       >
         {children}

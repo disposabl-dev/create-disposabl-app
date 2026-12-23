@@ -15,7 +15,7 @@
   color: var(--auth-muted);
 }
 .mcp-consent strong {
-  color: var(--foreground, var(--app-foreground));
+  color: var(--foreground);
 }
 .mcp-loading {
   display: flex;
@@ -72,7 +72,7 @@
 }
 .mcp-consent button {
   flex: 1 0 auto;
-  background: var(--background, var(--app-background));
+  background: var(--background);
   border: 1px solid var(--border, var(--auth-line));
   border-radius: var(--radius, 12px);
   min-height: 44px;
@@ -83,8 +83,8 @@
   cursor: pointer;
 }
 .mcp-consent button.primary {
-  background: var(--primary, var(--foreground, var(--app-foreground)));
-  color: var(--primary-foreground, var(--background, var(--app-background)));
+  background: var(--primary, var(--foreground));
+  color: var(--primary-foreground, var(--background));
   border-color: transparent;
 }
 .mcp-consent [role='alert'] {

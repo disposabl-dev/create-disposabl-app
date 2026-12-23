@@ -4,7 +4,7 @@
   --auth-fg: var(--card-foreground, var(--foreground, light-dark(#101a32, #f8f5ef)));
   --auth-muted: var(--muted-foreground, light-dark(#49566c, #c1c9db));
   --auth-line: var(--border, light-dark(#d4d7dd, #2e2e2e));
-  color: var(--auth-fg); background: var(--auth-bg); font-family: var(--font-sans, var(--app-font, system-ui));
+  color: var(--auth-fg); background: var(--auth-bg); font-family: var(--font-sans, system-ui);
   width: min(364px, calc(100% - 20px - env(safe-area-inset-left) - env(safe-area-inset-right)));
   margin: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   max-width: none; max-height: calc(100% - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));

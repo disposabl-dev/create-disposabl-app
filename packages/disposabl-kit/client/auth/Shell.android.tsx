@@ -23,7 +23,7 @@ export function Layout() {
           inset: '0 0 auto',
           height: 'env(safe-area-inset-top, 0px)',
           pointerEvents: 'none',
-          backgroundColor: 'var(--background, var(--app-background, light-dark(#faf9f6, #0c1220)))',
+          backgroundColor: 'var(--background, light-dark(#faf9f6, #0c1220))',
         }}
       />
     </>
@@ -91,7 +91,7 @@ function Sheet({ children, scheme, dismiss }: PanelProps) {
           minHeight: 0,
           flexShrink: 1,
           overflowY: 'auto',
-          backgroundColor: 'var(--card, var(--background, var(--app-background)))',
+          backgroundColor: 'var(--card, var(--background))',
           borderTopLeftRadius: 28,
           borderTopRightRadius: 28,
         }}

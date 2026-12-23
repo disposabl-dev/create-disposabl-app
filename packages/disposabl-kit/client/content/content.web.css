@@ -1,7 +1,7 @@
 .kit-content-page {
   color-scheme: light dark;
-  --kc-bg: var(--background, var(--app-background, light-dark(#ffffff, #000000)));
-  --kc-fg: var(--foreground, var(--app-foreground, light-dark(#111113, #f4f4f6)));
+  --kc-bg: var(--background, light-dark(#ffffff, #000000));
+  --kc-fg: var(--foreground, light-dark(#111113, #f4f4f6));
   --kc-muted: var(--muted-foreground, light-dark(#5c5c64, #a1a1aa));
   --kc-subtle: var(--muted-foreground, light-dark(#8a8a93, #71717a));
   --kc-line: var(--border, light-dark(rgba(17, 17, 19, 0.085), rgba(255, 255, 255, 0.11)));
@@ -19,9 +19,9 @@
   --kc-put-bg: light-dark(#fef6e4, #30220b);
   --kc-del-fg: var(--destructive, light-dark(#be2e21, #ff6b7a));
   --kc-del-bg: light-dark(#fef1f2, #311519);
-  --kc-font: var(--font-sans, var(--app-font, -apple-system, BlinkMacSystemFont, 'Inter', system-ui, sans-serif));
-  --kc-mono: var(--font-mono, var(--app-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace));
-  --kc-radius: var(--radius, var(--app-radius, 12px));
+  --kc-font: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Inter', system-ui, sans-serif);
+  --kc-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  --kc-radius: var(--radius, 12px);
 
   background: var(--kc-bg);
   color: var(--kc-fg);

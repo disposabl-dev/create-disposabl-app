@@ -34,11 +34,13 @@ describe('single-source globals.css native theming', () => {
       '--input',
       '--ring',
       '--radius',
-      '--app-background: var(--background)',
-      '--app-foreground: var(--foreground)',
+      '--font-sans',
+      '--font-display',
+      '--font-mono',
     ]) {
       expect(globals).toContain(token)
     }
+    expect(globals).not.toContain('--app-')
   })
 
   test('loads globals.css in every root layout (native, web, and static web)', () => {

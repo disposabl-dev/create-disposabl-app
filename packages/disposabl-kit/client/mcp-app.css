@@ -7,13 +7,7 @@
   --border: var(--color-border-primary, light-dark(rgba(16, 26, 50, 0.12), rgba(255, 255, 255, 0.14)));
   --muted-foreground: var(--color-text-tertiary, light-dark(#535a68, #9aa3b2));
   --radius: var(--border-radius-md, 12px);
-  --app-font: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  --app-background: var(--background);
-  --app-foreground: var(--foreground);
-  --app-control: var(--secondary);
-  --app-border: var(--border);
-  --app-muted: var(--muted-foreground);
-  --app-radius: var(--radius);
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 *,
@@ -28,5 +22,5 @@ body {
   padding: 0;
   background-color: var(--background);
   color: var(--foreground);
-  font-family: var(--app-font);
+  font-family: var(--font-sans);
 }

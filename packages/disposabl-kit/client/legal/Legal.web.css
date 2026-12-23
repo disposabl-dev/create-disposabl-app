@@ -1,9 +1,9 @@
 .legal-page {
   color-scheme: light dark;
-  background: var(--background, var(--app-background, light-dark(#fff, #000)));
-  color: var(--foreground, var(--app-foreground, light-dark(#101a32, #f8f5ef)));
+  background: var(--background, light-dark(#fff, #000));
+  color: var(--foreground, light-dark(#101a32, #f8f5ef));
   min-height: 100dvh;
-  font: 16px/1.65 var(--font-sans, var(--app-font, system-ui));
+  font: 16px/1.65 var(--font-sans, system-ui);
   overflow-wrap: anywhere;
 }
 .legal-page article {

@@ -27,9 +27,9 @@ export function CloseButton({ onClose }: { onClose: () => void; scheme?: string 
 
 export function Panel({ children }: PanelProps) {
   return (
-    <Dialog.Viewport style={{ backgroundColor: 'var(--card, var(--background, var(--app-background)))' }}>
+    <Dialog.Viewport style={{ backgroundColor: 'var(--card, var(--background))' }}>
       <Dialog.Backdrop />
-      <Dialog.Popup style={{ overflowY: 'auto', backgroundColor: 'var(--card, var(--background, var(--app-background)))' }}>
+      <Dialog.Popup style={{ overflowY: 'auto', backgroundColor: 'var(--card, var(--background))' }}>
         {children}
       </Dialog.Popup>
     </Dialog.Viewport>
