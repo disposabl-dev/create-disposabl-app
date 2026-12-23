@@ -51,7 +51,13 @@ type Definition = PlatformMeta & {
 };
 
 // Keep Convex's registered functions intact, including their inferred handler types.
-export const exposed = new WeakMap<object, Definition & { kind: FunctionType }>();
+// Share the WeakMap via Symbol.for so peer-qualified copies of @disposabl/kit across
+// workspace packages (e.g. backend vs app in Bun/pnpm isolated installs) see the same
+// exposed metadata during CLI manifest and MCP App builds.
+const EXPOSED_REGISTRY_KEY = Symbol.for("@disposabl/kit/exposed-functions");
+type ExposedRegistry = WeakMap<object, Definition & { kind: FunctionType }>;
+const globalRegistry = globalThis as Record<symbol, ExposedRegistry | undefined>;
+export const exposed: ExposedRegistry = (globalRegistry[EXPOSED_REGISTRY_KEY] ??= new WeakMap());
 
 function expose<D, R extends object>(builder: (definition: D) => R, kind: FunctionType) {
   return (definition: D & Definition): R => {
