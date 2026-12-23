@@ -19,6 +19,9 @@ function isOrientation(value: string): value is Orientation {
 type Project = {
   name: string;
   id: string;
+  androidId?: string;
+  macosId?: string;
+  version?: string;
   scheme: string;
   icon?: string;
   iconBackgroundColor?: string;
@@ -27,16 +30,30 @@ type Project = {
   updates?: { runtimeVersion: string };
 };
 
-export function resolveApp({
-  name,
-  id,
-  scheme,
-  icon = "./public/app-icon.png",
-  iconBackgroundColor = "#F8F5EF",
-  orientation = "default",
-  platforms = [],
-  updates,
-}: Project) {
+export type ResolveAppExtras = {
+  androidModules?: {
+    sources: readonly string[];
+    dependencies?: readonly string[];
+  };
+  bunPlugins?: readonly unknown[];
+};
+
+export function resolveApp(
+  {
+    name,
+    id,
+    androidId = id,
+    macosId = id,
+    version,
+    scheme,
+    icon = "./public/app-icon.png",
+    iconBackgroundColor = "#F8F5EF",
+    orientation = "default",
+    platforms = [],
+    updates,
+  }: Project,
+  extras?: ResolveAppExtras,
+) {
   if (!Array.isArray(platforms)) {
     throw new Error("disposabl.json: platforms must be an array");
   }
@@ -55,6 +72,8 @@ export function resolveApp({
   const targets = nativeTargets.filter((p) => p === "web" || platforms.includes(p));
   const apple = targets.includes("ios") || targets.includes("macos");
   const android = targets.includes("android");
+  const desktop =
+    process.env.DISPOSABL_MACOS_BUILD === "1" || process.env.ONE_PLATFORM === "macos";
   const mobile = android || targets.includes("ios");
   const site = process.env.CONVEX_SITE_URL;
   if (updates && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(updates.runtimeVersion ?? "")) {
@@ -71,8 +90,10 @@ export function resolveApp({
   return {
     targets,
     options: {
+      ...(extras?.bunPlugins?.length ? { bun: { plugins: extras.bunPlugins as never } } : {}),
       app: {
         name,
+        ...(version && { version }),
         scheme: scheme.toLowerCase(),
         icon: { source: icon, backgroundColor: iconBackgroundColor },
       },
@@ -83,11 +104,12 @@ export function resolveApp({
         apple || android
           ? {
               reactNative: false,
+              ...(android && extras?.androidModules ? { androidModules: extras.androidModules } : {}),
               app: {
                 orientation: resolvedOrientation,
                 ...(ota && { updates: ota }),
-                ...(apple && { ios: { bundleId: id } }),
-                ...(android && { android: { applicationId: id } }),
+                ...(apple && { ios: { bundleId: desktop ? macosId : id } }),
+                ...(android && { android: { applicationId: androidId } }),
               },
             }
           : false,

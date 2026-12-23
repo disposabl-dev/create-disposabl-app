@@ -14,6 +14,7 @@ const BUN_SCRIPTS = {
   diagrams: 'scripts/diagrams.ts',
   'plan-release': 'scripts/plan-release.ts',
   platforms: 'scripts/platforms.ts',
+  'proof-contract': 'scripts/proof-contract.ts',
   'publish-ota': 'scripts/publish-ota.ts',
   'static-docs': 'scripts/static-docs.ts',
   'store-version': 'scripts/store-version.ts',

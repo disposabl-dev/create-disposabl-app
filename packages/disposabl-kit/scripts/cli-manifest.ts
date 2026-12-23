@@ -1,10 +1,16 @@
-import { toJsonSchema } from "@convex-dev/mcp";
-import { v, type GenericValidator } from "convex/values";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { exposed } from "../server/lib/functions";
-import { buildOpenApiSpec, type OpenApiSourceOperation } from "./openapi-build";
+import { buildOpenApiSpec } from "./openapi-build";
+import {
+  detectBreakingChanges,
+  extractExposedOperations,
+  formatBreakingReport,
+  isBreakingOverrideEnabled,
+  toPlatformContract,
+  type PlatformContract,
+} from "./platform-contract";
 import { verifyMcpUiEntries } from "./verify-mcp-apps";
 
 type Project = {
@@ -19,19 +25,7 @@ type CliPackage = {
   name?: string;
   private?: boolean;
   bin?: string | Record<string, string>;
-  disposabl?: { origin?: string };
-};
-
-type Operation = {
-  path: string;
-  name: string;
-  command: string[];
-  aliases: string[];
-  method: "GET" | "POST" | "DELETE";
-  kind: "query" | "mutation" | "action";
-  destructive: boolean;
-  description: string;
-  inputSchema: Record<string, unknown>;
+  disposabl?: { origin?: string; cloudOrigin?: string };
 };
 
 function toKebab(segment: string) {
@@ -55,6 +49,9 @@ function writeAtomic(file: string, content: string) {
 const backend = process.cwd();
 const cliDir = resolve(backend, "../cli");
 const cliGeneratedPath = join(backend, "cli.generated.ts");
+const contractPath = resolve(backend, "platforms.contract.json");
+const hasCli = existsSync(cliDir);
+const allowBreaking = isBreakingOverrideEnabled();
 
 const platformsPath = resolve(backend, "platforms.generated.ts");
 const imported = (await import(pathToFileURL(platformsPath).href)) as {
@@ -68,70 +65,46 @@ if (uiErrors.length > 0) {
   process.exit(1);
 }
 
-const projectPath = resolve(backend, "../../disposabl.json");
-const project: Project = existsSync(projectPath) ? readJson(projectPath) : {};
+const exposedOps = extractExposedOperations(modules, exposed);
+const contract = toPlatformContract(exposedOps);
 
-const openApiOps: OpenApiSourceOperation[] = [];
-const operations: Operation[] = [];
-for (const [module, exports] of Object.entries(modules)) {
-  for (const [exportName, fn] of Object.entries(exports)) {
-    if (!fn || (typeof fn !== "object" && typeof fn !== "function")) continue;
-    const definition = exposed.get(fn as object);
-    if (!definition?.platforms) continue;
-    const apiEnabled = definition.platforms === true || definition.platforms.api === true;
-    const mcpEnabled = definition.platforms === true || definition.platforms.mcp === true;
-    if (!apiEnabled && !mcpEnabled) continue;
+if (existsSync(contractPath)) {
+  let baseline: PlatformContract;
+  try {
+    baseline = readJson<PlatformContract>(contractPath);
+  } catch (error) {
+    if (!allowBreaking) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(
+        `✖ Failed to parse ${contractPath}: ${msg}\nRegenerate with \`bun run --cwd packages/backend generate:platforms --allow-breaking\`.`,
+      );
+      process.exit(1);
+    }
+    baseline = { version: 1, operations: [] };
+  }
 
-    const { userId: _userId, ...args } = definition.args;
-    const path = [module.replace(/(^|\/)internal$/, ""), exportName].filter(Boolean).join("/");
-    const destructive = Boolean(definition.destructive);
-    const method = destructive ? "DELETE" : definition.kind === "query" ? "GET" : "POST";
-    const inputSchema = toJsonSchema(v.object(args as Record<string, GenericValidator>)) as Record<
-      string,
-      unknown
-    >;
-    const outputSchema = toJsonSchema(definition.returns) as Record<string, unknown>;
-
-    openApiOps.push({
-      path,
-      name: path.replaceAll("/", "_"),
-      kind: definition.kind,
-      method,
-      destructive,
-      description: definition.description?.trim() || path,
-      platforms: { api: apiEnabled, mcp: mcpEnabled },
-      inputSchema,
-      outputSchema,
-    });
-
-    if (!apiEnabled) continue;
-    const segments = path.split("/");
-    const command = segments.map(toKebab);
-    const aliases = segments.map((segment, index) => (segment === command[index] ? "" : segment));
-    operations.push({
-      path,
-      name: path.replaceAll("/", "_"),
-      command,
-      aliases,
-      method,
-      kind: definition.kind,
-      destructive,
-      description: definition.description?.trim() || path,
-      inputSchema,
-    });
+  const breaking = detectBreakingChanges(baseline, contract, hasCli);
+  if (breaking.length > 0) {
+    if (!allowBreaking) {
+      console.error(formatBreakingReport(breaking, false));
+      process.exit(1);
+    }
+    console.warn(formatBreakingReport(breaking, true));
   }
 }
 
-openApiOps.sort((a, b) => a.path.localeCompare(b.path));
-operations.sort((a, b) => a.path.localeCompare(b.path));
+writeAtomic(contractPath, JSON.stringify(contract, null, 2) + "\n");
 
-const openApiSpec = buildOpenApiSpec(openApiOps, {
+const projectPath = resolve(backend, "../../disposabl.json");
+const project: Project = existsSync(projectPath) ? readJson(projectPath) : {};
+
+const openApiSpec = buildOpenApiSpec(exposedOps, {
   name: project.name || "App",
   version: project.version || "1.0.0",
 });
 writeAtomic(resolve(backend, "openapi.generated.json"), JSON.stringify(openApiSpec, null, 2) + "\n");
 
-if (!existsSync(cliDir)) {
+if (!hasCli) {
   writeAtomic(
     cliGeneratedPath,
     [
@@ -172,14 +145,32 @@ writeAtomic(
   ].join("\n"),
 );
 
+const operations = exposedOps
+  .filter((op) => op.platforms.api)
+  .map((op) => {
+    const segments = op.path.split("/");
+    const command = segments.map(toKebab);
+    const aliases = segments.map((segment, index) => (segment === command[index] ? "" : segment));
+    return {
+      path: op.path,
+      name: op.name,
+      command,
+      aliases,
+      method: op.method,
+      kind: op.kind,
+      destructive: op.destructive,
+      description: op.description,
+      inputSchema: op.inputSchema,
+    };
+  });
+
 const manifest = {
   name: project.name || "App",
   bin,
   scheme: project.scheme || bin,
   ...(pkg.disposabl?.origin ? { defaultOrigin: pkg.disposabl.origin } : {}),
+  ...(pkg.disposabl?.cloudOrigin ? { defaultCloudOrigin: pkg.disposabl.cloudOrigin } : {}),
   operations,
 };
 
-const output = join(cliDir, "commands.generated.json");
-const source = JSON.stringify(manifest, null, 2) + "\n";
-writeAtomic(output, source);
+writeAtomic(join(cliDir, "commands.generated.json"), JSON.stringify(manifest, null, 2) + "\n");
