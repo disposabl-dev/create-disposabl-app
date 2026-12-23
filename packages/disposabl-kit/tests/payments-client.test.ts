@@ -1,0 +1,289 @@
+import { describe, expect, mock, test } from 'bun:test'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { definePaymentsCatalog, type Receipt } from '../payments'
+import type { PlayBillingBridge, PlayReceipt, StoreEvents } from '../client/payments/types'
+
+type AppleTx = { id: string; productId: string; jws?: string }
+let appleListener: ((update: { status: string; transaction?: AppleTx }) => void) | null = null
+const finishedAppleTxs: string[] = []
+const openedUrls: string[] = []
+let appleSynced = false
+let appleManageOpened = false
+let applePurchaseResult: { status: string; transaction?: AppleTx } = { status: 'cancelled' }
+let appleEntitlements: AppleTx[] = []
+let appleUnfinished: AppleTx[] = []
+
+mock.module('one', () => ({
+  One: {
+    AppState: {
+      subscribe: (_cb: (state: string) => void) => () => {},
+    },
+    Linking: {
+      open: async (url: string) => {
+        openedUrls.push(url)
+      },
+    },
+    Purchases: {
+      addTransactionListener(cb: (update: { status: string; transaction?: AppleTx }) => void) {
+        appleListener = cb
+        return () => {
+          appleListener = null
+        }
+      },
+      getUnfinishedTransactions: async () => appleUnfinished,
+      getCurrentEntitlements: async () => appleEntitlements,
+      getProducts: async (ids: string[]) =>
+        ids.map((id) => ({ id, displayPrice: id === 'pro_monthly' ? '$9.99' : '$4.99' })),
+      purchase: async () => applePurchaseResult,
+      finishTransaction: async (id: string) => {
+        finishedAppleTxs.push(id)
+      },
+      sync: async () => {
+        appleSynced = true
+      },
+      showManageSubscriptions: async () => {
+        appleManageOpened = true
+      },
+    },
+  },
+}))
+
+const { createAppleStore } = await import('../client/payments/apple')
+const { createGoogleStore } = await import('../client/payments/google')
+const { paymentErrorMessage } = await import('../client/payments/index')
+
+const catalog = definePaymentsCatalog({
+  creditFeature: 'app_credits',
+  plans: [
+    {
+      id: 'pro_monthly',
+      kind: 'subscription',
+      name: 'Pro',
+      tagline: '1,000 credits every month',
+      dollars: 10,
+      credits: 1000,
+    },
+  ],
+  topups: [
+    {
+      id: 'pack_500',
+      kind: 'topup',
+      name: 'Pack',
+      tagline: '500 credits',
+      dollars: 5,
+      credits: 500,
+    },
+  ],
+})
+
+describe('headless client payments adapters', () => {
+  test('paymentErrorMessage extracts safe ConvexError data and falls back otherwise', () => {
+    expect(paymentErrorMessage({ data: '  Already subscribed.  ' }, 'fallback')).toBe(
+      'Already subscribed.',
+    )
+    expect(paymentErrorMessage({ data: '' }, 'fallback')).toBe('fallback')
+    expect(paymentErrorMessage({ data: 'x'.repeat(200) }, 'fallback')).toBe('fallback')
+    expect(paymentErrorMessage(new Error('boom'), 'fallback')).toBe('fallback')
+  })
+
+  test('createAppleStore loads offers, handles buy/cancel/pending/restore, finishes verified transactions, and cleans up', async () => {
+    finishedAppleTxs.length = 0
+    appleSynced = false
+    appleManageOpened = false
+    appleEntitlements = [{ id: 'tx_owned_1', productId: 'pro_monthly', jws: 'jws_owned' }]
+    appleUnfinished = [{ id: 'tx_owned_1', productId: 'pro_monthly', jws: 'jws_owned' }]
+
+    const store = createAppleStore(catalog)
+    expect(store.id).toBe('apple')
+
+    const offers = await store.load()
+    expect(offers).toEqual({
+      pro_monthly: { price: '$9.99' },
+      pack_500: { price: '$4.99' },
+    })
+
+    const delivered: Receipt[] = []
+    let pendingCount = 0
+    let cancelCount = 0
+    let failCount = 0
+    const events: StoreEvents = {
+      async deliver(receipt) {
+        delivered.push(receipt)
+      },
+      restoreRequired() {},
+      pending() {
+        pendingCount += 1
+      },
+      cancel() {
+        cancelCount += 1
+      },
+      fail() {
+        failCount += 1
+      },
+    }
+
+    applePurchaseResult = { status: 'cancelled' }
+    await store.buy(catalog.plans[0], { price: '$9.99' }, 'acct-1', events)
+    expect(cancelCount).toBe(1)
+
+    applePurchaseResult = { status: 'pending' }
+    await store.buy(catalog.plans[0], { price: '$9.99' }, 'acct-1', events)
+    expect(pendingCount).toBe(1)
+
+    applePurchaseResult = {
+      status: 'verified',
+      transaction: { id: 'tx_buy_1', productId: 'pack_500', jws: 'jws_buy' },
+    }
+    await store.buy(catalog.topups[0], { price: '$4.99' }, 'acct-1', events)
+    expect(delivered).toEqual([
+      {
+        store: 'apple',
+        token: 'tx_buy_1',
+        subscription: false,
+        signedTransaction: 'jws_buy',
+      },
+    ])
+    expect(finishedAppleTxs).toEqual(['tx_buy_1'])
+
+    delivered.length = 0
+    await store.restore(events)
+    expect(appleSynced).toBe(true)
+    expect(delivered).toEqual([
+      {
+        store: 'apple',
+        token: 'tx_owned_1',
+        subscription: true,
+        signedTransaction: 'jws_owned',
+        restore: true,
+      },
+    ])
+    expect(finishedAppleTxs).toEqual(['tx_buy_1', 'tx_owned_1'])
+
+    await store.manage()
+    expect(appleManageOpened).toBe(true)
+
+    appleUnfinished = []
+    const unsubscribe = store.listen(events)
+    expect(appleListener).not.toBeNull()
+    unsubscribe()
+    expect(appleListener).toBeNull()
+    expect(failCount).toBe(0)
+  })
+
+  test('createGoogleStore loads offers, deduplicates concurrent deliveries, handles restore/cancel/pending, and disconnects on cleanup', async () => {
+    openedUrls.length = 0
+    let updateListener: ((status: string, items: PlayReceipt[]) => void) | null = null
+    let disconnected = false
+    const bought: Array<{ id: string; sub: boolean; price: string; account: string }> = []
+    const restoredItems: PlayReceipt[] = [
+      { productId: 'pro_monthly', token: 'tok_restore_1', pending: false },
+    ]
+
+    const bridge: PlayBillingBridge = {
+      onUpdate(listener) {
+        updateListener = listener
+        return () => {
+          updateListener = null
+        }
+      },
+      async restore() {
+        return restoredItems
+      },
+      async prices(subs, topups) {
+        expect(subs).toEqual(['pro_monthly'])
+        expect(topups).toEqual(['pack_500'])
+        return { pro_monthly: '$10.00', pack_500: '$5.00' }
+      },
+      async buy(id, sub, price, account) {
+        bought.push({ id, sub, price, account })
+      },
+      async disconnect() {
+        disconnected = true
+      },
+    }
+
+    const store = createGoogleStore(catalog, bridge)
+    expect(store.id).toBe('google')
+
+    const offers = await store.load()
+    expect(offers).toEqual({
+      pro_monthly: { price: '$10.00' },
+      pack_500: { price: '$5.00' },
+    })
+
+    const delivered: Receipt[] = []
+    let releaseFirst!: () => void
+    const firstDeliveryBlocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let pendingCount = 0
+    let cancelCount = 0
+    let failCount = 0
+
+    const events: StoreEvents = {
+      async deliver(receipt) {
+        delivered.push(receipt)
+        if (receipt.token === 'tok_dup_1') await firstDeliveryBlocked
+      },
+      restoreRequired() {},
+      pending() {
+        pendingCount += 1
+      },
+      cancel() {
+        cancelCount += 1
+      },
+      fail() {
+        failCount += 1
+      },
+    }
+
+    await store.restore(events)
+    expect(delivered).toEqual([
+      { store: 'google', token: 'tok_restore_1', subscription: true, restore: true },
+    ])
+    delivered.length = 0
+
+    await store.buy(catalog.plans[0], { price: '$10.00' }, 'acct-1', events)
+    expect(bought).toEqual([{ id: 'pro_monthly', sub: true, price: '$10.00', account: 'acct-1' }])
+
+    await store.manage()
+    expect(openedUrls).toEqual(['https://play.google.com/store/account/subscriptions'])
+
+    const unsubscribe = store.listen(events)
+    expect(updateListener).not.toBeNull()
+
+    updateListener!('purchased', [
+      { productId: 'pack_500', token: 'tok_dup_1', pending: false },
+      { productId: 'pack_500', token: 'tok_dup_1', pending: false },
+    ])
+    updateListener!('purchased', [{ productId: 'pack_500', token: 'tok_pend', pending: true }])
+    updateListener!('cancelled', [])
+    releaseFirst()
+    await new Promise((r) => setTimeout(r, 10))
+
+    expect(delivered.filter((r) => r.token === 'tok_dup_1')).toHaveLength(1)
+    expect(delivered.find((r) => r.token === 'tok_dup_1')).toEqual({
+      store: 'google',
+      token: 'tok_dup_1',
+      subscription: false,
+    })
+    expect(pendingCount).toBe(1)
+    expect(cancelCount).toBe(1)
+    expect(failCount).toBe(0)
+
+    unsubscribe()
+    expect(disconnected).toBe(true)
+  })
+
+  test('keeps client/payments strictly headless with zero CSS or UI primitive imports', () => {
+    const dir = join(import.meta.dir, '../client/payments')
+    const files = readdirSync(dir)
+    expect(files.some((f) => f.endsWith('.css'))).toBe(false)
+    for (const file of files) {
+      const source = readFileSync(join(dir, file), 'utf8')
+      expect(source).not.toContain('one/ui')
+      expect(source).not.toContain('.css')
+    }
+  })
+})
