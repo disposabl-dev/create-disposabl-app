@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react'
-import { AppLogo } from '../AppLogo'
 
 export const KC_PAGE_CLASS =
   'box-border min-h-dvh bg-background font-sans text-[15px] leading-[1.65] text-foreground wrap-anywhere'
@@ -50,6 +49,7 @@ export function SearchIcon({ size = 14, className }: { size?: number; className?
 
 export function ContentTopbar({
   appName,
+  logo,
   badge,
   extraBadges,
   narrow = false,
@@ -59,6 +59,7 @@ export function ContentTopbar({
   actions,
 }: {
   appName: string
+  logo?: ReactNode
   badge: string
   extraBadges?: ReactNode
   narrow?: boolean
@@ -98,7 +99,7 @@ export function ContentTopbar({
             href="/"
             className="inline-flex min-h-[36px] items-center gap-[9px] whitespace-nowrap text-[15px] font-semibold tracking-[-0.02em] text-foreground no-underline hover:opacity-80"
           >
-            <AppLogo size={24} />
+            {logo}
             <span>{appName}</span>
           </a>
           <span className={`${KC_BADGE_CLASS} ${KC_HIDE_MOBILE_CLASS}`}>{badge}</span>

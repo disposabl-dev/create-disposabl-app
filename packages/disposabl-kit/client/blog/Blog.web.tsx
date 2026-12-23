@@ -24,7 +24,13 @@ const BLOG_CHIP_CLASS =
 const BLOG_META_ROW_CLASS =
   'flex flex-wrap items-center gap-2 text-[12.5px] tabular-nums text-muted-foreground'
 
-export function BlogIndexPage({ document: doc }: { document: BlogIndexDocument }) {
+export function BlogIndexPage({
+  document: doc,
+  logo,
+}: {
+  document: BlogIndexDocument
+  logo?: ReactNode
+}) {
   const [query, setQuery] = useState('')
   const [selectedTag, setSelectedTag] = useState('')
   const deferredQuery = useDeferredValue(query)
@@ -52,6 +58,7 @@ export function BlogIndexPage({ document: doc }: { document: BlogIndexDocument }
     <div className={KC_PAGE_CLASS} data-testid="blog-index-view">
       <ContentTopbar
         appName={appName}
+        logo={logo}
         badge="Blog"
         narrow
         actions={
@@ -224,11 +231,13 @@ export function BlogIndexPage({ document: doc }: { document: BlogIndexDocument }
 export function BlogPostPage({
   appName,
   post,
+  logo,
   hasDocs = false,
   hasOpenApi = false,
 }: {
   appName: string
   post: BlogPostData<ReactNode>
+  logo?: ReactNode
   hasDocs?: boolean
   hasOpenApi?: boolean
 }) {
@@ -253,6 +262,7 @@ export function BlogPostPage({
     <div className={KC_PAGE_CLASS} data-testid="blog-post-view">
       <ContentTopbar
         appName={appName || 'App'}
+        logo={logo}
         badge="Blog"
         narrow
         actions={

@@ -10,6 +10,20 @@ function setupRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'disposabl-kit-version-'))
   const kitDir = join(dir, 'packages/disposabl-kit')
   mkdirSync(kitDir, { recursive: true })
+  // Mirror real Bun workspace root with workspace:* devDependency to ensure version.mjs never hits npm EUNSUPPORTEDPROTOCOL.
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'disposabl-starter',
+        private: true,
+        workspaces: ['packages/*'],
+        devDependencies: { '@disposabl/kit': 'workspace:*' },
+      },
+      null,
+      2,
+    ) + '\n',
+  )
   copyFileSync(VERSION_SCRIPT, join(kitDir, 'version.mjs'))
   writeFileSync(join(kitDir, 'package.json'), JSON.stringify({ name: '@disposabl/kit', version: '1.0.0' }, null, 2) + '\n')
   writeFileSync(join(kitDir, 'index.ts'), 'export const a = 1\n')

@@ -48,6 +48,21 @@ jobs:
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
             fetch --no-tags origin 'refs/notes/disposabl-native-baseline-*:refs/notes/disposabl-native-baseline-*' 2>/dev/null || true
       - uses: oven-sh/setup-bun@v2.2.0
+      - name: Cache Bun packages
+        uses: actions/cache@v5
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - name: Install dependencies
+        shell: bash
+        run: |
+          if [[ -f bun.lock ]]; then
+            bun install --frozen-lockfile
+          else
+            bun install
+          fi
       - name: Resolve deployment target and platforms
         id: resolve
         shell: bash

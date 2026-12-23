@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ContentTopbar,
   KC_BADGE_CLASS,
@@ -433,10 +433,11 @@ function EndpointSection({
 
 export interface OpenApiPageProps {
   document: OpenApiDocument
+  logo?: ReactNode
   hasDocs?: boolean
 }
 
-export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps) {
+export function OpenApiPage({ document: doc, logo, hasDocs = false }: OpenApiPageProps) {
   const [query, setQuery] = useState('')
   const [methodFilter, setMethodFilter] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -546,6 +547,7 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
     <div className={KC_PAGE_CLASS} data-testid="openapi-view">
       <ContentTopbar
         appName={appName}
+        logo={logo}
         badge="API"
         extraBadges={
           <span className={`${KC_BADGE_CLASS} ${KC_HIDE_MOBILE_CLASS}`}>

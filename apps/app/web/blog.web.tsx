@@ -4,6 +4,7 @@ import { collectBlog, resolveBlogByPath } from '@disposabl/kit/scripts/blog-buil
 import { collectDocs } from '@disposabl/kit/scripts/docs-build'
 import { Head, useLoader, watchFile, type LoaderProps } from 'one'
 import { renderMarkdown } from 'one/markdown'
+import { AppLogo } from '../components/AppLogo'
 import { apiEnabled, project } from '../lib/features'
 
 export const hydrate = 'intent' as const
@@ -81,7 +82,7 @@ export default function BlogRoute() {
           <link rel="alternate" type="text/markdown" href="/blog.md" />
           <link rel="alternate" type="text/plain" href="/llms.txt" />
         </Head>
-        <BlogIndexPage document={data.index} />
+        <BlogIndexPage document={data.index} logo={<AppLogo size={24} />} />
       </>
     )
   }
@@ -94,7 +95,13 @@ export default function BlogRoute() {
         <link rel="alternate" type="text/markdown" href={post.mdHref} />
         <link rel="alternate" type="application/rss+xml" href="/blog/rss.xml" />
       </Head>
-      <BlogPostPage appName={appName} post={post} hasDocs={hasDocs} hasOpenApi={hasOpenApi} />
+      <BlogPostPage
+        appName={appName}
+        post={post}
+        logo={<AppLogo size={24} />}
+        hasDocs={hasDocs}
+        hasOpenApi={hasOpenApi}
+      />
     </>
   )
 }
