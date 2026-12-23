@@ -11,6 +11,7 @@ Every new app now includes a shared theme stylesheet powered by Tailwind CSS so 
 
 - Added `apps/app/styles/globals.css` with semantic light/dark theme tokens compiled natively across Web, iPhone, Android, and Mac.
 - Connected built-in sign-in, settings, feedback, legal, docs, blog, and changelog screens to inherit your app's theme automatically.
+- Added a concise quick-start manual (`AGENTS.md` and `.agents/skills/disposabl/SKILL.md`) covering app identity, bundle IDs, 1024×1024 app icons, and cross-platform verification.
 
 ## 2026-12-22
 

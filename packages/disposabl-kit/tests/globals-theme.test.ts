@@ -67,4 +67,17 @@ describe('single-source globals.css native theming', () => {
     expect(content).not.toContain('--ds-')
     expect(content).toContain('var(--background')
   })
+
+  test('ships AGENTS.md and .agents/skills/disposabl/SKILL.md with identity, 1024x1024 icon, and globals.css guidance', () => {
+    expect(existsSync(resolve(ROOT, 'AGENTS.md'))).toBe(true)
+    expect(existsSync(resolve(ROOT, '.agents/skills/disposabl/SKILL.md'))).toBe(true)
+
+    const agents = read('AGENTS.md')
+    const skill = read('.agents/skills/disposabl/SKILL.md')
+    expect(agents).toContain('.agents/skills/disposabl/SKILL.md')
+    expect(agents).toContain('apps/app/styles/globals.css')
+    expect(skill).toContain('1024 × 1024')
+    expect(skill).toContain('apps/app/public/app-icon.png')
+    expect(skill).toContain('apps/app/styles/globals.css')
+  })
 })
