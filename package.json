@@ -6,6 +6,7 @@
   "scripts": {
     "postinstall": "bun scripts/install-one.ts",
     "check": "turbo run check",
+    "check:identity": "bun packages/disposabl-kit/scripts/check-identity.ts",
     "lint": "turbo run lint",
     "format": "turbo run format",
     "dev": "bun --env-file=.env --env-file=.env.local turbo run dev",

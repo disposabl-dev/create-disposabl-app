@@ -13,9 +13,21 @@ The CLI copies the starter into a new or empty directory. Omit the directory to 
 
 Choose platforms and features at the prompts or pass them directly. For example, `bun create disposabl-app my-app --platforms ios,android --features authentication,billing` includes web and both mobile apps. Web is always included. Use `--features none` to start without accounts or billing. Unattended installs default to all supported platforms with authentication.
 
+## Get started (first step before building)
+
+Before writing feature code, configure your app identity and icon so iOS, macOS, Android, and Web builds work cleanly out of the box (see [`AGENTS.md`](AGENTS.md) and [`.agents/skills/disposabl/SKILL.md`](.agents/skills/disposabl/SKILL.md) for the full Disposabl manual):
+
+1. **Configure [`disposabl.json`](disposabl.json):**
+   - `name`: display name starting with an ASCII letter (native iOS/macOS executables derive from `name`).
+   - `id`: unique lowercase reverse-DNS bundle/package ID (e.g. `com.yourname.myapp`).
+   - `scheme`: lowercase deep-link URL scheme (e.g. `myapp`).
+   - `icon` & `iconBackgroundColor`: keep `"./public/app-icon.png"` and set a matching hex background.
+2. **Replace [`apps/app/public/app-icon.png`](apps/app/public/app-icon.png)** with a bespoke **1024×1024 px opaque square PNG** (full-bleed background, ~18% safe padding around the central mark, no rounded-corner transparency mask). One automatically generates all iOS `AppIcon.appiconset`, macOS `.icns`, Android `mipmap-*` / adaptive, and web favicon assets from that single file.
+3. **Verify identity & icon:** `bun run check:identity`
+
 ## Run the web app
 
-Install [Bun](https://bun.com), then run these commands from your new project. `bun install` installs [One 3.9.1](https://github.com/onejs/one/releases/tag/v3.9.1) automatically.
+Install [Bun](https://bun.com), then run these commands from your new project. `bun install` installs the latest [One CLI](https://onestack.dev) automatically.
 
 ```sh
 bun install
