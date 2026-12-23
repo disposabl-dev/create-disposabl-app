@@ -1,0 +1,103 @@
+@import 'tailwindcss';
+
+/*
+ * Single-source-of-truth theme tokens for Web, iOS, Android, and macOS.
+ * Edit values here once — One compiles this stylesheet natively (including
+ * light-dark(), custom properties, and Tailwind v4 utilities) across every platform.
+ */
+:root {
+  color-scheme: light dark;
+
+  --background: light-dark(#faf9f6, #0c1220);
+  --foreground: light-dark(#101a32, #faf9f6);
+  --card: light-dark(#ffffff, #141c2e);
+  --card-foreground: light-dark(#101a32, #faf9f6);
+  --popover: light-dark(#ffffff, #141c2e);
+  --popover-foreground: light-dark(#101a32, #faf9f6);
+  --primary: light-dark(#101a32, #faf9f6);
+  --primary-foreground: light-dark(#faf9f6, #101a32);
+  --secondary: light-dark(#eae9e6, #1f293d);
+  --secondary-foreground: light-dark(#101a32, #faf9f6);
+  --muted: light-dark(#f2f1ee, #172033);
+  --muted-foreground: light-dark(#535a68, #a9b3c7);
+  --accent: light-dark(#eae9e6, #222c40);
+  --accent-foreground: light-dark(#101a32, #faf9f6);
+  --destructive: light-dark(#b42318, #f97066);
+  --destructive-foreground: light-dark(#ffffff, #1a0605);
+  --border: light-dark(#dedee1, #2a3447);
+  --input: light-dark(#d6d7dd, #364156);
+  --ring: light-dark(#3b6fd8, #6b9cff);
+  --radius: 0.75rem;
+
+  --font-body: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: var(--font-body);
+  --font-code: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Compatibility aliases consumed by @disposabl/kit built-in surfaces */
+  --app-background: var(--background);
+  --app-foreground: var(--foreground);
+  --app-control: var(--secondary);
+  --app-border: var(--border);
+  --app-muted: var(--muted-foreground);
+  --app-accent: var(--primary);
+  --app-font: var(--font-body);
+  --app-font-mono: var(--font-code);
+  --app-radius: var(--radius);
+}
+
+html.t_light {
+  color-scheme: light;
+}
+
+html.t_dark {
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --font-sans: var(--font-body);
+  --font-display: var(--font-display);
+  --font-mono: var(--font-code);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-body);
+  }
+}
+
+/* Keep closed popovers hidden even when styled with Tailwind layout utilities (flex/grid/block). */
+[popover]:not(:popover-open):not([data-open]) {
+  display: none;
+}

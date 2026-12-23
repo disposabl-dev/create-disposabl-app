@@ -84,7 +84,7 @@ export function McpAppHost({ Component, appName, primaryTool }: { Component: Com
 
   if (error) {
     return (
-      <div style={{ padding: 16, fontSize: 13, color: "var(--ds-error, #b91c2e)" }}>
+      <div style={{ padding: 16, fontSize: 13, color: "var(--destructive, #b91c2e)" }}>
         Unable to connect to MCP host: {error.message}
       </div>
     );

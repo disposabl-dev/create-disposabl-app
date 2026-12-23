@@ -385,7 +385,7 @@ function MobileScreen({
     >
       <Sheet.Viewport>
         <Sheet.Backdrop />
-        <Sheet.Popup className={'settings-sheet mobile-' + scheme} style={{ '--accent': accent }}>
+        <Sheet.Popup className={'settings-sheet mobile-' + scheme} style={{ '--kit-accent': accent }}>
           <SafeArea.View edges={['left', 'right', 'bottom']} style={{ flex: 1 }}>
             <header className="settings-header">
               <Sheet.Close className="mobile-circle" aria-label={es ? 'Cerrar' : 'Close'}>
@@ -511,7 +511,7 @@ function MobileScreen({
     <SafeArea.View
       aria-hidden={paused}
       className={'mobile-shell mobile-' + scheme}
-      style={{ '--accent': accent, paddingTop: 6, paddingBottom: 6 }}
+      style={{ '--kit-accent': accent, paddingTop: 6, paddingBottom: 6 }}
     >
       <header className="mobile-heading">
         <h1>{es ? 'Inicio' : 'Home'}</h1>

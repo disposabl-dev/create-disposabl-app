@@ -2,6 +2,16 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-23
+
+### Single-file theme styling across Web, iOS, Android, and Mac
+Platforms: iOS, Android, Mac, Web
+
+Every new app now includes a shared theme stylesheet powered by Tailwind CSS so changing colors, fonts, or corner rounding in one file updates your entire app natively across every platform.
+
+- Added `apps/app/styles/globals.css` with semantic light/dark theme tokens compiled natively across Web, iPhone, Android, and Mac.
+- Connected built-in sign-in, settings, feedback, legal, docs, blog, and changelog screens to inherit your app's theme automatically.
+
 ## 2026-12-22
 
 ### Dropdown menus, pickers, and dialogs now stay neatly hidden when closed on the web

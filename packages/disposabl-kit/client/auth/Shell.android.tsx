@@ -17,12 +17,13 @@ export function Layout() {
       <MobileLayout />
       <div
         aria-hidden="true"
+        className={'mobile-' + system}
         style={{
           position: 'absolute',
           inset: '0 0 auto',
           height: 'env(safe-area-inset-top, 0px)',
           pointerEvents: 'none',
-          backgroundColor: system === 'dark' ? '#000' : '#faf9f6',
+          backgroundColor: 'var(--background, var(--app-background, light-dark(#faf9f6, #0c1220)))',
         }}
       />
     </>
@@ -90,7 +91,7 @@ function Sheet({ children, scheme, dismiss }: PanelProps) {
           minHeight: 0,
           flexShrink: 1,
           overflowY: 'auto',
-          backgroundColor: 'var(--app-background)',
+          backgroundColor: 'var(--card, var(--background, var(--app-background)))',
           borderTopLeftRadius: 28,
           borderTopRightRadius: 28,
         }}

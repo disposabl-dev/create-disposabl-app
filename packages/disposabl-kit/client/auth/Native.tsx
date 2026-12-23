@@ -272,11 +272,11 @@ function DesktopFeedback({ api }: { api: FeedbackApi }) {
         style={{
           minHeight: 44,
           padding: '10px 18px',
-          border: '1px solid var(--app-control)',
+          border: '1px solid var(--border, var(--app-control))',
           fontWeight: 600,
-          borderRadius: 12,
+          borderRadius: 'var(--radius, 12px)',
           backgroundColor: 'transparent',
-          color: 'var(--app-foreground)',
+          color: 'var(--foreground, var(--app-foreground))',
         }}
       >
         Feedback
@@ -396,9 +396,9 @@ function ConnectedHome({
                   padding: '10px 24px',
                   border: 0,
                   fontWeight: 600,
-                  borderRadius: 12,
-                  backgroundColor: 'var(--app-foreground)',
-                  color: 'var(--app-background)',
+                  borderRadius: 'var(--radius, 12px)',
+                  backgroundColor: 'var(--primary, var(--foreground, var(--app-foreground)))',
+                  color: 'var(--primary-foreground, var(--background, var(--app-background)))',
                 }}
               >
                 {signedIn ? 'Account' : 'Sign in'}
