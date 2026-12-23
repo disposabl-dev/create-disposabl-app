@@ -94,7 +94,7 @@ export function PlatformIcon({
       height={px}
       viewBox="0 0 24 24"
       fill={def.fill ? 'currentColor' : 'none'}
-      className={className ? `changelog-platform-icon ${className}` : 'changelog-platform-icon'}
+      className={className ? `block shrink-0 ${className}` : 'block shrink-0'}
       style={def.color ? { color: def.color } : undefined}
       aria-hidden="true"
       {...strokeProps}

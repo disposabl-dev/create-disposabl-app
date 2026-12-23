@@ -1,7 +1,6 @@
 {
   "name": "@disposabl/kit",
   "private": true,
-  "sideEffects": ["**/*.css"],
   "scripts": {
     "lint": "bun check --no-script -p server && bun check --no-script --types bun --skipLibCheck scripts/*.ts one.ts routes.ts && bun lint --no-script server --report-unused-disable-directives --max-warnings 0"
   },
@@ -23,7 +22,6 @@
     "./client/legal": "./client/legal/Legal.web.tsx",
     "./client/mcp": "./client/mcp-context.tsx",
     "./client/mcp-app": "./client/mcp-app-host.web.tsx",
-    "./client/mcp-app.css": "./client/mcp-app.css",
     "./client/mcp-consent": "./client/McpConsent.web.tsx",
     "./server/files/_generated/component.js": "./server/files/_generated/component.ts",
     "./server/files/convex.config.js": "./server/files/convex.config.ts",

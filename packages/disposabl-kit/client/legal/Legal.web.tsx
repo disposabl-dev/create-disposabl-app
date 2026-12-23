@@ -1,4 +1,3 @@
-import './Legal.web.css'
 import type { ReactNode } from 'react'
 import { developerName, project, supportEmail } from '../../features'
 import { AppLogo } from '../AppLogo'
@@ -10,7 +9,7 @@ const support = '/legal/support'
 
 export function LegalAgreement() {
   return (
-    <p className="auth-agreement">
+    <p className="m-0 text-center text-xs leading-4 text-muted-foreground [&_a]:text-inherit [&_a]:underline [&_a]:underline-offset-2">
       By continuing, you agree to our
       <br />
       <a href={privacy} target="_blank" rel="noreferrer">
@@ -24,6 +23,12 @@ export function LegalAgreement() {
   )
 }
 
+const LEGAL_PAGE_CLASS =
+  'min-h-dvh bg-background font-sans text-base leading-[1.65] text-foreground wrap-anywhere'
+const LEGAL_ARTICLE_CLASS =
+  'mx-auto max-w-[40rem] pt-[calc(32px+env(safe-area-inset-top))] pr-[calc(24px+env(safe-area-inset-right))] pb-[calc(48px+env(safe-area-inset-bottom))] pl-[calc(24px+env(safe-area-inset-left))] [&_a]:text-inherit [&_a]:underline [&_a]:underline-offset-2 [&_h1]:mt-10 [&_h1]:mb-3 [&_h1]:text-[clamp(2rem,6vw,2.75rem)] [&_h1]:font-bold [&_h1]:leading-[1.1] [&_h1]:tracking-[-0.04em] [&_h2]:mt-7 [&_h2]:mb-1.5 [&_h2]:text-[1.2rem] [&_h2]:font-semibold [&_h2]:tracking-[-0.02em] [&_p]:m-0 [&_p]:text-muted-foreground [&_ul]:mt-2.5 [&_ul]:mb-0 [&_ul]:list-disc [&_ul]:pl-[1.35rem] [&_ul]:text-muted-foreground [&_ol]:mt-2.5 [&_ol]:mb-0 [&_ol]:list-decimal [&_ol]:pl-[1.35rem] [&_ol]:text-muted-foreground [&_li+li]:mt-1.5'
+const LEGAL_NAV_CLASS = 'mt-9 flex flex-wrap gap-5 border-t border-border pt-5'
+
 function LegalPage({
   title,
   embedded = false,
@@ -35,11 +40,11 @@ function LegalPage({
 }) {
   if (embedded) {
     return (
-      <div className="legal-page is-embedded">
-        <article>
+      <div className={LEGAL_PAGE_CLASS}>
+        <article className={LEGAL_ARTICLE_CLASS}>
           <h1>{title}</h1>
           {children}
-          <nav aria-label="Legal and support">
+          <nav className={LEGAL_NAV_CLASS} aria-label="Legal and support">
             <a href={privacy}>Privacy Policy</a>
             <a href={terms}>Terms of Use</a>
             <a href={deleteAccount}>Delete Account</a>
@@ -50,15 +55,15 @@ function LegalPage({
     )
   }
   return (
-    <main className="legal-page">
-      <article>
-        <a href="/" className="legal-home">
+    <main className={LEGAL_PAGE_CLASS}>
+      <article className={LEGAL_ARTICLE_CLASS}>
+        <a href="/" className="inline-flex items-center gap-2.5 font-semibold !no-underline">
           <AppLogo />
           {project.name}
         </a>
         <h1>{title}</h1>
         {children}
-        <nav aria-label="Legal and support">
+        <nav className={LEGAL_NAV_CLASS} aria-label="Legal and support">
           <a href={privacy}>Privacy Policy</a>
           <a href={terms}>Terms of Use</a>
           <a href={deleteAccount}>Delete Account</a>

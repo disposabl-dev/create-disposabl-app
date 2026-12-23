@@ -21,6 +21,38 @@ const humanizeTitle = (name: string) =>
 const sanitizeCssForMcpIframe = (css: string) =>
   css.replace(/\b(?:min-|max-)?height\s*:\s*[^;{}]*\b\d+(?:\.\d+)?[dsl]?vh\b[^;{}]*;?/gi, "");
 
+const MCP_IFRAME_BASE_CSS = `:root{color-scheme:light dark;--background:var(--color-background-primary,light-dark(#faf9f6,#0c1220));--foreground:var(--color-text-primary,light-dark(#101a32,#faf9f6));--card:var(--color-background-primary,light-dark(#ffffff,#141c2e));--secondary:var(--color-background-secondary,light-dark(#eae9e6,#1f293d));--border:var(--color-border-primary,light-dark(#dedee1,#2a3447));--muted-foreground:var(--color-text-tertiary,light-dark(#535a68,#a9b3c7));--radius:var(--border-radius-md,0.75rem);--font-sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;background-color:var(--background);color:var(--foreground);font-family:var(--font-sans)}`;
+
+async function compileGlobalsCss(appDir: string): Promise<string> {
+  const globalsCssPath = join(appDir, "styles/globals.css");
+  if (!existsSync(globalsCssPath)) return "";
+  const source = readFileSync(globalsCssPath, "utf8");
+  try {
+    type PostcssPlugin = unknown;
+    type PostcssFn = (plugins: PostcssPlugin[]) => {
+      process(css: string, opts: { from: string }): Promise<{ css: string }>;
+    };
+    type TailwindPluginFn = (opts?: { base?: string }) => PostcssPlugin;
+    const postcssMod = (await import(pathToFileURL(Bun.resolveSync("postcss", appDir)).href)) as {
+      default?: PostcssFn;
+    };
+    const tailwindMod = (await import(
+      pathToFileURL(Bun.resolveSync("@tailwindcss/postcss", appDir)).href
+    )) as { default?: TailwindPluginFn };
+    const postcss = postcssMod.default;
+    const tailwindcss = tailwindMod.default;
+    if (postcss && tailwindcss) {
+      const processed = await postcss([tailwindcss({ base: appDir })]).process(source, {
+        from: globalsCssPath,
+      });
+      return sanitizeCssForMcpIframe(processed.css);
+    }
+  } catch {
+    // Fall back to raw CSS if PostCSS or Tailwind cannot be resolved from appDir.
+  }
+  return sanitizeCssForMcpIframe(source);
+}
+
 function createMcpAppPlugins(options: {
   appDir: string;
   kitDir: string;
@@ -93,8 +125,6 @@ export async function buildMcpApps(options?: {
   const appDir = resolve(options?.appDir ?? process.cwd());
   const kitDir = resolve(import.meta.dir, "..");
   const outDir = resolve(options?.outDir ?? join(appDir, "dist/static/_mcp-apps"));
-  const themeCssPath = join(appDir, "components/theme.css");
-  const kitCssPath = join(kitDir, "client/mcp-app.css");
   const hostModulePath = join(kitDir, "client/mcp-app-host.web.tsx");
 
   const targets = new Map<string, ResolvedUiSource>();
@@ -121,10 +151,8 @@ export async function buildMcpApps(options?: {
   if (targets.size === 0) return [];
   mkdirSync(outDir, { recursive: true });
 
-  const sharedThemeCss = existsSync(themeCssPath)
-    ? sanitizeCssForMcpIframe(readFileSync(themeCssPath, "utf8"))
-    : "";
-  const baseKitCss = existsSync(kitCssPath) ? readFileSync(kitCssPath, "utf8") : "";
+  const sharedThemeCss = await compileGlobalsCss(appDir);
+  const baseKitCss = MCP_IFRAME_BASE_CSS;
 
   return Promise.all(
     [...targets.values()].map(async (target) => {

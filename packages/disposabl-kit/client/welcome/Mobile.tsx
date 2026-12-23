@@ -8,6 +8,16 @@ import type { AuthApi } from '../auth/client'
 import { FeedbackForm, type FeedbackApi } from '../feedback/Feedback'
 import { Welcome } from './Welcome'
 
+const SETTINGS_ROW_CLASS =
+  'settings-row flex min-h-[57px] w-full flex-row items-center gap-[11px] border-0 bg-transparent p-0 font-sans text-[18px] text-foreground'
+const SETTINGS_GROUP_CLASS =
+  'flex flex-col overflow-hidden rounded-[26px] bg-card px-5 [&_.settings-row+.settings-row]:border-t [&_.settings-row+.settings-row]:border-border'
+const MOBILE_CIRCLE_CLASS =
+  'flex h-[46px] w-[46px] flex-row items-center justify-center rounded-full border border-border bg-secondary p-0 font-sans text-foreground'
+const SETTINGS_LABEL_CLASS = 'min-w-0 flex-1 text-left wrap-anywhere'
+const ACCENT_TEXT_CLASS = 'font-medium text-[var(--kit-accent,var(--primary))]'
+const ACCENT_DOT_CLASS = 'h-4 w-4 rounded-full bg-[var(--kit-accent,var(--primary))]'
+
 export type MobileHomeProps = {
   actions?: ReactNode
   onOpenSettings?: () => void
@@ -91,15 +101,23 @@ function useLegal() {
 function Agreement({ site }: { site?: string }) {
   const { legal, error } = useLegal()
   return (
-    <div className="mobile-agreement">
+    <div className="mt-[18px] flex flex-col items-center gap-[5px] font-sans text-base text-foreground">
       {error}
       <span>By continuing, you agree to our</span>
-      <div className="mobile-inline">
-        <Button disabled={!site} onClick={() => site && legal(site, privacy)}>
+      <div className="flex flex-row items-center gap-[5px]">
+        <Button
+          className="flex flex-row items-center border-0 bg-transparent p-0 font-sans text-base text-destructive"
+          disabled={!site}
+          onClick={() => site && legal(site, privacy)}
+        >
           Privacy Policy
         </Button>
         <span>and</span>
-        <Button disabled={!site} onClick={() => site && legal(site, terms)}>
+        <Button
+          className="flex flex-row items-center border-0 bg-transparent p-0 font-sans text-base text-destructive"
+          disabled={!site}
+          onClick={() => site && legal(site, terms)}
+        >
           Terms of Use
         </Button>
       </div>
@@ -155,10 +173,10 @@ function Picker({
 }) {
   return (
     <Menu.Root>
-      <Menu.Trigger className="settings-row" aria-label={label + ', ' + value}>
-        {icon ? <Icon name={icon} /> : <span className="accent-dot" />}
-        <span className="settings-label">{label}</span>
-        <span className="accent-text">{value} ⌵</span>
+      <Menu.Trigger className={SETTINGS_ROW_CLASS} aria-label={label + ', ' + value}>
+        {icon ? <Icon name={icon} /> : <span className={ACCENT_DOT_CLASS} />}
+        <span className={SETTINGS_LABEL_CLASS}>{label}</span>
+        <span className={ACCENT_TEXT_CLASS}>{value} ⌵</span>
       </Menu.Trigger>
       <Menu.Popup align="end">
         <Menu.RadioGroup value={value} onValueChange={select}>
@@ -191,15 +209,22 @@ function Profile({
       ? 'Registrarse / Iniciar sesión'
       : 'Sign up / Sign in'
   return (
-    <Button className="settings-profile" aria-label={label} onClick={open}>
-      <div className="settings-avatar" aria-hidden="true">
+    <Button
+      className="flex min-h-[102px] w-full flex-row items-center gap-3.5 overflow-hidden rounded-[26px] border-0 bg-card px-5 font-sans text-[20px] text-foreground"
+      aria-label={label}
+      onClick={open}
+    >
+      <div
+        className="flex h-[59px] w-[59px] items-center justify-center rounded-full bg-primary font-bold text-primary-foreground"
+        aria-hidden="true"
+      >
         {account ? (
           <strong>{account.label.slice(0, 2).toUpperCase()}</strong>
         ) : (
           <Icon name="person" size={30} />
         )}
       </div>
-      <strong className="settings-label">{label}</strong>
+      <strong className={SETTINGS_LABEL_CLASS}>{label}</strong>
       <span aria-hidden="true">›</span>
     </Button>
   )
@@ -210,7 +235,7 @@ function SignOut({ es, close }: { es: boolean; close: () => void }) {
   const [status, setStatus] = useState<'idle' | 'pending' | 'failed'>('idle')
   return (
     <Button
-      className="settings-row settings-exit"
+      className="flex min-h-[57px] w-full flex-row items-center justify-center gap-[11px] overflow-hidden rounded-[26px] border-0 bg-card px-5 font-sans text-[18px] font-medium text-[var(--kit-accent,var(--primary))]"
       disabled={status === 'pending'}
       onClick={() => {
         setStatus('pending')
@@ -262,9 +287,9 @@ function Purchases({ es }: { es: boolean }) {
     void read()
   }, [])
   return (
-    <div className="settings-group">
+    <div className={SETTINGS_GROUP_CLASS}>
       <Button
-        className="settings-row"
+        className={SETTINGS_ROW_CLASS}
         disabled={pending}
         onClick={() =>
           void One.Purchases.showManageSubscriptions().then(
@@ -274,15 +299,15 @@ function Purchases({ es }: { es: boolean }) {
         }
       >
         <Icon name="star" />
-        <span className="settings-label">{es ? 'Suscripción' : 'Subscription'}</span>
+        <span className={SETTINGS_LABEL_CLASS}>{es ? 'Suscripción' : 'Subscription'}</span>
         <span>{plan ?? (es ? 'Gratis' : 'Free')} ›</span>
       </Button>
-      <Button className="settings-row" disabled={pending} onClick={() => void read(true)}>
+      <Button className={SETTINGS_ROW_CLASS} disabled={pending} onClick={() => void read(true)}>
         <Icon name="restore" />
         <span>{es ? 'Restaurar compras' : 'Restore purchases'}</span>
       </Button>
       {notice && (
-        <span role="status" className="settings-row">
+        <span role="status" className={SETTINGS_ROW_CLASS}>
           {notice}
         </span>
       )}
@@ -385,15 +410,18 @@ function MobileScreen({
     >
       <Sheet.Viewport>
         <Sheet.Backdrop />
-        <Sheet.Popup className={'settings-sheet mobile-' + scheme} style={{ '--kit-accent': accent }}>
+        <Sheet.Popup
+          className={`flex h-[90vh] flex-col bg-muted font-sans text-foreground ${scheme === 'dark' ? 'scheme-dark' : 'scheme-light'}`}
+          style={{ '--kit-accent': accent }}
+        >
           <SafeArea.View edges={['left', 'right', 'bottom']} style={{ flex: 1 }}>
-            <header className="settings-header">
-              <Sheet.Close className="mobile-circle" aria-label={es ? 'Cerrar' : 'Close'}>
+            <header className="flex min-h-[76px] flex-row items-center justify-between px-[18px] text-[20px]">
+              <Sheet.Close className={MOBILE_CIRCLE_CLASS} aria-label={es ? 'Cerrar' : 'Close'}>
                 <Icon name="close" size={25} />
               </Sheet.Close>
               <strong>{es ? 'Ajustes' : 'Settings'}</strong>
               <Menu.Root>
-                <Menu.Trigger className="mobile-circle" aria-label={es ? 'Información' : 'Info'}>
+                <Menu.Trigger className={MOBILE_CIRCLE_CLASS} aria-label={es ? 'Información' : 'Info'}>
                   <Icon name="info" size={27} />
                 </Menu.Trigger>
                 <Menu.Popup align="end">
@@ -419,7 +447,7 @@ function MobileScreen({
               </Menu.Root>
             </header>
             <Scroll style={{ flex: 1 }}>
-              <div className="settings-content">
+              <div className="flex flex-col gap-8 px-[18px] py-6">
                 {reporting && feedbackApi ? (
                   <FeedbackForm api={feedbackApi} onClose={() => setReporting(false)} />
                 ) : (
@@ -429,7 +457,7 @@ function MobileScreen({
                       <Profile api={api} signedIn={signedIn} es={es} open={login} />
                     )}
                     {billingEnabled && One.platform === 'ios' && <Purchases es={es} />}
-                    <div className="settings-group">
+                    <div className={SETTINGS_GROUP_CLASS}>
                       <Picker
                         icon="moon"
                         label={es ? 'Apariencia' : 'Appearance'}
@@ -456,9 +484,9 @@ function MobileScreen({
                         value={language}
                         select={setLanguage}
                       />
-                      <div className="settings-row">
+                      <div className={SETTINGS_ROW_CLASS}>
                         <Icon name="haptics" />
-                        <span className="settings-label">
+                        <span className={SETTINGS_LABEL_CLASS}>
                           {es ? 'Vibración' : 'Haptic feedback'}
                         </span>
                         <Switch.Root
@@ -474,9 +502,9 @@ function MobileScreen({
                         </Switch.Root>
                       </div>
                       {feedbackApi ? (
-                        <Button className="settings-row" onClick={() => setReporting(true)}>
+                        <Button className={SETTINGS_ROW_CLASS} onClick={() => setReporting(true)}>
                           <Icon name="bug" />
-                          <span className="settings-label">
+                          <span className={SETTINGS_LABEL_CLASS}>
                             {es ? 'Reportar error o comentario' : 'Report bug or feedback'}
                           </span>
                           <span aria-hidden="true">›</span>
@@ -510,13 +538,13 @@ function MobileScreen({
   return (
     <SafeArea.View
       aria-hidden={paused}
-      className={'mobile-shell mobile-' + scheme}
+      className={`box-border flex h-screen w-full flex-col overflow-y-auto bg-background font-sans text-foreground [&_.home]:min-h-0 [&_.home]:flex-1 [&_.home]:px-5 [&_.home]:py-6 ${scheme === 'dark' ? 'scheme-dark [&_.app-logo]:rounded-[20%] [&_.app-logo]:[filter:var(--app-logo-dark-filter,invert(1)_hue-rotate(180deg))]' : 'scheme-light'}`}
       style={{ '--kit-accent': accent, paddingTop: 6, paddingBottom: 6 }}
     >
-      <header className="mobile-heading">
-        <h1>{es ? 'Inicio' : 'Home'}</h1>
+      <header className="flex flex-row items-center justify-between px-[18px]">
+        <h1 className="m-0 text-[36px] font-bold tracking-[-1.1px]">{es ? 'Inicio' : 'Home'}</h1>
         <Button
-          className="mobile-circle"
+          className={MOBILE_CIRCLE_CLASS}
           aria-label={es ? 'Ajustes' : 'Settings'}
           onClick={openSettings}
         >

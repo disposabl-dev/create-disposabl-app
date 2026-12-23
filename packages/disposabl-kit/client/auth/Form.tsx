@@ -1,4 +1,3 @@
-import './auth.css'
 import googleMark from './google.png'
 import { DEFAULT_MIN_PASSWORD_LENGTH } from '@convex-dev/auth/methods/username-password'
 import { useAuthActions } from '@convex-dev/auth/react'
@@ -8,6 +7,19 @@ import { Button, Field, Form, Input, Spinner } from 'one/ui'
 import { useId, useState, type ReactNode } from 'react'
 import { project } from '../../features'
 import type { AuthApi, Mode, Social } from './client'
+
+export const AUTH_BODY_CLASS = 'flex flex-col gap-3 font-sans text-base text-foreground'
+export const AUTH_HEADING_CLASS =
+  'm-0 mb-1.5 self-stretch text-center text-[22px] font-bold leading-[26px] tracking-[-0.03em]'
+export const AUTH_SUBTEXT_CLASS = 'm-0 text-sm leading-[21px] text-muted-foreground'
+export const AUTH_FIELD_CLASS = 'flex flex-col gap-1.5 text-[13px] font-semibold leading-4'
+export const AUTH_INPUT_CLASS =
+  'box-border min-h-[44px] w-full min-w-0 rounded-[calc(var(--radius,12px)-2px)] border border-input bg-background px-3 py-2.5 font-sans text-base font-normal leading-[22px] text-foreground placeholder:text-muted-foreground'
+export const AUTH_BTN_CLASS =
+  'box-border flex min-h-[44px] cursor-pointer flex-row items-center justify-center gap-2 rounded-[calc(var(--radius,12px)-2px)] border border-input bg-background px-3 py-2.5 font-sans text-sm font-semibold leading-[22px] text-foreground hover:enabled:opacity-85 disabled:opacity-55'
+export const AUTH_PRIMARY_BTN_CLASS =
+  'relative box-border flex min-h-[44px] w-full cursor-pointer flex-row items-center justify-center rounded-lg border-0 bg-primary px-3 py-2.5 font-sans text-base font-semibold leading-[22px] text-primary-foreground hover:enabled:opacity-85 disabled:cursor-default disabled:bg-muted disabled:text-muted-foreground disabled:opacity-70'
+export const AUTH_ALERT_CLASS = 'm-0 text-sm leading-[21px] text-destructive'
 
 type Props = {
   mode: Mode
@@ -74,13 +86,13 @@ function PasswordField({
   const newPassword = signup || name === 'new-password'
   const hint = 'At least ' + DEFAULT_MIN_PASSWORD_LENGTH + ' characters'
   return (
-    <Field.Root className="auth-field" name={name}>
-      <div className="auth-password-label">
+    <Field.Root className={AUTH_FIELD_CLASS} name={name}>
+      <div className="flex flex-row flex-wrap items-baseline justify-between gap-1">
         <Field.Label>{label}</Field.Label>
         {name !== 'current-password' && (
           <span
             id={hintId}
-            className="auth-hint"
+            className="text-xs font-normal text-muted-foreground"
             aria-hidden={!newPassword}
             style={{ opacity: newPassword ? 1 : 0 }}
           >
@@ -88,9 +100,9 @@ function PasswordField({
           </span>
         )}
       </div>
-      <div className="auth-secret">
+      <div className="box-border flex min-h-[44px] flex-row items-center rounded-[calc(var(--radius,12px)-2px)] border border-input bg-background p-0 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring">
         <Input
-          className="auth-input"
+          className="box-border min-h-[42px] min-w-0 flex-1 border-0 bg-transparent py-2.5 pr-0 pl-3 font-sans text-base font-normal leading-[22px] text-foreground outline-none placeholder:text-muted-foreground"
           type={visible ? 'text' : 'password'}
           aria-describedby={newPassword ? hintId : undefined}
           autoComplete={newPassword ? 'new-password' : 'current-password'}
@@ -103,7 +115,7 @@ function PasswordField({
           onValueChange={onChange}
         />
         <Button
-          className="auth-eye"
+          className="flex min-h-[42px] w-11 cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-muted-foreground hover:enabled:opacity-85 disabled:opacity-55"
           aria-label={(visible ? 'Hide ' : 'Show ') + label.toLowerCase()}
           onClick={() => setVisible(!visible)}
         >
@@ -175,27 +187,27 @@ export function Credentials({
   }
 
   return (
-    <div className="auth-body auth-credentials">
-      <h2>Continue to {project.name}</h2>
+    <div className="flex flex-col gap-2.5 font-sans text-base text-foreground">
+      <h2 className={AUTH_HEADING_CLASS}>Continue to {project.name}</h2>
       {hasSocial && (
         <>
           {social.google && (
             <Button
-              className="auth-social auth-provider"
+              className={AUTH_BTN_CLASS}
               disabled={actionsDisabled}
               onClick={() => run(() => social.signIn('google'))}
             >
-              <img width={20} height={20} src={googleMark} alt="" />
+              <img width={16} height={16} src={googleMark} alt="" />
               Continue with Google
             </Button>
           )}
           {social.apple && (
             <Button
-              className="auth-social auth-provider"
+              className={AUTH_BTN_CLASS}
               disabled={actionsDisabled}
               onClick={() => run(() => social.signIn('apple'))}
             >
-              <svg width={20} height={20} viewBox="18 15 20 21" aria-hidden="true">
+              <svg width={16} height={16} viewBox="18 15 20 21" aria-hidden="true">
                 <path
                   fill="currentColor"
                   d="M28.2226562,20.3846154 C29.0546875,20.3846154 30.0976562,19.8048315 30.71875,19.0317864 C31.28125,18.3312142 31.6914062,17.352829 31.6914062,16.3744437 C31.6914062,16.2415766 31.6796875,16.1087095 31.65625,16 C30.7304687,16.0362365 29.6171875,16.640178 28.9492187,17.4494596 C28.421875,18.06548 27.9414062,19.0317864 27.9414062,20.0222505 C27.9414062,20.1671964 27.9648438,20.3121424 27.9765625,20.3604577 C28.0351562,20.3725366 28.1289062,20.3846154 28.2226562,20.3846154 Z M25.2929688,35 C26.4296875,35 26.9335938,34.214876 28.3515625,34.214876 C29.7929688,34.214876 30.109375,34.9758423 31.375,34.9758423 C32.6171875,34.9758423 33.4492188,33.792117 34.234375,32.6325493 C35.1132812,31.3038779 35.4765625,29.9993643 35.5,29.9389701 C35.4179688,29.9148125 33.0390625,28.9122695 33.0390625,26.0979021 C33.0390625,23.6579784 34.9140625,22.5588048 35.0195312,22.474253 C33.7773438,20.6382708 31.890625,20.5899555 31.375,20.5899555 C29.9804688,20.5899555 28.84375,21.4596313 28.1289062,21.4596313 C27.3554688,21.4596313 26.3359375,20.6382708 25.1289062,20.6382708 C22.8320312,20.6382708 20.5,22.5950413 20.5,26.2911634 C20.5,28.5861411 21.3671875,31.013986 22.4335938,32.5842339 C23.3476562,33.9129053 24.1445312,35 25.2929688,35 Z"
@@ -204,22 +216,23 @@ export function Credentials({
               Continue with Apple
             </Button>
           )}
-          <div className="auth-divider">
-            <div />
+          <div className="flex flex-row items-center justify-center gap-2.5 text-[13px] leading-[18px] text-muted-foreground">
+            <div className="h-px flex-1 bg-border" />
             or
-            <div />
+            <div className="h-px flex-1 bg-border" />
           </div>
         </>
       )}
       <Form.Root
+        className="flex flex-col gap-2.5"
         onFormSubmit={() => {
           if (ready && submit) void run(() => submit(username, password))
         }}
       >
-        <Field.Root className="auth-field" name="username">
+        <Field.Root className={AUTH_FIELD_CLASS} name="username">
           <Field.Label>Username</Field.Label>
           <Input
-            className="auth-input"
+            className={AUTH_INPUT_CLASS}
             placeholder="Username"
             autoComplete="username"
             autoCapitalize="none"
@@ -238,19 +251,23 @@ export function Credentials({
           signup={signup}
           disabled={inputsDisabled}
         />
-        {alert && <p role="alert">{alert}</p>}
-        <Form.Submit className="auth-primary" disabled={!ready} aria-busy={pending}>
+        {alert && (
+          <p className={AUTH_ALERT_CLASS} role="alert">
+            {alert}
+          </p>
+        )}
+        <Form.Submit className={`${AUTH_PRIMARY_BTN_CLASS} mt-1`} disabled={!ready} aria-busy={pending}>
           {signup ? 'Create account' : 'Continue'}
           {pending && !reduced && (
-            <span className="auth-spinner">
+            <span className="absolute top-[calc(50%-10px)] right-3">
               <Spinner aria-label={signup ? 'Creating account' : 'Signing in'} />
             </span>
           )}
         </Form.Submit>
       </Form.Root>
-      <div className="auth-switch">
+      <div className="-mt-1 -mb-1.5 flex flex-row items-center justify-center gap-1 text-sm text-muted-foreground">
         <Button
-          className="auth-link"
+          className="min-h-[44px] cursor-pointer border-0 bg-transparent px-1 font-sans text-[13px] font-medium text-foreground underline underline-offset-2 hover:enabled:opacity-85 disabled:opacity-55"
           data-choice={signup ? 'sign-in' : 'sign-up'}
           disabled={pending}
           onClick={() => {
@@ -344,17 +361,25 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
   }
 
   return (
-    <div className="auth-body">
-      <h2>{changing ? 'Change password' : 'Your account'}</h2>
+    <div className={AUTH_BODY_CLASS}>
+      <h2 className={AUTH_HEADING_CLASS}>{changing ? 'Change password' : 'Your account'}</h2>
       {account && (
-        <p>
-          Signed in as <strong>{account.label}</strong>
+        <p className={AUTH_SUBTEXT_CLASS}>
+          Signed in as <strong className="text-foreground">{account.label}</strong>
         </p>
       )}
-      {error && <p role="alert">{error}</p>}
-      {changed && <p role="status">Password changed. Other sessions have been signed out.</p>}
+      {error && (
+        <p className={AUTH_ALERT_CLASS} role="alert">
+          {error}
+        </p>
+      )}
+      {changed && (
+        <p className={AUTH_SUBTEXT_CLASS} role="status">
+          Password changed. Other sessions have been signed out.
+        </p>
+      )}
       {changing ? (
-        <Form.Root onFormSubmit={save}>
+        <Form.Root className="flex flex-col gap-3" onFormSubmit={save}>
           <PasswordField
             name="current-password"
             value={current}
@@ -362,8 +387,10 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
             disabled={pending}
           />
           <PasswordField name="new-password" value={next} onChange={setNext} disabled={pending} />
-          <p>Changing your password signs you out on other devices.</p>
-          <Form.Submit className="auth-primary" disabled={!canSave}>
+          <p className={AUTH_SUBTEXT_CLASS}>
+            Changing your password signs you out on other devices.
+          </p>
+          <Form.Submit className={AUTH_PRIMARY_BTN_CLASS} disabled={!canSave}>
             Save password
           </Form.Submit>
         </Form.Root>
@@ -371,7 +398,7 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
         <>
           {!desktop && account?.username && (
             <Button
-              className="auth-social"
+              className={AUTH_BTN_CLASS}
               disabled={pending}
               onClick={() => {
                 setError(undefined)
@@ -382,7 +409,7 @@ export function Account({ api, desktop = false }: { api: AuthApi; desktop?: bool
               Change password
             </Button>
           )}
-          <Button className="auth-primary" disabled={pending} onClick={leave}>
+          <Button className={AUTH_PRIMARY_BTN_CLASS} disabled={pending} onClick={leave}>
             Sign out
           </Button>
         </>

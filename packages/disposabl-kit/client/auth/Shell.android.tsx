@@ -17,7 +17,7 @@ export function Layout() {
       <MobileLayout />
       <div
         aria-hidden="true"
-        className={'mobile-' + system}
+        className={system === 'dark' ? 'scheme-dark' : 'scheme-light'}
         style={{
           position: 'absolute',
           inset: '0 0 auto',
@@ -65,7 +65,13 @@ function Sheet({ children, scheme, dismiss }: PanelProps) {
       role="dialog"
       aria-modal="true"
       aria-label="Account"
-      className={'mobile-' + scheme}
+      className={
+        scheme === 'dark'
+          ? 'scheme-dark [&_.app-logo]:rounded-[20%] [&_.app-logo]:[filter:var(--app-logo-dark-filter,invert(1)_hue-rotate(180deg))]'
+          : scheme === 'light'
+            ? 'scheme-light'
+            : undefined
+      }
       style={{
         position: 'absolute',
         inset: 0,

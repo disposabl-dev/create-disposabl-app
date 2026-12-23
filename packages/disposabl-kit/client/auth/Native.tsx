@@ -17,7 +17,16 @@ import {
 import { authenticationEnabled, mobileCallback } from '../../features'
 import { AppLogo } from '../AppLogo'
 import { FeedbackForm, type FeedbackApi } from '../feedback/Feedback'
-import { Account, AuthForm } from './Form'
+import {
+  AUTH_ALERT_CLASS,
+  AUTH_BODY_CLASS,
+  AUTH_BTN_CLASS,
+  AUTH_HEADING_CLASS,
+  AUTH_PRIMARY_BTN_CLASS,
+  AUTH_SUBTEXT_CLASS,
+  Account,
+  AuthForm,
+} from './Form'
 import type { MobileHomeProps } from '../welcome/Mobile'
 import { deviceKeys, openSession } from './transfer'
 import {
@@ -203,16 +212,16 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
   }, [status, request, take, refresh, setSession])
 
   return (
-    <div className="auth-body">
-      <h2>Sign in on desktop</h2>
+    <div className={AUTH_BODY_CLASS}>
+      <h2 className={AUTH_HEADING_CLASS}>Sign in on desktop</h2>
       {request ? (
         <>
-          <p>
+          <p className={AUTH_SUBTEXT_CLASS}>
             Enter this code in your browser within five minutes. Only approve a computer you trust.
           </p>
-          <strong style={{ fontSize: 28, letterSpacing: 3 }}>{request.code}</strong>
+          <strong className="text-[28px] tracking-[3px]">{request.code}</strong>
           <Button
-            className="auth-primary"
+            className={AUTH_PRIMARY_BTN_CLASS}
             aria-busy={pending}
             disabled={pending}
             onClick={() => open(request.url)}
@@ -220,7 +229,7 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
             Open browser
           </Button>
           <Button
-            className="auth-social"
+            className={AUTH_BTN_CLASS}
             disabled={pending}
             onClick={async () => {
               try {
@@ -237,9 +246,11 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
         </>
       ) : (
         <>
-          <p>Use your browser here or on another device to sign in.</p>
+          <p className={AUTH_SUBTEXT_CLASS}>
+            Use your browser here or on another device to sign in.
+          </p>
           <Button
-            className="auth-primary"
+            className={AUTH_PRIMARY_BTN_CLASS}
             disabled={loading || pending || !config?.enabled}
             onClick={begin}
           >
@@ -247,7 +258,11 @@ function DesktopSignIn({ api, loading, config }: SignInProps) {
           </Button>
         </>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p className={AUTH_ALERT_CLASS} role="alert">
+          {error}
+        </p>
+      )}
     </div>
   )
 }
@@ -268,17 +283,7 @@ function DesktopFeedback({ api }: { api: FeedbackApi }) {
   const [open, setOpen] = useState(false)
   return (
     <Dialog.Root open={open} onOpenChange={setOpen} presentation="adaptive">
-      <Dialog.Trigger
-        style={{
-          minHeight: 44,
-          padding: '10px 18px',
-          border: '1px solid var(--border, var(--secondary))',
-          fontWeight: 600,
-          borderRadius: 'var(--radius, 12px)',
-          backgroundColor: 'transparent',
-          color: 'var(--foreground)',
-        }}
-      >
+      <Dialog.Trigger className="min-h-[44px] cursor-pointer rounded-[var(--radius,12px)] border border-border bg-transparent px-[18px] py-2.5 font-semibold text-foreground">
         Feedback
       </Dialog.Trigger>
       <Panel open={open} dismiss={() => setOpen(false)}>
@@ -389,18 +394,8 @@ function ConnectedHome({
         onOpenSettings={() => setOpen(true)}
         actions={
           customChrome ? undefined : (
-            <div style={{ display: 'flex', flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-              <Dialog.Trigger
-                style={{
-                  minHeight: 44,
-                  padding: '10px 24px',
-                  border: 0,
-                  fontWeight: 600,
-                  borderRadius: 'var(--radius, 12px)',
-                  backgroundColor: 'var(--primary, var(--foreground))',
-                  color: 'var(--primary-foreground, var(--background))',
-                }}
-              >
+            <div className="flex flex-row items-center gap-2">
+              <Dialog.Trigger className="min-h-[44px] cursor-pointer rounded-[var(--radius,12px)] border-0 bg-primary px-6 py-2.5 font-semibold text-primary-foreground">
                 {signedIn ? 'Account' : 'Sign in'}
               </Dialog.Trigger>
               {feedback ? <DesktopFeedback api={feedback} /> : null}

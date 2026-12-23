@@ -1,4 +1,3 @@
-import './welcome.css'
 import {
   One,
   useUserScheme,
@@ -26,7 +25,11 @@ const examples = [
 ] as const
 
 function Headline({ text }: { text: string; paused?: boolean; reduced?: boolean }) {
-  return <h1>{text}</h1>
+  return (
+    <h1 className="m-0 min-h-[36px] text-center text-[clamp(20px,6.25vw,36px)] font-medium leading-[1.25] tracking-[-0.8px]">
+      {text}
+    </h1>
+  )
 }
 
 export function Welcome({
@@ -104,19 +107,21 @@ export function Welcome({
     <SafeArea.View
       style={{ paddingTop: 12, paddingBottom: 14 }}
       aria-hidden={paused}
-      className={'welcome mobile-' + scheme}
+      className={`box-border flex min-h-screen w-full flex-col items-center bg-background font-sans text-foreground ${scheme === 'dark' ? 'scheme-dark [&_.app-logo]:rounded-[20%] [&_.app-logo]:[filter:var(--app-logo-dark-filter,invert(1)_hue-rotate(180deg))]' : 'scheme-light'}`}
     >
-      <header className="welcome-header">
+      <header className="box-border flex min-h-[44px] w-full flex-row items-center gap-[9px] px-[18px]">
         <Button
-          className="welcome-brand"
+          className="flex flex-1 flex-row items-center gap-[9px] border-0 bg-transparent p-0 text-left font-sans text-foreground"
           aria-label={spanish ? 'Inicio' : 'Home'}
           onClick={onExplore}
         >
           <AppLogo size={28} />
-          <strong>{project.name}</strong>
+          <strong className="min-w-0 flex-1 text-[20px] tracking-[-0.5px] wrap-anywhere">
+            {project.name}
+          </strong>
         </Button>
         <Menu.Root>
-          <Menu.Trigger className="welcome-language">
+          <Menu.Trigger className="flex min-h-[39px] flex-row items-center gap-1.5 rounded-[24px] border border-border bg-transparent px-[11px] font-sans text-[13px] font-medium text-foreground">
             <svg
               width={15}
               height={15}
@@ -149,7 +154,7 @@ export function Welcome({
           </Menu.Popup>
         </Menu.Root>
       </header>
-      <div className="welcome-stage">
+      <div className="flex w-full flex-1 flex-col justify-center gap-7">
         <Headline key={headline} text={headline} paused={suspended} reduced={reduced} />
         <div style={{ height: cardHeight, width: '100%' }}>
           <Scroll
@@ -172,13 +177,13 @@ export function Welcome({
             }}
           >
             <div
-              className="welcome-cards"
+              className="flex flex-row items-center"
               style={{ gap, padding: '0 ' + (width - cardWidth) / 2 + 'px' }}
             >
               {examples.map(([image, name], i) => (
                 <Button
                   key={name}
-                  className="welcome-card"
+                  className="flex shrink-0 flex-row items-center overflow-hidden rounded-[26px] border-0 bg-[#101112] p-0"
                   style={{ width: cardWidth, height: cardHeight }}
                   aria-label={name}
                   onClick={() => {
@@ -188,15 +193,18 @@ export function Welcome({
                     scroll.current?.scrollTo({ x: i * stride, y: 0, animated: !reduced })
                   }}
                 >
-                  <img src={image} alt="" />
+                  <img src={image} alt="" className="h-full w-full object-cover" />
                 </Button>
               ))}
             </div>
           </Scroll>
         </div>
       </div>
-      <div className="welcome-footer">
-        <Button className="welcome-continue" onClick={proceed}>
+      <div className="box-border w-full max-w-[460px] px-[21px] text-center">
+        <Button
+          className="flex min-h-[56px] w-full flex-row items-center justify-center rounded-[calc(var(--radius,12px)+5px)] border-0 bg-primary font-sans text-[20px] font-semibold text-primary-foreground"
+          onClick={proceed}
+        >
           {spanish ? 'Continuar' : 'Continue'}
         </Button>
       </div>

@@ -1,4 +1,3 @@
-import './menu.web.css'
 import { ConvexAuthProvider } from '@convex-dev/auth/react'
 import {
   InMemoryStorage,
@@ -11,6 +10,9 @@ import { useCurrent, useDerive } from 'one/values'
 import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { authenticationEnabled } from '../../features'
 import { useAppClient, type AuthApi } from './client'
+
+export const AUTH_MENU_LINK_CLASS =
+  'inline-flex min-h-[44px] items-center rounded-lg px-[15px] text-[15px] font-medium text-inherit no-underline hover:opacity-80'
 
 // Isolate a fresh desktop login from any browser account. Only OAuth state
 // survives the provider redirect, and only in the initiating tab.
@@ -72,13 +74,20 @@ export function WebAuthProvider({ api, children }: { api: AuthApi; children: Rea
 function ConnectedMenu() {
   const { isAuthenticated } = useConvexAuth()
   return (
-    <div className="auth-menu">
+    <div className="flex flex-wrap items-center justify-center gap-2">
       {isAuthenticated ? (
-        <Link href="/sign-in">Account</Link>
+        <Link href="/sign-in" className={AUTH_MENU_LINK_CLASS}>
+          Account
+        </Link>
       ) : (
         <>
-          <Link href="/sign-in">Sign in</Link>
-          <Link href="/get-started" className="auth-cta">
+          <Link href="/sign-in" className={AUTH_MENU_LINK_CLASS}>
+            Sign in
+          </Link>
+          <Link
+            href="/get-started"
+            className={`${AUTH_MENU_LINK_CLASS} bg-primary text-primary-foreground`}
+          >
             Get started
           </Link>
         </>

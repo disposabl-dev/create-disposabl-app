@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@source '../../../packages/disposabl-kit/client';
 
 /*
  * Single-source-of-truth theme tokens for Web, iOS, Android, and macOS.
@@ -87,4 +88,8 @@ html.t_dark {
 /* Keep closed popovers hidden even when styled with Tailwind layout utilities (flex/grid/block). */
 [popover]:not(:popover-open):not([data-open]) {
   display: none;
+}
+
+body:has(.auth-overlay[data-open]) {
+  overflow: hidden;
 }

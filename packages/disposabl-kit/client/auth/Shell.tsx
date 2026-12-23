@@ -20,11 +20,7 @@ export function Panel({ children, scheme }: PanelProps) {
   return (
     <Dialog.Viewport nativeSheet={{ presentationDragIndicator: 'visible' }}>
       <Dialog.Popup
-        className={'mobile-' + scheme}
-        style={{
-          overflowY: 'auto',
-          backgroundColor: 'var(--card, var(--background))',
-        }}
+        className={`overflow-y-auto bg-card ${scheme === 'dark' ? 'scheme-dark [&_.app-logo]:rounded-[20%] [&_.app-logo]:[filter:var(--app-logo-dark-filter,invert(1)_hue-rotate(180deg))]' : scheme === 'light' ? 'scheme-light' : ''}`}
       >
         {children}
       </Dialog.Popup>
