@@ -1,7 +1,7 @@
 # Verify & Ship
 
 - **Feature branch:** Work on a branch off `main`, and add a short user-facing note to `CHANGELOG.md` for visible changes.
-- **Platform checks:**
+- **Platform checks (`disposabl.json` is the source of truth):** Run `one check` for every platform listed in `disposabl.json`'s `platforms` array (e.g. `web`, `ios`, `android`, `macos`):
   ```sh
   cd apps/app && one check && one check --target ios && one check --target android && one check --target macos
   ```

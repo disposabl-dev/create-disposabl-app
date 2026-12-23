@@ -2,16 +2,16 @@
 
 _This page is written for AI coding agents and developers._
 
-Before hand-rolling UI, auth, routing, build scripts, or custom styles, check here first. All kit code comes from `@disposabl/kit` (installed in `node_modules/@disposabl/kit/` — never edit `node_modules/` directly; use `bun patch @disposabl/kit` only if an internal override is truly required).
+Before hand-rolling UI, auth, routing, build scripts, or custom styles, start with [get-started.md](./get-started.md) and check here first. All kit code comes from `@disposabl/kit` (installed in `node_modules/@disposabl/kit/` — never edit `node_modules/` directly; use `bun patch @disposabl/kit` only if an internal override is truly required).
 
 For the full list of bundled guides, see [index.md](./index.md).
 
 ## Identity, icons, and theming
 
-- **App name, bundle ID, scheme, platforms, features** → edit root `disposabl.json` and read via `apps/app/lib/features.ts` / `packages/backend/convex/features.ts` (`resolveFeatures` from `@disposabl/kit/features`). See [setup-and-theme.md](./setup-and-theme.md).
+- **App name, bundle ID, scheme, platforms, orientation, features** → edit root `disposabl.json` (source of truth for platforms and orientation) and read via `apps/app/lib/features.ts` / `packages/backend/convex/features.ts` (`resolveFeatures` from `@disposabl/kit/features`). See [setup-and-theme.md](./setup-and-theme.md).
 - **App icon & favicon** → replace `apps/app/public/app-icon.png` with a **1024×1024 px opaque square PNG** (**hard cap: 1 MB**, ~18% padding, no transparent corners). `apps/app/components/AppLogo.tsx` renders it directly.
 - **Colors, radii, typography** → edit `:root` `light-dark()` tokens in `apps/app/styles/globals.css` (single stylesheet imported once in `apps/app/layout.tsx`).
-- **Buttons, cards, dialogs, sheets, inputs, tabs, menus** → use app-owned `apps/app/components/ui/*` (built on `one/ui` + Tailwind v4). Restyle them freely inside `apps/app/`.
+- **In-page controls (buttons, cards, dialogs, sheets, inputs, segmented tabs, menus)** → use app-owned `apps/app/components/ui/*` (built on `one/ui` + Tailwind v4). Restyle them freely inside `apps/app/`.
 
 ## Auth, settings, feedback, and MCP consent
 
@@ -20,8 +20,8 @@ For the full list of bundled guides, see [index.md](./index.md).
 
 ## Native UI and games
 
-- **Multi-screen navigation, headers, sheets, mobile tap targets, appearance** → read [native-and-games.md](./native-and-games.md) and look up One APIs in `apps/app/.one/docs/`.
-- **2D/3D games, shaders, physics** → use `one/game` + Jolt `Physics` (not flat 2D fallbacks). See [native-and-games.md](./native-and-games.md) and `apps/app/.one/docs/game.md`.
+- **Native bottom tabs & multi-screen navigation** → use route-level `<Tabs>` / `<Stack>` from `'one'` (`apps/app/routes/(tabs)/_layout.tsx`) by default whenever `disposabl.json` includes `ios` or `android`. Read [native-and-games.md](./native-and-games.md) and `apps/app/.one/docs/components-Tabs.md`.
+- **2D/3D games, shaders, physics** → use `one/game` + Jolt `Physics` + `typegpu` (not flat 2D fallbacks). See [native-and-games.md](./native-and-games.md) and `apps/app/.one/docs/game.md`.
 
 ## Content routes, legal compliance, and scripts
 
