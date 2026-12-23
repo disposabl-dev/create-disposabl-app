@@ -22,7 +22,8 @@ Do this before writing app code — native iOS, macOS, and Android builds depend
 ## 2. Styling & Layout
 
 - **One stylesheet:** Edit `:root` `light-dark()` tokens and fonts in `apps/app/styles/globals.css`. It is imported once in `apps/app/layout.tsx` and compiled natively across Web, iOS, Android, and macOS via Tailwind v4.
-- **Native-first UI:** Check `apps/app/.one/docs/` (or `one mcp`) for One APIs. Prefer One's `<Tabs>`, `<Stack>`, `<Stack.Header>`, and `one/ui` controls over hand-rolled web chrome.
+- **Owned UI primitives:** Editable shadcn-style components wrapping `one/ui` live in `apps/app/components/ui/` (with `cn` in `apps/app/lib/utils.ts`). Use and freely restyle them to match your app's own visual identity.
+- **Native-first UI:** Check `apps/app/.one/docs/` (or `one mcp`) for One APIs. Prefer One's `<Tabs>`, `<Stack>`, `<Stack.Header>`, and `apps/app/components/ui/*` (`one/ui`) controls over hand-rolled web chrome.
 - **Open directly into the app:** Make `/` usable immediately on launch while keeping `/login`, `/legal/*`, and `/changelog` working.
 
 ## 3. Verify Before Shipping
