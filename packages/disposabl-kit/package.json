@@ -15,6 +15,7 @@
     "docs",
     "features.ts",
     "one.ts",
+    "payments.ts",
     "routes.ts",
     "eslint.config.mjs",
     "eslint-mcp-ui.mjs",
@@ -25,11 +26,12 @@
     "macos"
   ],
   "scripts": {
-    "lint": "bun check --no-script -p server && bun check --no-script --types bun --skipLibCheck scripts/*.ts one.ts features.ts routes.ts && bun lint --no-script server --report-unused-disable-directives --max-warnings 0"
+    "lint": "bun check --no-script -p server && bun check --no-script --types bun --skipLibCheck scripts/*.ts one.ts features.ts payments.ts routes.ts && bun lint --no-script server --report-unused-disable-directives --max-warnings 0"
   },
   "exports": {
     "./one": "./one.ts",
     "./features": "./features.ts",
+    "./payments": "./payments.ts",
     "./routes": "./routes.ts",
     "./eslint.config": "./eslint.config.mjs",
     "./eslint-mcp-ui": "./eslint-mcp-ui.mjs",
@@ -60,6 +62,7 @@
     "./client/auth/native": "./client/auth/native.tsx",
     "./client/shell": "./client/shell.tsx",
     "./server/auth/*": "./server/auth/*.ts",
+    "./server/payments/*": "./server/payments/*.ts",
     "./server/feedback": "./server/feedback.ts",
     "./server/files/_generated/component.js": "./server/files/_generated/component.ts",
     "./server/files/convex.config.js": "./server/files/convex.config.ts",
@@ -75,6 +78,7 @@
     "./server/lib/platforms.js": "./server/lib/platforms.ts"
   },
   "dependencies": {
+    "@apple/app-store-server-library": "3.1.0",
     "@convex-dev/eslint-plugin": "^6.0.1",
     "@convex-dev/mcp": "0.1.0",
     "@convex-dev/state-machines": "0.2.1",
@@ -83,9 +87,11 @@
     "@modelcontextprotocol/ext-apps": "^2.2.0",
     "@typescript-eslint/eslint-plugin": "^8.77.0",
     "@typescript-eslint/parser": "^8.77.0",
+    "autumn-js": "1.6.183",
     "aws4fetch": "^1.0.20",
     "eslint": "^10.16.0",
-    "globals": "^17.15.1"
+    "globals": "^17.15.1",
+    "jose": "5.10.0"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0"
