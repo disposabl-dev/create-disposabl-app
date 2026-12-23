@@ -4,9 +4,9 @@ import {
   useMobileSocialAuth,
   type ProvidersConfig,
 } from '@disposabl/kit/client/auth/hooks'
-import { AppLogo } from '@disposabl/kit/client/logo'
-import { project } from '@disposabl/kit/features'
 import { useState } from 'react'
+import { project } from '../../lib/features'
+import { AppLogo } from '../AppLogo'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'

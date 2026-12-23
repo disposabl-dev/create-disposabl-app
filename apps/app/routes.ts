@@ -1,8 +1,16 @@
 import type { RouteConfig } from 'one/routes'
-import { accountPaths, changelogPaths, legalPaths, openApiPaths } from '@disposabl/kit/routes'
-import { discoverContentPaths } from '../../packages/disposabl-kit/scripts/docs-build'
+import {
+  changelogPaths,
+  getAccountPaths,
+  getOpenApiPaths,
+  legalPaths,
+} from '@disposabl/kit/routes'
+import { discoverContentPaths } from '@disposabl/kit/scripts/docs-build'
+import { features } from './lib/features'
 
 const { docsPaths, blogPaths } = discoverContentPaths()
+const accountPaths = getAccountPaths(features)
+const openApiPaths = getOpenApiPaths(features)
 const webRoutes = (paths: readonly string[], file: string) =>
   paths.map((path) => ({ kind: 'route' as const, path: path.slice(1), file }))
 

@@ -17,7 +17,7 @@ import { v } from "convex/values";
 import { Linter } from "eslint";
 import tsParser from "@typescript-eslint/parser";
 import { describe, expect, test } from "vitest";
-import { disposablMcpUiPlugin } from "../../disposabl-kit/eslint-mcp-ui.mjs";
+import { disposablMcpUiPlugin } from "@disposabl/kit/eslint-mcp-ui";
 
 const SITE_URL = "https://starter.convex.site";
 const RESOURCE = `${SITE_URL}/mcp`;

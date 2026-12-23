@@ -5,11 +5,6 @@ import type {
   RegisteredQuery,
 } from "convex/server";
 import type { GenericValidator, Infer, ObjectType, PropertyValidators } from "convex/values";
-import {
-  internalAction as action,
-  internalMutation as mutation,
-  internalQuery as query,
-} from "../../../backend/convex/_generated/server";
 
 export type Platforms = boolean | { api?: boolean; mcp?: boolean };
 
@@ -114,7 +109,3 @@ export function createExposedBuilders<
     >,
   };
 }
-
-export const internalQuery = expose(query, "query");
-export const internalMutation = expose(mutation, "mutation");
-export const internalAction = expose(action, "action");

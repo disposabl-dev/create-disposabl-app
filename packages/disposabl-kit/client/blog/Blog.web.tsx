@@ -1,5 +1,4 @@
 import { useDeferredValue, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { project } from '../../features'
 import {
   ContentTopbar,
   KC_BTN_CLASS,
@@ -47,7 +46,7 @@ export function BlogIndexPage({ document: doc }: { document: BlogIndexDocument }
   const featured =
     !query && !selectedTag ? filteredPosts.find((p) => p.featured) ?? filteredPosts[0] ?? null : null
   const remaining = featured ? filteredPosts.filter((p) => p.slug !== featured.slug) : filteredPosts
-  const appName = doc.appName || project.name
+  const appName = doc.appName || 'App'
 
   return (
     <div className={KC_PAGE_CLASS} data-testid="blog-index-view">
@@ -253,7 +252,7 @@ export function BlogPostPage({
   return (
     <div className={KC_PAGE_CLASS} data-testid="blog-post-view">
       <ContentTopbar
-        appName={appName || project.name}
+        appName={appName || 'App'}
         badge="Blog"
         narrow
         actions={

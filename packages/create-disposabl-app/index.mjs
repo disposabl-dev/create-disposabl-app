@@ -225,6 +225,25 @@ try {
   const archive = fileURLToPath(new URL('./starter.tar', import.meta.url))
   execFileSync('tar', ['-xkf', archive], { cwd: target })
 
+  const kitMetaPath = fileURLToPath(new URL('./kit.json', import.meta.url))
+  const kitVersion = existsSync(kitMetaPath)
+    ? JSON.parse(readFileSync(kitMetaPath, 'utf8')).version
+    : 'latest'
+  const kitSpec = process.env.DISPOSABL_KIT_SPEC?.trim() || (kitVersion === 'latest' ? 'latest' : `^${kitVersion}`)
+  for (const pkgRel of ['package.json', 'apps/app/package.json', 'packages/backend/package.json']) {
+    const pkgPath = resolve(target, pkgRel)
+    if (!existsSync(pkgPath)) continue
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    let changed = false
+    for (const field of ['dependencies', 'devDependencies']) {
+      if (pkg[field]?.['@disposabl/kit'] === 'workspace:*') {
+        pkg[field]['@disposabl/kit'] = kitSpec
+        changed = true
+      }
+    }
+    if (changed) writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
+  }
+
   const file = resolve(target, 'disposabl.json')
   const config = JSON.parse(readFileSync(file, 'utf8'))
   const appName = values.name?.trim() || toDisplayName(basename(target))

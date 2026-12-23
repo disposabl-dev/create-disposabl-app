@@ -1,7 +1,5 @@
 import { useRouter } from 'one'
 import { useDeferredValue, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { project } from '../../features'
-import { AppLogo } from '../AppLogo'
 import { filterChangelogDays, filterFullChangelogDays, platformLabel } from './helpers'
 import { PlatformIcon } from './PlatformIcon.web'
 import type { ChangelogDocument, ChangelogEntry, FullChangelogDocument } from './types'
@@ -78,6 +76,7 @@ export interface ChangelogPageProps {
   fullDocument?: FullChangelogDocument<ReactNode> | null
   hasFullCommits?: boolean
   fullMarkdown?: string
+  logo?: ReactNode
 }
 
 export function ChangelogPage({
@@ -86,6 +85,7 @@ export function ChangelogPage({
   fullDocument,
   hasFullCommits = false,
   fullMarkdown,
+  logo,
 }: ChangelogPageProps) {
   const router = useRouter()
   const showTechnical = defaultTechnical
@@ -141,7 +141,7 @@ export function ChangelogPage({
     }
   }
 
-  const appName = document.appName || fullDocument?.appName || project.name
+  const appName = document.appName || fullDocument?.appName || 'App'
 
   return (
     <main
@@ -154,7 +154,7 @@ export function ChangelogPage({
             href="/"
             className="inline-flex items-center gap-2.5 text-[15px] font-semibold tracking-[-0.015em] text-inherit no-underline hover:opacity-80"
           >
-            <AppLogo size={26} />
+            {logo}
             <span>{appName}</span>
           </a>
           {showTechnical && (fullDocument?.days.length ?? 0) > 0 ? (

@@ -1,0 +1,14 @@
+# Verify & Ship
+
+- **Feature branch:** Work on a branch off `main`, and add a short user-facing note to `CHANGELOG.md` for visible changes.
+- **Platform checks:**
+  ```sh
+  cd apps/app && one check && one check --target ios && one check --target android && one check --target macos
+  ```
+- **Repo build & web audit:**
+  ```sh
+  bun run check && bun run lint && bun run build
+  cd apps/app && one verify --json
+  ```
+- **Native runtime:** Verify live iOS & Android with `disposabl devices`, and test native macOS with `one build --target macos` on Apple Silicon.
+- **Kit CLI (`disposabl-kit`):** Run `disposabl-kit --help` for built-in generators (`changelog`, `static-docs`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `eslint-config`).

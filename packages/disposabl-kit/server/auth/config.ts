@@ -1,4 +1,7 @@
 import { convexAuthProvider } from "@convex-dev/auth/server";
-import { authenticationEnabled } from "../../features";
 
-export default { providers: authenticationEnabled ? [convexAuthProvider()] : [] };
+export function createAuthConfig(authenticationEnabled = true) {
+  return { providers: authenticationEnabled ? [convexAuthProvider()] : [] };
+}
+
+export default createAuthConfig(true);

@@ -13,7 +13,6 @@ import {
   type ObjectType,
   type PropertyValidators,
 } from "convex/values";
-import { authenticationEnabled } from "../../features";
 import { requireUserId } from "../lib/auth";
 import { authTables } from "./schema";
 
@@ -26,7 +25,7 @@ async function hash(value: string) {
   return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
-export function createDesktopRequestMachine(enabled = authenticationEnabled) {
+export function createDesktopRequestMachine(enabled = true) {
   return defineMachine(
     authSchema,
     {
@@ -184,7 +183,7 @@ export function desktopAuth(
     mutation: GuardedMutationBuilder;
     query: QueryBuilder<any, "public">;
   },
-  enabled = authenticationEnabled,
+  enabled = true,
 ) {
   const { mutation, query } = builders;
 

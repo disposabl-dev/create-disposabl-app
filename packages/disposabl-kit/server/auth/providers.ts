@@ -1,5 +1,4 @@
 import { httpActionGeneric, type EnvFromDefinition } from "convex/server";
-import { authenticationEnabled, mobileCallback } from "../../features";
 import type { authEnv } from "./install";
 
 type Environment = EnvFromDefinition<typeof authEnv> & { CONVEX_SITE_URL: string };
@@ -24,7 +23,7 @@ function validateOrigin(url: URL) {
   }
 }
 
-export function providerSettings(env: Environment, enabled = authenticationEnabled) {
+export function providerSettings(env: Environment, enabled = true) {
   const url = new URL(env.CONVEX_SITE_URL);
   if (enabled) validateOrigin(url);
   const { origin: site, hostname: host } = url;
@@ -44,18 +43,26 @@ export function providerSettings(env: Environment, enabled = authenticationEnabl
 
 // Convex OAuth accepts HTTP(S) return URLs. Only relay a one-time code to the
 // fixed application scheme. The matching state stays in the initiating app.
-export const mobileReturn = httpActionGeneric(async (_ctx, request) => {
-  if (!authenticationEnabled) return new Response(null, { status: 404 });
-  const params = new URL(request.url).searchParams;
-  const code = params.get("convexAuthCode");
-  const target = new URL(mobileCallback);
-  if (code && /^[A-Za-z0-9_-]{43}$/.test(code)) target.searchParams.set("code", code);
-  else {
-    const cancelled = params.get("convexAuthError") === "access_denied";
-    target.searchParams.set("error", cancelled ? "cancelled" : "failed");
-  }
-  return new Response(null, {
-    status: 302,
-    headers: { Location: target.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+export function createMobileReturn({
+  enabled,
+  mobileCallback,
+}: {
+  enabled: boolean;
+  mobileCallback: string;
+}) {
+  return httpActionGeneric(async (_ctx, request) => {
+    if (!enabled) return new Response(null, { status: 404 });
+    const params = new URL(request.url).searchParams;
+    const code = params.get("convexAuthCode");
+    const target = new URL(mobileCallback);
+    if (code && /^[A-Za-z0-9_-]{43}$/.test(code)) target.searchParams.set("code", code);
+    else {
+      const cancelled = params.get("convexAuthError") === "access_denied";
+      target.searchParams.set("error", cancelled ? "cancelled" : "failed");
+    }
+    return new Response(null, {
+      status: 302,
+      headers: { Location: target.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+    });
   });
-});
+}

@@ -1,7 +1,6 @@
-import { fileURLToPath } from "node:url";
-import { writeStaticDocsAndOpenApi } from "./docs-build";
+import { findRepoRoot, writeStaticDocsAndOpenApi } from "./docs-build";
 
-export const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+export const repoRoot = findRepoRoot();
 
 export function syncStaticDocsAndOpenApi(rootDir = repoRoot) {
   return writeStaticDocsAndOpenApi(rootDir);

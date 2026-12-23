@@ -10,7 +10,7 @@
   "bin": {
     "create-disposabl-app": "index.mjs"
   },
-  "files": ["index.mjs", "starter.tar"],
+  "files": ["index.mjs", "starter.tar", "kit.json"],
   "scripts": {
     "prepack": "node pack.mjs"
   }

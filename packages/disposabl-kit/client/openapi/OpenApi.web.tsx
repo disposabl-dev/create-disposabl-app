@@ -1,5 +1,4 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { project } from '../../features'
 import {
   ContentTopbar,
   KC_BADGE_CLASS,
@@ -541,7 +540,7 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
     }
   }
 
-  const appName = doc.appName || project.name
+  const appName = doc.appName || 'App'
 
   return (
     <div className={KC_PAGE_CLASS} data-testid="openapi-view">

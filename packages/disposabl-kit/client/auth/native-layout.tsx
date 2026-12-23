@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 
 export const isMobilePlatform = true
 
-export function NativeRootLayout() {
+export function NativeRootLayout(_props: { installMacMenu?: boolean }) {
   useEffect(() => {
     // Apply the stored appearance to the system sheet on cold launch.
     try {

@@ -101,8 +101,7 @@ separate secret to collect the result once, decrypts it and rotates the refresh
 token. The request expires after five minutes or five incorrect attempts.
 Native clients use the OS secure store where available and memory otherwise.
 
-Shared [client](../disposabl-kit/client/auth) and [server](../disposabl-kit/server/auth)
-code lives in the kit. Convex entry points and component imports stay in the
+Shared client and server auth code lives in `@disposabl/kit`. Convex entry points and component imports stay in the
 backend for discovery and code generation. The [Bun patch](../../patches/convex-auth.patch)
 for Convex Auth 2.1.0 makes the provider environment declarations optional so
 password-only deployments can start. It also sets the shared minimum for new

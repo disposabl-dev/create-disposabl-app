@@ -1,6 +1,5 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const MD_EXTENSIONS = new Set([".md", ".mdx"]);
 
@@ -122,5 +121,5 @@ export function findRepoRoot(startDir = process.cwd()): string {
     if (parent === dir) break;
     dir = parent;
   }
-  return fileURLToPath(new URL("../../..", import.meta.url));
+  return resolve(startDir);
 }

@@ -1,6 +1,13 @@
 import { NativeAuthProvider } from '@disposabl/kit/client/auth/native'
 import { api } from '../../../packages/backend/convex/_generated/api'
+import { features, project } from '../lib/features'
 
 export default function Layout() {
-  return <NativeAuthProvider auth={api.auth} />
+  return (
+    <NativeAuthProvider
+      auth={api.auth}
+      features={features}
+      installMacMenu={Boolean(project.platforms?.includes('macos'))}
+    />
+  )
 }

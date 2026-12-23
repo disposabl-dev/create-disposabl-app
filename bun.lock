@@ -5,6 +5,7 @@
     "": {
       "name": "disposabl-starter",
       "devDependencies": {
+        "@disposabl/kit": "workspace:*",
         "convex": "^1.51.2",
         "turbo": "2.11.14",
       },
@@ -52,21 +53,25 @@
     },
     "packages/disposabl-kit": {
       "name": "@disposabl/kit",
+      "version": "1.0.0",
+      "bin": {
+        "disposabl-kit": "./bin.mjs",
+      },
       "dependencies": {
+        "@convex-dev/eslint-plugin": "^6.0.1",
         "@convex-dev/mcp": "0.1.0-alpha.0",
         "@convex-dev/state-machines": "0.2.1",
         "@convex-dev/static-hosting": "0.2.2",
-        "@modelcontextprotocol/ext-apps": "^2.2.0",
-        "aws4fetch": "^1.0.20",
-      },
-      "devDependencies": {
-        "@convex-dev/eslint-plugin": "^6.0.1",
         "@eslint/js": "^10.0.1",
-        "@types/bun": "^1.5.0",
+        "@modelcontextprotocol/ext-apps": "^2.2.0",
         "@typescript-eslint/eslint-plugin": "^8.74.0",
         "@typescript-eslint/parser": "^8.74.0",
+        "aws4fetch": "^1.0.20",
         "eslint": "^10.16.0",
         "globals": "^17.14.0",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.5.0",
       },
       "peerDependencies": {
         "@convex-dev/auth": "^2.1.0",

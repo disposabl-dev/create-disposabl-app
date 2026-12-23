@@ -5,12 +5,12 @@ import {
   useWebAuth,
   useWebSocialAuth,
 } from '@disposabl/kit/client/auth/web'
-import { authenticationEnabled, project } from '@disposabl/kit/features'
-import { AppLogo } from '@disposabl/kit/client/logo'
 import { signupPaths } from '@disposabl/kit/routes'
 import { useConvexAuth } from 'convex/react'
 import { Link, usePathname, useRouter } from 'one'
 import { useEffect, useState, type ReactNode } from 'react'
+import { authenticationEnabled, project } from '../../lib/features'
+import { AppLogo } from '../AppLogo'
 import { Badge } from '../ui/badge'
 import { buttonVariants } from '../ui/button'
 import { Card } from '../ui/card'

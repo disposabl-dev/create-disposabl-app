@@ -18,8 +18,14 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { authenticationEnabled } from '../../features'
-import { useAppClient, useCancel, type AuthApi, type Social } from './client'
+import {
+  AuthClientConfigContext,
+  useAppClient,
+  useCancel,
+  type AuthApi,
+  type AuthClientConfig,
+  type Social,
+} from './client'
 import { sealSession } from './transfer'
 
 // Isolate a fresh desktop login from any browser account. Only OAuth state
@@ -54,7 +60,15 @@ export type WebAuthConnection = {
 const Connection = createContext<WebAuthConnection | null>(null)
 export const useWebAuth = () => useContext(Connection)
 
-export function WebAuthProvider({ api, children }: { api: AuthApi; children: ReactNode }) {
+export function WebAuthProvider({
+  api,
+  features,
+  children,
+}: {
+  api: AuthApi
+  features: AuthClientConfig
+  children: ReactNode
+}) {
   const client = useAppClient()
   const { pathname, params } = useRouteValues()
   const device = useCurrent(
@@ -66,8 +80,13 @@ export function WebAuthProvider({ api, children }: { api: AuthApi; children: Rea
   )
   const storage = useMemo(() => (device ? desktopStorage() : undefined), [device])
   const value = useMemo(() => ({ api, storage }), [api, storage])
-  if (!client || (typeof window !== 'undefined' && window.top !== window.self)) return children
-  if (!authenticationEnabled) return <ConvexProvider client={client}>{children}</ConvexProvider>
+  const wrapped = (
+    <AuthClientConfigContext.Provider value={features}>{children}</AuthClientConfigContext.Provider>
+  )
+  if (!client || (typeof window !== 'undefined' && window.top !== window.self)) return wrapped
+  if (!features.authenticationEnabled) {
+    return <ConvexProvider client={client}>{wrapped}</ConvexProvider>
+  }
   return (
     <ConvexAuthProvider
       key={device ?? 'web'}
@@ -76,7 +95,7 @@ export function WebAuthProvider({ api, children }: { api: AuthApi; children: Rea
       storage={storage}
       storageNamespace={device ? client.url + device : undefined}
     >
-      <Connection.Provider value={value}>{children}</Connection.Provider>
+      <Connection.Provider value={value}>{wrapped}</Connection.Provider>
     </ConvexAuthProvider>
   )
 }

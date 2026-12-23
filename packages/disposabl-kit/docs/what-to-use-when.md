@@ -1,0 +1,31 @@
+# What to use when, on Disposabl
+
+_This page is written for AI coding agents and developers._
+
+Before hand-rolling UI, auth, routing, build scripts, or custom styles, check here first. All kit code comes from `@disposabl/kit` (installed in `node_modules/@disposabl/kit/` — never edit `node_modules/` directly; use `bun patch @disposabl/kit` only if an internal override is truly required).
+
+For the full list of bundled guides, see [index.md](./index.md).
+
+## Identity, icons, and theming
+
+- **App name, bundle ID, scheme, platforms, features** → edit root `disposabl.json` and read via `apps/app/lib/features.ts` / `packages/backend/convex/features.ts` (`resolveFeatures` from `@disposabl/kit/features`). See [setup-and-theme.md](./setup-and-theme.md).
+- **App icon & favicon** → replace `apps/app/public/app-icon.png` with a **1024×1024 px opaque square PNG** (**hard cap: 1 MB**, ~18% padding, no transparent corners). `apps/app/components/AppLogo.tsx` renders it directly.
+- **Colors, radii, typography** → edit `:root` `light-dark()` tokens in `apps/app/styles/globals.css` (single stylesheet imported once in `apps/app/layout.tsx`).
+- **Buttons, cards, dialogs, sheets, inputs, tabs, menus** → use app-owned `apps/app/components/ui/*` (built on `one/ui` + Tailwind v4). Restyle them freely inside `apps/app/`.
+
+## Auth, settings, feedback, and MCP consent
+
+- **Headless logic** → `@disposabl/kit/client/auth`, `@disposabl/kit/client/auth/hooks`, `@disposabl/kit/client/auth/web`, `@disposabl/kit/client/auth/native`, `@disposabl/kit/client/feedback`, `@disposabl/kit/client/mcp-consent`.
+- **Editable UI** → `apps/app/components/auth/*`, `apps/app/components/SettingsSheet.tsx`, `apps/app/components/FeedbackDialog.tsx`.
+
+## Native UI and games
+
+- **Multi-screen navigation, headers, sheets, mobile tap targets, appearance** → read [native-and-games.md](./native-and-games.md) and look up One APIs in `apps/app/.one/docs/`.
+- **2D/3D games, shaders, physics** → use `one/game` + Jolt `Physics` (not flat 2D fallbacks). See [native-and-games.md](./native-and-games.md) and `apps/app/.one/docs/game.md`.
+
+## Content routes, legal compliance, and scripts
+
+- **Docs / Blog / Changelog / OpenAPI** → add Markdown to root `docs/`, `blog/`, or `CHANGELOG.md`; `@disposabl/kit/scripts/*` builds static pages, `.md`, `.json`, and `llms.txt`.
+- **Legal URLs** → `@disposabl/kit/routes` exports canonical paths (`/legal/privacy`, `/legal/terms-of-use`, `/legal/delete-account`, `/legal/support` and aliases).
+- **Build & verification scripts** → invoke via `disposabl-kit <command>` (`changelog`, `static-docs`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `eslint-config`). See [verify-and-ship.md](./verify-and-ship.md).
+- **Backend patterns & state machines** → read `packages/backend/node_modules/convex/docs/what-to-use-when.md`.

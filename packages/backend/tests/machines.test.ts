@@ -4,8 +4,8 @@ import {
   listWorkerJobs,
   register as registerStateMachines,
 } from "@convex-dev/state-machines/test";
-import { authenticationEnabled } from "@disposabl/kit/features";
 import { DESKTOP_REQUEST_LIFETIME_MS } from "@disposabl/kit/server/auth/desktop";
+import { authenticationEnabled } from "../convex/features";
 import { convexTest } from "convex-test";
 import { defineSchema, queryGeneric } from "convex/server";
 import { v } from "convex/values";

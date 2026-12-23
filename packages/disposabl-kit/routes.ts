@@ -1,5 +1,3 @@
-import { apiEnabled, authenticationEnabled } from './features'
-
 export type StoreCompliancePageId = 'privacy' | 'terms' | 'delete-account' | 'support'
 
 export interface StoreCompliancePageSpec {
@@ -9,6 +7,11 @@ export interface StoreCompliancePageSpec {
   canonicalPath: string
   aliases: readonly string[]
   storeFields: readonly string[]
+}
+
+export type RouteFeatures = {
+  apiEnabled: boolean
+  authenticationEnabled: boolean
 }
 
 /**
@@ -62,16 +65,30 @@ export const storeCompliancePages: readonly StoreCompliancePageSpec[] = [
 
 // Shared by One's static export and Convex's HTTP router.
 export const signupPaths = ['/sign-up', '/signup', '/get-started']
-export const accountPaths = authenticationEnabled
-  ? [...signupPaths, '/sign-in', '/signin', '/login', '/device', '/connect']
-  : []
 export const changelogPaths = ['/changelog', '/changelog-full']
 export const legalPaths = storeCompliancePages.flatMap((page) => [
   page.canonicalPath,
   ...page.aliases,
 ])
-export const openApiPaths = apiEnabled ? ['/openapi'] : []
-export const webPaths = [...accountPaths, ...changelogPaths, ...legalPaths, ...openApiPaths]
+
+export function getAccountPaths(features: Pick<RouteFeatures, 'authenticationEnabled'>): string[] {
+  return features.authenticationEnabled
+    ? [...signupPaths, '/sign-in', '/signin', '/login', '/device', '/connect']
+    : []
+}
+
+export function getOpenApiPaths(features: Pick<RouteFeatures, 'apiEnabled'>): string[] {
+  return features.apiEnabled ? ['/openapi'] : []
+}
+
+export function getWebPaths(features: RouteFeatures): string[] {
+  return [
+    ...getAccountPaths(features),
+    ...changelogPaths,
+    ...legalPaths,
+    ...getOpenApiPaths(features),
+  ]
+}
 
 export function resolveLegalPage(pathname: string): StoreCompliancePageSpec | undefined {
   const clean = pathname.replace(/\.html$/i, '').replace(/\/+$/, '') || '/'
