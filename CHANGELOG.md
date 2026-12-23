@@ -4,6 +4,15 @@
 
 ## 2026-12-23
 
+### Redesigned sign-in, settings, feedback, and MCP consent screens you fully own
+Platforms: iOS, Android, Mac, Web
+
+Sign-in, mobile settings, bug reporting, and MCP connection screens have been redesigned with clean, modern layouts built on your app's own UI components instead of generic modal overlays—so every app can customize them directly while keeping authentication, OAuth, and submission plumbing handled automatically.
+
+- Replaced web overlay popups on `/login`, `/sign-up`, `/device`, and `/connect` with focused, full-page sign-in and MCP consent cards in `apps/app/components/auth/`.
+- Moved mobile Settings (`apps/app/components/SettingsSheet.tsx`) and Feedback (`apps/app/components/FeedbackDialog.tsx`) into app-owned components built on native `Sheet`, `Dialog`, `Card`, `Avatar`, `DropdownMenu`, `ToggleGroup`, and `Badge`.
+- Extracted all authentication, OAuth, desktop sign-in, purchases, feedback, and MCP consent logic into clean headless hooks and providers inside `@disposabl/kit`.
+
 ### Ready-to-edit native UI components included in every new app
 Platforms: iOS, Android, Mac, Web
 

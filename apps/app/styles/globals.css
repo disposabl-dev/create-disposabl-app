@@ -89,7 +89,3 @@ html.t_dark {
 [popover]:not(:popover-open):not([data-open]) {
   display: none;
 }
-
-body:has(.auth-overlay[data-open]) {
-  overflow: hidden;
-}
