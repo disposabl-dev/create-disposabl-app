@@ -23,14 +23,21 @@ function validateOrigin(url: URL) {
   }
 }
 
+function isCustomSenderHost(host: string): boolean {
+  const normalized = host.toLowerCase();
+  if (!normalized.includes(".") || /^[\d.]+$/.test(normalized)) return false;
+  if (normalized.endsWith(".convex.site") || normalized.endsWith(".convex.cloud")) return false;
+  return true;
+}
+
 export function defaultAuthEmailFrom(
   siteUrl: string,
   appName = "App",
-  fallbackDomain = "disposabl.dev",
+  fallbackDomain?: string,
 ): string {
   const host = new URL(siteUrl).hostname.replace(/^www\./i, "");
-  const domain = host.includes(".") && !/^[\d.]+$/.test(host) ? host : fallbackDomain;
-  return `${appName} <auth@${domain}>`;
+  const domain = isCustomSenderHost(host) ? host : fallbackDomain?.trim();
+  return domain ? `${appName} <auth@${domain}>` : "";
 }
 
 export function emailSenderSettings(
@@ -42,10 +49,14 @@ export function emailSenderSettings(
   const from =
     env.AUTH_EMAIL_FROM?.trim() ||
     defaultAuthEmailFrom(site, options.appName, options.fallbackDomain);
-  return { apiKey, from, configured: !!apiKey };
+  return { apiKey, from, configured: !!apiKey && !!from };
 }
 
-export function providerSettings(env: Environment, enabled = true) {
+export function providerSettings(
+  env: Environment,
+  enabled = true,
+  emailOptions?: { appName?: string; fallbackDomain?: string },
+) {
   const url = new URL(env.CONVEX_SITE_URL);
   if (enabled) validateOrigin(url);
   const { origin: site, hostname: host } = url;
@@ -60,7 +71,7 @@ export function providerSettings(env: Environment, enabled = true) {
     !!env.AUTH_APPLE_KEY_ID?.trim() &&
     !!env.AUTH_APPLE_TEAM_ID?.trim() &&
     !!env.AUTH_APPLE_PRIVATE_KEY?.trim();
-  const email = enabled && !!env.RESEND_API_KEY?.trim();
+  const email = enabled && emailSenderSettings(env, site, emailOptions).configured;
   return { enabled, google, apple, email, site, mobileReturn: site + "/auth/mobile" };
 }
 

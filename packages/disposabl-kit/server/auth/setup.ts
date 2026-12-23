@@ -157,7 +157,7 @@ export function setupAuth(
       site: v.string(),
       mobileReturn: v.string(),
     }),
-    handler: () => settings,
+    handler: () => ({ ...settings, email: false }),
   });
   const account = queryGeneric({
     args: {},
@@ -204,12 +204,13 @@ export function setupEmailPasswordAuth(
   const enabled = options.enabled ?? true;
   const credentials = { email: v.string(), password: v.string() };
   const linkArgs = { emailCode: v.string(), browserSecret: v.string() };
-  const settings = providerSettings(env, enabled);
-  const { google, apple, email: emailConfigured, site } = settings;
-  const sender = emailSenderSettings(env, site, {
+  const emailOptions = {
     appName: options.appName,
     fallbackDomain: options.fallbackDomain,
-  });
+  };
+  const settings = providerSettings(env, enabled, emailOptions);
+  const { google, apple, email: emailConfigured, site } = settings;
+  const sender = emailSenderSettings(env, site, emailOptions);
   const auth = setupConvexAuth({ component: components.auth, accessTokenTtlSeconds: 1800 });
   const emailPassword = setupEmailPassword(auth, {
     component: components.authEmail,
@@ -218,7 +219,7 @@ export function setupEmailPasswordAuth(
       kind: "resend",
       sendEmail: components.resend.lib.sendEmail,
       apiKey: sender.apiKey,
-      from: sender.from,
+      from: sender.from || "App <auth@invalid.local>",
     },
     urls: {
       signUp: `${site}/validate-email`,
