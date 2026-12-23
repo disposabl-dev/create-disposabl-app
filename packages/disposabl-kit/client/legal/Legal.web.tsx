@@ -10,6 +10,7 @@ export type LegalPageConfig = {
   developerName?: string
   supportEmail?: string
   logo?: ReactNode
+  embedded?: boolean
 }
 
 export function LegalAgreement() {
@@ -38,36 +39,44 @@ function LegalPage({
   title,
   appName,
   logo,
+  embedded = false,
   children,
 }: {
   title: string
   appName: string
   logo?: ReactNode
+  embedded?: boolean
   children: ReactNode
 }) {
-  return (
-    <main className={LEGAL_PAGE_CLASS}>
-      <article className={LEGAL_ARTICLE_CLASS}>
+  const article = (
+    <article className={LEGAL_ARTICLE_CLASS}>
+      {embedded ? null : (
         <a href="/" className="inline-flex items-center gap-2.5 font-semibold !no-underline">
           {logo}
           {appName}
         </a>
-        <h1>{title}</h1>
-        {children}
-        <nav className={LEGAL_NAV_CLASS} aria-label="Legal and support">
-          <a href={privacy}>Privacy Policy</a>
-          <a href={terms}>Terms of Use</a>
-          <a href={deleteAccount}>Delete Account</a>
-          <a href={support}>Support</a>
-        </nav>
-      </article>
-    </main>
+      )}
+      <h1>{title}</h1>
+      {children}
+      <nav className={LEGAL_NAV_CLASS} aria-label="Legal and support">
+        <a href={privacy}>Privacy Policy</a>
+        <a href={terms}>Terms of Use</a>
+        <a href={deleteAccount}>Delete Account</a>
+        <a href={support}>Support</a>
+      </nav>
+    </article>
   )
+  return embedded ? article : <main className={LEGAL_PAGE_CLASS}>{article}</main>
 }
 
-export function PrivacyPolicy({ appName, developerName = appName, logo }: LegalPageConfig) {
+export function PrivacyPolicy({
+  appName,
+  developerName = appName,
+  logo,
+  embedded,
+}: LegalPageConfig) {
   return (
-    <LegalPage title="Privacy Policy" appName={appName} logo={logo}>
+    <LegalPage title="Privacy Policy" appName={appName} logo={logo} embedded={embedded}>
       <p>
         This page explains how {appName} (operated by {developerName}) handles information when you
         use an account, upload files, or connect another app.
@@ -101,9 +110,14 @@ export function PrivacyPolicy({ appName, developerName = appName, logo }: LegalP
   )
 }
 
-export function TermsOfUse({ appName, developerName = appName, logo }: LegalPageConfig) {
+export function TermsOfUse({
+  appName,
+  developerName = appName,
+  logo,
+  embedded,
+}: LegalPageConfig) {
   return (
-    <LegalPage title="Terms of Use" appName={appName} logo={logo}>
+    <LegalPage title="Terms of Use" appName={appName} logo={logo} embedded={embedded}>
       <p>
         These terms apply when you use {appName}, provided by {developerName}. If you disagree with
         them, please do not use the service.
@@ -139,6 +153,7 @@ export function DeleteAccountPage({
   developerName = appName,
   supportEmail,
   logo,
+  embedded,
   dataRequest = false,
 }: LegalPageConfig & { dataRequest?: boolean }) {
   return (
@@ -146,6 +161,7 @@ export function DeleteAccountPage({
       title={dataRequest ? 'Data & Account Deletion' : 'Delete Account & Data'}
       appName={appName}
       logo={logo}
+      embedded={embedded}
     >
       <p>
         You can permanently delete your {appName} account (published by {developerName}) or request
@@ -217,9 +233,10 @@ export function SupportPage({
   developerName = appName,
   supportEmail,
   logo,
+  embedded,
 }: LegalPageConfig) {
   return (
-    <LegalPage title="Support" appName={appName} logo={logo}>
+    <LegalPage title="Support" appName={appName} logo={logo} embedded={embedded}>
       <p>
         Need help with {appName} by {developerName}? Here is how to get support with your account,
         subscriptions, and privacy requests.
