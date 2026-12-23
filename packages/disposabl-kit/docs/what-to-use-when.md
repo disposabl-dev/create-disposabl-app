@@ -2,9 +2,9 @@
 
 _This page is written for AI coding agents and developers._
 
-Before hand-rolling UI, auth, routing, build scripts, or custom styles, start with [get-started.md](./get-started.md) and check here first. All kit code comes from `@disposabl/kit` (installed in `node_modules/@disposabl/kit/` — never edit `node_modules/` directly; use `bun patch @disposabl/kit` only if an internal override is truly required).
+Starting a new app or building major features? Read [get-started.md](./get-started.md) first (prerequisite checklist: `disposabl.json` platforms, app vs. game, orientation, native `<Tabs>`, app icon, verification). For targeted edits later, jump straight to the matching guide below or see [index.md](./index.md).
 
-For the full list of bundled guides, see [index.md](./index.md).
+All kit code comes from `@disposabl/kit` (installed in `node_modules/@disposabl/kit/` — never edit `node_modules/` directly; use `bun patch @disposabl/kit` only if an internal override is truly required).
 
 ## Identity, icons, and theming
 
