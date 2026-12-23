@@ -1,4 +1,3 @@
-import '../styles/globals.css'
 import { BlogIndexPage, BlogPostPage } from '@disposabl/kit/client/blog'
 import { docsMarkdownComponents } from '@disposabl/kit/client/docs/components'
 import { apiEnabled, project } from '@disposabl/kit/features'

@@ -5,14 +5,14 @@ import { join, relative, resolve } from 'node:path'
 const ROOT = resolve(import.meta.dir, '../../..')
 const read = (rel: string) => readFileSync(resolve(ROOT, rel), 'utf8')
 
-function findCssFiles(dir: string, out: string[] = []): string[] {
+function findFiles(dir: string, predicate: (name: string) => boolean, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.one' || entry.name === '.git') {
       continue
     }
     const full = join(dir, entry.name)
-    if (entry.isDirectory()) findCssFiles(full, out)
-    else if (entry.name.endsWith('.css')) out.push(relative(ROOT, full).replaceAll('\\', '/'))
+    if (entry.isDirectory()) findFiles(full, predicate, out)
+    else if (predicate(entry.name)) out.push(relative(ROOT, full).replaceAll('\\', '/'))
   }
   return out.sort()
 }
@@ -56,22 +56,22 @@ describe('single-source globals.css native theming', () => {
     expect(globals).not.toContain('--app-')
   })
 
-  test('loads globals.css in every root layout and standalone web entry', () => {
-    for (const entry of [
-      'apps/app/routes/_layout.tsx',
-      'apps/app/routes/_layout.web.tsx',
-      'apps/app/web/_static.web.tsx',
-      'apps/app/web/docs.web.tsx',
-      'apps/app/web/blog.web.tsx',
-      'apps/app/web/openapi.web.tsx',
-    ]) {
-      expect(read(entry)).toContain("import '../styles/globals.css'")
-    }
+  test('imports globals.css once in the root layout (apps/app/layout.tsx) rather than per-route', () => {
+    const rootLayout = read('apps/app/layout.tsx')
+    expect(rootLayout).toContain("import './styles/globals.css'")
+    expect(read('apps/app/routes.ts')).toContain("file: './layout.tsx'")
+
+    const appSourceFiles = findFiles(resolve(ROOT, 'apps/app'), (n) => /\.[cm]?[jt]sx?$/.test(n))
+    const importers = appSourceFiles.filter((rel) => read(rel).includes('globals.css'))
+    expect(importers).toEqual(['apps/app/layout.tsx'])
+
     expect(existsSync(resolve(ROOT, 'apps/app/components/theme.css'))).toBe(false)
+    expect(existsSync(resolve(ROOT, 'apps/app/web/_static.web.tsx'))).toBe(false)
+    expect(existsSync(resolve(ROOT, 'packages/disposabl-kit/client/welcome'))).toBe(false)
   })
 
   test('uses apps/app/styles/globals.css as the single CSS file across the entire repo', () => {
-    expect(findCssFiles(ROOT)).toEqual(['apps/app/styles/globals.css'])
+    expect(findFiles(ROOT, (n) => n.endsWith('.css'))).toEqual(['apps/app/styles/globals.css'])
 
     const mcpBuilder = read('packages/disposabl-kit/scripts/build-mcp-apps.ts')
     expect(mcpBuilder).toContain('styles/globals.css')

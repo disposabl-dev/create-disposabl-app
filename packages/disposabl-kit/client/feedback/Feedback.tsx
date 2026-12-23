@@ -1,7 +1,7 @@
 import { useMutation } from 'convex/react'
 import type { FunctionReference } from 'convex/server'
 import { platform as onePlatform, usePathname } from 'one'
-import { Button, Dialog, TextArea } from 'one/ui'
+import { Button, TextArea } from 'one/ui'
 import { useState } from 'react'
 import { pickFiles, type PickedFile } from './picker'
 
@@ -161,49 +161,5 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
         </Button>
       </div>
     </div>
-  )
-}
-
-export function FeedbackDialog({
-  api,
-  open,
-  onOpenChange,
-}: {
-  api: FeedbackApi
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Viewport
-        className="auth-overlay data-[open]:not-[[open]]:block data-[open]:not-[[open]]:z-[2]"
-        aria-label="Report a bug or feedback"
-      >
-        <Dialog.Backdrop className="bg-[light-dark(rgba(16,26,50,0.38),rgba(1,7,22,0.67))]" />
-        <Dialog.Popup className="relative box-border w-[min(364px,calc(100%-20px-env(safe-area-inset-left)-env(safe-area-inset-right)))] max-w-none max-h-[calc(100%-20px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] overflow-auto overscroll-contain rounded-[calc(var(--radius,12px)+2px)] border border-border bg-card p-[21px] font-sans text-card-foreground shadow-[0_16px_64px_rgba(5,11,26,0.14)] outline-none wrap-anywhere [margin:env(safe-area-inset-top)_env(safe-area-inset-right)_env(safe-area-inset-bottom)_env(safe-area-inset-left)]">
-          {open ? <FeedbackForm api={api} onClose={() => onOpenChange(false)} /> : null}
-        </Dialog.Popup>
-      </Dialog.Viewport>
-    </Dialog.Root>
-  )
-}
-
-export function FeedbackButton({
-  api,
-  className = 'min-h-[44px] cursor-pointer rounded-lg border-0 bg-transparent px-[15px] font-sans text-[15px] font-medium text-inherit hover:opacity-80',
-  label = 'Feedback',
-}: {
-  api: FeedbackApi
-  className?: string
-  label?: string
-}) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <button type="button" className={className} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
-        {label}
-      </button>
-      {open ? <FeedbackDialog api={api} open={open} onOpenChange={setOpen} /> : null}
-    </>
   )
 }

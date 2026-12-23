@@ -1,4 +1,3 @@
-import '../styles/globals.css'
 import { NativeLayout } from '@disposabl/kit/client/auth/native'
 import { api } from '../../../packages/backend/convex/_generated/api'
 

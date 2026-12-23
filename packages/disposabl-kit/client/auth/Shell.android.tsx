@@ -5,9 +5,9 @@ import { addAndroidBackHandler } from 'one/android/back'
 import { Button, Focus } from 'one/ui'
 import { useValue, Values } from 'one/values'
 import type { PanelProps } from './Native'
-import { Layout as MobileLayout } from '../welcome/Mobile'
+import { Layout as MobileLayout } from './Mobile'
 
-export { mobile } from '../welcome/Mobile'
+export { mobile } from './Mobile'
 
 // Android chooses status bar icons from the system theme, even with an in-app override.
 export function Layout() {
@@ -65,13 +65,7 @@ function Sheet({ children, scheme, dismiss }: PanelProps) {
       role="dialog"
       aria-modal="true"
       aria-label="Account"
-      className={
-        scheme === 'dark'
-          ? 'scheme-dark [&_.app-logo]:rounded-[20%] [&_.app-logo]:[filter:var(--app-logo-dark-filter,invert(1)_hue-rotate(180deg))]'
-          : scheme === 'light'
-            ? 'scheme-light'
-            : undefined
-      }
+      className={scheme === 'dark' ? 'scheme-dark' : scheme === 'light' ? 'scheme-light' : undefined}
       style={{
         position: 'absolute',
         inset: 0,

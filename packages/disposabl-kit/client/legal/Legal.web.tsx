@@ -29,31 +29,7 @@ const LEGAL_ARTICLE_CLASS =
   'mx-auto max-w-[40rem] pt-[calc(32px+env(safe-area-inset-top))] pr-[calc(24px+env(safe-area-inset-right))] pb-[calc(48px+env(safe-area-inset-bottom))] pl-[calc(24px+env(safe-area-inset-left))] [&_a]:text-inherit [&_a]:underline [&_a]:underline-offset-2 [&_h1]:mt-10 [&_h1]:mb-3 [&_h1]:text-[clamp(2rem,6vw,2.75rem)] [&_h1]:font-bold [&_h1]:leading-[1.1] [&_h1]:tracking-[-0.04em] [&_h2]:mt-7 [&_h2]:mb-1.5 [&_h2]:text-[1.2rem] [&_h2]:font-semibold [&_h2]:tracking-[-0.02em] [&_p]:m-0 [&_p]:text-muted-foreground [&_ul]:mt-2.5 [&_ul]:mb-0 [&_ul]:list-disc [&_ul]:pl-[1.35rem] [&_ul]:text-muted-foreground [&_ol]:mt-2.5 [&_ol]:mb-0 [&_ol]:list-decimal [&_ol]:pl-[1.35rem] [&_ol]:text-muted-foreground [&_li+li]:mt-1.5'
 const LEGAL_NAV_CLASS = 'mt-9 flex flex-wrap gap-5 border-t border-border pt-5'
 
-function LegalPage({
-  title,
-  embedded = false,
-  children,
-}: {
-  title: string
-  embedded?: boolean
-  children: ReactNode
-}) {
-  if (embedded) {
-    return (
-      <div className={LEGAL_PAGE_CLASS}>
-        <article className={LEGAL_ARTICLE_CLASS}>
-          <h1>{title}</h1>
-          {children}
-          <nav className={LEGAL_NAV_CLASS} aria-label="Legal and support">
-            <a href={privacy}>Privacy Policy</a>
-            <a href={terms}>Terms of Use</a>
-            <a href={deleteAccount}>Delete Account</a>
-            <a href={support}>Support</a>
-          </nav>
-        </article>
-      </div>
-    )
-  }
+function LegalPage({ title, children }: { title: string; children: ReactNode }) {
   return (
     <main className={LEGAL_PAGE_CLASS}>
       <article className={LEGAL_ARTICLE_CLASS}>
@@ -74,9 +50,9 @@ function LegalPage({
   )
 }
 
-export function PrivacyPolicy({ embedded = false }: { embedded?: boolean } = {}) {
+export function PrivacyPolicy() {
   return (
-    <LegalPage title="Privacy Policy" embedded={embedded}>
+    <LegalPage title="Privacy Policy">
       <p>
         This page explains how {project.name} (operated by {developerName}) handles information when
         you use an account, upload files, or connect another app.
@@ -110,9 +86,9 @@ export function PrivacyPolicy({ embedded = false }: { embedded?: boolean } = {})
   )
 }
 
-export function TermsOfUse({ embedded = false }: { embedded?: boolean } = {}) {
+export function TermsOfUse() {
   return (
-    <LegalPage title="Terms of Use" embedded={embedded}>
+    <LegalPage title="Terms of Use">
       <p>
         These terms apply when you use {project.name}, provided by {developerName}. If you disagree
         with them, please do not use the service.
@@ -143,18 +119,9 @@ export function TermsOfUse({ embedded = false }: { embedded?: boolean } = {}) {
   )
 }
 
-export function DeleteAccountPage({
-  embedded = false,
-  dataRequest = false,
-}: {
-  embedded?: boolean
-  dataRequest?: boolean
-} = {}) {
+export function DeleteAccountPage({ dataRequest = false }: { dataRequest?: boolean } = {}) {
   return (
-    <LegalPage
-      title={dataRequest ? 'Data & Account Deletion' : 'Delete Account & Data'}
-      embedded={embedded}
-    >
+    <LegalPage title={dataRequest ? 'Data & Account Deletion' : 'Delete Account & Data'}>
       <p>
         You can permanently delete your {project.name} account (published by {developerName}) or
         request deletion of specific data at any time.
@@ -220,9 +187,9 @@ export function DeleteAccountPage({
   )
 }
 
-export function SupportPage({ embedded = false }: { embedded?: boolean } = {}) {
+export function SupportPage() {
   return (
-    <LegalPage title="Support" embedded={embedded}>
+    <LegalPage title="Support">
       <p>
         Need help with {project.name} by {developerName}? Here is how to get support with your
         account, subscriptions, and privacy requests.

@@ -4,7 +4,7 @@ import project from '../../../disposabl.json'
 
 export default function Home({ actions }: { actions?: ReactNode }) {
   return (
-    <main className="home box-border flex min-h-screen w-full flex-col items-center justify-center bg-background pt-[calc(24px+env(safe-area-inset-top,0px))] pr-[calc(20px+env(safe-area-inset-right,0px))] pb-[calc(24px+env(safe-area-inset-bottom,0px))] pl-[calc(20px+env(safe-area-inset-left,0px))] font-sans text-foreground">
+    <main className="box-border flex min-h-screen w-full flex-col items-center justify-center bg-background pt-[calc(24px+env(safe-area-inset-top,0px))] pr-[calc(20px+env(safe-area-inset-right,0px))] pb-[calc(24px+env(safe-area-inset-bottom,0px))] pl-[calc(20px+env(safe-area-inset-left,0px))] font-sans text-foreground">
       <AppLogo size={72} />
       <h1 className="mt-3 mb-1.5 text-center text-[42px] font-bold tracking-[-1.8px] wrap-anywhere">
         {project.name}

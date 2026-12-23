@@ -1,4 +1,4 @@
-import { Head, MetaTheme, SchemeProvider, Slot } from 'one'
+import { Head, Slot } from 'one'
 import { lazy, Suspense, useState, type ComponentType, type ReactNode } from 'react'
 import { hasBlog, hasDocs } from '../content.generated'
 import { apiEnabled, authenticationEnabled, project } from '../features'
@@ -7,7 +7,7 @@ import type { AuthApi } from './auth/client'
 import type { FeedbackApi } from './feedback/Feedback'
 
 const LazyFeedbackDialog = lazy(() =>
-  import('./feedback/Feedback').then((m) => ({ default: m.FeedbackDialog })),
+  import('./feedback/Dialog.web').then((m) => ({ default: m.FeedbackDialog })),
 )
 
 function WebFeedbackButton({ api }: { api: FeedbackApi }) {
@@ -38,22 +38,9 @@ function WebFeedbackButton({ api }: { api: FeedbackApi }) {
 
 export function WebLayout({ auth }: { auth: AuthApi }) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <head>
-        <meta charSet="utf-8" />
-        <link rel="icon" href="/app-icon.png" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="no-referrer" />
-        <MetaTheme lightColor="#faf9f6" darkColor="#0c1220" />
-      </head>
-      <body>
-        <SchemeProvider>
-          <WebAuthProvider api={auth}>
-            <Slot />
-          </WebAuthProvider>
-        </SchemeProvider>
-      </body>
-    </html>
+    <WebAuthProvider api={auth}>
+      <Slot />
+    </WebAuthProvider>
   )
 }
 

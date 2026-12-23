@@ -27,7 +27,7 @@ import {
   Account,
   AuthForm,
 } from './Form'
-import type { MobileHomeProps } from '../welcome/Mobile'
+import type { MobileHomeProps } from './Mobile'
 import { deviceKeys, openSession } from './transfer'
 import {
   CancelAction,
@@ -40,6 +40,10 @@ import {
 } from './client'
 
 const useMobileScheme = mobile?.useScheme ?? (() => undefined)
+const PRIMARY_ACTION_CLASS =
+  'min-h-[44px] cursor-pointer rounded-[var(--radius,12px)] border-0 bg-primary px-6 py-2.5 font-semibold text-primary-foreground'
+const SECONDARY_ACTION_CLASS =
+  'min-h-[44px] cursor-pointer rounded-[var(--radius,12px)] border border-border bg-transparent px-[18px] py-2.5 font-semibold text-foreground'
 
 function tokenStorage(): TokenStorage {
   const memory = new InMemoryStorage()
@@ -79,7 +83,11 @@ function tokenStorage(): TokenStorage {
   }
 }
 
-type SignInProps = { api: AuthApi; loading: boolean; config?: FunctionReturnType<AuthApi['providers']> }
+type SignInProps = {
+  api: AuthApi
+  loading: boolean
+  config?: FunctionReturnType<AuthApi['providers']>
+}
 
 function MobileSignIn({ api, loading, config }: SignInProps) {
   const [mode, setMode] = useState<Mode>('sign-in')
@@ -273,6 +281,7 @@ export type PanelProps = {
   dismiss: () => void
   children: ReactNode
 }
+
 type HomeOptions = {
   home: ComponentType<MobileHomeProps>
   feedback?: FeedbackApi
@@ -283,9 +292,7 @@ function DesktopFeedback({ api }: { api: FeedbackApi }) {
   const [open, setOpen] = useState(false)
   return (
     <Dialog.Root open={open} onOpenChange={setOpen} presentation="adaptive">
-      <Dialog.Trigger className="min-h-[44px] cursor-pointer rounded-[var(--radius,12px)] border border-border bg-transparent px-[18px] py-2.5 font-semibold text-foreground">
-        Feedback
-      </Dialog.Trigger>
+      <Dialog.Trigger className={SECONDARY_ACTION_CLASS}>Feedback</Dialog.Trigger>
       <Panel open={open} dismiss={() => setOpen(false)}>
         <SafeArea.View
           edges={{ left: 'maximum', right: 'maximum', bottom: 'maximum' }}
@@ -309,34 +316,33 @@ function ConnectedHome({
   const account = useQuery(api.account, signedIn ? {} : 'skip')
   const site = methods?.site
   const scheme = useMobileScheme()
-  const [open, setOpen] = useState(false)
+  const [authOpen, setAuthOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   useEffect(() => {
-    if (mobile) setOpen(false)
+    if (mobile && signedIn) {
+      setAuthOpen(false)
+      setSettingsOpen(false)
+    }
   }, [signedIn])
-  const { action, dismiss } = useDialogClose(() => setOpen(false))
-  if (methods?.enabled === false)
+  const { action, dismiss } = useDialogClose(() => setAuthOpen(false))
+
+  if (methods?.enabled === false) {
     return <OfflineHome home={Home} feedback={feedback} customChrome={customChrome} />
-  const panelContent = open ? (
+  }
+
+  const panelContent = authOpen ? (
     <CancelAction.Provider value={action}>
       <SafeArea.View
         edges={{ left: 'maximum', right: 'maximum', bottom: 'maximum' }}
         style={{ paddingTop: 16, paddingLeft: 16, paddingRight: 16, paddingBottom: 24 }}
       >
         <div
-          style={{
-            position: 'relative',
-            display: 'flex',
-            width: '100%',
-            alignItems: 'center',
-            flexDirection: 'column',
-            paddingTop: mobile ? 22 : 0,
-            marginBottom: 10,
-          }}
+          className={`relative mb-2.5 flex w-full flex-col items-center ${mobile ? 'pt-[22px]' : ''}`}
         >
           <AppLogo />
           <CloseButton onClose={dismiss} scheme={scheme} />
         </div>
-        <div style={{ paddingInline: 6 }}>
+        <div className="px-1.5">
           {signedIn && !loading ? (
             <Account api={api} desktop={!mobile} />
           ) : mobile ? (
@@ -351,21 +357,39 @@ function ConnectedHome({
       </SafeArea.View>
     </CancelAction.Provider>
   ) : null
+
   if (mobile) {
     return (
-      <>
-        <mobile.Screen
-          api={api}
-          home={Home}
-          feedback={feedback}
+      <div className={`flex min-h-screen flex-col ${scheme === 'dark' ? 'scheme-dark' : 'scheme-light'}`}>
+        <Home
           signedIn={signedIn}
           userLabel={account?.label}
-          paused={open}
-          site={site}
-          onLogin={() => setOpen(true)}
-          customChrome={customChrome}
+          scheme={scheme}
+          onOpenLogin={() => setAuthOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          actions={
+            customChrome ? undefined : (
+              <div className="flex flex-row items-center gap-2">
+                <Button className={PRIMARY_ACTION_CLASS} onClick={() => setAuthOpen(true)}>
+                  {signedIn ? 'Account' : 'Sign in'}
+                </Button>
+                <Button className={SECONDARY_ACTION_CLASS} onClick={() => setSettingsOpen(true)}>
+                  Settings
+                </Button>
+              </div>
+            )
+          }
         />
-        {open ? (
+        <mobile.SettingsSheet
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          api={api}
+          feedback={feedback}
+          site={site}
+          signedIn={signedIn}
+          onLogin={() => setAuthOpen(true)}
+        />
+        {authOpen ? (
           <Dialog.Root
             open
             onOpenChange={(next) => {
@@ -378,24 +402,25 @@ function ConnectedHome({
             </Panel>
           </Dialog.Root>
         ) : null}
-      </>
+      </div>
     )
   }
+
   return (
     <Dialog.Root
-      open={open}
-      onOpenChange={(next) => (next ? setOpen(true) : dismiss())}
+      open={authOpen}
+      onOpenChange={(next) => (next ? setAuthOpen(true) : dismiss())}
       presentation="adaptive"
     >
       <Home
         signedIn={signedIn}
         userLabel={account?.label}
-        onOpenLogin={() => setOpen(true)}
-        onOpenSettings={() => setOpen(true)}
+        onOpenLogin={() => setAuthOpen(true)}
+        onOpenSettings={() => setAuthOpen(true)}
         actions={
           customChrome ? undefined : (
             <div className="flex flex-row items-center gap-2">
-              <Dialog.Trigger className="min-h-[44px] cursor-pointer rounded-[var(--radius,12px)] border-0 bg-primary px-6 py-2.5 font-semibold text-primary-foreground">
+              <Dialog.Trigger className={PRIMARY_ACTION_CLASS}>
                 {signedIn ? 'Account' : 'Sign in'}
               </Dialog.Trigger>
               {feedback ? <DesktopFeedback api={feedback} /> : null}
@@ -403,7 +428,7 @@ function ConnectedHome({
           )
         }
       />
-      <Panel open={open} scheme={scheme} dismiss={dismiss}>
+      <Panel open={authOpen} scheme={scheme} dismiss={dismiss}>
         {panelContent}
       </Panel>
     </Dialog.Root>
@@ -411,10 +436,38 @@ function ConnectedHome({
 }
 
 function OfflineHome({ home: Home, feedback, customChrome }: HomeOptions) {
-  return mobile ? (
-    <mobile.Screen home={Home} feedback={feedback} customChrome={customChrome} />
-  ) : (
-    <Home actions={customChrome ? undefined : feedback ? <DesktopFeedback api={feedback} /> : undefined} />
+  const scheme = useMobileScheme()
+  const [settingsOpen, setSettingsOpen] = useState(false)
+
+  if (mobile) {
+    return (
+      <div className={`flex min-h-screen flex-col ${scheme === 'dark' ? 'scheme-dark' : 'scheme-light'}`}>
+        <Home
+          scheme={scheme}
+          onOpenSettings={() => setSettingsOpen(true)}
+          actions={
+            customChrome ? undefined : (
+              <Button className={SECONDARY_ACTION_CLASS} onClick={() => setSettingsOpen(true)}>
+                Settings
+              </Button>
+            )
+          }
+        />
+        <mobile.SettingsSheet
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          feedback={feedback}
+        />
+      </div>
+    )
+  }
+
+  return (
+    <Home
+      actions={
+        customChrome ? undefined : feedback ? <DesktopFeedback api={feedback} /> : undefined
+      }
+    />
   )
 }
 
@@ -430,7 +483,6 @@ export function NativeLayout({ auth }: { auth: AuthApi }) {
   useEffect(() => {
     try {
       if (!One.Updates.isEnabled) return
-
       // Stage verified updates for the next launch. Offline starts use the installed app.
       const download = () => void One.Updates.fetch().catch(() => {})
       download()
