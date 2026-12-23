@@ -192,6 +192,14 @@ describe('plan-release surface & native change detection', () => {
     }
     expect(
       detectNativeChanges({
+        platform: 'ios',
+        changedFiles: ['disposabl.json'],
+        baseManifestText: baseManifest,
+        headProject: { ...project, orientation: 'default' },
+      }),
+    ).toEqual([])
+    expect(
+      detectNativeChanges({
         platform: 'macos',
         changedFiles: ['disposabl.json'],
         baseManifestText: baseManifest,

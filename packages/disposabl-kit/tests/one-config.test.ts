@@ -17,6 +17,7 @@ describe('resolveApp', () => {
     expect(mobile.targets).toEqual(['web', 'android', 'ios'])
     expect(mobile.options.native).not.toBe(false)
     if (mobile.options.native) {
+      expect(mobile.options.native.app.orientation).toBe('default')
       expect(mobile.options.native.app.ios).toEqual({ bundleId: baseProject.id })
       expect(mobile.options.native.app.android).toEqual({ applicationId: baseProject.id })
     }
