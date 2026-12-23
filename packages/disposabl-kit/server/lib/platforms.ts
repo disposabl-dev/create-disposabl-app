@@ -233,8 +233,25 @@ export function createPlatforms(
   const auth = {
     getUserId: (ctx: Pick<ToolCtx, "auth">) => getAuthUserId(ctx as Parameters<typeof getAuthUserId>[0]),
   };
+  const revokeUserApiKeysByName = async (
+    ctx: Pick<ToolCtx, "runQuery" | "runMutation">,
+    args: { userId: string; name: string },
+  ) => {
+    const targetName = args.name.trim().slice(0, 100) || "API key";
+    const grants = await ctx.runQuery(component.grants.list, { userId: args.userId });
+    let revoked = 0;
+    for (const grant of grants) {
+      if (grant.kind !== "apiKey" || grant.name !== targetName) continue;
+      if (await ctx.runMutation(component.grants.revoke, { userId: args.userId, grantId: grant._id })) {
+        revoked++;
+      }
+    }
+    return revoked;
+  };
   return {
     api: { ...server.api(auth), createApiKey: keys.api(auth).createApiKey },
+    internalApi: keys.internalApi(),
+    revokeUserApiKeysByName,
     mcpApps,
     registerRoutes: (http: HttpRouter) => {
       registerMcpRoutesWithApps(http, server, {

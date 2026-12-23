@@ -24,6 +24,7 @@ export default defineSchema({
   files: defineTable({
     userId: v.string(),
     bucket: optional,
+    contentType: optional,
     disposition: optional,
     uploadKey: optional,
     storageId: v.optional(v.id("_storage")),
