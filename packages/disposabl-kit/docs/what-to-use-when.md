@@ -28,4 +28,5 @@ For the full list of bundled guides, see [index.md](./index.md).
 - **Docs / Blog / Changelog / OpenAPI** → add Markdown to root `docs/`, `blog/`, or `CHANGELOG.md`; `@disposabl/kit/scripts/*` builds static pages, `.md`, `.json`, and `llms.txt`.
 - **Legal URLs** → `@disposabl/kit/routes` exports canonical paths (`/legal/privacy`, `/legal/terms-of-use`, `/legal/delete-account`, `/legal/support` and aliases).
 - **Build & verification scripts** → invoke via `disposabl-kit <command>` (`changelog`, `static-docs`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `eslint-config`). See [verify-and-ship.md](./verify-and-ship.md).
+- **Publishing CLI & SDK packages (npm Trusted Publishing)** → read [publishing.md](./publishing.md) for the one-time local `npm login` + `npm trust github` setup before GitHub Actions publishes.
 - **Backend patterns & state machines** → read `packages/backend/node_modules/convex/docs/what-to-use-when.md`.

@@ -10,6 +10,7 @@ Start with [what-to-use-when.md](./what-to-use-when.md) before changing app iden
 - [setup-and-theme.md](./setup-and-theme.md) — `disposabl.json`, 1024×1024 opaque PNG icon (`< 1 MB`), Tailwind v4 `globals.css`, and app-owned `components/ui/*`.
 - [native-and-games.md](./native-and-games.md) — Cross-platform native navigation (`<Tabs>`, `<Stack>`), `useAppScheme()`, platform files, and `one/game` 3D/physics rules.
 - [verify-and-ship.md](./verify-and-ship.md) — 4-target `one check`, `one verify --json`, `disposabl-kit` scripts, `disposabl devices`, and `CHANGELOG.md`.
+- [publishing.md](./publishing.md) — npm Trusted Publishing setup for CLI & SDK packages (plus placeholders for app distribution flows).
 
 ## Paired Framework Docs
 
