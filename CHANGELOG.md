@@ -4,6 +4,14 @@
 
 ## 2026-12-23
 
+### Multi-platform app IDs, Proof v2 contract, and breaking-change guards in `@disposabl/kit`
+Platforms: iOS, Android, Mac, Web
+
+`@disposabl/kit` now supports distinct per-platform bundle IDs (`androidId`, `macosId`), app `version`, custom native modules/plugins in `resolveApp`, breaking-change detection on exposed API/MCP/CLI schemas (`platforms.contract.json`), and the Proof v2 verification contract CLI (`disposabl-kit proof-contract`).
+
+- Added `androidId`, `macosId`, `version`, and optional `androidModules` / `bunPlugins` passthrough to `resolveApp` and `resolveFeatures`.
+- Added `platform-contract` breaking-change detection to `disposabl-kit platforms` and exposed `disposabl-kit proof-contract`.
+
 ### Get-started checklist and `orientation` setting in `disposabl.json`
 Platforms: iOS, Android, Mac, Web
 

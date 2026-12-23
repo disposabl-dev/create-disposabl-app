@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { resolveFeatures } from '../features'
 import { resolveApp } from '../one'
+import { emailFlowPaths, getAccountPaths, getWebPaths } from '../routes'
 
 const baseProject = {
   name: 'Focus Tasks',
@@ -63,5 +65,64 @@ describe('resolveApp', () => {
         orientation: 'upside-down',
       }),
     ).toThrow('disposabl.json: unsupported orientation')
+  })
+
+  test('supports per-platform IDs, version, and custom native module/plugin extras', () => {
+    const prevMac = process.env.DISPOSABL_MACOS_BUILD
+    try {
+      process.env.DISPOSABL_MACOS_BUILD = '1'
+      const resolved = resolveApp(
+        {
+          ...baseProject,
+          androidId: 'com.acme.focus.android',
+          macosId: 'com.acme.focus.mac',
+          version: '2.3.0',
+          platforms: ['web', 'android', 'ios', 'macos'],
+        },
+        {
+          androidModules: {
+            sources: ['native/PlayBilling.kt'],
+            dependencies: ['com.android.billingclient:billing:9.1.0'],
+          },
+        },
+      )
+      expect(resolved.options.app.version).toBe('2.3.0')
+      expect(resolved.options.native).not.toBe(false)
+      if (resolved.options.native) {
+        expect(resolved.options.native.app.ios).toEqual({ bundleId: 'com.acme.focus.mac' })
+        expect(resolved.options.native.app.android).toEqual({ applicationId: 'com.acme.focus.android' })
+        expect(resolved.options.native.androidModules).toEqual({
+          sources: ['native/PlayBilling.kt'],
+          dependencies: ['com.android.billingclient:billing:9.1.0'],
+        })
+      }
+    } finally {
+      if (prevMac === undefined) delete process.env.DISPOSABL_MACOS_BUILD
+      else process.env.DISPOSABL_MACOS_BUILD = prevMac
+    }
+  })
+})
+
+describe('resolveFeatures & routes parity', () => {
+  test('resolves platform IDs, version, paymentsEnabled, and extra account routes', () => {
+    const f = resolveFeatures({
+      ...baseProject,
+      androidId: 'com.acme.android',
+      macosId: 'com.acme.mac',
+      version: '1.5.0',
+      platforms: ['web', 'api'],
+      features: ['payments'],
+    })
+    expect(f.paymentsEnabled).toBe(true)
+    expect(f.billingEnabled).toBe(true)
+    expect(f.authenticationEnabled).toBe(true)
+    expect(f.androidApplicationId).toBe('com.acme.android')
+    expect(f.macosBundleId).toBe('com.acme.mac')
+    expect(f.appVersion).toBe('1.5.0')
+
+    const accountPaths = getAccountPaths(f, [...emailFlowPaths, '/download'])
+    expect(accountPaths).toContain('/validate-email')
+    expect(accountPaths).toContain('/download')
+    expect(getWebPaths(f, ['/download'])).toContain('/download')
   })
 })

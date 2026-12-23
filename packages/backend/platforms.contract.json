@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "operations": [
+    {
+      "path": "feedback/createUploadUrlForAgent",
+      "name": "feedback_createUploadUrlForAgent",
+      "kind": "mutation",
+      "method": "POST",
+      "destructive": false,
+      "platforms": {
+        "api": true,
+        "mcp": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "uploadUrl": {
+            "type": "string"
+          },
+          "maxBytes": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "uploadUrl",
+          "maxBytes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "path": "feedback/report",
+      "name": "feedback_report",
+      "kind": "mutation",
+      "method": "POST",
+      "destructive": false,
+      "platforms": {
+        "api": true,
+        "mcp": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "bug",
+              "feedback"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "human",
+              "agent",
+              "runtime"
+            ]
+          },
+          "platform": {
+            "type": "string"
+          },
+          "context": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "storageId": {
+                  "type": "string",
+                  "description": "ID of a document in \"_storage\""
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "contentType": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "storageId",
+                "filename"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "accepted": {
+            "const": true
+          },
+          "reportId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "accepted",
+          "reportId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "path": "users/me",
+      "name": "users_me",
+      "kind": "query",
+      "method": "GET",
+      "destructive": false,
+      "platforms": {
+        "api": true,
+        "mcp": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "description": "ID of a document in \"users\""
+          },
+          "label": {
+            "type": "string"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "userId",
+          "label",
+          "username"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

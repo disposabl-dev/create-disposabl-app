@@ -45,7 +45,7 @@ function isModule(file: string) {
   return usesKitFunctions || usesLocalFunctions;
 }
 
-function generate() {
+function generate(exitOnFail = false) {
   const modules = [...files.scanSync({ cwd: convex, dot: true })]
     .map(modulePath)
     .filter(isModule)
@@ -71,23 +71,30 @@ function generate() {
     writeFileSync(temporary, source);
     renameSync(temporary, output);
   }
-  generateCliManifest();
+  generateCliManifest(exitOnFail);
 }
 
-function generateCliManifest() {
-  const result = Bun.spawnSync([process.execPath, cliManifestScript], {
+const rawArgs = process.argv.slice(2);
+const isDev = rawArgs.includes("--dev");
+const allowBreaking = rawArgs.includes("--allow-breaking") || rawArgs.includes("--override-breaking");
+const devArgs = rawArgs.filter((a) => a !== "--dev" && a !== "--allow-breaking" && a !== "--override-breaking");
+
+function generateCliManifest(exitOnFail = false) {
+  const cmd = allowBreaking ? [process.execPath, cliManifestScript, "--allow-breaking"] : [process.execPath, cliManifestScript];
+  const result = Bun.spawnSync(cmd, {
     cwd: backend,
     stdout: "inherit",
     stderr: "inherit",
   });
   if (result.exitCode !== 0) {
+    if (exitOnFail) process.exit(result.exitCode || 1);
     throw new Error(`Failed to generate CLI manifest (exit ${result.exitCode}).`);
   }
 }
 
-generate();
+generate(true);
 
-if (process.argv[2] === "--dev") {
+if (isDev) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let needsFull = false;
   const schedule = (full: boolean) => {
@@ -114,7 +121,7 @@ if (process.argv[2] === "--dev") {
   for (const watchedFile of [join(root, "disposabl.json"), resolve(backend, "../cli/package.json")]) {
     if (existsSync(watchedFile)) watchers.push(watch(watchedFile, () => schedule(false)));
   }
-  const child = Bun.spawn(["bunx", "convex", "dev", ...process.argv.slice(3)], {
+  const child = Bun.spawn(["bunx", "convex", "dev", ...devArgs], {
     cwd: backend,
     stdin: "inherit",
     stdout: "inherit",
