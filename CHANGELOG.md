@@ -4,6 +4,14 @@
 
 ## 2026-12-23
 
+### Ready-to-edit native UI components included in every new app
+Platforms: iOS, Android, Mac, Web
+
+Every new app now comes with a complete set of editable, Tailwind-styled UI components built directly on One's native controls—giving you buttons, inputs, dialogs, sheets, menus, pickers, tabs, and toasts ready to use and customize from day one.
+
+- Added 33 editable components in `apps/app/components/ui/` covering actions, form controls, dialogs, bottom sheets, menus, popovers, tooltips, tabs, accordions, toasts, cards, badges, and loading states.
+- Preserved native SwiftUI controls on iOS, Material 3 controls on Android, and native desktop behavior on Mac while styling everything from `apps/app/styles/globals.css`.
+
 ### Single-file theme styling across Web, iOS, Android, and Mac
 Platforms: iOS, Android, Mac, Web
 
