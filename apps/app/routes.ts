@@ -1,10 +1,5 @@
 import type { RouteConfig } from 'one/routes'
-import {
-  changelogPaths,
-  getAccountPaths,
-  getOpenApiPaths,
-  legalPaths,
-} from '@disposabl/kit/routes'
+import { changelogPaths, getAccountPaths, getOpenApiPaths, legalPaths } from '@disposabl/kit/routes'
 import { discoverContentPaths } from '@disposabl/kit/scripts/docs-build'
 import { features } from './lib/features'
 
