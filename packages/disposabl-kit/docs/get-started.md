@@ -2,7 +2,9 @@
 
 Complete these checks before building features so every app ships polished across every target.
 
-1. **Provision or scaffold cleanly:** To provision a hosted Disposabl app (GitHub repo, Convex project, CI/CD, and previews), run `disposabl apps actions create --name "<Name>" --platforms web,android,ios,macos --package-name <id>` (see `disposabl apps actions create --help` for `--features` and icon options, and `disposabl apps update-branding` to sync branding later). For local-only projects, `bun create disposabl-app <dir>` scaffolds the starter directly.
+1. **Disposabl CLI & provisioning (non-blocking):** Check `disposabl whoami` first.
+   - **If signed in:** Provision the hosted app (GitHub repo, Convex project, CI/CD, previews) with `disposabl apps actions create --name "<Name>" --platforms web,android,ios,macos --package-name <id>` (see `disposabl apps actions create --help` and `disposabl apps update-branding`).
+   - **If `disposabl` is not installed or not signed in:** Never block waiting for `disposabl login` — build and verify the local app first (`bun create disposabl-app <dir>`), then let the user sign in afterward (`disposabl login`), create the Disposabl app (`disposabl apps actions create ...`), and push this repo to link and deploy it.
 2. **Treat `disposabl.json` as the source of truth:** Check `platforms` (`web`, `android`, `ios`, `macos`) before designing or scaffolding — keep all default platforms unless the user explicitly asks for specific ones, and set a real `name`, unique reverse-DNS `id`, `scheme`, `iconBackgroundColor`, and `orientation`.
 3. **Assess app vs. game:**
    - **App:** Build with `apps/app/components/ui/*` (`one/ui` + Tailwind v4) and theme tokens in `apps/app/styles/globals.css`.
