@@ -264,7 +264,7 @@ export function detectNativeChanges(options: {
           add("disposabl.json (iconBackgroundColor)");
         }
         if (platform !== "macos") {
-          if ((base.orientation ?? null) !== (headProject.orientation ?? null)) {
+          if ((base.orientation ?? "default") !== (headProject.orientation ?? "default")) {
             add("disposabl.json (orientation)");
           }
           const basePayments = Array.isArray(base.features) && base.features.includes("payments");

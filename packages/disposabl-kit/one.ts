@@ -33,7 +33,7 @@ export function resolveApp({
   scheme,
   icon = "./public/app-icon.png",
   iconBackgroundColor = "#F8F5EF",
-  orientation,
+  orientation = "default",
   platforms = [],
   updates,
 }: Project) {
@@ -45,15 +45,12 @@ export function resolveApp({
       throw new Error(`disposabl.json: unsupported platform "${platform}"`);
     }
   }
-  let resolvedOrientation: Orientation | undefined;
-  if (orientation !== undefined) {
-    if (!isOrientation(orientation)) {
-      throw new Error(
-        `disposabl.json: unsupported orientation "${String(orientation)}" (expected ${orientations.join(", ")})`,
-      );
-    }
-    resolvedOrientation = orientation;
+  if (!isOrientation(orientation)) {
+    throw new Error(
+      `disposabl.json: unsupported orientation "${String(orientation)}" (expected ${orientations.join(", ")})`,
+    );
   }
+  const resolvedOrientation: Orientation = orientation;
 
   const targets = nativeTargets.filter((p) => p === "web" || platforms.includes(p));
   const apple = targets.includes("ios") || targets.includes("macos");
@@ -87,7 +84,7 @@ export function resolveApp({
           ? {
               reactNative: false,
               app: {
-                ...(resolvedOrientation && { orientation: resolvedOrientation }),
+                orientation: resolvedOrientation,
                 ...(ota && { updates: ota }),
                 ...(apple && { ios: { bundleId: id } }),
                 ...(android && { android: { applicationId: id } }),
