@@ -127,19 +127,6 @@ function apiHandler(server: McpServer, op: Operation) {
   });
 }
 
-async function sha256Hex(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function randomApiKey(): string {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  let bin = "";
-  for (const byte of bytes) bin += String.fromCharCode(byte);
-  return `mcp_sk_${btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
-}
-
 export const DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS = [
   "claude.ai",
   "chatgpt.com",
@@ -242,36 +229,15 @@ export function createPlatforms(
   };
   // Personal keys may also grant API-only operations. Never advertise those to OAuth clients.
   const keys = new McpServer(component, { ...resolvedMcpOptions, tools: {}, scopes: keyScopes });
-  const allKeyScopes = Object.keys(keyScopes);
   // The plugin types only auth, but passes the full Convex context including runQuery.
   const auth = {
     getUserId: (ctx: Pick<ToolCtx, "auth">) => getAuthUserId(ctx as Parameters<typeof getAuthUserId>[0]),
-  };
-  const normalizeApiKeyName = (raw: string) => raw.trim().slice(0, 100) || "API key";
-  const createUserApiKey = async (
-    ctx: Pick<ToolCtx, "runMutation">,
-    args: { userId: string; name: string; scopes?: string[] },
-  ) => {
-    const name = normalizeApiKeyName(args.name);
-    const granted = args.scopes ?? allKeyScopes;
-    if (granted.some((scope) => !Object.hasOwn(keyScopes, scope))) {
-      throw new ConvexError("Unknown scope");
-    }
-    const apiKey = randomApiKey();
-    const id = await ctx.runMutation(component.grants.createApiKey, {
-      userId: args.userId,
-      name,
-      scopes: granted,
-      resource: keys.resource,
-      hash: await sha256Hex(apiKey),
-    });
-    return { id, apiKey, origin: keys.siteUrl, url: keys.resource };
   };
   const revokeUserApiKeysByName = async (
     ctx: Pick<ToolCtx, "runQuery" | "runMutation">,
     args: { userId: string; name: string },
   ) => {
-    const targetName = normalizeApiKeyName(args.name);
+    const targetName = args.name.trim().slice(0, 100) || "API key";
     const grants = await ctx.runQuery(component.grants.list, { userId: args.userId });
     let revoked = 0;
     for (const grant of grants) {
@@ -284,7 +250,7 @@ export function createPlatforms(
   };
   return {
     api: { ...server.api(auth), createApiKey: keys.api(auth).createApiKey },
-    createUserApiKey,
+    internalApi: keys.internalApi(),
     revokeUserApiKeysByName,
     mcpApps,
     registerRoutes: (http: HttpRouter) => {
