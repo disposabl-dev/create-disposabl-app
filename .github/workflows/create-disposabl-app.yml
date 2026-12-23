@@ -6,6 +6,7 @@ on:
   pull_request:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency: create-disposabl-app-${{ github.ref }}
@@ -56,6 +57,56 @@ jobs:
           key: one-cli-${{ runner.os }}-${{ steps.one-version.outputs.version }}
           restore-keys: |
             one-cli-${{ runner.os }}-
+      - name: Wait for @disposabl/kit publish when kit changed
+        if: github.event_name == 'push' && github.repository == 'disposabl-dev/create-disposabl-app'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          before="${{ github.event.before }}"
+          range="${before}..${GITHUB_SHA}"
+          if [[ -z "$before" || "$before" =~ ^0+$ ]] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
+            range="HEAD^..HEAD"
+          fi
+          if ! git diff --name-only "$range" | grep -qE '^packages/disposabl-kit/|^\.github/workflows/publish-kit\.yml$'; then
+            echo "No @disposabl/kit changes in this push; continuing immediately."
+            exit 0
+          fi
+          status=""
+          conclusion=""
+          echo "Waiting for publish-kit.yml run for ${GITHUB_SHA} to finish..."
+          for i in $(seq 1 60); do
+            info=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow publish-kit.yml --commit "$GITHUB_SHA" --json status,conclusion --jq '.[0] // empty')
+            if [[ -n "$info" ]]; then
+              status=$(printf '%s' "$info" | jq -r '.status')
+              conclusion=$(printf '%s' "$info" | jq -r '.conclusion')
+              if [[ "$status" == "completed" ]]; then
+                if [[ "$conclusion" == "success" ]]; then
+                  echo "publish-kit.yml succeeded for ${GITHUB_SHA}."
+                  break
+                fi
+                echo "::error::publish-kit.yml finished with conclusion=${conclusion} for ${GITHUB_SHA}; aborting create-disposabl-app release."
+                exit 1
+              fi
+            elif [[ $i -ge 6 ]]; then
+              echo "::error::No publish-kit.yml run found for ${GITHUB_SHA} after 60s."
+              exit 1
+            fi
+            sleep 10
+          done
+          if [[ "$status" != "completed" || "$conclusion" != "success" ]]; then
+            echo "::error::Timed out waiting for publish-kit.yml for ${GITHUB_SHA}."
+            exit 1
+          fi
+          for i in $(seq 1 18); do
+            head=$(npm view @disposabl/kit@latest gitHead --prefer-online 2>/dev/null || true)
+            if [[ "$head" == "$GITHUB_SHA" ]]; then
+              echo "@disposabl/kit@latest now points to ${GITHUB_SHA}."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::notice::@disposabl/kit@latest gitHead did not update to ${GITHUB_SHA} within 3m; continuing to resolve latest published version."
       - name: Resolve @disposabl/kit version and pack tarball for smoke test
         id: kit
         working-directory: packages/disposabl-kit

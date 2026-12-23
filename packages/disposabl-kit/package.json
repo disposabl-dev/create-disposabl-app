@@ -1,6 +1,6 @@
 {
   "name": "@disposabl/kit",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Headless runtime, Convex components, docs/changelog renderers, and build scripts for Disposabl apps.",
   "repository": {
     "type": "git",

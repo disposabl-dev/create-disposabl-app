@@ -90,6 +90,7 @@ Use this for publishing an SDK or shared library package (such as `@disposabl/ki
    npm trust list <sdk-package-name>
    ```
 4. Push to `main` — GitHub Actions runs checks/tests, packs the tarball, verifies its SHA-256 digest, and publishes with `--provenance --access public`.
+5. **Release ordering:** Whenever a commit changes `packages/disposabl-kit/**`, `@disposabl/kit` must finish publishing before `create-disposabl-app` publishes (enforced automatically in `.github/workflows/create-disposabl-app.yml`).
 
 ### Managing & Revoking Trust
 
