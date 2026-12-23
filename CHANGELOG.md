@@ -4,6 +4,14 @@
 
 ## 2026-12-23
 
+### Get-started checklist and `orientation` setting in `disposabl.json`
+Platforms: iOS, Android, Mac, Web
+
+New apps now support setting `"orientation"` (`"portrait"`, `"landscape"`, or `"default"`) directly in `disposabl.json` and ship with a concise prerequisite guide (`get-started.md`) covering platform targeting, app vs. game choices, native iOS/Android bottom tabs, custom app icons, and cross-platform verification.
+
+- Added `orientation` support and validation to `resolveApp` in `@disposabl/kit/one`.
+- Added `node_modules/@disposabl/kit/docs/get-started.md` and tightened `AGENTS.md` and kit guides around `disposabl.json` as the platform source of truth and native `<Tabs>` by default on mobile.
+
 ### App logo fixed on Docs, Blog, and API Reference headers
 Platforms: Web
 

@@ -174,6 +174,32 @@ describe('plan-release surface & native change detection', () => {
     }
   })
 
+  test('triggers mobile native rebuild on orientation-only disposabl.json edit', () => {
+    const baseManifest = JSON.stringify(project)
+    const headProject: ProjectConfig = {
+      ...project,
+      orientation: 'landscape',
+    }
+    for (const platform of ['android', 'ios'] as const) {
+      expect(
+        detectNativeChanges({
+          platform,
+          changedFiles: ['disposabl.json'],
+          baseManifestText: baseManifest,
+          headProject,
+        }),
+      ).toEqual(['disposabl.json (orientation)'])
+    }
+    expect(
+      detectNativeChanges({
+        platform: 'macos',
+        changedFiles: ['disposabl.json'],
+        baseManifestText: baseManifest,
+        headProject,
+      }),
+    ).toEqual([])
+  })
+
   test('end-to-end planRelease skips all native & OTA on backend-only commit, runs parallel OTA on native commit', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'plan-release-test-'))
     const git = (...args: string[]) => {

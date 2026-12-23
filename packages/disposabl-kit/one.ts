@@ -1,4 +1,5 @@
 const nativeTargets = ["web", "android", "ios", "macos"] as const;
+const orientations = ["default", "portrait", "landscape"] as const;
 const supported = [
   ...nativeTargets,
   "api",
@@ -9,12 +10,19 @@ const supported = [
   "codex-plugin",
 ] as const;
 
+type Orientation = (typeof orientations)[number];
+
+function isOrientation(value: string): value is Orientation {
+  return orientations.some((allowed) => allowed === value);
+}
+
 type Project = {
   name: string;
   id: string;
   scheme: string;
   icon?: string;
   iconBackgroundColor?: string;
+  orientation?: string;
   platforms?: string[];
   updates?: { runtimeVersion: string };
 };
@@ -25,6 +33,7 @@ export function resolveApp({
   scheme,
   icon = "./public/app-icon.png",
   iconBackgroundColor = "#F8F5EF",
+  orientation,
   platforms = [],
   updates,
 }: Project) {
@@ -35,6 +44,15 @@ export function resolveApp({
     if (!supported.some((target) => target === platform)) {
       throw new Error(`disposabl.json: unsupported platform "${platform}"`);
     }
+  }
+  let resolvedOrientation: Orientation | undefined;
+  if (orientation !== undefined) {
+    if (!isOrientation(orientation)) {
+      throw new Error(
+        `disposabl.json: unsupported orientation "${String(orientation)}" (expected ${orientations.join(", ")})`,
+      );
+    }
+    resolvedOrientation = orientation;
   }
 
   const targets = nativeTargets.filter((p) => p === "web" || platforms.includes(p));
@@ -69,6 +87,7 @@ export function resolveApp({
           ? {
               reactNative: false,
               app: {
+                ...(resolvedOrientation && { orientation: resolvedOrientation }),
                 ...(ota && { updates: ota }),
                 ...(apple && { ios: { bundleId: id } }),
                 ...(android && { android: { applicationId: id } }),

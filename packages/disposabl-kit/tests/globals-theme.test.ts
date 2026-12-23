@@ -89,19 +89,26 @@ describe('single-source globals.css native theming', () => {
     expect(inlineStyleFiles).toEqual([])
   })
 
-  test('ships AGENTS.md and versioned packages/disposabl-kit/docs with what-to-use-when and index guides', () => {
+  test('ships AGENTS.md and versioned packages/disposabl-kit/docs with get-started, what-to-use-when, and index guides', () => {
     expect(existsSync(resolve(ROOT, 'AGENTS.md'))).toBe(true)
+    expect(existsSync(resolve(ROOT, 'packages/disposabl-kit/docs/get-started.md'))).toBe(true)
     expect(existsSync(resolve(ROOT, 'packages/disposabl-kit/docs/index.md'))).toBe(true)
     expect(existsSync(resolve(ROOT, 'packages/disposabl-kit/docs/what-to-use-when.md'))).toBe(true)
     expect(existsSync(resolve(ROOT, 'packages/disposabl-kit/docs/setup-and-theme.md'))).toBe(true)
     expect(existsSync(resolve(ROOT, '.agents/skills/disposabl/SKILL.md'))).toBe(false)
 
     const agents = read('AGENTS.md')
+    const getStarted = read('packages/disposabl-kit/docs/get-started.md')
     const routing = read('packages/disposabl-kit/docs/what-to-use-when.md')
     const setupDoc = read('packages/disposabl-kit/docs/setup-and-theme.md')
+    expect(agents).toContain('node_modules/@disposabl/kit/docs/get-started.md')
     expect(agents).toContain('node_modules/@disposabl/kit/docs/what-to-use-when.md')
     expect(agents).toContain('node_modules/@disposabl/kit/docs/index.md')
     expect(agents).toContain('apps/app/styles/globals.css')
+    expect(getStarted).toContain('disposabl.json')
+    expect(getStarted).toContain('<Tabs>')
+    expect(getStarted).toContain('orientation')
+    expect(getStarted).toContain('apps/app/public/app-icon.png')
     expect(routing).toContain('setup-and-theme.md')
     expect(setupDoc).toContain('1024×1024')
     expect(setupDoc).toContain('apps/app/public/app-icon.png')
