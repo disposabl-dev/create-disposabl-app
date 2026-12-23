@@ -20,18 +20,16 @@ export function CloseButton({ onClose }: { onClose: () => void; scheme?: string 
       systemImage="xmark"
       bordered={false}
       onPress={onClose}
-      style={{ position: 'absolute', width: 48, height: 48, top: 0, right: 0 }}
+      className="absolute top-0 right-0 h-12 w-12"
     />
   )
 }
 
 export function Panel({ children }: PanelProps) {
   return (
-    <Dialog.Viewport style={{ backgroundColor: 'var(--card, var(--background))' }}>
+    <Dialog.Viewport className="bg-card">
       <Dialog.Backdrop />
-      <Dialog.Popup style={{ overflowY: 'auto', backgroundColor: 'var(--card, var(--background))' }}>
-        {children}
-      </Dialog.Popup>
+      <Dialog.Popup className="overflow-y-auto bg-card">{children}</Dialog.Popup>
     </Dialog.Viewport>
   )
 }

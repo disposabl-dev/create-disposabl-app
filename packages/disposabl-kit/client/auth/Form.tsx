@@ -92,9 +92,8 @@ function PasswordField({
         {name !== 'current-password' && (
           <span
             id={hintId}
-            className="text-xs font-normal text-muted-foreground"
+            className={`text-xs font-normal text-muted-foreground ${newPassword ? 'opacity-100' : 'opacity-0'}`}
             aria-hidden={!newPassword}
-            style={{ opacity: newPassword ? 1 : 0 }}
           >
             {hint}
           </span>

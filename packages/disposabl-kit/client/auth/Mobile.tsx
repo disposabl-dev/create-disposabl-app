@@ -267,7 +267,7 @@ function SettingsSheet({
         <Sheet.Popup
           className={`flex h-[90vh] flex-col bg-muted font-sans text-foreground ${scheme === 'dark' ? 'scheme-dark' : 'scheme-light'}`}
         >
-          <SafeArea.View edges={['left', 'right', 'bottom']} style={{ flex: 1 }}>
+          <SafeArea.View edges={['left', 'right', 'bottom']} className="flex-1">
             <header className="flex min-h-[72px] flex-row items-center justify-between px-[18px] text-[19px]">
               <Sheet.Close className={CIRCLE_BTN_CLASS} aria-label="Close">
                 <Icon name="close" size={22} />
@@ -297,7 +297,7 @@ function SettingsSheet({
                 </Menu.Popup>
               </Menu.Root>
             </header>
-            <Scroll style={{ flex: 1 }}>
+            <Scroll className="flex-1">
               <div className="flex flex-col gap-6 px-[18px] py-5">
                 {reporting && feedback ? (
                   <FeedbackForm api={feedback} onClose={() => setReporting(false)} />

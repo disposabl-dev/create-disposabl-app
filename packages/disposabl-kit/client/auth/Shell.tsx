@@ -11,7 +11,7 @@ export function CloseButton({ onClose }: { onClose: () => void; scheme?: string 
       systemImage="xmark"
       onPress={onClose}
       swiftStyle={{ controlSize: 'large', buttonStyle: 'glass', buttonBorderShape: 'circle' }}
-      style={{ position: 'absolute', width: 48, height: 48, top: 0, right: 0 }}
+      className="absolute top-0 right-0 h-12 w-12"
     />
   )
 }

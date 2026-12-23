@@ -26,19 +26,40 @@ export const Input = ({ onValueChange, onChange, ...rest }: InputHTMLAttributes<
 );
 
 export const Scroll = ({
-  axis = "y", style, contentStyle, children,
+  axis = "y", className, style, contentStyle, children,
 }: {
   axis?: "x" | "y" | "both"; showsHorizontalScrollIndicator?: boolean; showsVerticalScrollIndicator?: boolean;
-  style?: CSSProperties; contentStyle?: CSSProperties; children?: ReactNode;
+  className?: string; style?: CSSProperties; contentStyle?: CSSProperties; children?: ReactNode;
 }) => (
-  <div style={{ overflowX: axis === "x" || axis === "both" ? "auto" : "hidden", overflowY: axis === "y" || axis === "both" ? "auto" : "hidden", ...style }}>
+  <div
+    className={[
+      axis === "x" || axis === "both" ? "overflow-x-auto" : "overflow-x-hidden",
+      axis === "y" || axis === "both" ? "overflow-y-auto" : "overflow-y-hidden",
+      className,
+    ]
+      .filter(Boolean)
+      .join(" ")}
+    style={style}
+  >
     {contentStyle ? <div style={contentStyle}>{children}</div> : children}
   </div>
 );
 
-export const SafeArea = { View: ({ children, style }: { children?: ReactNode; style?: CSSProperties }) => <div style={style}>{children}</div> };
+export const SafeArea = {
+  View: ({ children, className, style }: { children?: ReactNode; className?: string; style?: CSSProperties }) => (
+    <div className={className} style={style}>{children}</div>
+  ),
+};
 export const View = SafeArea.View;
-export const Text = ({ children, style }: { children?: ReactNode; style?: CSSProperties }) => <span style={style}>{children}</span>;
-export const Button = ({ children, onPress, onClick, style, disabled }: { children?: ReactNode; onPress?: () => void; onClick?: () => void; style?: CSSProperties; disabled?: boolean }) => (
-  <button type="button" disabled={disabled} style={style} onClick={onPress ?? onClick}>{children}</button>
+export const Text = ({ children, className, style }: { children?: ReactNode; className?: string; style?: CSSProperties }) => (
+  <span className={className} style={style}>{children}</span>
+);
+export const Button = ({
+  children, onPress, onClick, className, style, disabled,
+}: {
+  children?: ReactNode; onPress?: () => void; onClick?: () => void; className?: string; style?: CSSProperties; disabled?: boolean;
+}) => (
+  <button type="button" disabled={disabled} className={className} style={style} onClick={onPress ?? onClick}>
+    {children}
+  </button>
 );

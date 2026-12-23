@@ -296,7 +296,7 @@ function DesktopFeedback({ api }: { api: FeedbackApi }) {
       <Panel open={open} dismiss={() => setOpen(false)}>
         <SafeArea.View
           edges={{ left: 'maximum', right: 'maximum', bottom: 'maximum' }}
-          style={{ paddingTop: 16, paddingLeft: 20, paddingRight: 20, paddingBottom: 24 }}
+          className="px-5 pt-4 pb-6"
         >
           {open ? <FeedbackForm api={api} onClose={() => setOpen(false)} /> : null}
         </SafeArea.View>
@@ -334,7 +334,7 @@ function ConnectedHome({
     <CancelAction.Provider value={action}>
       <SafeArea.View
         edges={{ left: 'maximum', right: 'maximum', bottom: 'maximum' }}
-        style={{ paddingTop: 16, paddingLeft: 16, paddingRight: 16, paddingBottom: 24 }}
+        className="px-4 pt-4 pb-6"
       >
         <div
           className={`relative mb-2.5 flex w-full flex-col items-center ${mobile ? 'pt-[22px]' : ''}`}
