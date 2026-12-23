@@ -2,7 +2,7 @@ import { iOS } from 'one/ios'
 import { Dialog } from 'one/ui'
 import type { PanelProps } from './Native'
 
-export { Layout, mobile } from '../welcome/Mobile'
+export { Layout, mobile } from './Mobile'
 
 export function CloseButton({ onClose }: { onClose: () => void; scheme?: string }) {
   return (
@@ -20,11 +20,7 @@ export function Panel({ children, scheme }: PanelProps) {
   return (
     <Dialog.Viewport nativeSheet={{ presentationDragIndicator: 'visible' }}>
       <Dialog.Popup
-        className={'mobile-' + scheme}
-        style={{
-          overflowY: 'auto',
-          backgroundColor: 'var(--app-background)',
-        }}
+        className={`overflow-y-auto bg-card ${scheme === 'dark' ? 'scheme-dark' : scheme === 'light' ? 'scheme-light' : ''}`}
       >
         {children}
       </Dialog.Popup>

@@ -1,12 +1,16 @@
-import './feedback.css'
 import { useMutation } from 'convex/react'
 import type { FunctionReference } from 'convex/server'
 import { platform as onePlatform, usePathname } from 'one'
-import { Button, Dialog, TextArea } from 'one/ui'
+import { Button, TextArea } from 'one/ui'
 import { useState } from 'react'
 import { pickFiles, type PickedFile } from './picker'
 
 const MAX_FILES = 5
+
+const FEEDBACK_BTN =
+  'box-border min-h-10 cursor-pointer rounded-[calc(var(--radius,12px)-2px)] border border-input bg-background px-3.5 py-2 font-sans text-sm font-semibold text-foreground hover:enabled:opacity-85 disabled:opacity-55'
+const FEEDBACK_PRIMARY =
+  'box-border min-h-10 cursor-pointer rounded-[calc(var(--radius,12px)-2px)] border-0 bg-primary px-3.5 py-2 font-sans text-sm font-semibold text-primary-foreground hover:enabled:opacity-85 disabled:opacity-55'
 
 export type FeedbackApi = {
   uploadUrl: FunctionReference<'mutation', 'public', Record<string, never>, { uploadUrl: string; maxBytes: number }>
@@ -72,28 +76,45 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
 
   if (reportId) {
     return (
-      <div className="feedback-form">
-        <h2>Thanks for reporting</h2>
-        <p className="feedback-note" role="status">Your report has been queued. Reference: {reportId}</p>
-        <div className="feedback-row feedback-end">
-          <Button className="feedback-btn feedback-primary" onClick={onClose}>Done</Button>
+      <div className="box-border flex w-full flex-col gap-3 font-sans text-foreground">
+        <h2 className="m-0 text-xl font-bold tracking-[-0.4px]">Thanks for reporting</h2>
+        <p className="m-0 text-xs leading-[17px] text-muted-foreground" role="status">
+          Your report has been queued. Reference: {reportId}
+        </p>
+        <div className="flex flex-row items-center justify-end gap-2">
+          <Button className={FEEDBACK_PRIMARY} onClick={onClose}>
+            Done
+          </Button>
         </div>
       </div>
     )
   }
 
   return (
-    <div className="feedback-form">
-      <h2>Report a bug or feedback</h2>
-      <div className="feedback-segment" role="group" aria-label="Report type">
+    <div className="box-border flex w-full flex-col gap-3 font-sans text-foreground">
+      <h2 className="m-0 text-xl font-bold tracking-[-0.4px]">Report a bug or feedback</h2>
+      <div
+        className="flex flex-row items-center gap-1 rounded-[calc(var(--radius,12px)-2px)] border border-border bg-muted p-[3px]"
+        role="group"
+        aria-label="Report type"
+      >
         {(['bug', 'feedback'] as const).map((item) => (
-          <Button key={item} className={kind === item ? 'feedback-active' : undefined} aria-pressed={kind === item} onClick={() => setKind(item)}>
+          <Button
+            key={item}
+            className={
+              kind === item
+                ? 'min-h-[34px] flex-1 cursor-pointer rounded-[calc(var(--radius,12px)-5px)] border border-border bg-card px-2.5 py-1.5 text-sm font-semibold text-foreground'
+                : 'min-h-[34px] flex-1 cursor-pointer rounded-[calc(var(--radius,12px)-5px)] border border-transparent bg-transparent px-2.5 py-1.5 text-sm font-semibold text-muted-foreground'
+            }
+            aria-pressed={kind === item}
+            onClick={() => setKind(item)}
+          >
             {item === 'bug' ? 'Bug' : 'Feedback'}
           </Button>
         ))}
       </div>
       <TextArea
-        className="feedback-input"
+        className="box-border min-h-28 w-full rounded-[calc(var(--radius,12px)-2px)] border border-input bg-background px-3 py-2.5 font-sans text-[15px] leading-[21px] text-foreground placeholder:text-muted-foreground"
         rows={5}
         maxLength={16_000}
         disabled={busy}
@@ -102,58 +123,43 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
         placeholder={kind === 'bug' ? 'What happened and how can we reproduce it?' : 'Share your idea or feedback…'}
         aria-label="Description"
       />
-      <div className="feedback-row feedback-wrap">
-        <Button className="feedback-btn" disabled={busy || files.length >= MAX_FILES} onClick={() => void attach()}>
+      <div className="flex flex-row flex-wrap items-center gap-2">
+        <Button className={FEEDBACK_BTN} disabled={busy || files.length >= MAX_FILES} onClick={() => void attach()}>
           Attach files ({files.length}/{MAX_FILES})
         </Button>
         {files.map((file) => (
-          <div key={file.id} className="feedback-chip">
+          <div
+            key={file.id}
+            className="flex flex-row items-center gap-1.5 rounded-[calc(var(--radius,12px)-3px)] border border-border bg-muted py-1 pr-2 pl-2.5 text-[13px]"
+          >
             <span>{file.name}</span>
-            <Button aria-label={`Remove ${file.name}`} disabled={busy} onClick={() => setFiles((p) => p.filter((x) => x.id !== file.id))}>×</Button>
+            <Button
+              className="min-h-6 min-w-6 cursor-pointer border-0 bg-transparent p-0 text-inherit"
+              aria-label={`Remove ${file.name}`}
+              disabled={busy}
+              onClick={() => setFiles((p) => p.filter((x) => x.id !== file.id))}
+            >
+              ×
+            </Button>
           </div>
         ))}
       </div>
-      <p className="feedback-note">Route and platform are included automatically; secrets are scrubbed.</p>
-      {error ? <p className="feedback-error" role="alert">{error}</p> : null}
-      <div className="feedback-row feedback-end">
-        <Button className="feedback-btn" disabled={busy} onClick={onClose}>Cancel</Button>
-        <Button className="feedback-btn feedback-primary" disabled={!canSubmit} onClick={() => void submit()}>
+      <p className="m-0 text-xs leading-[17px] text-muted-foreground">
+        Route and platform are included automatically; secrets are scrubbed.
+      </p>
+      {error ? (
+        <p className="m-0 text-[13px] text-destructive" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="flex flex-row items-center justify-end gap-2">
+        <Button className={FEEDBACK_BTN} disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button className={FEEDBACK_PRIMARY} disabled={!canSubmit} onClick={() => void submit()}>
           {busy ? 'Sending…' : 'Send'}
         </Button>
       </div>
     </div>
-  )
-}
-
-export function FeedbackDialog({
-  api,
-  open,
-  onOpenChange,
-}: {
-  api: FeedbackApi
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Viewport className="auth-overlay" aria-label="Report a bug or feedback">
-        <Dialog.Backdrop className="auth-backdrop" />
-        <Dialog.Popup className="auth-dialog">
-          {open ? <FeedbackForm api={api} onClose={() => onOpenChange(false)} /> : null}
-        </Dialog.Popup>
-      </Dialog.Viewport>
-    </Dialog.Root>
-  )
-}
-
-export function FeedbackButton({ api, className = 'feedback-trigger', label = 'Feedback' }: { api: FeedbackApi; className?: string; label?: string }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <button type="button" className={className} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
-        {label}
-      </button>
-      {open ? <FeedbackDialog api={api} open={open} onOpenChange={setOpen} /> : null}
-    </>
   )
 }

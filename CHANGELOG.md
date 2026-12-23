@@ -2,6 +2,17 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-23
+
+### Single-file theme styling across Web, iOS, Android, and Mac
+Platforms: iOS, Android, Mac, Web
+
+Every new app now includes a shared theme stylesheet powered by Tailwind CSS so changing colors, fonts, or corner rounding in one file updates your entire app natively across every platform.
+
+- Added `apps/app/styles/globals.css` as the single theme stylesheet with semantic light/dark tokens compiled natively across Web, iPhone, Android, and Mac.
+- Migrated built-in sign-in, settings, feedback, legal, docs, blog, OpenAPI, MCP consent, and changelog screens to Tailwind CSS so they inherit your app's theme automatically with zero separate CSS files.
+- Added a concise quick-start manual (`AGENTS.md` and `.agents/skills/disposabl/SKILL.md`) covering app identity, bundle IDs, 1024×1024 app icons, and cross-platform verification.
+
 ## 2026-12-22
 
 ### Dropdown menus, pickers, and dialogs now stay neatly hidden when closed on the web

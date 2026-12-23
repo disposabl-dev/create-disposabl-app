@@ -3,47 +3,25 @@ import { accountPaths, changelogPaths, legalPaths, openApiPaths } from '@disposa
 import { discoverContentPaths } from '../../packages/disposabl-kit/scripts/docs-build'
 
 const { docsPaths, blogPaths } = discoverContentPaths()
+const webRoutes = (paths: readonly string[], file: string) =>
+  paths.map((path) => ({ kind: 'route' as const, path: path.slice(1), file }))
 
 export default [
-  { kind: 'dir', prefix: '', directory: './routes' },
   {
     kind: 'layout',
-    file: './routes/_layout.web.tsx',
-    children: accountPaths.map((path) => ({
-      kind: 'route' as const,
-      path: path.slice(1),
-      file: './web/account.web.tsx',
-    })),
-  },
-  {
-    kind: 'layout',
-    file: './web/_static.web.tsx',
+    file: './layout.tsx',
     children: [
-      ...changelogPaths.map((path) => ({
-        kind: 'route' as const,
-        path: path.slice(1),
-        file: './web/changelog.web.tsx',
-      })),
-      ...legalPaths.map((path) => ({
-        kind: 'route' as const,
-        path: path.slice(1),
-        file: './web/legal.web.tsx',
-      })),
-      ...openApiPaths.map((path) => ({
-        kind: 'route' as const,
-        path: path.slice(1),
-        file: './web/openapi.web.tsx',
-      })),
-      ...docsPaths.map((path) => ({
-        kind: 'route' as const,
-        path: path.slice(1),
-        file: './web/docs.web.tsx',
-      })),
-      ...blogPaths.map((path) => ({
-        kind: 'route' as const,
-        path: path.slice(1),
-        file: './web/blog.web.tsx',
-      })),
+      { kind: 'dir', prefix: '', directory: './routes' },
+      {
+        kind: 'layout',
+        file: './routes/_layout.web.tsx',
+        children: webRoutes(accountPaths, './web/account.web.tsx'),
+      },
+      ...webRoutes(changelogPaths, './web/changelog.web.tsx'),
+      ...webRoutes(legalPaths, './web/legal.web.tsx'),
+      ...webRoutes(openApiPaths, './web/openapi.web.tsx'),
+      ...webRoutes(docsPaths, './web/docs.web.tsx'),
+      ...webRoutes(blogPaths, './web/blog.web.tsx'),
     ],
   },
 ] satisfies RouteConfig

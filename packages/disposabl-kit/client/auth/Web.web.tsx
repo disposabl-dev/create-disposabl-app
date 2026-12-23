@@ -10,7 +10,18 @@ import { usePathname, useRouter } from 'one'
 import { useEffect, useState } from 'react'
 import { authenticationEnabled } from '../../features'
 import { signupPaths } from '../../routes'
-import { Account, AuthForm, Credentials } from './Form'
+import {
+  AUTH_ALERT_CLASS,
+  AUTH_BODY_CLASS,
+  AUTH_FIELD_CLASS,
+  AUTH_HEADING_CLASS,
+  AUTH_INPUT_CLASS,
+  AUTH_PRIMARY_BTN_CLASS,
+  AUTH_SUBTEXT_CLASS,
+  Account,
+  AuthForm,
+  Credentials,
+} from './Form'
 import { usePageParams, useWebAuth } from './Provider.web'
 import { sealSession } from './transfer'
 import { useCancel, type AuthApi, type Mode } from './client'
@@ -97,20 +108,24 @@ function DesktopApproval({
     return <p role="status">This request has ended. Start again from the desktop app.</p>
   if (!isAuthenticated) {
     return (
-      <div className="auth-body">
-        <p>Sign in for the desktop app. Only continue if you started this request.</p>
+      <div className={AUTH_BODY_CLASS}>
+        <p className={AUTH_SUBTEXT_CLASS}>
+          Sign in for the desktop app. Only continue if you started this request.
+        </p>
         <WebSignIn api={api} initialMode="sign-in" />
       </div>
     )
   }
   return (
-    <div className="auth-body">
-      <h2>Authorize desktop</h2>
-      <p>
-        This will sign the requesting computer in as <strong>{account?.label}</strong>. Only approve
-        a computer you trust.
+    <div className={AUTH_BODY_CLASS}>
+      <h2 className={AUTH_HEADING_CLASS}>Authorize desktop</h2>
+      <p className={AUTH_SUBTEXT_CLASS}>
+        This will sign the requesting computer in as{' '}
+        <strong className="text-foreground">{account?.label}</strong>. Only approve a computer you
+        trust.
       </p>
       <Form.Root
+        className="flex flex-col gap-2.5"
         onFormSubmit={async () => {
           if (!ready) return
           setPending(true)
@@ -134,10 +149,10 @@ function DesktopApproval({
           setPending(false)
         }}
       >
-        <Field.Root className="auth-field" name="code">
+        <Field.Root className={AUTH_FIELD_CLASS} name="code">
           <Field.Label>Code shown in the desktop app</Field.Label>
           <Input
-            className="auth-input"
+            className={AUTH_INPUT_CLASS}
             value={code}
             onValueChange={(value) => setCode(value.replace(/\s/g, '').toUpperCase())}
             autoComplete="off"
@@ -145,8 +160,12 @@ function DesktopApproval({
             required
           />
         </Field.Root>
-        {error && <p role="alert">{error}</p>}
-        <Form.Submit className="auth-primary" disabled={!ready}>
+        {error && (
+          <p className={AUTH_ALERT_CLASS} role="alert">
+            {error}
+          </p>
+        )}
+        <Form.Submit className={AUTH_PRIMARY_BTN_CLASS} disabled={!ready}>
           Authorize desktop
         </Form.Submit>
       </Form.Root>

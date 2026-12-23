@@ -1,4 +1,3 @@
-import '../components/theme.css'
 import { OpenApiPage } from '@disposabl/kit/client/openapi'
 import { project } from '@disposabl/kit/features'
 import { Head, useLoader, watchFile } from 'one'

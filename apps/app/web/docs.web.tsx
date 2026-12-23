@@ -1,4 +1,3 @@
-import '../components/theme.css'
 import { DocsPage } from '@disposabl/kit/client/docs'
 import { docsMarkdownComponents } from '@disposabl/kit/client/docs/components'
 import { apiEnabled, project } from '@disposabl/kit/features'

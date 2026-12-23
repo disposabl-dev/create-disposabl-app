@@ -1,4 +1,3 @@
-import './McpConsent.web.css'
 import { AccountDialog } from './auth/Dialog.web'
 import { AppLogo } from './AppLogo'
 import type { McpServer } from '@convex-dev/mcp'
@@ -19,7 +18,12 @@ export type ConsentProps = {
 
 export function LogoLoading() {
   return (
-    <div className="mcp-loading" role="status" aria-busy="true" aria-label="Loading">
+    <div
+      className="flex items-center justify-center py-7 [&_.app-logo]:animate-pulse"
+      role="status"
+      aria-busy="true"
+      aria-label="Loading"
+    >
       <AppLogo size={40} />
     </div>
   )
@@ -28,7 +32,9 @@ export function LogoLoading() {
 export function ConsentPage({ appName, children }: { appName: string; children: ReactNode }) {
   return (
     <AccountDialog label={'Connect to ' + appName}>
-      <section className="mcp-consent">{children}</section>
+      <section className="text-center text-sm leading-relaxed [&>[role=status]]:grid [&>[role=status]]:min-h-[min(40dvh,280px)] [&>[role=status]]:place-items-center [&>[role=status]]:m-0 [&>[role=status]]:text-muted-foreground [&_h1]:m-0 [&_h1]:text-xl [&_h1]:font-bold [&_h1]:leading-tight [&_h1]:tracking-[-0.025em] [&_p]:mt-2 [&_p]:mb-0 [&_p]:text-muted-foreground [&_strong]:text-foreground">
+        {children}
+      </section>
     </AccountDialog>
   )
 }
@@ -87,23 +93,41 @@ export function McpConsent({ api, appName, requestId, signedOut, account }: Cons
     <>
       <h1>Connect to {appName}</h1>
       <p>
-        Allow <strong><bdi>{client}</bdi></strong> to access your account.
+        Allow{' '}
+        <strong>
+          <bdi>{client}</bdi>
+        </strong>{' '}
+        to access your account.
       </p>
-      {request.scopes.length > 0 && (
-        <details className="mcp-scopes">
-          <summary>Permissions ({request.scopes.length})</summary>
-          <ul>
-            {request.scopes.map(({ name, description }) => (
-              <li key={name}>{description}</li>
+      {account ? <div className="mt-3 text-[13px]">{account}</div> : null}
+      {request.scopes?.length ? (
+        <details className="mt-4 border-y border-border py-2.5 text-left">
+          <summary className="cursor-pointer select-none text-[13px] font-medium text-muted-foreground">
+            Permissions ({request.scopes.length})
+          </summary>
+          <ul className="mt-2 mb-0 list-disc space-y-1 pl-[18px] text-[13px] text-muted-foreground">
+            {request.scopes.map((scope: string) => (
+              <li key={scope}>{scope}</li>
             ))}
           </ul>
         </details>
-      )}
-      <div className="mcp-account">{account}</div>
-      {submission === 'failed' && <p role="alert">Something went wrong. Please try again.</p>}
-      <footer>
-        <Button onClick={() => decide(false)}>Cancel</Button>
-        <Button className="primary" onClick={() => decide(true)}>
+      ) : null}
+      {submission === 'failed' ? (
+        <p className="!text-destructive" role="alert">
+          Couldn’t complete this request. Try again.
+        </p>
+      ) : null}
+      <footer className="mt-5 flex flex-wrap gap-2.5">
+        <Button
+          className="min-h-[44px] flex-1 cursor-pointer rounded-lg border border-border bg-background px-4 py-2.5 font-sans text-sm font-semibold text-foreground hover:opacity-85"
+          onClick={() => void decide(false)}
+        >
+          Cancel
+        </Button>
+        <Button
+          className="min-h-[44px] flex-1 cursor-pointer rounded-lg border-0 bg-primary px-4 py-2.5 font-sans text-sm font-semibold text-primary-foreground hover:opacity-85"
+          onClick={() => void decide(true)}
+        >
           Allow
         </Button>
       </footer>

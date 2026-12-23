@@ -17,8 +17,11 @@
   "dependencies": {
     "@convex-dev/auth": "2.1.0",
     "@disposabl/kit": "workspace:*",
+    "@tailwindcss/postcss": "^4.3.5",
     "convex": "^1.51.2",
+    "postcss": "^8.5.35",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "tailwindcss": "^4.3.5"
   }
 }

@@ -1,13 +1,13 @@
-import { Head, MetaTheme, SchemeProvider, Slot } from 'one'
+import { Head, Slot } from 'one'
 import { lazy, Suspense, useState, type ComponentType, type ReactNode } from 'react'
 import { hasBlog, hasDocs } from '../content.generated'
 import { apiEnabled, authenticationEnabled, project } from '../features'
-import { WebAuthMenu, WebAuthProvider } from './auth/Provider.web'
+import { AUTH_MENU_LINK_CLASS, WebAuthMenu, WebAuthProvider } from './auth/Provider.web'
 import type { AuthApi } from './auth/client'
 import type { FeedbackApi } from './feedback/Feedback'
 
 const LazyFeedbackDialog = lazy(() =>
-  import('./feedback/Feedback').then((m) => ({ default: m.FeedbackDialog })),
+  import('./feedback/Dialog.web').then((m) => ({ default: m.FeedbackDialog })),
 )
 
 function WebFeedbackButton({ api }: { api: FeedbackApi }) {
@@ -17,7 +17,7 @@ function WebFeedbackButton({ api }: { api: FeedbackApi }) {
     <>
       <button
         type="button"
-        className="feedback-trigger"
+        className="min-h-[44px] cursor-pointer rounded-lg border-0 bg-transparent px-[15px] font-sans text-[15px] font-medium text-inherit hover:opacity-80"
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => {
@@ -38,22 +38,9 @@ function WebFeedbackButton({ api }: { api: FeedbackApi }) {
 
 export function WebLayout({ auth }: { auth: AuthApi }) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <head>
-        <meta charSet="utf-8" />
-        <link rel="icon" href="/app-icon.png" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="no-referrer" />
-        <MetaTheme lightColor="#f8f7f5" darkColor="#000000" />
-      </head>
-      <body>
-        <SchemeProvider>
-          <WebAuthProvider api={auth}>
-            <Slot />
-          </WebAuthProvider>
-        </SchemeProvider>
-      </body>
-    </html>
+    <WebAuthProvider api={auth}>
+      <Slot />
+    </WebAuthProvider>
   )
 }
 
@@ -72,11 +59,23 @@ export function WebHomePage({
       <Home
         actions={
           authenticationEnabled || feedback || hasDocs || hasBlog || apiEnabled ? (
-            <div className="auth-menu">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {authenticationEnabled ? <WebAuthMenu /> : null}
-              {hasDocs ? <a href="/docs">Docs</a> : null}
-              {hasBlog ? <a href="/blog">Blog</a> : null}
-              {apiEnabled ? <a href="/openapi">API</a> : null}
+              {hasDocs ? (
+                <a href="/docs" className={AUTH_MENU_LINK_CLASS}>
+                  Docs
+                </a>
+              ) : null}
+              {hasBlog ? (
+                <a href="/blog" className={AUTH_MENU_LINK_CLASS}>
+                  Blog
+                </a>
+              ) : null}
+              {apiEnabled ? (
+                <a href="/openapi" className={AUTH_MENU_LINK_CLASS}>
+                  API
+                </a>
+              ) : null}
               {feedback ? <WebFeedbackButton api={feedback} /> : null}
             </div>
           ) : undefined

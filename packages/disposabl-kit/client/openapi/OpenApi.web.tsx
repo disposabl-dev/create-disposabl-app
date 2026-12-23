@@ -1,7 +1,17 @@
-import './OpenApi.web.css'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { project } from '../../features'
-import { ContentTopbar, SearchIcon } from '../content/Topbar.web'
+import {
+  ContentTopbar,
+  KC_BADGE_CLASS,
+  KC_BTN_CLASS,
+  KC_BTN_PRIMARY_CLASS,
+  KC_DRAWER_BACKDROP_CLASS,
+  KC_HIDE_MOBILE_CLASS,
+  KC_KBD_CLASS,
+  KC_NAV_LINK_CLASS,
+  KC_PAGE_CLASS,
+  SearchIcon,
+} from '../content/Topbar.web'
 import {
   buildCurlSnippet,
   buildExampleInput,
@@ -19,22 +29,70 @@ const SESSION_KEY_STORAGE = 'disposabl_openapi_bearer'
 
 const stripApiPrefix = (path: string) => path.replace(/^\/api(?=\/|$)/, '') || '/'
 
+const OA_META_CARD_CLASS =
+  'flex min-w-0 flex-col gap-1.5 rounded-[var(--radius,12px)] border border-border bg-card px-3.5 py-3'
+const OA_META_LABEL_CLASS =
+  'text-[11px] font-semibold tracking-[0.04em] text-muted-foreground uppercase'
+const OA_INLINE_INPUT_CLASS =
+  'h-9 min-w-0 flex-1 rounded-lg border border-border bg-muted px-2.5 font-mono text-[12.5px] text-foreground outline-none focus:border-foreground'
+const OA_INLINE_LINK_CLASS =
+  'inline-flex min-h-8 items-center rounded-lg border border-border bg-muted px-2.5 font-mono text-xs text-foreground no-underline hover:border-input'
+const OA_PILL_BASE =
+  'inline-flex h-8 cursor-pointer items-center rounded-full border px-2.5 font-sans text-xs font-semibold'
+const OA_PILL_INACTIVE = `${OA_PILL_BASE} border-border bg-transparent text-muted-foreground hover:border-input hover:text-foreground`
+const OA_PILL_ACTIVE = `${OA_PILL_BASE} border-transparent bg-primary text-primary-foreground`
+const OA_SUBHEAD_CLASS =
+  'm-0 mb-1.5 text-[11.5px] font-semibold tracking-[0.04em] text-muted-foreground uppercase'
+const OA_SCHEMA_BOX_CLASS =
+  'overflow-hidden rounded-[var(--radius,12px)] border border-border bg-card'
+const OA_SCHEMA_ROW_CLASS =
+  'flex flex-col gap-[3px] border-b border-border px-[13px] py-[9px] last:border-b-0'
+
+function methodBadgeClass(method: string, large = false) {
+  const m = method.toLowerCase()
+  const size = large
+    ? 'h-6 min-w-[52px] px-2 text-[11.5px]'
+    : 'h-5 min-w-[44px] px-1.5 text-[10.5px]'
+  const color =
+    m === 'get'
+      ? 'bg-[light-dark(#e9f5ee,#0f261b)] text-[light-dark(#146c43,#34d399)]'
+      : m === 'post'
+        ? 'bg-[light-dark(#eef4ff,#11203a)] text-[light-dark(#1d4ed8,#60a5fa)]'
+        : m === 'put' || m === 'patch'
+          ? 'bg-[light-dark(#fef6e4,#30220b)] text-[light-dark(#9a4d04,#fbbf24)]'
+          : m === 'delete'
+            ? 'bg-[light-dark(#fef1f2,#311519)] text-destructive'
+            : 'bg-muted text-muted-foreground'
+  return `inline-flex shrink-0 items-center justify-center rounded-md font-mono font-bold tracking-[0.02em] ${size} ${color}`
+}
+
 function SchemaTree({ schema, depth = 0 }: { schema?: OpenApiJsonSchema; depth?: number }) {
-  if (!schema) return <div className="oa-schema-primitive">any</div>
+  if (!schema) {
+    return <div className="px-[13px] py-[9px] font-mono text-[12.5px] text-muted-foreground">any</div>
+  }
   if (schema.type === 'object' && schema.properties && Object.keys(schema.properties).length > 0) {
     const required = new Set(schema.required ?? [])
     return (
       <div>
         {Object.entries(schema.properties).map(([name, prop]) => (
-          <div key={name} className="oa-schema-row">
-            <div className="oa-schema-row-head">
-              <span className="oa-field-name">{name}</span>
-              <span className="oa-field-type">{formatSchemaType(prop)}</span>
-              {required.has(name) ? <span className="oa-field-req">required</span> : null}
+          <div key={name} className={OA_SCHEMA_ROW_CLASS}>
+            <div className="flex flex-wrap items-baseline gap-[7px]">
+              <span className="font-mono text-[12.5px] font-semibold text-foreground">{name}</span>
+              <span className="font-mono text-xs text-muted-foreground">
+                {formatSchemaType(prop)}
+              </span>
+              {required.has(name) ? (
+                <span className="text-[11px] font-semibold text-destructive">required</span>
+              ) : null}
             </div>
-            {prop.description ? <p className="oa-field-desc">{prop.description}</p> : null}
-            {depth < 2 && prop.type === 'object' && prop.properties && Object.keys(prop.properties).length > 0 ? (
-              <div className="oa-schema-nested">
+            {prop.description ? (
+              <p className="m-0 text-[13px] text-muted-foreground">{prop.description}</p>
+            ) : null}
+            {depth < 2 &&
+            prop.type === 'object' &&
+            prop.properties &&
+            Object.keys(prop.properties).length > 0 ? (
+              <div className="mt-1.5 border-l-2 border-border pl-3">
                 <SchemaTree schema={prop} depth={depth + 1} />
               </div>
             ) : null}
@@ -43,7 +101,7 @@ function SchemaTree({ schema, depth = 0 }: { schema?: OpenApiJsonSchema; depth?:
             prop.items?.type === 'object' &&
             prop.items.properties &&
             Object.keys(prop.items.properties).length > 0 ? (
-              <div className="oa-schema-nested">
+              <div className="mt-1.5 border-l-2 border-border pl-3">
                 <SchemaTree schema={prop.items} depth={depth + 1} />
               </div>
             ) : null}
@@ -52,7 +110,11 @@ function SchemaTree({ schema, depth = 0 }: { schema?: OpenApiJsonSchema; depth?:
       </div>
     )
   }
-  return <div className="oa-schema-primitive">{formatSchemaType(schema)}</div>
+  return (
+    <div className="px-[13px] py-[9px] font-mono text-[12.5px] text-muted-foreground">
+      {formatSchemaType(schema)}
+    </div>
+  )
 }
 
 function EndpointPanel({
@@ -66,13 +128,20 @@ function EndpointPanel({
 }) {
   const [tab, setTab] = useState<'curl' | 'ts' | 'python' | 'response' | 'try'>('curl')
   const [copied, setCopied] = useState(false)
-  const [payloadText, setPayloadText] = useState(() => JSON.stringify(buildExampleInput(endpoint), null, 2))
+  const [payloadText, setPayloadText] = useState(() =>
+    JSON.stringify(buildExampleInput(endpoint), null, 2),
+  )
   const [sending, setSending] = useState(false)
-  const [result, setResult] = useState<{ status: number; durationMs: number; body: string } | null>(null)
+  const [result, setResult] = useState<{ status: number; durationMs: number; body: string } | null>(
+    null,
+  )
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const exampleResponse = useMemo(
-    () => (endpoint.responseSchema ? JSON.stringify(buildExampleValue(endpoint.responseSchema, 0), null, 2) : null),
+    () =>
+      endpoint.responseSchema
+        ? JSON.stringify(buildExampleValue(endpoint.responseSchema, 0), null, 2)
+        : null,
     [endpoint.responseSchema],
   )
 
@@ -154,16 +223,24 @@ function EndpointPanel({
   ] as const
 
   return (
-    <div className="oa-panel">
-      <div className="oa-panel-tabs">
-        <div className="oa-tab-group" role="tablist" aria-label={`Examples for ${endpoint.path}`}>
+    <div className="min-w-0 self-start overflow-hidden rounded-[14px] border border-border bg-muted">
+      <div className="flex items-center justify-between gap-1.5 border-b border-border bg-card px-[9px] py-[7px]">
+        <div
+          className="flex flex-wrap items-center gap-0.5"
+          role="tablist"
+          aria-label={`Examples for ${endpoint.path}`}
+        >
           {tabs.map(([id, label]) => (
             <button
               key={id}
               type="button"
               role="tab"
               aria-selected={tab === id}
-              className={`oa-tab${tab === id ? ' oa-tab-active' : ''}`}
+              className={`h-8 cursor-pointer rounded-[7px] border-0 px-[9px] font-sans text-xs hover:bg-muted hover:text-foreground ${
+                tab === id
+                  ? 'bg-muted font-semibold text-foreground'
+                  : 'bg-transparent font-medium text-muted-foreground'
+              }`}
               onClick={() => setTab(id)}
             >
               {label}
@@ -171,51 +248,61 @@ function EndpointPanel({
           ))}
         </div>
         {tab !== 'try' ? (
-          <button type="button" className="kc-btn" onClick={() => void copySnippet()}>
+          <button type="button" className={KC_BTN_CLASS} onClick={() => void copySnippet()}>
             {copied ? 'Copied' : 'Copy'}
           </button>
         ) : null}
       </div>
 
       {tab !== 'try' ? (
-        <pre className="oa-code-pre">
+        <pre className="m-0 overflow-x-auto px-4 py-3.5 font-mono text-[12.5px] leading-[1.55] text-foreground">
           <code>{snippet}</code>
         </pre>
       ) : (
-        <div className="oa-try-body">
-          <label className="oa-meta-label" htmlFor={`try-${endpoint.id}`}>
+        <div className="flex flex-col gap-2.5 p-[13px]">
+          <label className={OA_META_LABEL_CLASS} htmlFor={`try-${endpoint.id}`}>
             {endpoint.method === 'GET' ? 'Query arguments (JSON)' : 'Request body (JSON)'}
           </label>
           <textarea
             id={`try-${endpoint.id}`}
-            className="oa-try-textarea"
+            className="min-h-[104px] w-full resize-y rounded-[10px] border border-border bg-card px-3 py-2.5 font-mono text-[12.5px] leading-normal text-foreground outline-none focus:border-foreground"
             value={payloadText}
             onChange={(e) => setPayloadText(e.target.value)}
             spellCheck={false}
           />
-          <div className="oa-try-actions">
-            <span className="oa-meta-label">
+          <div className="flex items-center justify-between gap-2.5">
+            <span className={OA_META_LABEL_CLASS}>
               {apiKey.trim() ? 'Bearer key set' : 'Set Bearer token above'}
             </span>
             <button
               type="button"
-              className="kc-btn kc-btn-primary"
+              className={KC_BTN_PRIMARY_CLASS}
               disabled={sending}
               onClick={() => void runRequest()}
             >
               {sending ? 'Sending…' : `Send ${endpoint.method}`}
             </button>
           </div>
-          {errorMsg ? <div className="oa-try-status oa-status-err">{errorMsg}</div> : null}
+          {errorMsg ? (
+            <div className="flex items-center gap-2 font-mono text-xs font-bold tabular-nums text-destructive">
+              {errorMsg}
+            </div>
+          ) : null}
           {result ? (
-            <div className="oa-try-result">
-              <div className="oa-try-status">
-                <span className={result.status >= 200 && result.status < 300 ? 'oa-status-ok' : 'oa-status-err'}>
+            <div className="flex flex-col gap-1.5 border-t border-border pt-2.5">
+              <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                <span
+                  className={
+                    result.status >= 200 && result.status < 300
+                      ? 'font-bold text-[light-dark(#146c43,#34d399)]'
+                      : 'font-bold text-destructive'
+                  }
+                >
                   HTTP {result.status}
                 </span>
-                <span className="oa-meta-label">{result.durationMs} ms</span>
+                <span className={OA_META_LABEL_CLASS}>{result.durationMs} ms</span>
               </div>
-              <pre className="oa-code-pre">
+              <pre className="m-0 overflow-x-auto px-4 py-3.5 font-mono text-[12.5px] leading-[1.55] text-foreground">
                 <code>{result.body}</code>
               </pre>
             </div>
@@ -253,52 +340,78 @@ function EndpointSection({
   }
 
   return (
-    <article id={endpoint.id} className="oa-endpoint" data-testid={`openapi-endpoint-${endpoint.operationId}`}>
-      <div className="oa-endpoint-spec">
-        <div className="oa-endpoint-route">
-          <div className="oa-endpoint-title">
-            <span className={`oa-method oa-method-lg oa-method-${endpoint.method.toLowerCase()}`}>
-              {endpoint.method}
-            </span>
-            <a href={`#${endpoint.id}`} className="oa-endpoint-path">
+    <article
+      id={endpoint.id}
+      className="grid scroll-mt-[76px] grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] gap-6 border-b border-border py-6 last:border-b-0 max-[1120px]:grid-cols-[minmax(0,1fr)] max-[1120px]:gap-4"
+      data-testid={`openapi-endpoint-${endpoint.operationId}`}
+    >
+      <div className="flex min-w-0 flex-col gap-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className={methodBadgeClass(endpoint.method, true)}>{endpoint.method}</span>
+            <a
+              href={`#${endpoint.id}`}
+              className="inline-flex min-h-8 items-center break-words font-mono text-[14.5px] font-semibold text-foreground no-underline hover:underline hover:underline-offset-[3px]"
+            >
               {stripApiPrefix(endpoint.path)}
             </a>
-            {endpoint.destructive ? <span className="oa-chip oa-chip-danger">destructive</span> : null}
+            {endpoint.destructive ? (
+              <span className="inline-flex h-[22px] items-center rounded-md bg-[light-dark(#fef1f2,#311519)] px-2 font-mono text-[11.5px] font-semibold text-destructive">
+                destructive
+              </span>
+            ) : null}
           </div>
-          <button type="button" className="kc-btn" onClick={() => void copyForLlm()}>
+          <button type="button" className={KC_BTN_CLASS} onClick={() => void copyForLlm()}>
             {copiedMd ? 'Copied' : 'Copy MD'}
           </button>
         </div>
 
-        {endpoint.description ? <p className="oa-endpoint-desc">{endpoint.description}</p> : null}
+        {endpoint.description ? (
+          <p className="m-0 text-sm text-muted-foreground">{endpoint.description}</p>
+        ) : null}
 
-        <div className="oa-meta-links">
-          <span className="oa-chip">scope: {endpoint.scope}</span>
-          {endpoint.kind ? <span className="oa-chip">{endpoint.kind}</span> : null}
+        <div className="flex flex-wrap gap-1.5">
+          <span className="inline-flex h-[22px] items-center rounded-md bg-muted px-2 font-mono text-[11.5px] text-muted-foreground">
+            scope: {endpoint.scope}
+          </span>
+          {endpoint.kind ? (
+            <span className="inline-flex h-[22px] items-center rounded-md bg-muted px-2 font-mono text-[11.5px] text-muted-foreground">
+              {endpoint.kind}
+            </span>
+          ) : null}
         </div>
 
         {endpoint.parameters.length > 0 ? (
           <div>
-            <h3 className="oa-subhead">Query Parameters</h3>
-            <div className="oa-schema-box">
+            <h3 className={OA_SUBHEAD_CLASS}>Query Parameters</h3>
+            <div className={OA_SCHEMA_BOX_CLASS}>
               {endpoint.parameters.map((param) => (
-                <div key={param.name} className="oa-schema-row">
-                  <div className="oa-schema-row-head">
-                    <span className="oa-field-name">{param.name}</span>
-                    <span className="oa-field-type">{formatSchemaType(param.schema)}</span>
-                    {param.required ? <span className="oa-field-req">required</span> : null}
+                <div key={param.name} className={OA_SCHEMA_ROW_CLASS}>
+                  <div className="flex flex-wrap items-baseline gap-[7px]">
+                    <span className="font-mono text-[12.5px] font-semibold text-foreground">
+                      {param.name}
+                    </span>
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {formatSchemaType(param.schema)}
+                    </span>
+                    {param.required ? (
+                      <span className="text-[11px] font-semibold text-destructive">required</span>
+                    ) : null}
                   </div>
-                  {param.description ? <p className="oa-field-desc">{param.description}</p> : null}
+                  {param.description ? (
+                    <p className="m-0 text-[13px] text-muted-foreground">{param.description}</p>
+                  ) : null}
                 </div>
               ))}
             </div>
           </div>
         ) : null}
 
-        {endpoint.requestSchema?.properties && Object.keys(endpoint.requestSchema.properties).length > 0 ? (
+        {endpoint.requestSchema?.properties &&
+        Object.keys(endpoint.requestSchema.properties).length > 0 ? (
           <div>
-            <h3 className="oa-subhead">Body · application/json</h3>
-            <div className="oa-schema-box">
+            <h3 className={OA_SUBHEAD_CLASS}>Body · application/json</h3>
+            <div className={OA_SCHEMA_BOX_CLASS}>
               <SchemaTree schema={endpoint.requestSchema} />
             </div>
           </div>
@@ -306,8 +419,8 @@ function EndpointSection({
 
         {endpoint.responseSchema ? (
           <div>
-            <h3 className="oa-subhead">Response · 200 OK</h3>
-            <div className="oa-schema-box">
+            <h3 className={OA_SUBHEAD_CLASS}>Response · 200 OK</h3>
+            <div className={OA_SCHEMA_BOX_CLASS}>
               <SchemaTree schema={endpoint.responseSchema} />
             </div>
           </div>
@@ -338,7 +451,10 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
   const searchRef = useRef<HTMLInputElement>(null)
   const deferredQuery = useDeferredValue(query)
 
-  const serverOrigin = useMemo(() => baseUrl.trim().replace(/\/+$/, '').replace(/\/api$/, ''), [baseUrl])
+  const serverOrigin = useMemo(
+    () => baseUrl.trim().replace(/\/+$/, '').replace(/\/api$/, ''),
+    [baseUrl],
+  )
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -428,26 +544,34 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
   const appName = doc.appName || project.name
 
   return (
-    <div className="kit-content-page" data-testid="openapi-view">
+    <div className={KC_PAGE_CLASS} data-testid="openapi-view">
       <ContentTopbar
         appName={appName}
         badge="API"
-        extraBadges={<span className="kc-badge kc-hide-mobile">OAS {doc.spec.openapi}</span>}
+        extraBadges={
+          <span className={`${KC_BADGE_CLASS} ${KC_HIDE_MOBILE_CLASS}`}>
+            OAS {doc.spec.openapi}
+          </span>
+        }
         onMenuToggle={() => setDrawerOpen((v) => !v)}
         menuLabel="Toggle API navigation"
         actions={
           <>
             {hasDocs ? (
-              <a href="/docs" className="kc-nav-link kc-hide-mobile">
+              <a href="/docs" className={`${KC_NAV_LINK_CLASS} ${KC_HIDE_MOBILE_CLASS}`}>
                 Docs
               </a>
             ) : null}
-            <a href="/openapi.json" className="kc-btn kc-hide-mobile" data-testid="openapi-json-link">
+            <a
+              href="/openapi.json"
+              className={`${KC_BTN_CLASS} ${KC_HIDE_MOBILE_CLASS}`}
+              data-testid="openapi-json-link"
+            >
               openapi.json
             </a>
             <button
               type="button"
-              className="kc-btn"
+              className={KC_BTN_CLASS}
               onClick={() => void copyAllMarkdown()}
               data-testid="openapi-copy-markdown"
             >
@@ -457,14 +581,23 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
         }
       />
 
-      <div className="oa-layout">
+      <div className="mx-auto grid min-h-[calc(100dvh-58px)] max-w-[1440px] grid-cols-[268px_minmax(0,1fr)] max-[860px]:grid-cols-[minmax(0,1fr)]">
         {drawerOpen ? (
-          <div className="kc-drawer-backdrop" onClick={() => setDrawerOpen(false)} aria-hidden="true" />
+          <div
+            className={KC_DRAWER_BACKDROP_CLASS}
+            onClick={() => setDrawerOpen(false)}
+            aria-hidden="true"
+          />
         ) : null}
 
-        <aside className={`oa-sidebar${drawerOpen ? ' oa-sidebar-open' : ''}`} aria-label="API endpoints">
-          <div className="oa-search">
-            <SearchIcon className="oa-search-icon" />
+        <aside
+          className={`sticky top-[58px] h-[calc(100dvh-58px)] overflow-y-auto border-r border-border bg-background px-3.5 pt-4 pb-8 max-[860px]:fixed max-[860px]:top-[58px] max-[860px]:bottom-0 max-[860px]:left-0 max-[860px]:z-50 max-[860px]:w-[min(300px,85vw)] max-[860px]:shadow-[0_12px_36px_rgba(0,0,0,0.25)] max-[860px]:transition-transform max-[860px]:duration-150 ${
+            drawerOpen ? 'max-[860px]:translate-x-0' : 'max-[860px]:-translate-x-full'
+          }`}
+          aria-label="API endpoints"
+        >
+          <div className="mb-2.5 flex h-[38px] items-center gap-2 rounded-[10px] border border-border bg-card px-2.5 focus-within:border-foreground">
+            <SearchIcon className="shrink-0 text-muted-foreground" />
             <input
               ref={searchRef}
               type="search"
@@ -472,16 +605,16 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter endpoints…"
               aria-label="Filter API endpoints"
-              className="oa-search-input"
+              className="h-full min-w-0 flex-1 border-0 bg-transparent font-sans text-[13.5px] text-foreground outline-none placeholder:text-muted-foreground"
               data-testid="openapi-search"
             />
-            <span className="kc-kbd">⌘K</span>
+            <span className={KC_KBD_CLASS}>⌘K</span>
           </div>
 
-          <div className="oa-pills" role="group" aria-label="Filter by HTTP method">
+          <div className="mb-4 flex flex-wrap gap-[5px]" role="group" aria-label="Filter by HTTP method">
             <button
               type="button"
-              className={`oa-pill${methodFilter === '' ? ' oa-pill-active' : ''}`}
+              className={methodFilter === '' ? OA_PILL_ACTIVE : OA_PILL_INACTIVE}
               onClick={() => setMethodFilter('')}
             >
               All ({doc.totalEndpoints})
@@ -490,7 +623,7 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
               <button
                 key={method}
                 type="button"
-                className={`oa-pill${methodFilter === method ? ' oa-pill-active' : ''}`}
+                className={methodFilter === method ? OA_PILL_ACTIVE : OA_PILL_INACTIVE}
                 onClick={() => setMethodFilter(methodFilter === method ? '' : method)}
               >
                 {method}
@@ -500,21 +633,27 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
 
           <nav aria-label="Endpoint groups">
             {filteredGroups.map((group) => (
-              <div key={group.tag} className="oa-nav-group">
-                <h2 className="oa-nav-group-title">{group.label}</h2>
-                <ul className="oa-nav-list">
+              <div key={group.tag} className="mb-[18px]">
+                <h2 className="m-0 mb-1.5 px-2 text-[11px] font-semibold tracking-[0.04em] text-muted-foreground uppercase">
+                  {group.label}
+                </h2>
+                <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
                   {group.endpoints.map((ep) => (
                     <li key={ep.id}>
                       <a
                         href={`#${ep.id}`}
-                        className={`oa-nav-item${activeId === ep.id ? ' oa-nav-item-active' : ''}`}
+                        className={`flex min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-[13px] leading-[1.35] no-underline hover:bg-muted hover:text-foreground ${
+                          activeId === ep.id
+                            ? 'bg-muted font-semibold text-foreground'
+                            : 'text-muted-foreground'
+                        }`}
                         onClick={() => {
                           setActiveId(ep.id)
                           setDrawerOpen(false)
                         }}
                       >
-                        <span className={`oa-method oa-method-${ep.method.toLowerCase()}`}>{ep.method}</span>
-                        <span className="oa-nav-path">
+                        <span className={methodBadgeClass(ep.method)}>{ep.method}</span>
+                        <span className="min-w-0 break-words font-mono text-xs leading-[1.4] wrap-anywhere">
                           {stripApiPrefix(ep.path).replace(new RegExp(`^/${group.tag}/`), '')}
                         </span>
                       </a>
@@ -526,41 +665,48 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
           </nav>
         </aside>
 
-        <main className="oa-main">
-          <section className="oa-hero">
-            <div className="oa-hero-eyebrow">
-              <span className="kc-badge">OpenAPI {doc.spec.openapi}</span>
-              <span className="kc-badge">v{doc.version}</span>
-              <span className="kc-badge">{doc.totalEndpoints} endpoints</span>
+        <main className="min-w-0 px-[clamp(20px,3.5vw,48px)] pt-8 pb-[84px]">
+          <section className="mb-8 border-b border-border pb-6">
+            <div className="mb-2.5 flex flex-wrap gap-2">
+              <span className={KC_BADGE_CLASS}>OpenAPI {doc.spec.openapi}</span>
+              <span className={KC_BADGE_CLASS}>v{doc.version}</span>
+              <span className={KC_BADGE_CLASS}>{doc.totalEndpoints} endpoints</span>
             </div>
-            <h1 data-testid="openapi-heading">{appName} API Reference</h1>
-            <p className="oa-hero-desc">{doc.description}</p>
+            <h1
+              className="m-0 text-[clamp(1.8rem,3.4vw,2.4rem)] font-bold leading-[1.1] tracking-[-0.035em]"
+              data-testid="openapi-heading"
+            >
+              {appName} API Reference
+            </h1>
+            <p className="mt-2 mb-0 max-w-[62ch] text-[15px] text-muted-foreground">
+              {doc.description}
+            </p>
 
-            <div className="oa-server-bar">
-              <div className="oa-meta-card">
-                <label className="oa-meta-label" htmlFor="oa-base-url">
+            <div className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-2.5">
+              <div className={OA_META_CARD_CLASS}>
+                <label className={OA_META_LABEL_CLASS} htmlFor="oa-base-url">
                   Base URL
                 </label>
-                <div className="oa-meta-row">
+                <div className="flex min-w-0 items-center gap-1.5">
                   <input
                     id="oa-base-url"
                     type="url"
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
                     aria-label="API Base URL"
-                    className="oa-inline-input"
+                    className={OA_INLINE_INPUT_CLASS}
                   />
-                  <button type="button" className="kc-btn" onClick={() => void copyBaseUrl()}>
+                  <button type="button" className={KC_BTN_CLASS} onClick={() => void copyBaseUrl()}>
                     {copiedBase ? 'Copied' : 'Copy'}
                   </button>
                 </div>
               </div>
 
-              <div className="oa-meta-card">
-                <label className="oa-meta-label" htmlFor="oa-bearer-key">
+              <div className={OA_META_CARD_CLASS}>
+                <label className={OA_META_LABEL_CLASS} htmlFor="oa-bearer-key">
                   Authorization · Bearer Token
                 </label>
-                <div className="oa-meta-row">
+                <div className="flex min-w-0 items-center gap-1.5">
                   <input
                     id="oa-bearer-key"
                     type="password"
@@ -568,26 +714,30 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
                     onChange={(e) => updateApiKey(e.target.value)}
                     placeholder="mcp_sk_..."
                     autoComplete="off"
-                    className="oa-inline-input"
+                    className={OA_INLINE_INPUT_CLASS}
                   />
                   {apiKey ? (
-                    <button type="button" className="kc-btn" onClick={() => updateApiKey('')}>
+                    <button
+                      type="button"
+                      className={KC_BTN_CLASS}
+                      onClick={() => updateApiKey('')}
+                    >
                       Clear
                     </button>
                   ) : null}
                 </div>
               </div>
 
-              <div className="oa-meta-card">
-                <span className="oa-meta-label">Spec &amp; LLM Feeds</span>
-                <div className="oa-meta-links">
-                  <a href="/openapi.json" className="oa-inline-link">
+              <div className={OA_META_CARD_CLASS}>
+                <span className={OA_META_LABEL_CLASS}>Spec &amp; LLM Feeds</span>
+                <div className="flex flex-wrap gap-1.5">
+                  <a href="/openapi.json" className={OA_INLINE_LINK_CLASS}>
                     /openapi.json
                   </a>
-                  <a href="/openapi.md" className="oa-inline-link">
+                  <a href="/openapi.md" className={OA_INLINE_LINK_CLASS}>
                     /openapi.md
                   </a>
-                  <a href="/llms.txt" className="oa-inline-link">
+                  <a href="/llms.txt" className={OA_INLINE_LINK_CLASS}>
                     /llms.txt
                   </a>
                 </div>
@@ -597,22 +747,35 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
 
           {filteredGroups.length > 0 ? (
             filteredGroups.map((group) => (
-              <section key={group.tag} className="oa-tag-section" aria-labelledby={`tag-${group.tag}`}>
-                <h2 id={`tag-${group.tag}`} className="oa-tag-heading">
+              <section
+                key={group.tag}
+                className="mb-11"
+                aria-labelledby={`tag-${group.tag}`}
+              >
+                <h2
+                  id={`tag-${group.tag}`}
+                  className="m-0 mb-4 flex items-center justify-between border-b border-border pb-2 text-lg font-semibold tracking-[-0.025em]"
+                >
                   <span>{group.label}</span>
-                  <span className="oa-tag-count">
-                    {group.endpoints.length} {group.endpoints.length === 1 ? 'endpoint' : 'endpoints'}
+                  <span className="text-xs font-medium tabular-nums text-muted-foreground">
+                    {group.endpoints.length}{' '}
+                    {group.endpoints.length === 1 ? 'endpoint' : 'endpoints'}
                   </span>
                 </h2>
                 {group.endpoints.map((ep) => (
-                  <EndpointSection key={ep.id} endpoint={ep} serverOrigin={serverOrigin} apiKey={apiKey} />
+                  <EndpointSection
+                    key={ep.id}
+                    endpoint={ep}
+                    serverOrigin={serverOrigin}
+                    apiKey={apiKey}
+                  />
                 ))}
               </section>
             ))
           ) : (
-            <section className="oa-empty">
-              <h2>No matching endpoints</h2>
-              <p>
+            <section className="flex flex-col items-start gap-2.5 py-12">
+              <h2 className="m-0 text-lg font-semibold">No matching endpoints</h2>
+              <p className="m-0 text-muted-foreground">
                 {doc.totalEndpoints === 0
                   ? 'Expose Convex functions with platforms: true or platforms: { api: true } to populate the OpenAPI spec.'
                   : 'Try clearing your filter or switching HTTP methods.'}
@@ -620,7 +783,7 @@ export function OpenApiPage({ document: doc, hasDocs = false }: OpenApiPageProps
               {query || methodFilter ? (
                 <button
                   type="button"
-                  className="kc-btn"
+                  className={KC_BTN_CLASS}
                   onClick={() => {
                     setQuery('')
                     setMethodFilter('')
