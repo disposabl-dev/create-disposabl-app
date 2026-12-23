@@ -2,7 +2,7 @@
 
 _Version-locked docs shipped inside `@disposabl/kit` (`node_modules/@disposabl/kit/docs/`). They always match the installed package version._
 
-Start with [get-started.md](./get-started.md) for the prerequisite checklist, then [what-to-use-when.md](./what-to-use-when.md) before changing app identity, theming, native navigation, games, or backend plumbing.
+Start with [what-to-use-when.md](./what-to-use-when.md) to pick the right guide for your task (new apps should read [get-started.md](./get-started.md) first).
 
 ## Guides
 
