@@ -1,7 +1,7 @@
-import { fileURLToPath } from "node:url";
 import { writeStaticChangelogs } from "./changelog-build";
+import { findRepoRoot } from "./markdown-utils";
 
-export const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+export const repoRoot = findRepoRoot();
 
 export function syncChangelog(rootDir = repoRoot) {
   return writeStaticChangelogs(rootDir);

@@ -14,6 +14,16 @@ import {
 
 type Modules = Record<string, Record<string, unknown>>;
 
+export function defaultToolAnnotations(op: { kind: FunctionType; destructive?: boolean }) {
+  const destructive = Boolean(op.destructive);
+  return {
+    readOnlyHint: op.kind === "query" && !destructive,
+    destructiveHint: destructive,
+    // Convex queries and mutations cannot reach external networks; actions may.
+    openWorldHint: op.kind === "action",
+  };
+}
+
 function operations(modules: Modules) {
   return Object.entries(modules).flatMap(([module, exports]) =>
     Object.entries(exports).flatMap(([name, fn]) => {
@@ -176,7 +186,7 @@ export function createPlatforms(
       returns: op.returns,
       scope: op.name,
       description: op.description,
-      annotations: { readOnlyHint: op.kind === "query" && !op.destructive, destructiveHint: op.destructive },
+      annotations: defaultToolAnnotations(op),
       handler: (ctx, args, user) => invoke(ctx, op, args, user.userId),
     });
     if (op.ui) {

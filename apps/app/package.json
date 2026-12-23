@@ -6,8 +6,8 @@
     "lint": "one check --no-types",
     "format": "bun fmt",
     "dev": "bun --watch ../../scripts/dev.ts",
-    "build": "one export && bun ../../packages/disposabl-kit/scripts/changelog.ts && bun ../../packages/disposabl-kit/scripts/static-docs.ts && bun ../../packages/disposabl-kit/scripts/build-mcp-apps.ts",
-    "build:mcp-apps": "bun ../../packages/disposabl-kit/scripts/build-mcp-apps.ts"
+    "build": "one export && disposabl-kit changelog && disposabl-kit static-docs && disposabl-kit build-mcp-apps",
+    "build:mcp-apps": "disposabl-kit build-mcp-apps"
   },
   "prettier": {
     "printWidth": 100,
@@ -19,10 +19,10 @@
     "@disposabl/kit": "workspace:*",
     "@tailwindcss/postcss": "^4.3.5",
     "clsx": "^2.1.1",
-    "convex": "^1.51.2",
+    "convex": "^1.52.0",
     "postcss": "^8.5.35",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "tailwind-merge": "^3.7.3",
     "tailwindcss": "^4.3.5"
   }

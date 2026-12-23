@@ -4,6 +4,15 @@
 
 ## 2026-12-23
 
+### Lighter starter apps with `@disposabl/kit` published on npm
+Platforms: iOS, Android, Mac, Web
+
+Every new app now installs `@disposabl/kit` as a single versioned npm package instead of copying the kit's source folder into your project, cutting the starter archive size by over two-thirds and bundling version-matched docs right inside `node_modules/@disposabl/kit/docs/`.
+
+- Removed `packages/disposabl-kit/` from generated apps so `bun create disposabl-app` stays focused on your app and backend.
+- Added versioned developer guides (starting with `what-to-use-when.md`, `index.md`, and `publishing.md` for npm Trusted Publishing) linked from `AGENTS.md`.
+- Upgraded Convex (`1.52.0`), React (`19.3.1`), `@convex-dev/mcp` (`0.1.0`), Turbo (`2.11.17`), and linting tools to their latest versions.
+
 ### Redesigned sign-in, settings, feedback, and MCP consent screens you fully own
 Platforms: iOS, Android, Mac, Web
 

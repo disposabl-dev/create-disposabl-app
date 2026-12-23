@@ -1,0 +1,86 @@
+name: Publish Disposabl Kit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/disposabl-kit/**'
+      - '.github/workflows/publish-kit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: publish-disposabl-kit-${{ github.ref }}
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2.2.0
+      - name: Cache Bun packages
+        uses: actions/cache@v5
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd packages/disposabl-kit lint
+      - run: bun test packages/disposabl-kit/tests
+      - name: Bump version from changes since last npm release
+        id: release
+        if: github.repository == 'disposabl-dev/create-disposabl-app'
+        working-directory: packages/disposabl-kit
+        run: |
+          meta=$(npm view @disposabl/kit@latest --prefer-online --json 2>/dev/null || true)
+          version=$(printf '%s' "$meta" | node version.mjs)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Pack @disposabl/kit
+        id: pack
+        working-directory: packages/disposabl-kit
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          digest=$(sha256sum "$RUNNER_TEMP"/disposabl-kit-*.tgz)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: package
+    if: needs.package.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: packages/disposabl-kit
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Reproduce tested @disposabl/kit tarball before publishing
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          DIGEST: ${{ needs.package.outputs.digest }}
+        run: |
+          npm pkg set "version=${VERSION#v}" "gitHead=$GITHUB_SHA"
+          npm pack
+          echo "$DIGEST  disposabl-kit-${VERSION#v}.tgz" | sha256sum -c -
+      - run: npm publish ./disposabl-kit-*.tgz --provenance --access public

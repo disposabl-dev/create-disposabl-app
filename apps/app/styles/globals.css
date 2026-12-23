@@ -1,5 +1,5 @@
 @import 'tailwindcss';
-@source '../../../packages/disposabl-kit/client';
+@source '../node_modules/@disposabl/kit/client';
 
 /*
  * Single-source-of-truth theme tokens for Web, iOS, Android, and macOS.

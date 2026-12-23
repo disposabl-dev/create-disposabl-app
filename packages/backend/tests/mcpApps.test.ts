@@ -11,13 +11,16 @@ import {
   registerMcpRoutesWithApps,
   verifyGatewayOrigin,
 } from "@disposabl/kit/server/lib/mcpApps";
-import { DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS } from "@disposabl/kit/server/lib/platforms.js";
+import {
+  DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS,
+  defaultToolAnnotations,
+} from "@disposabl/kit/server/lib/platforms.js";
 import { httpRouter } from "convex/server";
 import { v } from "convex/values";
 import { Linter } from "eslint";
 import tsParser from "@typescript-eslint/parser";
 import { describe, expect, test } from "vitest";
-import { disposablMcpUiPlugin } from "../../disposabl-kit/eslint-mcp-ui.mjs";
+import { disposablMcpUiPlugin } from "@disposabl/kit/eslint-mcp-ui";
 
 const SITE_URL = "https://starter.convex.site";
 const RESOURCE = `${SITE_URL}/mcp`;
@@ -50,6 +53,7 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
       items_list: tool({
         scope: "items_list",
         description: "List items",
+        annotations: defaultToolAnnotations({ kind: "query" }),
         args: {},
         returns: v.array(v.string()),
         handler: async () => ["alpha", "beta"],
@@ -57,6 +61,7 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
       items_get: tool({
         scope: "items_get",
         description: "Get item",
+        annotations: defaultToolAnnotations({ kind: "query" }),
         args: { id: v.string() },
         returns: v.object({ id: v.string() }),
         handler: async (_ctx, { id }) => ({ id }),
@@ -64,6 +69,7 @@ function createHarness(tokensByHash: Record<string, { userId: string; scopes: st
       users_me: tool({
         scope: "users_me",
         description: "Read profile",
+        annotations: defaultToolAnnotations({ kind: "query" }),
         args: {},
         returns: v.object({ userId: v.string() }),
         handler: async (_ctx, _args, user) => ({ userId: user.userId }),
@@ -197,6 +203,26 @@ describe("Starter MCP Apps support", () => {
     expect(initJson.result.capabilities.resources).toEqual({ listChanged: false });
     expect(initJson.result.capabilities.extensions[MCP_APP_EXTENSION_ID]).toEqual({
       mimeTypes: [MCP_APP_MIME_TYPE],
+    });
+    expect(defaultToolAnnotations({ kind: "query" })).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: false,
+    });
+    expect(defaultToolAnnotations({ kind: "mutation" })).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: false,
+    });
+    expect(defaultToolAnnotations({ kind: "mutation", destructive: true })).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
+    });
+    expect(defaultToolAnnotations({ kind: "action" })).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: true,
     });
 
     // tools/list binds items_list and items_get to ui://starter-app/items-list.html

@@ -1,12 +1,13 @@
 import { Slot } from 'one'
-import { project } from '../../features'
+import { useEffect } from 'react'
 
 export const isMobilePlatform = false
 
-if (project.platforms?.includes('macos')) {
-  void import('@disposabl/kit/macos').then(({ AppMenu }) => AppMenu.install())
-}
-
-export function NativeRootLayout() {
+export function NativeRootLayout({ installMacMenu = false }: { installMacMenu?: boolean }) {
+  useEffect(() => {
+    if (installMacMenu) {
+      void import('@disposabl/kit/macos').then(({ AppMenu }) => AppMenu.install())
+    }
+  }, [installMacMenu])
   return <Slot />
 }

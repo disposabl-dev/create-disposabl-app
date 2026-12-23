@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectMcpUiSources, type ResolvedUiSource } from "./verify-mcp-apps";
+import { findRepoRoot } from "./markdown-utils";
 
 const CUSTOM_ENTRY_GLOB = new Bun.Glob("*.web.{ts,tsx}");
 const DATAURL_LOADERS = {
@@ -107,7 +108,7 @@ export type BuiltMcpApp = {
 };
 
 async function discoverAutoSources(appDir: string): Promise<ResolvedUiSource[]> {
-  const backendDir = resolve(appDir, "../../packages/backend");
+  const backendDir = join(findRepoRoot(appDir), "packages/backend");
   const platformsPath = join(backendDir, "platforms.generated.ts");
   if (!existsSync(platformsPath)) return [];
   const imported = (await import(pathToFileURL(platformsPath).href)) as {

@@ -1,9 +1,8 @@
 import { registerStaticRoutes } from "@convex-dev/static-hosting";
 import { httpActionGeneric, httpRouter, type HttpRouter } from "convex/server";
-import { cliConfig } from "../../cli.generated";
-import { apiEnabled, authenticationEnabled } from "../../features";
-import { changelogPaths, legalPaths, openApiPaths, webPaths } from "../../routes";
-import { mobileReturn } from "../auth/providers";
+import type { DisposablFeatures } from "../../features";
+import { changelogPaths, getOpenApiPaths, getWebPaths, legalPaths } from "../../routes";
+import { createMobileReturn } from "../auth/providers";
 import { resolveChangelogStaticRoute } from "./changelog";
 import {
   resolveBlogStaticRoute,
@@ -11,13 +10,17 @@ import {
   resolveOpenApiStaticRoute,
   type StaticAssetServe,
 } from "./content";
-import { createInstallHandler } from "./install";
+import { createInstallHandler, type CliInstallConfig } from "./install";
 
 const BODY_CACHE_MAX = 32;
 const ASSET_META_TTL_MS = 15_000;
 const bodyCache = new Map<string, string>();
 const assetMetaCache = new Map<string, { etag?: string; storageUrl: string; expiresAt: number }>();
-const PUBLIC_STATIC_PATHS = new Set<string>([...legalPaths, ...changelogPaths, ...openApiPaths]);
+
+export type HttpRouterOptions = {
+  features: Pick<DisposablFeatures, "apiEnabled" | "authenticationEnabled" | "mobileCallback">;
+  cliConfig?: CliInstallConfig | null;
+};
 
 function etagMatches(ifNoneMatch: string | null, etag?: string): boolean {
   if (!ifNoneMatch || !etag) return false;
@@ -40,11 +43,27 @@ export function createHttpRouter(
   hosting: Parameters<typeof registerStaticRoutes>[1],
   registerRoutes: (http: HttpRouter) => void,
   pages: string[] = [],
+  options: HttpRouterOptions = {
+    features: { apiEnabled: false, authenticationEnabled: true, mobileCallback: "" },
+  },
 ) {
+  const { features, cliConfig = null } = options;
+  const openApiPaths = getOpenApiPaths(features);
+  const webPaths = getWebPaths(features);
+  const publicStaticPaths = new Set<string>([...legalPaths, ...changelogPaths, ...openApiPaths]);
   const http = httpRouter();
-  if (authenticationEnabled) {
+  if (features.authenticationEnabled) {
     registerRoutes(http);
-    http.route({ path: "/auth/mobile", method: "GET", handler: mobileReturn });
+    if (features.mobileCallback) {
+      http.route({
+        path: "/auth/mobile",
+        method: "GET",
+        handler: createMobileReturn({
+          enabled: features.authenticationEnabled,
+          mobileCallback: features.mobileCallback,
+        }),
+      });
+    }
   }
   if (cliConfig) {
     http.route({ path: "/install.sh", method: "GET", handler: createInstallHandler(cliConfig) });
@@ -110,7 +129,7 @@ export function createHttpRouter(
       ctx,
       request,
       rawPath.endsWith(".html") ? rawPath : `${rawPath}.html`,
-      { publicCache: PUBLIC_STATIC_PATHS.has(basePath) },
+      { publicCache: publicStaticPaths.has(basePath) },
     );
     return html ?? new Response("Page unavailable", { status: 503 });
   });
@@ -142,7 +161,7 @@ export function createHttpRouter(
         cors: opts?.cors,
       });
 
-  if (apiEnabled) {
+  if (features.apiEnabled) {
     const handler = httpActionGeneric((ctx, req) =>
       resolveOpenApiStaticRoute(new URL(req.url).pathname, req.headers.get("Accept"), publicServe(ctx, req)),
     );

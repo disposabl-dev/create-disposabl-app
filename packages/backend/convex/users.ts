@@ -1,9 +1,9 @@
 import { providerLabel } from "@disposabl/kit/server/auth/providers";
-import { internalQuery } from "@disposabl/kit/server/lib/functions";
 import { ConvexError, v } from "convex/values";
 import { components } from "./_generated/api";
+import { platform } from "./functions";
 
-export const me = internalQuery({
+export const me = platform.internalQuery({
   platforms: true,
   description: "Read your user ID, account label and username if set.",
   args: { userId: v.id("users") },

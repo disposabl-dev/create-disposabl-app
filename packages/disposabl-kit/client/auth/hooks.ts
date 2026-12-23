@@ -3,10 +3,10 @@ import { useMutation, useQuery } from 'convex/react'
 import type { FunctionReturnType } from 'convex/server'
 import { One } from 'one'
 import { useEffect, useRef, useState } from 'react'
-import { billingEnabled, mobileCallback } from '../../features'
 import {
   DEFAULT_MIN_PASSWORD_LENGTH,
   formatAuthError,
+  useAuthClientConfig,
   useCancel,
   type AuthApi,
   type Mode,
@@ -183,13 +183,19 @@ export function useAccount(api: AuthApi) {
   }
 }
 
-export function useMobileSocialAuth(api: AuthApi, config?: ProvidersConfig): Social {
+export function useMobileSocialAuth(
+  api: AuthApi,
+  config?: ProvidersConfig,
+  mobileCallbackOverride?: string,
+): Social {
+  const clientConfig = useAuthClientConfig()
+  const mobileCallback = mobileCallbackOverride ?? clientConfig.mobileCallback
   const startGoogle = useMutation(api.startSignInWithGoogle)
   const startApple = useMutation(api.startSignInWithApple)
   const finishGoogle = useMutation(api.completeSignInWithGoogle)
   const finishApple = useMutation(api.completeSignInWithApple)
   const { setSession } = useAuthActions()
-  const supported = typeof One.Browser?.openAuthSession === 'function'
+  const supported = typeof One.Browser?.openAuthSession === 'function' && !!mobileCallback
 
   async function signIn(provider: Provider) {
     if (!config?.[provider] || !supported) return
@@ -337,8 +343,9 @@ export function useDesktopSignIn({
   }
 }
 
-export function usePurchases() {
-  const enabled = billingEnabled && One.platform === 'ios'
+export function usePurchases(billingEnabledOverride?: boolean) {
+  const clientConfig = useAuthClientConfig()
+  const enabled = (billingEnabledOverride ?? clientConfig.billingEnabled) && One.platform === 'ios'
   const [plan, setPlan] = useState<string>()
   const [notice, setNotice] = useState<string>()
   const [pending, setPending] = useState(false)

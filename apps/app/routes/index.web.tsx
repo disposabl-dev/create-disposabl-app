@@ -1,6 +1,6 @@
 import { useWebAuth } from '@disposabl/kit/client/auth/web'
-import { hasBlog, hasDocs } from '@disposabl/kit/content'
-import { apiEnabled, authenticationEnabled, project } from '@disposabl/kit/features'
+import { hasBlog, hasDocs } from '../content.generated'
+import { apiEnabled, authenticationEnabled, project } from '../lib/features'
 import { useConvexAuth } from 'convex/react'
 import { Head, Link } from 'one'
 import { lazy, Suspense, useState } from 'react'

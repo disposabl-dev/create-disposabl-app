@@ -13,8 +13,9 @@
     "build": "bun --env-file=.env --env-file=.env.local turbo run build"
   },
   "devDependencies": {
-    "convex": "^1.51.2",
-    "turbo": "2.11.14"
+    "@disposabl/kit": "workspace:*",
+    "convex": "^1.52.0",
+    "turbo": "2.11.17"
   },
   "patchedDependencies": {
     "@convex-dev/auth@2.1.0": "patches/convex-auth.patch",

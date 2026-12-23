@@ -94,6 +94,24 @@ export function formatAuthError(error: {
   }
 }
 
+export type AuthClientConfig = {
+  authenticationEnabled: boolean
+  billingEnabled: boolean
+  mobileCallback: string
+}
+
+export const DEFAULT_AUTH_CLIENT_CONFIG: AuthClientConfig = {
+  authenticationEnabled: true,
+  billingEnabled: false,
+  mobileCallback: '',
+}
+
+export const AuthClientConfigContext = createContext<AuthClientConfig>(DEFAULT_AUTH_CLIENT_CONFIG)
+
+export function useAuthClientConfig(): AuthClientConfig {
+  return useContext(AuthClientConfigContext)
+}
+
 export type AuthApi = ApiFromModules<{
   auth: ReturnType<typeof setupAuth> & ReturnType<typeof desktopAuth>
 }>['auth']

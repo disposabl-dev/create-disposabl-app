@@ -1,11 +1,16 @@
 import type { ReactNode } from 'react'
-import { developerName, project, supportEmail } from '../../features'
-import { AppLogo } from '../AppLogo'
 
 const privacy = '/legal/privacy'
 const terms = '/legal/terms-of-use'
 const deleteAccount = '/legal/delete-account'
 const support = '/legal/support'
+
+export type LegalPageConfig = {
+  appName: string
+  developerName?: string
+  supportEmail?: string
+  logo?: ReactNode
+}
 
 export function LegalAgreement() {
   return (
@@ -29,13 +34,23 @@ const LEGAL_ARTICLE_CLASS =
   'mx-auto max-w-[40rem] pt-[calc(32px+env(safe-area-inset-top))] pr-[calc(24px+env(safe-area-inset-right))] pb-[calc(48px+env(safe-area-inset-bottom))] pl-[calc(24px+env(safe-area-inset-left))] [&_a]:text-inherit [&_a]:underline [&_a]:underline-offset-2 [&_h1]:mt-10 [&_h1]:mb-3 [&_h1]:text-[clamp(2rem,6vw,2.75rem)] [&_h1]:font-bold [&_h1]:leading-[1.1] [&_h1]:tracking-[-0.04em] [&_h2]:mt-7 [&_h2]:mb-1.5 [&_h2]:text-[1.2rem] [&_h2]:font-semibold [&_h2]:tracking-[-0.02em] [&_p]:m-0 [&_p]:text-muted-foreground [&_ul]:mt-2.5 [&_ul]:mb-0 [&_ul]:list-disc [&_ul]:pl-[1.35rem] [&_ul]:text-muted-foreground [&_ol]:mt-2.5 [&_ol]:mb-0 [&_ol]:list-decimal [&_ol]:pl-[1.35rem] [&_ol]:text-muted-foreground [&_li+li]:mt-1.5'
 const LEGAL_NAV_CLASS = 'mt-9 flex flex-wrap gap-5 border-t border-border pt-5'
 
-function LegalPage({ title, children }: { title: string; children: ReactNode }) {
+function LegalPage({
+  title,
+  appName,
+  logo,
+  children,
+}: {
+  title: string
+  appName: string
+  logo?: ReactNode
+  children: ReactNode
+}) {
   return (
     <main className={LEGAL_PAGE_CLASS}>
       <article className={LEGAL_ARTICLE_CLASS}>
         <a href="/" className="inline-flex items-center gap-2.5 font-semibold !no-underline">
-          <AppLogo />
-          {project.name}
+          {logo}
+          {appName}
         </a>
         <h1>{title}</h1>
         {children}
@@ -50,12 +65,12 @@ function LegalPage({ title, children }: { title: string; children: ReactNode }) 
   )
 }
 
-export function PrivacyPolicy() {
+export function PrivacyPolicy({ appName, developerName = appName, logo }: LegalPageConfig) {
   return (
-    <LegalPage title="Privacy Policy">
+    <LegalPage title="Privacy Policy" appName={appName} logo={logo}>
       <p>
-        This page explains how {project.name} (operated by {developerName}) handles information when
-        you use an account, upload files, or connect another app.
+        This page explains how {appName} (operated by {developerName}) handles information when you
+        use an account, upload files, or connect another app.
       </p>
       <h2>Your account</h2>
       <p>
@@ -86,17 +101,17 @@ export function PrivacyPolicy() {
   )
 }
 
-export function TermsOfUse() {
+export function TermsOfUse({ appName, developerName = appName, logo }: LegalPageConfig) {
   return (
-    <LegalPage title="Terms of Use">
+    <LegalPage title="Terms of Use" appName={appName} logo={logo}>
       <p>
-        These terms apply when you use {project.name}, provided by {developerName}. If you disagree
-        with them, please do not use the service.
+        These terms apply when you use {appName}, provided by {developerName}. If you disagree with
+        them, please do not use the service.
       </p>
       <h2>Account access</h2>
       <p>
         Keep your password, session links and API keys private. Approve a sign-in only if you
-        requested it and recognize the device. Tell the operator of {project.name} if you believe
+        requested it and recognize the device. Tell the operator of {appName} if you believe
         someone else has accessed your account.
       </p>
       <h2>Using the service</h2>
@@ -119,34 +134,44 @@ export function TermsOfUse() {
   )
 }
 
-export function DeleteAccountPage({ dataRequest = false }: { dataRequest?: boolean } = {}) {
+export function DeleteAccountPage({
+  appName,
+  developerName = appName,
+  supportEmail,
+  logo,
+  dataRequest = false,
+}: LegalPageConfig & { dataRequest?: boolean }) {
   return (
-    <LegalPage title={dataRequest ? 'Data & Account Deletion' : 'Delete Account & Data'}>
+    <LegalPage
+      title={dataRequest ? 'Data & Account Deletion' : 'Delete Account & Data'}
+      appName={appName}
+      logo={logo}
+    >
       <p>
-        You can permanently delete your {project.name} account (published by {developerName}) or
-        request deletion of specific data at any time.
+        You can permanently delete your {appName} account (published by {developerName}) or request
+        deletion of specific data at any time.
       </p>
       <h2>Delete directly in the app or on the web</h2>
       <ol>
-        <li>Open {project.name} and sign in.</li>
+        <li>Open {appName} and sign in.</li>
         <li>Go to Settings.</li>
         <li>Select Delete account and confirm permanent deletion.</li>
       </ol>
       <h2>Delete specific data without deleting your account</h2>
       <p>
-        You can delete individual content, chats, and uploaded files directly inside{' '}
-        {project.name} while keeping your account active. To request deletion of some or all
-        associated data <strong>without</strong> deleting your account,{' '}
+        You can delete individual content, chats, and uploaded files directly inside {appName} while
+        keeping your account active. To request deletion of some or all associated data{' '}
+        <strong>without</strong> deleting your account,{' '}
         {supportEmail ? (
           <>
             email <a href={`mailto:${supportEmail}`}>{supportEmail}</a>
           </>
         ) : (
-          <>contact the operator of {project.name}</>
+          <>contact the operator of {appName}</>
         )}{' '}
         from your registered email address (or include your username) with the subject &ldquo;Data
-        deletion request — {project.name}&rdquo; and list the data you want removed. Verified
-        requests are processed within 30 days.
+        deletion request — {appName}&rdquo; and list the data you want removed. Verified requests
+        are processed within 30 days.
       </p>
       <h2>Request deletion without signing in</h2>
       <p>
@@ -156,10 +181,10 @@ export function DeleteAccountPage({ dataRequest = false }: { dataRequest?: boole
             email <a href={`mailto:${supportEmail}`}>{supportEmail}</a>
           </>
         ) : (
-          <>contact the operator of {project.name}</>
+          <>contact the operator of {appName}</>
         )}{' '}
         from your registered email address (or include your username) with the subject &ldquo;Delete
-        my {project.name} account&rdquo;. Verified requests are processed within 30 days.
+        my {appName} account&rdquo;. Verified requests are processed within 30 days.
       </p>
       <h2>What gets deleted</h2>
       <ul>
@@ -187,12 +212,17 @@ export function DeleteAccountPage({ dataRequest = false }: { dataRequest?: boole
   )
 }
 
-export function SupportPage() {
+export function SupportPage({
+  appName,
+  developerName = appName,
+  supportEmail,
+  logo,
+}: LegalPageConfig) {
   return (
-    <LegalPage title="Support">
+    <LegalPage title="Support" appName={appName} logo={logo}>
       <p>
-        Need help with {project.name} by {developerName}? Here is how to get support with your
-        account, subscriptions, and privacy requests.
+        Need help with {appName} by {developerName}? Here is how to get support with your account,
+        subscriptions, and privacy requests.
       </p>
       <h2>Contact support</h2>
       <p>
@@ -202,7 +232,7 @@ export function SupportPage() {
             account username and device type.
           </>
         ) : (
-          <>Contact the operator of {project.name} with your account username and device type.</>
+          <>Contact the operator of {appName} with your account username and device type.</>
         )}
       </p>
       <h2>Common help topics</h2>

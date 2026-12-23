@@ -4,9 +4,10 @@ import {
   SupportPage,
   TermsOfUse,
 } from '@disposabl/kit/client/legal'
-import { project } from '@disposabl/kit/features'
 import { resolveLegalPage } from '@disposabl/kit/routes'
 import { Head, usePathname } from 'one'
+import { AppLogo } from '../components/AppLogo'
+import { developerName, project, supportEmail } from '../lib/features'
 
 export const hydrate = 'intent' as const
 
@@ -19,6 +20,12 @@ export default function LegalRoute() {
   }
   const dataRequest = pathname.includes('privacy-request') || pathname.includes('data-deletion')
   const title = page.id === 'delete-account' && dataRequest ? 'Data & Account Deletion' : page.title
+  const legalProps = {
+    appName: project.name,
+    developerName,
+    supportEmail,
+    logo: <AppLogo />,
+  }
 
   return (
     <>
@@ -27,13 +34,13 @@ export default function LegalRoute() {
         <meta name="description" content={page.description} />
       </Head>
       {page.id === 'terms' ? (
-        <TermsOfUse />
+        <TermsOfUse {...legalProps} />
       ) : page.id === 'delete-account' ? (
-        <DeleteAccountPage dataRequest={dataRequest} />
+        <DeleteAccountPage {...legalProps} dataRequest={dataRequest} />
       ) : page.id === 'support' ? (
-        <SupportPage />
+        <SupportPage {...legalProps} />
       ) : (
-        <PrivacyPolicy />
+        <PrivacyPolicy {...legalProps} />
       )}
     </>
   )

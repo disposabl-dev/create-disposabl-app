@@ -1,5 +1,6 @@
 import { $ } from "bun";
 import { join } from "node:path";
+import { findRepoRoot } from "./markdown-utils";
 
 // static-hosting replaces the entire manifest. Stage existing storage references
 // alongside the signed files, then switch all paths in a single mutation.
@@ -16,7 +17,7 @@ if (siteUrl.replace(/\/$/, "") !== process.env.CONVEX_SITE_URL?.replace(/\/$/, "
 const dist = process.argv[2];
 const files = [...new Bun.Glob("**/*").scanSync({ cwd: dist, dot: true })];
 const fileSet = new Set(files);
-const project = await Bun.file(new URL("../../../disposabl.json", import.meta.url)).json();
+const project = await Bun.file(join(findRepoRoot(), "disposabl.json")).json();
 const key = await crypto.subtle.importKey(
   "raw", Buffer.from(process.env.ONE_UPDATES_PUBLIC_KEY!, "base64"), "Ed25519", false, ["verify"],
 );

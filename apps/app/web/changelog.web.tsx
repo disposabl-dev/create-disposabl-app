@@ -1,13 +1,11 @@
 import { ChangelogPage } from '@disposabl/kit/client/changelog'
-import {
-  entryBodyMarkdown,
-  formatFullChangelogMd,
-} from '../../../packages/disposabl-kit/client/changelog/helpers'
-import type { ChangelogEntry } from '../../../packages/disposabl-kit/client/changelog/types'
-import { collectChangelogs } from '../../../packages/disposabl-kit/scripts/changelog-build'
-import { project } from '@disposabl/kit/features'
+import { entryBodyMarkdown, formatFullChangelogMd } from '@disposabl/kit/client/changelog/helpers'
+import type { ChangelogEntry } from '@disposabl/kit/client/changelog/types'
+import { collectChangelogs } from '@disposabl/kit/scripts/changelog-build'
 import { Head, useLoader, watchFile, type LoaderProps } from 'one'
 import { renderMarkdown } from 'one/markdown'
+import { AppLogo } from '../components/AppLogo'
+import { project } from '../lib/features'
 
 export const hydrate = 'intent' as const
 
@@ -83,6 +81,7 @@ export default function ChangelogRoute() {
         fullDocument={fullDocument}
         hasFullCommits={hasFullCommits}
         fullMarkdown={fullMarkdown}
+        logo={<AppLogo size={26} />}
       />
     </>
   )

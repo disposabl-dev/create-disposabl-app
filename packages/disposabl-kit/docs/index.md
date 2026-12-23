@@ -1,0 +1,18 @@
+# Disposabl Kit Documentation
+
+_Version-locked docs shipped inside `@disposabl/kit` (`node_modules/@disposabl/kit/docs/`). They always match the installed package version._
+
+Start with [what-to-use-when.md](./what-to-use-when.md) before changing app identity, theming, native navigation, games, or backend plumbing.
+
+## Guides
+
+- [what-to-use-when.md](./what-to-use-when.md) — Quick decision table for every Disposabl starter task.
+- [setup-and-theme.md](./setup-and-theme.md) — `disposabl.json`, 1024×1024 opaque PNG icon (`< 1 MB`), Tailwind v4 `globals.css`, and app-owned `components/ui/*`.
+- [native-and-games.md](./native-and-games.md) — Cross-platform native navigation (`<Tabs>`, `<Stack>`), `useAppScheme()`, platform files, and `one/game` 3D/physics rules.
+- [verify-and-ship.md](./verify-and-ship.md) — 4-target `one check`, `one verify --json`, `disposabl-kit` scripts, `disposabl devices`, and `CHANGELOG.md`.
+- [publishing.md](./publishing.md) — npm Trusted Publishing setup for CLI & SDK packages (plus placeholders for app distribution flows).
+
+## Paired Framework Docs
+
+- **One** — `apps/app/.one/docs/README.md` (and `one mcp` for live search/checks).
+- **Convex** — `packages/backend/node_modules/convex/docs/what-to-use-when.md` and `index.md`.

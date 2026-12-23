@@ -1,5 +1,5 @@
 import { usePageParams } from '@disposabl/kit/client/auth/web'
-import { authenticationEnabled, project } from '@disposabl/kit/features'
+import { authenticationEnabled, project } from '../lib/features'
 import { Head, usePathname } from 'one'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { AuthPage } from '../components/auth/AuthPage.web'

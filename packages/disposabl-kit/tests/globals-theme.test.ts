@@ -24,7 +24,7 @@ describe('single-source globals.css native theming', () => {
 
     const globals = read('apps/app/styles/globals.css')
     expect(globals).toContain("@import 'tailwindcss'")
-    expect(globals).toContain("@source '../../../packages/disposabl-kit/client'")
+    expect(globals).toContain("@source '../node_modules/@disposabl/kit/client'")
     expect(globals).toContain('color-scheme: light dark')
     expect(globals).toContain('@theme inline')
     expect(globals).toContain('html.t_light')
@@ -84,21 +84,27 @@ describe('single-source globals.css native theming', () => {
       ...findFiles(resolve(ROOT, 'packages/disposabl-kit/client'), (n) => /\.[cm]?[jt]sx?$/.test(n)),
     ]
     const inlineStyleFiles = uiFiles.filter(
-      (rel) => rel !== 'packages/disposabl-kit/client/AppLogo.tsx' && /style=\{\{/.test(read(rel)),
+      (rel) => rel !== 'apps/app/components/AppLogo.tsx' && /style=\{\{/.test(read(rel)),
     )
     expect(inlineStyleFiles).toEqual([])
   })
 
-  test('ships AGENTS.md and .agents/skills/disposabl/SKILL.md with identity, 1024x1024 icon, and globals.css guidance', () => {
+  test('ships AGENTS.md and versioned packages/disposabl-kit/docs with what-to-use-when and index guides', () => {
     expect(existsSync(resolve(ROOT, 'AGENTS.md'))).toBe(true)
-    expect(existsSync(resolve(ROOT, '.agents/skills/disposabl/SKILL.md'))).toBe(true)
+    expect(existsSync(resolve(ROOT, 'packages/disposabl-kit/docs/index.md'))).toBe(true)
+    expect(existsSync(resolve(ROOT, 'packages/disposabl-kit/docs/what-to-use-when.md'))).toBe(true)
+    expect(existsSync(resolve(ROOT, 'packages/disposabl-kit/docs/setup-and-theme.md'))).toBe(true)
+    expect(existsSync(resolve(ROOT, '.agents/skills/disposabl/SKILL.md'))).toBe(false)
 
     const agents = read('AGENTS.md')
-    const skill = read('.agents/skills/disposabl/SKILL.md')
-    expect(agents).toContain('.agents/skills/disposabl/SKILL.md')
+    const routing = read('packages/disposabl-kit/docs/what-to-use-when.md')
+    const setupDoc = read('packages/disposabl-kit/docs/setup-and-theme.md')
+    expect(agents).toContain('node_modules/@disposabl/kit/docs/what-to-use-when.md')
+    expect(agents).toContain('node_modules/@disposabl/kit/docs/index.md')
     expect(agents).toContain('apps/app/styles/globals.css')
-    expect(skill).toContain('1024×1024')
-    expect(skill).toContain('apps/app/public/app-icon.png')
-    expect(skill).toContain('apps/app/styles/globals.css')
+    expect(routing).toContain('setup-and-theme.md')
+    expect(setupDoc).toContain('1024×1024')
+    expect(setupDoc).toContain('apps/app/public/app-icon.png')
+    expect(setupDoc).toContain('apps/app/styles/globals.css')
   })
 })

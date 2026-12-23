@@ -3,8 +3,12 @@ import { InMemoryStorage } from '@convex-dev/auth/browser'
 import { ConvexProvider, useConvexAuth, useQuery } from 'convex/react'
 import { One } from 'one'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { authenticationEnabled } from '../../features'
-import { useAppClient, type AuthApi } from './client'
+import {
+  AuthClientConfigContext,
+  useAppClient,
+  type AuthApi,
+  type AuthClientConfig,
+} from './client'
 import { NativeRootLayout, isMobilePlatform } from './native-layout'
 import type { ProvidersConfig } from './hooks'
 
@@ -77,8 +81,19 @@ export function useNativeAuthState(api: AuthApi): {
 
 export { isMobilePlatform }
 
-export function NativeAuthProvider({ auth, children }: { auth: AuthApi; children?: ReactNode }) {
+export function NativeAuthProvider({
+  auth,
+  features,
+  installMacMenu = false,
+  children,
+}: {
+  auth: AuthApi
+  features: AuthClientConfig
+  installMacMenu?: boolean
+  children?: ReactNode
+}) {
   const client = useAppClient()
+  const { authenticationEnabled } = features
 
   useEffect(() => {
     try {
@@ -95,12 +110,15 @@ export function NativeAuthProvider({ auth, children }: { auth: AuthApi; children
   }, [])
 
   const [storage] = useState(() => (authenticationEnabled && client ? tokenStorage() : undefined))
-  const content = children ?? <NativeRootLayout />
-  if (!client) return content
-  if (!authenticationEnabled) return <ConvexProvider client={client}>{content}</ConvexProvider>
+  const content = children ?? <NativeRootLayout installMacMenu={installMacMenu} />
+  const wrapped = (
+    <AuthClientConfigContext.Provider value={features}>{content}</AuthClientConfigContext.Provider>
+  )
+  if (!client) return wrapped
+  if (!authenticationEnabled) return <ConvexProvider client={client}>{wrapped}</ConvexProvider>
   return (
     <ConvexAuthProvider client={client} api={auth} storage={storage} ambientSignIns={[]}>
-      <AccountApi.Provider value={auth}>{content}</AccountApi.Provider>
+      <AccountApi.Provider value={auth}>{wrapped}</AccountApi.Provider>
     </ConvexAuthProvider>
   )
 }

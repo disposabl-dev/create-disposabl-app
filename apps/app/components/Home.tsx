@@ -1,6 +1,6 @@
-import { AppLogo } from '@disposabl/kit/client/logo'
 import type { ReactNode } from 'react'
 import project from '../../../disposabl.json'
+import { AppLogo } from './AppLogo'
 
 export type HomeProps = {
   actions?: ReactNode

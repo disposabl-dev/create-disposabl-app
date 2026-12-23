@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { project } from '../../features'
 import {
   ContentTopbar,
   KC_BTN_CLASS,
@@ -125,7 +124,7 @@ export function DocsPage({ site, page, initialSearchIndex = [] }: DocsPageProps)
     }
   }
 
-  const appName = site.appName || project.name
+  const appName = site.appName || 'App'
   const absoluteMdUrl = origin ? `${origin}${page.mdHref}` : page.mdHref
   const aiPrompt = encodeURIComponent(
     `Read ${absoluteMdUrl} and help me answer questions about ${page.title} in ${appName}.`,

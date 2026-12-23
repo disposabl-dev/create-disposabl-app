@@ -1,6 +1,6 @@
-import { fileURLToPath } from "node:url";
+import { findRepoRoot } from "./markdown-utils";
 
-const rootDir = fileURLToPath(new URL("../../..", import.meta.url));
+const rootDir = findRepoRoot();
 const SKIP_LABELS = new Set(["skip-changelog", "internal", "chore", "dependencies", "no-changelog"]);
 const INTERNAL_TITLE = /^(chore|ci|docs|refactor|test|build|style)(\([^)]*\))?!?:\s/i;
 

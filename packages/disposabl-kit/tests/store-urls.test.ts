@@ -1,14 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import {
   buildStoreComplianceUrls,
+  getWebPaths,
   legalPaths,
   resolveLegalPage,
   storeCompliancePages,
-  webPaths,
 } from '../routes'
 
 describe('store compliance URL schema', () => {
   test('exposes canonical paths and common store aliases in legalPaths and webPaths', () => {
+    const webPaths = getWebPaths({ apiEnabled: false, authenticationEnabled: false })
     const required = [
       '/legal/privacy',
       '/privacy',

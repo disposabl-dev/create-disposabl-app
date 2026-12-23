@@ -1,9 +1,15 @@
-# Working in This Repo
+<!-- BEGIN:disposabl-agent-rules -->
 
-Read [`.agents/skills/disposabl/SKILL.md`](.agents/skills/disposabl/SKILL.md) before making changes.
+## Disposabl Kit & Starter Conventions
 
-- **Set up identity and icon first** (`disposabl.json` + a 1024×1024 opaque PNG at `apps/app/public/app-icon.png`) before building features.
-- **Check One docs before coding:** look up APIs in `apps/app/.one/docs/` (or `one mcp`) instead of guessing from React Native or Next.js.
-- **Theme from one file:** edit tokens in `apps/app/styles/globals.css` — it is imported once in `apps/app/layout.tsx` and applies natively across Web, iOS, Android, and macOS.
-- **Build on owned UI primitives:** import and freely customize Tailwind + `one/ui` primitives in `apps/app/components/ui/` (and `cn` from `apps/app/lib/utils.ts`). Auth, Settings, Feedback, and MCP Consent UIs also live in `apps/app/components/` backed by headless `@disposabl/kit` hooks.
-- **Work on a branch** off `main`, and verify with `one check`, `bun run build`, and `one verify --json` before finishing.
+Before changing app identity, icons, theming, navigation, games, docs, or backend plumbing, read `node_modules/@disposabl/kit/docs/what-to-use-when.md` first, then the relevant guide in `node_modules/@disposabl/kit/docs/`. They match the installed `@disposabl/kit` version.
+
+`node_modules/@disposabl/kit/docs/index.md` lists every page.
+
+- **One framework docs:** `apps/app/.one/docs/README.md` (and `one mcp`).
+- **Convex backend docs:** `packages/backend/node_modules/convex/docs/what-to-use-when.md` and `index.md`.
+- **Theme & UI:** Single stylesheet at `apps/app/styles/globals.css`; app-owned primitives in `apps/app/components/ui/*`.
+- **Identity & icon:** `disposabl.json` and 1024×1024 px opaque square `apps/app/public/app-icon.png` (`< 1 MB`).
+- **Kit scripts:** Run `disposabl-kit --help` for `changelog`, `static-docs`, `build-mcp-apps`, `platforms`, `diagrams`, and release tools.
+
+<!-- END:disposabl-agent-rules -->

@@ -1,9 +1,9 @@
 import { OpenApiPage } from '@disposabl/kit/client/openapi'
-import { project } from '@disposabl/kit/features'
+import { parseOpenApiSpec } from '@disposabl/kit/client/openapi/helpers'
+import { collectDocs } from '@disposabl/kit/scripts/docs-build'
+import { collectOpenApiSpec } from '@disposabl/kit/scripts/openapi-build'
 import { Head, useLoader, watchFile } from 'one'
-import { parseOpenApiSpec } from '../../../packages/disposabl-kit/client/openapi/helpers'
-import { collectDocs } from '../../../packages/disposabl-kit/scripts/docs-build'
-import { collectOpenApiSpec } from '../../../packages/disposabl-kit/scripts/openapi-build'
+import { project } from '../lib/features'
 
 export const hydrate = 'intent' as const
 

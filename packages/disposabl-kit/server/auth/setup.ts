@@ -10,7 +10,6 @@ import {
   type RegisteredMutation,
 } from "convex/server";
 import { ConvexError, type PropertyValidators, v } from "convex/values";
-import { authenticationEnabled } from "../../features";
 import { providerLabel, providerSettings } from "./providers";
 
 type Components = {
@@ -43,12 +42,16 @@ export const createUser = internalMutationGeneric({
 
 // Keep OAuth validators stable when deployment variables change. Refuse a
 // ticket issued before a provider was disabled, including on first sign-up.
-export function checkProvider(env: Parameters<typeof providerSettings>[0]) {
+export function checkProvider(
+  env: Parameters<typeof providerSettings>[0],
+  options: { enabled?: boolean } = {},
+) {
+  const enabled = options.enabled ?? true;
   return internalMutationGeneric({
     args: { method, userId: v.id("users") },
     returns: v.null(),
     handler: (_ctx, { method }) => {
-      const settings = providerSettings(env);
+      const settings = providerSettings(env, enabled);
       if (!settings.enabled || (method.name !== "usernamePassword" && !settings[method.name])) {
         throw new ConvexError("Sign-in is unavailable.");
       }
@@ -62,8 +65,9 @@ export function checkProvider(env: Parameters<typeof providerSettings>[0]) {
 function gate<A extends Record<string, unknown>, R>(
   fn: RegisteredMutation<"public", A, R>,
   args: PropertyValidators,
+  enabled: boolean,
 ): RegisteredMutation<"public", A, R> {
-  if (authenticationEnabled) return fn;
+  if (enabled) return fn;
   return mutationGeneric({
     args,
     returns: v.null(),
@@ -79,9 +83,11 @@ export function setupAuth(
     auth: { createUser: typeof createUser; onSignIn: ReturnType<typeof checkProvider> };
   }>["auth"],
   env: Parameters<typeof providerSettings>[0],
+  options: { enabled?: boolean } = {},
 ) {
+  const enabled = options.enabled ?? true;
   const credentials = { username: v.string(), password: v.string() };
-  const settings = providerSettings(env);
+  const settings = providerSettings(env, enabled);
   const { google, apple, site } = settings;
   const auth = setupConvexAuth({ component: components.auth, accessTokenTtlSeconds: 1800 });
   const password = setupUsernamePassword(auth, {
@@ -113,7 +119,7 @@ export function setupAuth(
     args: {},
     returns: v.union(v.null(), v.object({ label: v.string(), username: v.union(v.null(), v.string()) })),
     handler: async (ctx) => {
-      const userId = authenticationEnabled ? await getAuthUserId(ctx) : null;
+      const userId = enabled ? await getAuthUserId(ctx) : null;
       if (!userId) return null;
       const user = await ctx.db.get("users", userId);
       if (!user) return null;
@@ -127,17 +133,17 @@ export function setupAuth(
     providers,
     account,
     signOut: auth.signOut,
-    refreshSession: gate(auth.refreshSession, { refreshToken: v.string() }),
-    isAuthenticated: authenticationEnabled
+    refreshSession: gate(auth.refreshSession, { refreshToken: v.string() }, enabled),
+    isAuthenticated: enabled
       ? auth.isAuthenticated
       : queryGeneric({ args: {}, returns: v.boolean(), handler: async () => false }),
-    signUpWithUsernamePassword: gate(password.signUpWithUsernamePassword, credentials),
-    signInWithUsernamePassword: gate(password.signInWithUsernamePassword, credentials),
+    signUpWithUsernamePassword: gate(password.signUpWithUsernamePassword, credentials, enabled),
+    signInWithUsernamePassword: gate(password.signInWithUsernamePassword, credentials, enabled),
     changePassword: gate(password.changePassword, {
       currentPassword: v.string(),
       newPassword: v.string(),
       signOutOtherSessions: v.optional(v.boolean()),
-    }),
+    }, enabled),
     ...googleAuth,
     ...appleAuth,
   };
