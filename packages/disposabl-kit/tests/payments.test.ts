@@ -92,6 +92,7 @@ function mockAutumn(state: {
   subscriptions: Array<{ id: string; plan_id: string; status: string; past_due: boolean; expires_at: number | null }>;
   credits: number;
   calls?: Array<{ endpoint: string; body: Record<string, unknown> }>;
+  failAttach?: (body: Record<string, unknown>) => boolean;
 }) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -181,6 +182,9 @@ function mockAutumn(state: {
       });
     }
     if (endpoint === "billing.attach") {
+      if (state.failAttach?.(body)) {
+        return new Response(JSON.stringify({ message: "Simulated attach failure" }), { status: 500 });
+      }
       if (body.redirect_mode === "always") {
         return Response.json({
           customer_id: String(body.customer_id ?? "user_1"),
@@ -198,7 +202,9 @@ function mockAutumn(state: {
           past_due: false,
           expires_at: typeof body.ends_at === "number" ? body.ends_at : null,
         });
-        state.credits += planId === "app_factory" ? 10_000 : 750;
+        if (!(body.carry_over_balances as { enabled?: boolean } | undefined)?.enabled) {
+          state.credits += planId === "app_factory" ? 10_000 : 750;
+        }
       }
       return Response.json({ customer_id: String(body.customer_id ?? "user_1") });
     }
@@ -360,6 +366,89 @@ describe("Configurable billing catalog and Autumn billing client", () => {
       expect(current.plan).toBe("credits_500_monthly");
       expect(current.source).toBe("apple");
       expect(current.credits).toBe(750);
+    } finally {
+      restore();
+    }
+  });
+
+  it("updates subscription end date when expiry changes on the same store order without double-granting credits", async () => {
+    const calls: Array<{ endpoint: string; body: Record<string, unknown> }> = [];
+    const initialExpiry = Date.now() + 7 * 86_400_000;
+    const extendedExpiry = initialExpiry + 14 * 86_400_000;
+    const state = { subscriptions: [] as Array<{ id: string; plan_id: string; status: string; past_due: boolean; expires_at: number | null }>, credits: 0, calls };
+    const restore = mockAutumn(state);
+    try {
+      const customer = billing("am_sk_live_testkey", "user_defer", { catalog });
+      const product = catalog.productFor("credits_500_monthly")!;
+      await customer.sync({
+        store: "google",
+        account: "acct-uuid",
+        product,
+        order: "GPA.DEFER.1",
+        expires: initialExpiry,
+        revoked: false,
+      });
+      expect(state.credits).toBe(750);
+      expect(state.subscriptions[0]?.expires_at).toBe(initialExpiry);
+
+      await customer.sync({
+        store: "google",
+        account: "acct-uuid",
+        product,
+        order: "GPA.DEFER.1",
+        expires: extendedExpiry,
+        revoked: false,
+      });
+      expect(state.credits).toBe(750);
+      expect(state.subscriptions).toHaveLength(1);
+      expect(state.subscriptions[0]?.id).toBe("google_GPA.DEFER.1");
+      expect(state.subscriptions[0]?.expires_at).toBe(extendedExpiry);
+      const lastAttach = calls.filter((c) => c.endpoint === "billing.attach").at(-1);
+      expect(lastAttach?.body.carry_over_balances).toEqual({ enabled: true });
+      expect(lastAttach?.body.carry_over_usages).toEqual({ enabled: true });
+    } finally {
+      restore();
+    }
+  });
+
+  it("restores the previous subscription if replacement attach fails during upgrade", async () => {
+    const calls: Array<{ endpoint: string; body: Record<string, unknown> }> = [];
+    const initialExpiry = Date.now() + 10 * 86_400_000;
+    const state = {
+      subscriptions: [
+        {
+          id: "apple_tx_old",
+          plan_id: "app_monthly",
+          status: "active",
+          past_due: false,
+          expires_at: initialExpiry,
+        },
+      ],
+      credits: 750,
+      calls,
+      failAttach: (body: Record<string, unknown>) => body.subscription_id === "apple_tx_new",
+    };
+    const restore = mockAutumn(state);
+    try {
+      const customer = billing("am_sk_live_testkey", "user_upgrade_fail", { catalog });
+      await expect(
+        customer.sync({
+          store: "apple",
+          account: "acct-uuid",
+          product: catalog.productFor("app_factory")!,
+          order: "tx_new",
+          expires: initialExpiry + 30 * 86_400_000,
+          revoked: false,
+        }),
+      ).rejects.toThrow("Simulated attach failure");
+
+      expect(state.subscriptions).toHaveLength(1);
+      expect(state.subscriptions[0]).toMatchObject({
+        id: "apple_tx_old",
+        plan_id: "app_monthly",
+        expires_at: initialExpiry,
+      });
+      expect(state.credits).toBe(750);
     } finally {
       restore();
     }

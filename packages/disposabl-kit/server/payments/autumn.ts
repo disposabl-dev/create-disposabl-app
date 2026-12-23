@@ -382,42 +382,85 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
         }
         return;
       }
-      if (existing) return;
+      const restoreSub = async (previous: AutumnSubscription) => {
+        try {
+          await billingAttach(client, {
+            customerId,
+            subscriptionId: previous.id,
+            noBillingChanges: true,
+            planId: previous.planId,
+            carryOverBalances: { enabled: true },
+            carryOverUsages: { enabled: true },
+            ...(previous.expiresAt !== null ? { endsAt: previous.expiresAt } : {}),
+          });
+        } catch {
+          // Preserve the original attach failure if rollback also fails.
+        }
+      };
+
+      const replaceSub = async (
+        previous: AutumnSubscription,
+        next: Parameters<typeof billingAttach>[1],
+      ) => {
+        unwrap(
+          await billingUpdate(client, {
+            customerId,
+            noBillingChanges: true,
+            planId: previous.planId,
+            subscriptionId: previous.id,
+            cancelAction: "cancel_immediately",
+          }),
+        );
+        try {
+          unwrap(await billingAttach(client, next));
+        } catch (err) {
+          await restoreSub(previous);
+          throw err;
+        }
+      };
+
+      if (existing) {
+        if (!isSubscription(product)) return;
+        if (!expires) throw new ConvexError("Invalid subscription.");
+        const planId = await resolveCatalogPlanId(product);
+        if (existing.planId === planId && existing.expiresAt === expires) return;
+        await replaceSub(existing, {
+          customerId,
+          subscriptionId,
+          noBillingChanges: true,
+          planId,
+          endsAt: expires,
+          carryOverBalances: { enabled: true },
+          carryOverUsages: { enabled: true },
+        });
+        return;
+      }
       const sub = active(state);
+      const planId = await resolveCatalogPlanId(product);
       if (isSubscription(product)) {
         if (!expires) throw new ConvexError("Invalid subscription.");
         if (sub) {
           if (source(sub) !== store) {
             throw new ConvexError("Another subscription is active.");
           }
-          const planId = await resolveCatalogPlanId(product);
           if (sub.planId === planId && sub.expiresAt && sub.expiresAt >= expires) return;
         }
       }
-      const planId = await resolveCatalogPlanId(product);
+      const attachRequest: Parameters<typeof billingAttach>[1] = {
+        customerId,
+        subscriptionId,
+        noBillingChanges: true,
+        planId,
+        ...(isSubscription(product)
+          ? {}
+          : { featureQuantities: [{ featureId: creditFeature, quantity: product.credits }] }),
+        ...(expires !== undefined ? { endsAt: expires } : {}),
+      };
       if (isSubscription(product) && sub) {
-        unwrap(
-          await billingUpdate(client, {
-            customerId,
-            noBillingChanges: true,
-            planId: sub.planId,
-            subscriptionId: sub.id,
-            cancelAction: "cancel_immediately",
-          }),
-        );
+        await replaceSub(sub, attachRequest);
+        return;
       }
-      unwrap(
-        await billingAttach(client, {
-          customerId,
-          subscriptionId,
-          noBillingChanges: true,
-          planId,
-          ...(isSubscription(product)
-            ? {}
-            : { featureQuantities: [{ featureId: creditFeature, quantity: product.credits }] }),
-          ...(expires !== undefined ? { endsAt: expires } : {}),
-        }),
-      );
+      unwrap(await billingAttach(client, attachRequest));
     },
   };
 }
