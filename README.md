@@ -38,7 +38,7 @@ Open the local URL printed by One. Edit [Home.tsx](apps/app/components/Home.tsx)
 
 ## Mobile starter
 
-iOS and Android launch directly into [Home.tsx](apps/app/components/Home.tsx) with built-in Sign in / Account and Settings sheets from [`packages/disposabl-kit/client/auth/Mobile.tsx`](packages/disposabl-kit/client/auth/Mobile.tsx). Replace [Home.tsx](apps/app/components/Home.tsx) with your content, or pass `customChrome` to `NativeHome` when your app provides its own native navigation and header controls.
+iOS and Android launch directly into [Home.tsx](apps/app/components/Home.tsx) with app-owned Sign in / Account ([NativeAuthDialog.tsx](apps/app/components/auth/NativeAuthDialog.tsx)) and Settings ([SettingsSheet.tsx](apps/app/components/SettingsSheet.tsx)) sheets built on [`apps/app/components/ui/`](apps/app/components/ui/) and headless hooks from `@disposabl/kit`. Customize or replace any of these screens directly in `apps/app/components/`.
 
 The optional `billing` feature enables subscription management and purchase restoration on iOS through StoreKit. Configure products in App Store Connect before release. Android hides these controls because One 3.5 has no Android purchases implementation.
 

@@ -1,0 +1,178 @@
+import type { AuthApi } from '@disposabl/kit/client/auth'
+import { usePageParams, useWebAuth } from '@disposabl/kit/client/auth/web'
+import { useMcpConsent, type McpConsentApi } from '@disposabl/kit/client/mcp-consent'
+import { AppLogo } from '@disposabl/kit/client/logo'
+import { project } from '@disposabl/kit/features'
+import { useQuery } from 'convex/react'
+import { Link, useRouter } from 'one'
+import { useEffect, useState } from 'react'
+import { Badge } from '../ui/badge'
+import { Button, buttonVariants } from '../ui/button'
+import { Card } from '../ui/card'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
+import { Separator } from '../ui/separator'
+import { Spinner } from '../ui/spinner'
+
+function SignedInBadge({ api }: { api: AuthApi }) {
+  const account = useQuery(api.account)
+  if (!account) return null
+  return (
+    <div className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
+      <span>Signed in as</span>
+      <Badge variant="secondary">{account.label}</Badge>
+    </div>
+  )
+}
+
+function RedirectToLogin({ requestId }: { requestId: string }) {
+  const router = useRouter()
+  useEffect(() => {
+    const redirectTo = `/connect?request=${encodeURIComponent(requestId)}`
+    router.replace(`/login?redirectTo=${encodeURIComponent(redirectTo)}`)
+  }, [router, requestId])
+  return (
+    <div className="flex justify-center py-6" role="status" aria-busy="true">
+      <Spinner aria-label="Redirecting to sign in" />
+    </div>
+  )
+}
+
+function ConsentCardBody({
+  api,
+  authApi,
+  requestId,
+}: {
+  api: McpConsentApi
+  authApi: AuthApi
+  requestId: string
+}) {
+  const consent = useMcpConsent({ api, requestId })
+  const [scopesOpen, setScopesOpen] = useState(false)
+
+  if (consent.status === 'loading' || consent.status === 'submitting') {
+    return (
+      <div className="flex justify-center py-8" role="status" aria-busy="true">
+        <Spinner aria-label="Loading connection request" />
+      </div>
+    )
+  }
+
+  if (consent.status === 'expired') {
+    return (
+      <div className="flex flex-col items-center gap-2 text-center">
+        <h1 className="m-0 text-xl font-semibold tracking-tight">Link expired</h1>
+        <p className="m-0 text-sm text-muted-foreground">
+          Start a new connection from your client and try again.
+        </p>
+      </div>
+    )
+  }
+
+  if (consent.status === 'signed-out') {
+    return <RedirectToLogin requestId={requestId} />
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col items-center gap-2 text-center">
+        <Badge variant="outline">MCP Connection</Badge>
+        <h1 className="m-0 text-xl font-semibold tracking-tight text-card-foreground">
+          Connect to {project.name}
+        </h1>
+        <p className="m-0 text-sm leading-relaxed text-muted-foreground">
+          Allow{' '}
+          <strong className="font-semibold text-foreground">
+            <bdi>{consent.clientName}</bdi>
+          </strong>{' '}
+          to access your account.
+        </p>
+      </div>
+
+      <SignedInBadge api={authApi} />
+
+      {consent.scopes.length > 0 && (
+        <div className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5">
+          <Collapsible open={scopesOpen} onOpenChange={setScopesOpen}>
+            <CollapsibleTrigger className="flex w-full items-center justify-between border-0 bg-transparent p-0 text-xs font-medium text-foreground">
+              <span>Permissions ({consent.scopes.length})</span>
+              <span className="text-muted-foreground">{scopesOpen ? 'Hide' : 'Show'}</span>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="pt-2.5">
+              <Separator className="mb-2.5" />
+              <ul className="m-0 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                {consent.scopes.map((scope) => (
+                  <li key={scope}>{scope}</li>
+                ))}
+              </ul>
+            </CollapsibleContent>
+          </Collapsible>
+        </div>
+      )}
+
+      {consent.error && (
+        <p
+          role="alert"
+          className="m-0 rounded-lg border border-destructive/25 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          {consent.error}
+        </p>
+      )}
+
+      <div className="flex gap-2.5 pt-1">
+        <Button variant="outline" size="lg" className="flex-1" onClick={() => void consent.deny()}>
+          Cancel
+        </Button>
+        <Button size="lg" className="flex-1" onClick={() => void consent.approve()}>
+          Allow
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export function McpConsentPage({ api }: { api: McpConsentApi }) {
+  const requestId = usePageParams()?.get('request')
+  const connection = useWebAuth()
+
+  return (
+    <main className="flex min-h-dvh flex-col bg-background px-4 py-6 text-foreground">
+      <div className="mx-auto flex w-full max-w-4xl items-center">
+        <Link href="/" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+          ← Back to {project.name}
+        </Link>
+      </div>
+
+      <div className="flex flex-1 items-center justify-center py-8">
+        <Card className="w-full max-w-[420px] gap-5 p-6 shadow-sm sm:p-7">
+          <div className="flex justify-center">
+            <AppLogo size={44} />
+          </div>
+
+          {requestId === undefined ? (
+            <div className="flex justify-center py-8" role="status" aria-busy="true">
+              <Spinner aria-label="Loading" />
+            </div>
+          ) : !requestId ? (
+            <div className="flex flex-col items-center gap-2 text-center">
+              <h1 className="m-0 text-xl font-semibold tracking-tight">No request found</h1>
+              <p className="m-0 text-sm text-muted-foreground">
+                Start a connection from your app or agent to continue.
+              </p>
+            </div>
+          ) : !connection ? (
+            <p role="status" className="m-0 text-center text-sm text-muted-foreground">
+              Open this link in your browser to continue.
+            </p>
+          ) : (
+            <ConsentCardBody
+              key={requestId}
+              api={api}
+              authApi={connection.api}
+              requestId={requestId}
+            />
+          )}
+        </Card>
+      </div>
+    </main>
+  )
+}

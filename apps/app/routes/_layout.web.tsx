@@ -1,6 +1,11 @@
-import { WebLayout } from '@disposabl/kit/client/web'
+import { WebAuthProvider } from '@disposabl/kit/client/auth/web'
+import { Slot } from 'one'
 import { api } from '../../../packages/backend/convex/_generated/api'
 
 export default function Layout() {
-  return <WebLayout auth={api.auth} />
+  return (
+    <WebAuthProvider api={api.auth}>
+      <Slot />
+    </WebAuthProvider>
+  )
 }

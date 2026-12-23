@@ -84,4 +84,52 @@ describe('app-owned Tailwind + one/ui components', () => {
       expect(src).not.toContain('.css')
     }
   })
+
+  test('keeps auth, mobile settings, feedback, and MCP consent headless in kit with app-owned UIs', () => {
+    const appOwnedScreens = [
+      'apps/app/components/auth/AuthForm.tsx',
+      'apps/app/components/auth/AuthPage.web.tsx',
+      'apps/app/components/auth/McpConsentPage.web.tsx',
+      'apps/app/components/auth/NativeAuthDialog.tsx',
+      'apps/app/components/FeedbackDialog.tsx',
+      'apps/app/components/SettingsSheet.tsx',
+    ]
+    for (const rel of appOwnedScreens) {
+      const full = resolve(ROOT, rel)
+      expect(existsSync(full)).toBe(true)
+      const src = readFileSync(full, 'utf8')
+      expect(src).not.toContain('style={{')
+      expect(src).not.toContain('auth-overlay')
+    }
+
+    const removedKitUi = [
+      'packages/disposabl-kit/client/Web.web.tsx',
+      'packages/disposabl-kit/client/WebAccount.web.tsx',
+      'packages/disposabl-kit/client/McpConsent.web.tsx',
+      'packages/disposabl-kit/client/auth/Dialog.web.tsx',
+      'packages/disposabl-kit/client/auth/Form.tsx',
+      'packages/disposabl-kit/client/auth/Mobile.tsx',
+      'packages/disposabl-kit/client/auth/Shell.tsx',
+      'packages/disposabl-kit/client/auth/Shell.android.tsx',
+      'packages/disposabl-kit/client/auth/Shell.macos.tsx',
+      'packages/disposabl-kit/client/auth/Web.web.tsx',
+      'packages/disposabl-kit/client/feedback/Dialog.web.tsx',
+      'packages/disposabl-kit/client/feedback/Feedback.tsx',
+    ]
+    for (const rel of removedKitUi) {
+      expect(existsSync(resolve(ROOT, rel))).toBe(false)
+    }
+
+    const headlessKitFiles = [
+      'packages/disposabl-kit/client/auth/client.ts',
+      'packages/disposabl-kit/client/auth/hooks.ts',
+      'packages/disposabl-kit/client/auth/web.tsx',
+      'packages/disposabl-kit/client/auth/native.tsx',
+      'packages/disposabl-kit/client/feedback/index.ts',
+      'packages/disposabl-kit/client/mcp-consent.ts',
+    ]
+    for (const rel of headlessKitFiles) {
+      expect(existsSync(resolve(ROOT, rel))).toBe(true)
+    }
+  })
 })
