@@ -78,6 +78,15 @@ describe('single-source globals.css native theming', () => {
     expect(mcpBuilder).toContain('@tailwindcss/postcss')
     expect(mcpBuilder).not.toContain('theme.css')
     expect(mcpBuilder).not.toContain('mcp-app.css')
+
+    const uiFiles = [
+      ...findFiles(resolve(ROOT, 'apps/app'), (n) => /\.[cm]?[jt]sx?$/.test(n)),
+      ...findFiles(resolve(ROOT, 'packages/disposabl-kit/client'), (n) => /\.[cm]?[jt]sx?$/.test(n)),
+    ]
+    const inlineStyleFiles = uiFiles.filter(
+      (rel) => rel !== 'packages/disposabl-kit/client/AppLogo.tsx' && /style=\{\{/.test(read(rel)),
+    )
+    expect(inlineStyleFiles).toEqual([])
   })
 
   test('ships AGENTS.md and .agents/skills/disposabl/SKILL.md with identity, 1024x1024 icon, and globals.css guidance', () => {
