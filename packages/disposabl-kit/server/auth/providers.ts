@@ -23,6 +23,28 @@ function validateOrigin(url: URL) {
   }
 }
 
+export function defaultAuthEmailFrom(
+  siteUrl: string,
+  appName = "App",
+  fallbackDomain = "disposabl.dev",
+): string {
+  const host = new URL(siteUrl).hostname.replace(/^www\./i, "");
+  const domain = host.includes(".") && !/^[\d.]+$/.test(host) ? host : fallbackDomain;
+  return `${appName} <auth@${domain}>`;
+}
+
+export function emailSenderSettings(
+  env: Environment,
+  site: string,
+  options: { appName?: string; fallbackDomain?: string } = {},
+) {
+  const apiKey = env.RESEND_API_KEY?.trim() ?? "";
+  const from =
+    env.AUTH_EMAIL_FROM?.trim() ||
+    defaultAuthEmailFrom(site, options.appName, options.fallbackDomain);
+  return { apiKey, from, configured: !!apiKey };
+}
+
 export function providerSettings(env: Environment, enabled = true) {
   const url = new URL(env.CONVEX_SITE_URL);
   if (enabled) validateOrigin(url);
@@ -38,7 +60,8 @@ export function providerSettings(env: Environment, enabled = true) {
     !!env.AUTH_APPLE_KEY_ID?.trim() &&
     !!env.AUTH_APPLE_TEAM_ID?.trim() &&
     !!env.AUTH_APPLE_PRIVATE_KEY?.trim();
-  return { enabled, google, apple, site, mobileReturn: site + "/auth/mobile" };
+  const email = enabled && !!env.RESEND_API_KEY?.trim();
+  return { enabled, google, apple, email, site, mobileReturn: site + "/auth/mobile" };
 }
 
 // Convex OAuth accepts HTTP(S) return URLs. Only relay a one-time code to the
