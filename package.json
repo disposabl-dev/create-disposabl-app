@@ -14,8 +14,8 @@
   },
   "devDependencies": {
     "@disposabl/kit": "workspace:*",
-    "convex": "^1.51.2",
-    "turbo": "2.11.14"
+    "convex": "^1.52.0",
+    "turbo": "2.11.17"
   },
   "patchedDependencies": {
     "@convex-dev/auth@2.1.0": "patches/convex-auth.patch",

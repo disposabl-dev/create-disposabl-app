@@ -76,23 +76,23 @@
   },
   "dependencies": {
     "@convex-dev/eslint-plugin": "^6.0.1",
-    "@convex-dev/mcp": "0.1.0-alpha.0",
+    "@convex-dev/mcp": "0.1.0",
     "@convex-dev/state-machines": "0.2.1",
     "@convex-dev/static-hosting": "0.2.2",
     "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/ext-apps": "^2.2.0",
-    "@typescript-eslint/eslint-plugin": "^8.74.0",
-    "@typescript-eslint/parser": "^8.74.0",
+    "@typescript-eslint/eslint-plugin": "^8.77.0",
+    "@typescript-eslint/parser": "^8.77.0",
     "aws4fetch": "^1.0.20",
     "eslint": "^10.16.0",
-    "globals": "^17.14.0"
+    "globals": "^17.15.1"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0"
   },
   "peerDependencies": {
     "@convex-dev/auth": "^2.1.0",
-    "convex": "^1.51.2",
+    "convex": "^1.52.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   }

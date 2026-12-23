@@ -16,15 +16,15 @@
   },
   "dependencies": {
     "@convex-dev/auth": "2.1.0",
-    "@convex-dev/mcp": "0.1.0-alpha.0",
+    "@convex-dev/mcp": "0.1.0",
     "@convex-dev/state-machines": "0.2.1",
     "@convex-dev/static-hosting": "0.2.2",
     "@disposabl/kit": "workspace:*",
-    "convex": "^1.51.2"
+    "convex": "^1.52.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "@typescript-eslint/parser": "^8.74.0",
+    "@typescript-eslint/parser": "^8.77.0",
     "convex-test": "^0.0.76",
     "eslint": "^10.16.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
