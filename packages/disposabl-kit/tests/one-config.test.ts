@@ -22,15 +22,27 @@ describe('resolveApp', () => {
     }
   })
 
-  test('passes orientation through to native.app and rejects invalid values', () => {
-    const portrait = resolveApp({
-      ...baseProject,
-      platforms: ['web', 'ios', 'android'],
-      orientation: 'portrait',
-    })
+  test('passes JSON-widened string orientation through to native.app and rejects invalid values', () => {
+    // JSON imports widen string fields (like `orientation`) to `string`; resolveApp must accept `string` and narrow it.
+    const parsedPortrait: {
+      name: string
+      id: string
+      scheme: string
+      platforms: string[]
+      orientation: string
+    } = JSON.parse(
+      JSON.stringify({
+        ...baseProject,
+        platforms: ['web', 'ios', 'android'],
+        orientation: 'portrait',
+      }),
+    )
+    const portrait = resolveApp(parsedPortrait)
     expect(portrait.options.native).not.toBe(false)
     if (portrait.options.native) {
-      expect(portrait.options.native.app.orientation).toBe('portrait')
+      const narrowOrientation: 'default' | 'portrait' | 'landscape' | undefined =
+        portrait.options.native.app.orientation
+      expect(narrowOrientation).toBe('portrait')
     }
 
     const landscape = resolveApp({
@@ -47,7 +59,6 @@ describe('resolveApp', () => {
       resolveApp({
         ...baseProject,
         platforms: ['web', 'ios'],
-        // @ts-expect-error testing invalid runtime orientation
         orientation: 'upside-down',
       }),
     ).toThrow('disposabl.json: unsupported orientation')

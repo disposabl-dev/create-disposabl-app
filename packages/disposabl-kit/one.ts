@@ -12,13 +12,17 @@ const supported = [
 
 type Orientation = (typeof orientations)[number];
 
+function isOrientation(value: string): value is Orientation {
+  return orientations.some((allowed) => allowed === value);
+}
+
 type Project = {
   name: string;
   id: string;
   scheme: string;
   icon?: string;
   iconBackgroundColor?: string;
-  orientation?: Orientation;
+  orientation?: string;
   platforms?: string[];
   updates?: { runtimeVersion: string };
 };
@@ -41,10 +45,14 @@ export function resolveApp({
       throw new Error(`disposabl.json: unsupported platform "${platform}"`);
     }
   }
-  if (orientation !== undefined && !orientations.includes(orientation)) {
-    throw new Error(
-      `disposabl.json: unsupported orientation "${String(orientation)}" (expected ${orientations.join(", ")})`,
-    );
+  let resolvedOrientation: Orientation | undefined;
+  if (orientation !== undefined) {
+    if (!isOrientation(orientation)) {
+      throw new Error(
+        `disposabl.json: unsupported orientation "${String(orientation)}" (expected ${orientations.join(", ")})`,
+      );
+    }
+    resolvedOrientation = orientation;
   }
 
   const targets = nativeTargets.filter((p) => p === "web" || platforms.includes(p));
@@ -79,7 +87,7 @@ export function resolveApp({
           ? {
               reactNative: false,
               app: {
-                ...(orientation && { orientation }),
+                ...(resolvedOrientation && { orientation: resolvedOrientation }),
                 ...(ota && { updates: ota }),
                 ...(apple && { ios: { bundleId: id } }),
                 ...(android && { android: { applicationId: id } }),
