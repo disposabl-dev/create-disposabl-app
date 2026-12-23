@@ -84,9 +84,20 @@ export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
       const pending = new Set(unfinished.map((item) => item.id))
       // Restore subscriptions before consumable top-ups. An active entitlement
       // can already be finished, or it can also appear in the unfinished queue.
-      for (const item of owned) await deliver(item, events, pending.delete(item.id), true)
+      for (const item of owned) {
+        try {
+          await deliver(item, events, pending.delete(item.id), true)
+        } catch (error) {
+          events.fail(error)
+        }
+      }
       for (const item of unfinished) {
-        if (pending.has(item.id)) await deliver(item, events, true, true)
+        if (!pending.has(item.id)) continue
+        try {
+          await deliver(item, events, true, true)
+        } catch (error) {
+          events.fail(error)
+        }
       }
     },
     manage: () => One.Purchases.showManageSubscriptions(),

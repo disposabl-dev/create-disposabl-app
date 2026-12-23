@@ -276,6 +276,68 @@ describe('headless client payments adapters', () => {
     expect(disconnected).toBe(true)
   })
 
+  test('Google and Apple restore continue delivering remaining receipts when an earlier receipt fails', async () => {
+    const failedGoogle: unknown[] = []
+    const deliveredGoogle: Receipt[] = []
+    const googleBridge: PlayBillingBridge = {
+      onUpdate: () => () => {},
+      restore: async () => [
+        { productId: 'pro_monthly', token: 'tok_bad_sub', pending: false },
+        { productId: 'pack_500', token: 'tok_good_topup', pending: false },
+      ],
+      prices: async () => ({}),
+      buy: async () => {},
+      disconnect: async () => {},
+    }
+    const googleStore = createGoogleStore(catalog, googleBridge)
+    await googleStore.restore({
+      async deliver(receipt) {
+        if (receipt.token === 'tok_bad_sub') throw new Error('legacy sub requires restore')
+        deliveredGoogle.push(receipt)
+      },
+      restoreRequired() {},
+      pending() {},
+      cancel() {},
+      fail(err) {
+        failedGoogle.push(err)
+      },
+    })
+    expect(failedGoogle).toHaveLength(1)
+    expect(deliveredGoogle).toEqual([
+      { store: 'google', token: 'tok_good_topup', subscription: false, restore: true },
+    ])
+
+    finishedAppleTxs.length = 0
+    appleEntitlements = [{ id: 'tx_bad_apple', productId: 'pro_monthly', jws: 'jws_bad' }]
+    appleUnfinished = [{ id: 'tx_good_apple', productId: 'pack_500', jws: 'jws_good' }]
+    const failedApple: unknown[] = []
+    const deliveredApple: Receipt[] = []
+    const appleStore = createAppleStore(catalog)
+    await appleStore.restore({
+      async deliver(receipt) {
+        if (receipt.token === 'tx_bad_apple') throw new Error('mismatch')
+        deliveredApple.push(receipt)
+      },
+      restoreRequired() {},
+      pending() {},
+      cancel() {},
+      fail(err) {
+        failedApple.push(err)
+      },
+    })
+    expect(failedApple).toHaveLength(1)
+    expect(deliveredApple).toEqual([
+      {
+        store: 'apple',
+        token: 'tx_good_apple',
+        subscription: false,
+        signedTransaction: 'jws_good',
+        restore: true,
+      },
+    ])
+    expect(finishedAppleTxs).toEqual(['tx_good_apple'])
+  })
+
   test('keeps client/payments strictly headless with zero CSS or UI primitive imports', () => {
     const dir = join(import.meta.dir, '../client/payments')
     const files = readdirSync(dir)

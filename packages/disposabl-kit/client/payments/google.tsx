@@ -36,7 +36,11 @@ export function createGoogleStore(
   async function restore(events: StoreEvents, active?: () => boolean) {
     for (const item of await bridge.restore()) {
       if (active && !active()) return
-      await deliver(item, events, !active)
+      try {
+        await deliver(item, events, !active)
+      } catch (error) {
+        if (!active || active()) events.fail(error)
+      }
     }
   }
 

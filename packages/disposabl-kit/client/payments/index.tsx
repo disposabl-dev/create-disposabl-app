@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -84,9 +85,36 @@ export function usePayments({
   const [testOrder, setTestOrder] = useState<TestOrder>()
   const [status, setStatus] = useState<PaymentStatus>()
   const [offers, setOffers] = useState<Record<string, Offer>>()
-  const [busy, setBusy] = useState(false)
+  const [opBusy, setOpBusy] = useState(false)
+  const [awaitingStore, setAwaitingStore] = useState(false)
   const [notice, setNotice] = useState('')
   const [failed, setFailed] = useState(false)
+
+  // Keep the explicit operation lock separate from asynchronous store callbacks
+  // so background receipt deliveries cannot unlock an in-flight buy/prepare call.
+  const opActiveRef = useRef(false)
+  const awaitingStoreRef = useRef(false)
+
+  const busy = opBusy || awaitingStore
+
+  const startOp = useCallback(() => {
+    if (opActiveRef.current || awaitingStoreRef.current) return false
+    opActiveRef.current = true
+    setOpBusy(true)
+    return true
+  }, [])
+
+  const finishOp = useCallback(() => {
+    opActiveRef.current = false
+    setOpBusy(false)
+  }, [])
+
+  const clearAwaitingStore = useCallback(() => {
+    if (awaitingStoreRef.current) {
+      awaitingStoreRef.current = false
+      setAwaitingStore(false)
+    }
+  }, [])
 
   const storeEnabled = Boolean(enabled && store && status?.[store.id])
   const testing = Boolean(
@@ -111,29 +139,29 @@ export function usePayments({
       async deliver(receipt) {
         await sync({ receipt })
         await refresh()
-        setBusy(false)
+        clearAwaitingStore()
         setNotice('Balance updated.')
       },
       restoreRequired() {
-        setBusy(false)
+        clearAwaitingStore()
         setNotice('Tap Restore purchases to sync your active subscription.')
       },
       pending() {
-        setBusy(false)
+        clearAwaitingStore()
         setNotice('Waiting for store approval.')
       },
       cancel() {
-        setBusy(false)
+        clearAwaitingStore()
         setNotice('')
       },
       fail(error?: unknown) {
-        setBusy(false)
+        clearAwaitingStore()
         setNotice(
           paymentErrorMessage(error, 'Couldn’t verify the purchase. Try restoring purchases.'),
         )
       },
     }),
-    [sync, refresh],
+    [sync, refresh, clearAwaitingStore],
   )
 
   useEffect(() => {
@@ -166,8 +194,7 @@ export function usePayments({
 
   const buy = useCallback(
     async (product: Product) => {
-      if (!enabled || busy || testOrder) return
-      setBusy(true)
+      if (!enabled || testOrder || !startOp()) return
       setNotice('')
       try {
         if (store) {
@@ -182,11 +209,9 @@ export function usePayments({
               productId: product.id,
             })
             setTestOrder({ product, id })
-            setBusy(false)
             return
           }
           if (!activeStore) {
-            setBusy(false)
             setNotice('In-app purchases are unavailable in this build.')
             return
           }
@@ -199,68 +224,107 @@ export function usePayments({
             offer = loaded[product.id]
           }
           if (!offer) {
-            setBusy(false)
             setNotice('This plan isn’t available in the store yet.')
             return
           }
           const account = await prepare({ productId: product.id, store: store.id })
-          await store.buy(product, offer, account, events)
+          let buySettled = false
+          const buyEvents: StoreEvents = {
+            async deliver(receipt) {
+              buySettled = true
+              return events.deliver(receipt)
+            },
+            restoreRequired() {
+              buySettled = true
+              events.restoreRequired()
+            },
+            pending() {
+              buySettled = true
+              events.pending()
+            },
+            cancel() {
+              buySettled = true
+              events.cancel()
+            },
+            fail(error?: unknown) {
+              buySettled = true
+              events.fail(error)
+            },
+          }
+          await store.buy(product, offer, account, buyEvents)
+          // Async-callback stores (e.g. Play Billing) launch the native sheet
+          // and return before firing events. Keep busy until that callback fires.
+          if (!buySettled) {
+            awaitingStoreRef.current = true
+            setAwaitingStore(true)
+          }
         } else {
           const { url } = await open({ productId: product.id })
           await openCheckout(url)
-          setBusy(false)
         }
       } catch (error) {
         events.fail(error)
+      } finally {
+        finishOp()
       }
     },
-    [enabled, busy, testOrder, store, status, refresh, hasTestStore, testStoreApi, convex, offers, prepare, events, open],
+    [
+      enabled,
+      testOrder,
+      startOp,
+      finishOp,
+      store,
+      status,
+      refresh,
+      hasTestStore,
+      testStoreApi,
+      convex,
+      offers,
+      prepare,
+      events,
+      open,
+    ],
   )
 
   const restore = useCallback(async () => {
-    if (!enabled || busy || !store) return
-    setBusy(true)
+    if (!enabled || !store || !startOp()) return
     setNotice('')
     try {
       await store.restore(events)
       await refresh()
-      setBusy(false)
       setNotice((prev) => prev || 'Purchases synced.')
     } catch (error) {
       events.fail(error)
+    } finally {
+      finishOp()
     }
-  }, [enabled, busy, store, events, refresh])
+  }, [enabled, store, startOp, finishOp, events, refresh])
 
   const manage = useCallback(async () => {
-    if (!enabled || busy || testOrder || !status?.plan) return
-    setBusy(true)
+    if (!enabled || testOrder || !status?.plan || !startOp()) return
     setNotice('')
     try {
       if (store && status.source === 'test' && hasTestStore) {
         const currentPlan = catalog.plans.find((p) => p.id === status.plan) ?? catalog.plans[0]
         if (currentPlan) setTestOrder({ product: currentPlan, end: true })
-        setBusy(false)
       } else if (store && status.source === store.id) {
         await store.manage()
         await refresh()
-        setBusy(false)
       } else if (!store && status.source === 'web') {
         const { url } = await open({})
         await openCheckout(url)
-        setBusy(false)
       } else {
-        setBusy(false)
         setNotice('Manage this subscription in the store where it was purchased.')
       }
     } catch {
-      setBusy(false)
       setNotice('Couldn’t open subscription management.')
+    } finally {
+      finishOp()
     }
-  }, [enabled, busy, testOrder, status, store, hasTestStore, catalog.plans, refresh, open])
+  }, [enabled, testOrder, status, startOp, finishOp, store, hasTestStore, catalog.plans, refresh, open])
 
   const confirmTestOrder = useCallback(async () => {
-    if (!testOrder || busy || !testStoreApi) return
-    setBusy(true)
+    if (!testOrder || !testStoreApi || !startOp()) return
     setNotice('')
     try {
       if ('end' in testOrder) {
@@ -274,9 +338,9 @@ export function usePayments({
     } catch (error) {
       setNotice(paymentErrorMessage(error, 'Couldn’t complete the test purchase.'))
     } finally {
-      setBusy(false)
+      finishOp()
     }
-  }, [testOrder, busy, testStoreApi, convex, refresh])
+  }, [testOrder, testStoreApi, startOp, finishOp, convex, refresh])
 
   const cancelTestOrder = useCallback((declined = false) => {
     setTestOrder(undefined)
