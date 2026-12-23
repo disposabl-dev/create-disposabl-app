@@ -3,6 +3,7 @@ import { docsMarkdownComponents } from '@disposabl/kit/client/docs/components'
 import { collectDocs, resolveDocByPath } from '@disposabl/kit/scripts/docs-build'
 import { Head, useLoader, watchFile, type LoaderProps } from 'one'
 import { renderMarkdown } from 'one/markdown'
+import { AppLogo } from '../components/AppLogo'
 import { apiEnabled, project } from '../lib/features'
 
 export const hydrate = 'intent' as const
@@ -57,7 +58,12 @@ export default function DocsRoute() {
         <link rel="alternate" type="text/markdown" href={page.mdHref} />
         <link rel="alternate" type="text/plain" href="/llms.txt" />
       </Head>
-      <DocsPage site={site} page={page} initialSearchIndex={searchIndex} />
+      <DocsPage
+        site={site}
+        page={page}
+        logo={<AppLogo size={24} />}
+        initialSearchIndex={searchIndex}
+      />
     </>
   )
 }

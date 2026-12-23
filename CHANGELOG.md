@@ -4,6 +4,13 @@
 
 ## 2026-12-23
 
+### App logo fixed on Docs, Blog, and API Reference headers
+Platforms: Web
+
+Docs, Blog, and API Reference pages now render your app's own logo from `apps/app/components/AppLogo.tsx` cleanly across standalone `@disposabl/kit` installs.
+
+- Passed the app-owned logo into the shared content topbar across `/docs`, `/blog`, and `/openapi` pages.
+
 ### Lighter starter apps with `@disposabl/kit` published on npm
 Platforms: iOS, Android, Mac, Web
 

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 
 const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim()
 const raw = readFileSync(0, 'utf8').trim()
@@ -33,13 +33,38 @@ function classifyBump(messages) {
   return 'patch'
 }
 
+function bumpSemver(version, bump) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version)
+  if (!match) throw new Error(`Invalid SemVer version: ${version}`)
+  let major = Number(match[1])
+  let minor = Number(match[2])
+  let patch = Number(match[3])
+  if (bump === 'major') {
+    major += 1
+    minor = 0
+    patch = 0
+  } else if (bump === 'minor') {
+    minor += 1
+    patch = 0
+  } else {
+    patch += 1
+  }
+  return `${major}.${minor}.${patch}`
+}
+
+function writePackageMetadata(version, gitHead) {
+  const next = { ...pkg, version, gitHead }
+  writeFileSync('package.json', JSON.stringify(next, null, 2) + '\n')
+}
+
 const head = run('git', 'rev-parse', 'HEAD')
 const parsed = raw ? JSON.parse(raw) : {}
-const publishedVersion = typeof parsed.version === 'string' && parsed.version ? parsed.version : undefined
+const publishedVersion =
+  typeof parsed.version === 'string' && parsed.version ? parsed.version : undefined
 const gitHead = typeof parsed.gitHead === 'string' && parsed.gitHead ? parsed.gitHead : undefined
 
 if (!publishedVersion) {
-  run('npm', 'pkg', 'set', `version=${pkg.version}`, `gitHead=${head}`)
+  writePackageMetadata(pkg.version, head)
   console.log(`v${pkg.version}`)
   process.exit(0)
 }
@@ -68,6 +93,6 @@ if (!messages.length) {
   process.exit(0)
 }
 
-const bump = classifyBump(messages)
-run('npm', 'pkg', 'set', `version=${publishedVersion}`, `gitHead=${head}`)
-console.log(run('npm', 'version', bump, '--no-git-tag-version'))
+const nextVersion = bumpSemver(publishedVersion, classifyBump(messages))
+writePackageMetadata(nextVersion, head)
+console.log(`v${nextVersion}`)

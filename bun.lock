@@ -53,9 +53,9 @@
     },
     "packages/disposabl-kit": {
       "name": "@disposabl/kit",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "bin": {
-        "disposabl-kit": "./bin.mjs",
+        "disposabl-kit": "bin.mjs",
       },
       "dependencies": {
         "@convex-dev/eslint-plugin": "^6.0.1",

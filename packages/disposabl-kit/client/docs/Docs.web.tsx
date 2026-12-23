@@ -32,10 +32,11 @@ function tocDepthClass(depth: number) {
 export interface DocsPageProps {
   site: DocsSiteMetadata
   page: DocPageData<ReactNode>
+  logo?: ReactNode
   initialSearchIndex?: DocSearchEntry[]
 }
 
-export function DocsPage({ site, page, initialSearchIndex = [] }: DocsPageProps) {
+export function DocsPage({ site, page, logo, initialSearchIndex = [] }: DocsPageProps) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [llmMenuOpen, setLlmMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -134,6 +135,7 @@ export function DocsPage({ site, page, initialSearchIndex = [] }: DocsPageProps)
     <div className={KC_PAGE_CLASS} data-testid="docs-view">
       <ContentTopbar
         appName={appName}
+        logo={logo}
         badge="Docs"
         onMenuToggle={() => setDrawerOpen((v) => !v)}
         menuLabel="Toggle documentation navigation"

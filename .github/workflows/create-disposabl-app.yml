@@ -58,6 +58,7 @@ jobs:
           restore-keys: |
             one-cli-${{ runner.os }}-
       - name: Wait for @disposabl/kit publish when kit changed
+        id: wait-kit
         if: github.event_name == 'push' && github.repository == 'disposabl-dev/create-disposabl-app'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -68,8 +69,8 @@ jobs:
           if [[ -z "$before" || "$before" =~ ^0+$ ]] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
             range="HEAD^..HEAD"
           fi
-          if ! git diff --name-only "$range" | grep -qE '^packages/disposabl-kit/|^\.github/workflows/publish-kit\.yml$'; then
-            echo "No @disposabl/kit changes in this push; continuing immediately."
+          if ! git diff --name-only "$range" | grep -q '^packages/disposabl-kit/'; then
+            echo "No packages/disposabl-kit/ changes in this push; continuing immediately."
             exit 0
           fi
           status=""
@@ -98,21 +99,31 @@ jobs:
             echo "::error::Timed out waiting for publish-kit.yml for ${GITHUB_SHA}."
             exit 1
           fi
-          for i in $(seq 1 18); do
-            head=$(npm view @disposabl/kit@latest gitHead --prefer-online 2>/dev/null || true)
+          for i in $(seq 1 30); do
+            meta=$(npm view @disposabl/kit@latest --prefer-online --json 2>/dev/null || true)
+            head=$(printf '%s' "$meta" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8") || "{}"); console.log(d.gitHead || "")' 2>/dev/null || true)
             if [[ "$head" == "$GITHUB_SHA" ]]; then
-              echo "@disposabl/kit@latest now points to ${GITHUB_SHA}."
+              ver=$(printf '%s' "$meta" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8") || "{}"); console.log(d.version || "")')
+              echo "@disposabl/kit@${ver} now points to ${GITHUB_SHA}."
+              echo "version=$ver" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             sleep 10
           done
-          echo "::notice::@disposabl/kit@latest gitHead did not update to ${GITHUB_SHA} within 3m; continuing to resolve latest published version."
+          echo "::error::@disposabl/kit@latest gitHead did not update to ${GITHUB_SHA} within 5m; aborting to avoid pairing create-disposabl-app with an incompatible @disposabl/kit version."
+          exit 1
       - name: Resolve @disposabl/kit version and pack tarball for smoke test
         id: kit
         working-directory: packages/disposabl-kit
+        env:
+          WAIT_KIT_VERSION: ${{ steps.wait-kit.outputs.version }}
         run: |
-          published=$(npm view @disposabl/kit@latest version --prefer-online 2>/dev/null || true)
-          version="${published:-$(node -p "require('./package.json').version")}"
+          if [[ -n "$WAIT_KIT_VERSION" ]]; then
+            version="$WAIT_KIT_VERSION"
+          else
+            published=$(npm view @disposabl/kit@latest version --prefer-online 2>/dev/null || true)
+            version="${published:-$(node -p "require('./package.json').version")}"
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           npm pack --pack-destination "$RUNNER_TEMP"
           mv "$RUNNER_TEMP"/disposabl-kit-*.tgz "$RUNNER_TEMP/disposabl-kit.tgz"
@@ -188,7 +199,13 @@ jobs:
           DIGEST: ${{ needs.package.outputs.digest }}
           DISPOSABL_KIT_VERSION: ${{ needs.package.outputs.kit_version }}
         run: |
-          npm pkg set "version=${VERSION#v}" "gitHead=$GITHUB_SHA"
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = process.env.VERSION.replace(/^v/, "");
+            pkg.gitHead = process.env.GITHUB_SHA;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
           npm pack
           echo "$DIGEST  create-disposabl-app-${VERSION#v}.tgz" | sha256sum -c -
       - run: npm publish ./create-disposabl-app-*.tgz --provenance --access public
