@@ -23,7 +23,7 @@ export default function PaymentsPanel() {
       ) : (
         <>
           <strong>
-            {plan ? plan.name : 'Free'} · {status.credits} credits
+            {plan ? plan.name : 'Free'} · {Math.floor(status.credits).toLocaleString()} credits
           </strong>
           {status.plan && (
             <Button variant="outline" disabled={busy} onClick={() => void manage()}>

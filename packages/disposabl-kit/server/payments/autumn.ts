@@ -284,16 +284,17 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
       };
     },
     async checkCredits(requiredBalance = 1): Promise<{ allowed: boolean; balance: number }> {
+      const required = Number.isFinite(requiredBalance) && requiredBalance > 0 ? requiredBalance : 1e-6;
       const res = await autumnCheck(client, {
         customerId,
         featureId: creditFeature,
-        requiredBalance: Math.max(1, requiredBalance),
+        requiredBalance: required,
       });
       if (!res.ok) {
         // Fallback to get_or_create when a brand-new user hasn't been provisioned in Autumn yet.
         const state = await customer();
         const balance = state.balances[creditFeature]?.remaining ?? 0;
-        return { allowed: balance >= requiredBalance, balance };
+        return { allowed: balance >= required, balance };
       }
       const balance = res.value.balance?.remaining ?? 0;
       return { allowed: Boolean(res.value.allowed), balance };
@@ -302,8 +303,9 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
       value: number,
       optsOrIdempotencyKey?: string | TrackOptions,
     ): Promise<{ balance: number | null; duplicate: boolean }> {
-      const amount = Math.floor(value);
-      if (!Number.isFinite(amount) || amount <= 0) return { balance: null, duplicate: false };
+      if (!Number.isFinite(value) || value <= 0) return { balance: null, duplicate: false };
+      const amount = Math.round(value * 1e6) / 1e6;
+      if (amount <= 0) return { balance: null, duplicate: false };
       const opts: TrackOptions =
         typeof optsOrIdempotencyKey === "string"
           ? { idempotencyKey: optsOrIdempotencyKey }

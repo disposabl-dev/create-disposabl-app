@@ -338,9 +338,15 @@ describe("Configurable billing catalog and Autumn billing client", () => {
       expect(trackCall?.body.idempotency_key).toBe("thread1:1:s0");
       expect(trackCall?.body.overage_behavior).toBe("cap");
 
-      const check = await customer.checkCredits(1);
+      await customer.trackCredits(0.25, {
+        idempotencyKey: "thread1:1:s1",
+        properties: { kind: "ai" },
+      });
+      expect(state.credits).toBe(11_224.75);
+
+      const check = await customer.checkCredits(0.01);
       expect(check.allowed).toBe(true);
-      expect(check.balance).toBe(11_225);
+      expect(check.balance).toBe(11_224.75);
     } finally {
       restore();
     }
