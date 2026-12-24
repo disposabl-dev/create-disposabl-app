@@ -21,26 +21,30 @@ export const sweepBlobs = internalMutation({
         q.gte("_creationTime", scan?.scannedBefore ?? 0).lt("_creationTime", before),
       )
       .paginate({ numItems: 50, cursor: cursor ?? null });
-    for (const blob of batch.page) {
-      const attached = await ctx.db
-        .query("files")
-        .withIndex("by_storageId", (q) => q.eq("storageId", blob._id))
-        .first();
-      if (attached) continue;
-      // A file ID alone must never authorize attaching a client-supplied blob.
-      const key = readUploadKey(blob.contentType);
-      const file =
-        key &&
-        (await ctx.db
+    const claimed = new Set<string>();
+    await Promise.all(
+      batch.page.map(async (blob) => {
+        const attached = await ctx.db
           .query("files")
-          .withIndex("by_uploadKey", (q) => q.eq("uploadKey", key))
-          .first());
-      if (file && file.state === "pending" && !file.bucket) {
-        await saveBlob(ctx, file._id, blob._id);
-      } else {
-        await ctx.storage.delete(blob._id);
-      }
-    }
+          .withIndex("by_storageId", (q) => q.eq("storageId", blob._id))
+          .first();
+        if (attached) return;
+        // A file ID alone must never authorize attaching a client-supplied blob.
+        const key = readUploadKey(blob.contentType);
+        const file =
+          key &&
+          (await ctx.db
+            .query("files")
+            .withIndex("by_uploadKey", (q) => q.eq("uploadKey", key))
+            .first());
+        if (file && file.state === "pending" && !file.bucket && !claimed.has(file._id)) {
+          claimed.add(file._id);
+          await saveBlob(ctx, file._id, blob._id);
+        } else {
+          await ctx.storage.delete(blob._id);
+        }
+      }),
+    );
     if (!batch.isDone) {
       await ctx.scheduler.runAfter(0, internal.crons.sweepBlobs, { cursor: batch.continueCursor, before });
       return;

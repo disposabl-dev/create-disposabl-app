@@ -34,8 +34,8 @@
     "/api/feedback/createUploadUrlForAgent": {
       "post": {
         "operationId": "feedback_createUploadUrlForAgent",
-        "summary": "Get a one-time upload URL for attaching a file to a bug or feedback report.",
-        "description": "Get a one-time upload URL for attaching a file to a bug or feedback report.",
+        "summary": "Get a one-time upload URL (max 10 MB) for attaching screenshots, logs, or files to a bug or feedback report.",
+        "description": "Get a one-time upload URL (max 10 MB) for attaching screenshots, logs, or files to a bug or feedback report.",
         "tags": [
           "feedback"
         ],
@@ -132,8 +132,8 @@
     "/api/feedback/report": {
       "post": {
         "operationId": "feedback_report",
-        "summary": "Submit a bug report or feedback with optional attachments.",
-        "description": "Submit a bug report or feedback with optional attachments.",
+        "summary": "Submit a bug report or product feedback with optional title, structured JSON context, deduplication fingerprint, and attachments. Reports are automatically triaged with Gemini Decision 2 and synced to GitHub Issues.",
+        "description": "Submit a bug report or product feedback with optional title, structured JSON context, deduplication fingerprint, and attachments. Reports are automatically triaged with Gemini Decision 2 and synced to GitHub Issues.",
         "tags": [
           "feedback"
         ],
@@ -158,6 +158,9 @@
                       "bug",
                       "feedback"
                     ]
+                  },
+                  "title": {
+                    "type": "string"
                   },
                   "message": {
                     "type": "string"

@@ -1,8 +1,14 @@
-import { actionGeneric, mutationGeneric } from "convex/server";
+import { actionGeneric, mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import type { ComponentApi } from "../files/_generated/component";
 import { uploadResult } from "../files/schema";
 import { requireUserId } from "./auth";
+
+export const fileInfoResult = v.object({
+  url: v.string(),
+  contentType: v.string(),
+  size: v.optional(v.number()),
+});
 
 export function fileApi(files: ComponentApi) {
   return {
@@ -19,10 +25,22 @@ export function fileApi(files: ComponentApi) {
       handler: async (ctx, args) => {
         const userId = await requireUserId(ctx);
         if (args.storageId === undefined) {
-          return (await ctx.runQuery(files.lib.fileInfo, { fileId: args.fileId, userId })).url;
+          return ctx.runQuery(files.lib.getFileUrl, { fileId: args.fileId, userId });
         }
         return ctx.runMutation(files.lib.getFile, { ...args, userId });
       },
+    }),
+    fileInfo: queryGeneric({
+      args: { fileId: v.string() },
+      returns: fileInfoResult,
+      handler: async (ctx, { fileId }) =>
+        ctx.runQuery(files.lib.fileInfo, { fileId, userId: await requireUserId(ctx) }),
+    }),
+    deleteFile: mutationGeneric({
+      args: { fileId: v.string() },
+      returns: v.boolean(),
+      handler: async (ctx, { fileId }) =>
+        (await ctx.runMutation(files.lib.deleteFiles, { userId: await requireUserId(ctx), fileIds: [fileId] })) > 0,
     }),
   };
 }

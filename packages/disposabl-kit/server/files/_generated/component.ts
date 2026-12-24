@@ -64,5 +64,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string,
         Name
       >;
+      getFileUrl: FunctionReference<
+        "query",
+        "internal",
+        { fileId: string; userId: string },
+        string,
+        Name
+      >;
     };
   };

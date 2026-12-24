@@ -52,6 +52,9 @@
               "feedback"
             ]
           },
+          "title": {
+            "type": "string"
+          },
           "message": {
             "type": "string"
           },

@@ -14,8 +14,18 @@ import {
 import { uploadResult } from "./schema";
 
 const hour = 60 * 60 * 1000;
+const s3TimeoutMs = 15_000;
+const maxDispositionLength = 512;
 const uploadTag = "; disposabl-upload=";
 const job = { fileId: v.id("files"), state: v.union(v.literal("pending"), v.literal("deleting")) };
+
+function hasControlChars(value: string) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 type BucketTarget = {
   url: string;
@@ -87,10 +97,15 @@ function bucket(original?: string): BucketTarget | undefined {
 export const generateUploadUrl = mutation({
   args: { userId: v.string(), contentType: v.optional(v.string()), disposition: v.optional(v.string()) },
   returns: uploadResult,
-  handler: async (ctx, { userId, contentType: type, disposition }) => {
-    const contentType = type?.split(";", 1)[0].trim() || "application/octet-stream";
+  handler: async (ctx, { userId, contentType: type, disposition: rawDisposition }) => {
+    const contentType = type?.split(";", 1)[0].trim().toLowerCase() || "application/octet-stream";
     if (contentType.length > 255 || !/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(contentType))
       throw new ConvexError("Invalid content type");
+    if (rawDisposition !== undefined && hasControlChars(rawDisposition))
+      throw new ConvexError("Invalid content disposition");
+    const disposition = rawDisposition?.trim() || undefined;
+    if (disposition && disposition.length > maxDispositionLength)
+      throw new ConvexError("Invalid content disposition");
     const target = bucket();
     const uploadKey = target ? undefined : crypto.randomUUID();
     const fileId = await ctx.db.insert("files", {
@@ -163,6 +178,15 @@ export const getFile = mutation({
     // A successful PUT is immediately readable. A POST can attach its blob on first read.
     const blob = storageId === undefined ? file.storageId : await attachBlob(ctx, file, storageId);
     return downloadUrl(ctx, file, blob);
+  },
+});
+
+export const getFileUrl = query({
+  args: { fileId: v.string(), userId: v.string() },
+  returns: v.string(),
+  handler: async (ctx, { fileId, userId }) => {
+    const file = await ownedFile(ctx, userId, fileId);
+    return downloadUrl(ctx, file);
   },
 });
 
@@ -245,7 +269,11 @@ export const reconcile = internalAction({
     const { client, versioned } = target;
     if (state === "pending") {
       // A client can close immediately after PUT. Only a definitive 404 means it was abandoned.
-      const head = await client.fetch(target.key(userId, fileId), { method: "HEAD", redirect: "error" });
+      const head = await client.fetch(target.key(userId, fileId), {
+        method: "HEAD",
+        redirect: "error",
+        signal: AbortSignal.timeout(s3TimeoutMs),
+      });
       if (!head.ok && head.status !== 404) throw new Error(`Upload check failed (${head.status})`);
       const exists = head.ok || head.headers.get("x-amz-delete-marker") === "true";
       await ctx.runMutation(internal.lib.settle, { fileId, state, exists });
@@ -255,14 +283,22 @@ export const reconcile = internalAction({
       const key = target.key(userId, fileId);
       // B2 needs an explicit version ID to erase each PUT instead of hiding it.
       if (versioned) {
-        const head = await client.fetch(key, { method: "HEAD", redirect: "error" });
+        const head = await client.fetch(key, {
+          method: "HEAD",
+          redirect: "error",
+          signal: AbortSignal.timeout(s3TimeoutMs),
+        });
         const marker = head.status === 404 && head.headers.get("x-amz-delete-marker") === "true";
         if (head.status === 404 && !marker) break;
         const version = head.headers.get("x-amz-version-id");
         if ((!head.ok && !marker) || !version) throw new Error("Cannot identify B2 version");
         key.searchParams.set("versionId", version);
       }
-      const result = await client.fetch(key, { method: "DELETE", redirect: "error" });
+      const result = await client.fetch(key, {
+        method: "DELETE",
+        redirect: "error",
+        signal: AbortSignal.timeout(s3TimeoutMs),
+      });
       if (!result.ok && result.status !== 404) throw new Error(`File deletion failed (${result.status})`);
       if (!versioned) break;
       if (remaining === 1) return; // Continue on the next cleanup pass.
@@ -289,7 +325,7 @@ export const sweep = internalMutation({
   handler: async (ctx, { before }) => {
     const files = await ctx.db
       .query("files")
-      .withIndex("by_cleanupAt", (q) => q.gt("cleanupAt", undefined).lte("cleanupAt", before))
+      .withIndex("by_cleanupAt", (q) => q.gt("cleanupAt", 0).lte("cleanupAt", before))
       .take(50);
     await Promise.all(
       files.map((file) =>
