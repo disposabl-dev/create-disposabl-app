@@ -1,5 +1,5 @@
 import { useAuthActions } from '@convex-dev/auth/react'
-import { useMutation, useQuery } from 'convex/react'
+import { useConvex, useMutation, useQuery } from 'convex/react'
 import type { FunctionReturnType } from 'convex/server'
 import { One } from 'one'
 import { useEffect, useRef, useState } from 'react'
@@ -8,7 +8,9 @@ import {
   formatAuthError,
   useAuthClientConfig,
   useCancel,
+  useDeleteAccountMutation,
   type AuthApi,
+  type DeleteAccountMutation,
   type Mode,
   type Provider,
   type Social,
@@ -100,10 +102,73 @@ export function useCredentialsForm({
   }
 }
 
-export function useAccount(api: AuthApi) {
+/**
+ * Headless GDPR / App Store / Google Play account deletion flow.
+ * Works across Web, iOS, Android, and macOS with either an explicit mutation reference
+ * or the `deleteAccount` prop provided on `WebAuthProvider` / `NativeAuthProvider`.
+ */
+export function useDeleteAccount(deleteAccountMutation?: DeleteAccountMutation) {
+  const contextMutation = useDeleteAccountMutation()
+  const mutationRef = deleteAccountMutation ?? contextMutation
+  const convex = useConvex()
+  const { signOut } = useAuthActions()
+
+  const [confirming, setConfirming] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string>()
+
+  const available = !!mutationRef
+
+  function start() {
+    if (!available || pending) return
+    setError(undefined)
+    setConfirming(true)
+  }
+
+  function cancel() {
+    if (pending) return
+    setError(undefined)
+    setConfirming(false)
+  }
+
+  async function confirm(onDone?: () => void): Promise<boolean> {
+    if (!mutationRef || pending) return false
+    setPending(true)
+    setError(undefined)
+    try {
+      await convex.mutation(mutationRef, {})
+      // Server already revoked all sessions; clear local token storage across Web/iOS/Android/macOS.
+      await signOut().catch(() => {})
+      setConfirming(false)
+      onDone?.()
+      return true
+    } catch {
+      setError('Couldn’t delete your account. Try again.')
+      return false
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return {
+    available,
+    confirming,
+    pending,
+    error,
+    start,
+    cancel,
+    confirm,
+  }
+}
+
+export function useAccount(
+  api: AuthApi,
+  options?: { deleteAccount?: DeleteAccountMutation },
+) {
   const account = useQuery(api.account)
   const { signOut } = useAuthActions()
   const changePasswordMutation = useMutation(api.changePassword)
+  const deletion = useDeleteAccount(options?.deleteAccount)
 
   const [changingPassword, setChangingPassword] = useState(false)
   const [currentPassword, setCurrentPassword] = useState('')
@@ -112,10 +177,13 @@ export function useAccount(api: AuthApi) {
   const [error, setError] = useState<string>()
   const [changed, setChanged] = useState(false)
 
+  const busy = pending || deletion.pending
   const canSavePassword =
-    !pending && !!currentPassword && [...newPassword].length >= DEFAULT_MIN_PASSWORD_LENGTH
+    !busy && !!currentPassword && [...newPassword].length >= DEFAULT_MIN_PASSWORD_LENGTH
 
   function startPasswordChange() {
+    if (busy) return
+    deletion.cancel()
     setError(undefined)
     setChanged(false)
     setChangingPassword(true)
@@ -128,8 +196,15 @@ export function useAccount(api: AuthApi) {
     setChangingPassword(false)
   }
 
+  function startDeleteAccount() {
+    if (busy || !deletion.available) return
+    cancelPasswordChange()
+    setChanged(false)
+    deletion.start()
+  }
+
   async function handleSignOut(onDone?: () => void) {
-    if (pending) return
+    if (busy) return
     setPending(true)
     setError(undefined)
     try {
@@ -171,8 +246,8 @@ export function useAccount(api: AuthApi) {
     setCurrentPassword,
     newPassword,
     setNewPassword,
-    pending,
-    error,
+    pending: busy,
+    error: error ?? deletion.error,
     changed,
     canSavePassword,
     minPasswordLength: DEFAULT_MIN_PASSWORD_LENGTH,
@@ -180,6 +255,13 @@ export function useAccount(api: AuthApi) {
     cancelPasswordChange,
     signOut: handleSignOut,
     savePassword,
+    canDeleteAccount: deletion.available,
+    confirmingDelete: deletion.confirming,
+    deletingAccount: deletion.pending,
+    deleteAccountError: deletion.error,
+    startDeleteAccount,
+    cancelDeleteAccount: deletion.cancel,
+    deleteAccount: deletion.confirm,
   }
 }
 

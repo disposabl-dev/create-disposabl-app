@@ -379,6 +379,31 @@ export function AccountPanel({
             </FormSubmit>
           </div>
         </Form>
+      ) : state.confirmingDelete ? (
+        <div className="flex flex-col gap-3 rounded-xl border border-destructive/25 bg-destructive/5 p-3.5">
+          <p className="m-0 text-xs leading-relaxed text-foreground">
+            This permanently deletes your account, active sessions, and associated data. Cancel any
+            active App Store or Google Play subscriptions separately in store settings.
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              className="flex-1"
+              disabled={state.pending}
+              onClick={state.cancelDeleteAccount}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              className="flex-1"
+              disabled={state.pending}
+              onClick={() => void state.deleteAccount(onSignedOut)}
+            >
+              {state.deletingAccount ? 'Deleting…' : 'Delete account'}
+            </Button>
+          </div>
+        </div>
       ) : (
         <div className="flex flex-col gap-2.5">
           {!desktop && state.account?.username && (
@@ -393,14 +418,25 @@ export function AccountPanel({
             </Button>
           )}
           <Button
-            variant="destructive"
+            variant="outline"
             size="lg"
-            className="w-full"
+            className="w-full text-destructive hover:text-destructive"
             disabled={state.pending}
             onClick={() => void state.signOut(onSignedOut)}
           >
-            {state.pending ? 'Signing out…' : 'Sign out'}
+            {state.pending && !state.deletingAccount ? 'Signing out…' : 'Sign out'}
           </Button>
+          {state.canDeleteAccount && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full text-destructive hover:text-destructive"
+              disabled={state.pending}
+              onClick={state.startDeleteAccount}
+            >
+              Delete account
+            </Button>
+          )}
         </div>
       )}
     </div>

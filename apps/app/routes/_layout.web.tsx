@@ -5,7 +5,7 @@ import { features } from '../lib/features'
 
 export default function Layout() {
   return (
-    <WebAuthProvider api={api.auth} features={features}>
+    <WebAuthProvider api={api.auth} deleteAccount={api.users.deleteAccount} features={features}>
       <Slot />
     </WebAuthProvider>
   )

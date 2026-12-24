@@ -4,10 +4,12 @@ import { ConvexProvider, useConvexAuth, useQuery } from 'convex/react'
 import { One } from 'one'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import {
+  AccountDeletionContext,
   AuthClientConfigContext,
   useAppClient,
   type AuthApi,
   type AuthClientConfig,
+  type DeleteAccountMutation,
 } from './client'
 import { NativeRootLayout, isMobilePlatform } from './native-layout'
 import type { ProvidersConfig } from './hooks'
@@ -83,11 +85,13 @@ export { isMobilePlatform }
 
 export function NativeAuthProvider({
   auth,
+  deleteAccount,
   features,
   installMacMenu = false,
   children,
 }: {
   auth: AuthApi
+  deleteAccount?: DeleteAccountMutation
   features: AuthClientConfig
   installMacMenu?: boolean
   children?: ReactNode
@@ -112,7 +116,11 @@ export function NativeAuthProvider({
   const [storage] = useState(() => (authenticationEnabled && client ? tokenStorage() : undefined))
   const content = children ?? <NativeRootLayout installMacMenu={installMacMenu} />
   const wrapped = (
-    <AuthClientConfigContext.Provider value={features}>{content}</AuthClientConfigContext.Provider>
+    <AuthClientConfigContext.Provider value={features}>
+      <AccountDeletionContext.Provider value={deleteAccount ?? null}>
+        {content}
+      </AccountDeletionContext.Provider>
+    </AuthClientConfigContext.Provider>
   )
   if (!client) return wrapped
   if (!authenticationEnabled) return <ConvexProvider client={client}>{wrapped}</ConvexProvider>

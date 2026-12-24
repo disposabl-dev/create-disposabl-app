@@ -114,17 +114,78 @@ function PurchasesSection() {
 }
 
 function SignOutSection({ api, onDone }: { api: AuthApi; onDone: () => void }) {
-  const { signOut, pending, error } = useAccount(api)
+  const {
+    signOut,
+    pending,
+    error,
+    canDeleteAccount,
+    confirmingDelete,
+    deletingAccount,
+    startDeleteAccount,
+    cancelDeleteAccount,
+    deleteAccount,
+  } = useAccount(api)
+
   return (
-    <Button
-      variant="outline"
-      size="lg"
-      className="w-full text-destructive hover:text-destructive"
-      disabled={pending}
-      onClick={() => void signOut(onDone)}
-    >
-      {error ? 'Retry sign out' : pending ? 'Signing out…' : 'Sign out'}
-    </Button>
+    <div className="flex flex-col gap-2">
+      {error && (
+        <p
+          role="alert"
+          className="m-0 rounded-lg border border-destructive/25 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          {error}
+        </p>
+      )}
+      {confirmingDelete ? (
+        <Card className="gap-3 border-destructive/25 p-3.5">
+          <p className="m-0 text-xs leading-relaxed text-foreground">
+            This permanently deletes your account, active sessions, and associated data. Cancel any
+            active App Store or Google Play subscriptions separately in store settings.
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              className="flex-1"
+              disabled={pending}
+              onClick={cancelDeleteAccount}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              className="flex-1"
+              disabled={pending}
+              onClick={() => void deleteAccount(onDone)}
+            >
+              {deletingAccount ? 'Deleting…' : 'Delete account'}
+            </Button>
+          </div>
+        </Card>
+      ) : (
+        <>
+          <Button
+            variant="outline"
+            size="lg"
+            className="w-full text-destructive hover:text-destructive"
+            disabled={pending}
+            onClick={() => void signOut(onDone)}
+          >
+            {pending && !deletingAccount ? 'Signing out…' : 'Sign out'}
+          </Button>
+          {canDeleteAccount && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full text-destructive hover:text-destructive"
+              disabled={pending}
+              onClick={startDeleteAccount}
+            >
+              Delete account
+            </Button>
+          )}
+        </>
+      )}
+    </div>
   )
 }
 

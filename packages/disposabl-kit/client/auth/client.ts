@@ -9,7 +9,7 @@ import {
   useState,
   type RefObject,
 } from 'react'
-import type { ApiFromModules } from 'convex/server'
+import type { ApiFromModules, FunctionReference } from 'convex/server'
 import type { setupAuth, setupEmailPasswordAuth } from '../../server/auth/setup'
 import type { desktopAuth } from '../../server/auth/desktop'
 
@@ -110,6 +110,19 @@ export const AuthClientConfigContext = createContext<AuthClientConfig>(DEFAULT_A
 
 export function useAuthClientConfig(): AuthClientConfig {
   return useContext(AuthClientConfigContext)
+}
+
+export type DeleteAccountMutation = FunctionReference<
+  'mutation',
+  'public',
+  Record<string, never>,
+  unknown
+>
+
+export const AccountDeletionContext = createContext<DeleteAccountMutation | null>(null)
+
+export function useDeleteAccountMutation(): DeleteAccountMutation | null {
+  return useContext(AccountDeletionContext)
 }
 
 export type AuthApi = ApiFromModules<{

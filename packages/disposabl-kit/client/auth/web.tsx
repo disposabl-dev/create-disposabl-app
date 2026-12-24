@@ -19,11 +19,13 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  AccountDeletionContext,
   AuthClientConfigContext,
   useAppClient,
   useCancel,
   type AuthApi,
   type AuthClientConfig,
+  type DeleteAccountMutation,
   type Social,
 } from './client'
 import { sealSession } from './transfer'
@@ -62,10 +64,12 @@ export const useWebAuth = () => useContext(Connection)
 
 export function WebAuthProvider({
   api,
+  deleteAccount,
   features,
   children,
 }: {
   api: AuthApi
+  deleteAccount?: DeleteAccountMutation
   features: AuthClientConfig
   children: ReactNode
 }) {
@@ -81,7 +85,11 @@ export function WebAuthProvider({
   const storage = useMemo(() => (device ? desktopStorage() : undefined), [device])
   const value = useMemo(() => ({ api, storage }), [api, storage])
   const wrapped = (
-    <AuthClientConfigContext.Provider value={features}>{children}</AuthClientConfigContext.Provider>
+    <AuthClientConfigContext.Provider value={features}>
+      <AccountDeletionContext.Provider value={deleteAccount ?? null}>
+        {children}
+      </AccountDeletionContext.Provider>
+    </AuthClientConfigContext.Provider>
   )
   if (!client || (typeof window !== 'undefined' && window.top !== window.self)) return wrapped
   if (!features.authenticationEnabled) {
