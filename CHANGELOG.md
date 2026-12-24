@@ -2,6 +2,17 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-24
+
+### Built-in account deletion, smarter bug triage, and faster file lookups
+Platforms: iOS, Android, Mac, Web
+
+Every new app now includes permanent in-app account deletion across Web, iPhone, Android, and Mac, automatic priority and category labeling for bug reports and feedback, and faster authenticated file reads.
+
+- Added permanent Delete Account controls in Account and Settings powered by shared `@disposabl/kit` backend and headless client helpers that revoke all active sessions, clear sign-in identities, delete uploaded files, and revoke API keys.
+- Upgraded feedback and bug reporting to triage submissions into structured GitHub Issues with clean priority, kind, and category labels using Gemini Decision 2 via the Convex AI Gateway.
+- Added authenticated file metadata (`fileInfo`) and deletion (`deleteFile`) endpoints and sped up repeat file reads.
+
 ## 2026-12-23
 
 ### Multi-platform app IDs, Proof v2 contract, and breaking-change guards in `@disposabl/kit`

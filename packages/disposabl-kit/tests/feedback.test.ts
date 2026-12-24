@@ -335,23 +335,27 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
     expect(deletedStorageIds).toEqual([])
   })
 
-  test('publishToGitHub styles only newly created undescribed catalog labels and swallows PATCH errors', async () => {
-    const patchCalls: Array<{ url: string; body: any }> = []
+  test('publishToGitHub creates missing catalog labels via POST without patching existing repo labels', async () => {
+    const calls: Array<{ url: string; method: string; body?: any }> = []
     const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input)
       const method = init?.method ?? 'GET'
       const body = init?.body ? JSON.parse(String(init.body)) : undefined
-      if (method === 'PATCH') {
-        patchCalls.push({ url, body })
-        return new Response('forbidden', { status: 403 })
+      calls.push({ url, method, body })
+      if (url.endsWith('/repos/acme/app/labels') && method === 'POST') {
+        // Simulate existing `bug` label with custom repo color (422 already_exists) vs newly created labels (201)
+        if (body?.name === 'bug') {
+          return Response.json({ message: 'Validation Failed', errors: [{ code: 'already_exists' }] }, { status: 422 })
+        }
+        return Response.json(body, { status: 201 })
       }
       return Response.json({
         number: 101,
         html_url: 'https://github.com/acme/app/issues/101',
         labels: [
-          { name: 'bug', description: 'Existing repo description' },
-          { name: 'priority:high', description: null },
-          { name: 'needs-repro', description: '' },
+          { name: 'bug', color: 'custom0', description: '' },
+          { name: 'priority:high', ...FEEDBACK_LABELS['priority:high'] },
+          { name: 'needs-repro', ...FEEDBACK_LABELS['needs-repro'] },
           { name: 'platform:ios', description: '' },
         ],
       })
@@ -363,7 +367,7 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
       'app',
       {
         reportId: 'fb_style_1',
-        title: 'Test label styling',
+        title: 'Test label creation',
         body: 'Body',
         labels: ['bug', 'priority:high', 'needs-repro', 'platform:ios'],
         attachments: [],
@@ -376,16 +380,18 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
       issueUrl: 'https://github.com/acme/app/issues/101',
       deduplicated: false,
     })
-    // Only priority:high and needs-repro should be patched (bug already has description; platform:ios not in catalog)
-    expect(patchCalls.map((c) => c.url).sort()).toEqual([
-      'https://api.github.com/repos/acme/app/labels/needs-repro',
-      'https://api.github.com/repos/acme/app/labels/priority%3Ahigh',
-    ])
-    const priorityPatch = patchCalls.find((c) => c.url.includes('priority%3Ahigh'))
-    expect(priorityPatch?.body).toEqual(FEEDBACK_LABELS['priority:high'])
+    // Never PATCHes existing labels (preserves custom repo color even when description is empty)
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false)
+    const labelCreates = calls.filter((c) => c.url.endsWith('/repos/acme/app/labels') && c.method === 'POST')
+    // Only catalog labels are pre-created; platform:ios is not in FEEDBACK_LABELS
+    expect(labelCreates.map((c) => c.body.name).sort()).toEqual(['bug', 'needs-repro', 'priority:high'])
+    expect(labelCreates.find((c) => c.body.name === 'priority:high')?.body).toEqual({
+      name: 'priority:high',
+      ...FEEDBACK_LABELS['priority:high'],
+    })
   })
 
-  test('deduplicates open GitHub issues by fingerprint comment and merges missing labels', async () => {
+  test('deduplicates open GitHub issues, merges non-conflicting labels, and escalates priority without creating duplicates', async () => {
     const calls: Array<{ url: string; method: string; body?: any }> = []
     const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input)
@@ -398,7 +404,7 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
             {
               number: 77,
               html_url: 'https://github.com/acme/app/issues/77',
-              labels: [{ name: 'bug' }, { name: 'crash' }, { name: 'source:runtime' }],
+              labels: [{ name: 'bug' }, { name: 'crash' }, { name: 'priority:high' }, { name: 'source:runtime' }],
             },
           ],
         })
@@ -409,32 +415,63 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
       if (url.endsWith('/issues/77/labels')) {
         return Response.json([{ name: 'platform:ios' }])
       }
+      if (url.endsWith('/repos/acme/app/labels')) {
+        return Response.json({}, { status: 422 })
+      }
+      if (method === 'DELETE') {
+        return new Response(null, { status: 204 })
+      }
       return Response.json({ number: 78, html_url: 'https://github.com/acme/app/issues/78' })
     }) as typeof fetch
 
-    const res = await publishToGitHub(
+    // 1. Lower incoming priority (priority:low) and conflicting kind (feedback) must NOT overwrite or duplicate priority:high / bug
+    const lowerRes = await publishToGitHub(
       'tok',
       'acme',
       'app',
       {
-        reportId: 'fb_test_1',
+        reportId: 'fb_test_low',
         title: '[Runtime Error] Crash on checkout',
         body: 'Stack trace here',
-        labels: ['bug', 'crash', 'platform:ios', 'priority:critical', 'source:runtime'],
+        labels: ['feedback', 'crash', 'platform:ios', 'priority:low', 'source:runtime'],
         fingerprint: 'abcdef0123456789',
         attachments: [],
       },
       mockFetch,
     )
 
-    expect(res).toEqual({
+    expect(lowerRes).toEqual({
       issueNumber: 77,
       issueUrl: 'https://github.com/acme/app/issues/77',
       deduplicated: true,
     })
     expect(calls.some((c) => c.url.includes('/issues/77/comments') && c.method === 'POST')).toBe(true)
     expect(calls.some((c) => c.url.endsWith('/repos/acme/app/issues') && c.method === 'POST')).toBe(false)
-    const mergeLabelsCall = calls.find((c) => c.url.endsWith('/issues/77/labels') && c.method === 'POST')
-    expect(mergeLabelsCall?.body).toEqual({ labels: ['platform:ios', 'priority:critical'] })
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    const lowerAdd = calls.find((c) => c.url.endsWith('/issues/77/labels') && c.method === 'POST')
+    expect(lowerAdd?.body).toEqual({ labels: ['platform:ios'] })
+
+    // 2. Strictly higher incoming priority (priority:critical > priority:high) replaces priority:high cleanly
+    calls.length = 0
+    const higherRes = await publishToGitHub(
+      'tok',
+      'acme',
+      'app',
+      {
+        reportId: 'fb_test_crit',
+        title: '[Runtime Error] Crash on checkout',
+        body: 'Escalated crash',
+        labels: ['bug', 'crash', 'priority:critical', 'source:runtime'],
+        fingerprint: 'abcdef0123456789',
+        attachments: [],
+      },
+      mockFetch,
+    )
+
+    expect(higherRes.deduplicated).toBe(true)
+    const higherAdd = calls.find((c) => c.url.endsWith('/issues/77/labels') && c.method === 'POST')
+    expect(higherAdd?.body).toEqual({ labels: ['priority:critical'] })
+    const removedPriority = calls.find((c) => c.method === 'DELETE')
+    expect(removedPriority?.url).toBe('https://api.github.com/repos/acme/app/issues/77/labels/priority%3Ahigh')
   })
 })

@@ -47,6 +47,13 @@ export const FEEDBACK_LABELS: Record<string, FeedbackLabelSpec> = {
 
 const CATEGORY_LABELS: readonly FeedbackCategory[] = ["crash", "security", "performance", "ux", "enhancement", "docs"];
 const PRIORITIES = new Set<FeedbackPriority>(["critical", "high", "medium", "low"]);
+const PRIORITY_RANK: Record<string, number> = {
+  "priority:low": 1,
+  "priority:medium": 2,
+  "priority:high": 3,
+  "priority:critical": 4,
+};
+const KIND_LABELS = new Set(["bug", "feedback"]);
 const CATEGORY_THRESHOLD = 0.65;
 const MAX_CATEGORY_LABELS = 3;
 const KIND_OVERRIDE_THRESHOLD = 0.7;
@@ -307,35 +314,89 @@ export async function mintGitHubAppToken(
   return tok.ok && typeof tok.data?.token === "string" ? tok.data.token : null;
 }
 
-async function styleNewFeedbackLabels(
+/**
+ * Atomically creates missing catalog labels with their default color & description via
+ * `POST /repos/{owner}/{repo}/labels`. Existing labels (422 already_exists) are left untouched so
+ * repository-custom colors and descriptions are never overwritten.
+ */
+async function ensureFeedbackLabels(
   token: string,
   owner: string,
   repo: string,
-  returnedLabels: unknown,
+  labelNames: readonly string[],
   fetchImpl: typeof fetch,
 ) {
-  if (!Array.isArray(returnedLabels)) return;
-  const toStyle: Array<{ name: string; spec: FeedbackLabelSpec }> = [];
-  for (const raw of returnedLabels) {
-    if (!raw || typeof raw !== "object") continue;
-    const label = raw as { name?: unknown; description?: unknown };
-    if (typeof label.name !== "string") continue;
-    const spec = FEEDBACK_LABELS[label.name.toLowerCase()];
-    const hasDescription = typeof label.description === "string" && label.description.trim().length > 0;
-    if (spec && !hasDescription) toStyle.push({ name: label.name, spec });
+  const seen = new Set<string>();
+  const toCreate: Array<{ name: string; spec: FeedbackLabelSpec }> = [];
+  for (const name of labelNames) {
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const spec = FEEDBACK_LABELS[key];
+    if (spec) toCreate.push({ name, spec });
   }
-  if (!toStyle.length) return;
+  if (!toCreate.length) return;
   await Promise.all(
-    toStyle.map(({ name, spec }) =>
+    toCreate.map(({ name, spec }) =>
       gh(
         token,
-        `/repos/${owner}/${repo}/labels/${encodeURIComponent(name)}`,
-        "PATCH",
-        { color: spec.color, description: spec.description },
+        `/repos/${owner}/${repo}/labels`,
+        "POST",
+        { name, color: spec.color, description: spec.description },
         fetchImpl,
       ).catch(() => null),
     ),
   );
+}
+
+function planDeduplicatedLabelUpdate(
+  existingRawLabels: unknown,
+  incomingLabels: readonly string[],
+): { labelsToAdd: string[]; labelsToRemove: string[] } {
+  const existingNames = (Array.isArray(existingRawLabels) ? existingRawLabels : [])
+    .map((l: unknown) =>
+      typeof l === "string"
+        ? l
+        : l && typeof l === "object" && typeof (l as { name?: unknown }).name === "string"
+          ? (l as { name: string }).name
+          : "",
+    )
+    .filter(Boolean);
+  const existingLower = new Set(existingNames.map((n) => n.toLowerCase()));
+  const existingPriorities = existingNames.filter((n) => n.toLowerCase() in PRIORITY_RANK);
+  const maxExistingPriorityRank = existingPriorities.reduce(
+    (max, n) => Math.max(max, PRIORITY_RANK[n.toLowerCase()] ?? 0),
+    0,
+  );
+  const hasExistingKind = existingNames.some((n) => KIND_LABELS.has(n.toLowerCase()));
+
+  let bestIncomingPriority: { label: string; rank: number } | null = null;
+  const labelsToAdd: string[] = [];
+  for (const label of incomingLabels) {
+    const lower = label.toLowerCase();
+    if (lower in PRIORITY_RANK) {
+      const rank = PRIORITY_RANK[lower] ?? 0;
+      if (!bestIncomingPriority || rank > bestIncomingPriority.rank) {
+        bestIncomingPriority = { label, rank };
+      }
+      continue;
+    }
+    if (KIND_LABELS.has(lower) && hasExistingKind) continue;
+    if (!existingLower.has(lower)) labelsToAdd.push(label);
+  }
+
+  const labelsToRemove: string[] = [];
+  if (bestIncomingPriority) {
+    if (maxExistingPriorityRank === 0) {
+      labelsToAdd.push(bestIncomingPriority.label);
+    } else if (bestIncomingPriority.rank > maxExistingPriorityRank) {
+      // Escalate strictly higher severity and replace the lower priority:* label(s) so an issue never holds conflicting priorities.
+      labelsToRemove.push(...existingPriorities);
+      labelsToAdd.push(bestIncomingPriority.label);
+    }
+  }
+
+  return { labelsToAdd, labelsToRemove };
 }
 
 export async function publishToGitHub(
@@ -385,26 +446,29 @@ export async function publishToGitHub(
         fetchImpl,
       );
       if (commented.ok) {
-        const existingLabels = new Set(
-          (Array.isArray(existing.labels) ? existing.labels : [])
-            .map((l: unknown) =>
-              typeof l === "string"
-                ? l.toLowerCase()
-                : l && typeof l === "object" && typeof (l as { name?: unknown }).name === "string"
-                  ? (l as { name: string }).name.toLowerCase()
-                  : "",
-            )
-            .filter(Boolean),
-        );
-        const missingLabels = payload.labels.filter((label) => !existingLabels.has(label.toLowerCase()));
-        if (missingLabels.length) {
+        const { labelsToAdd, labelsToRemove } = planDeduplicatedLabelUpdate(existing.labels, payload.labels);
+        if (labelsToAdd.length) {
+          await ensureFeedbackLabels(token, owner, repo, labelsToAdd, fetchImpl);
           await gh(
             token,
             `/repos/${owner}/${repo}/issues/${existing.number}/labels`,
             "POST",
-            { labels: missingLabels },
+            { labels: labelsToAdd },
             fetchImpl,
           ).catch(() => null);
+        }
+        if (labelsToRemove.length) {
+          await Promise.all(
+            labelsToRemove.map((label) =>
+              gh(
+                token,
+                `/repos/${owner}/${repo}/issues/${existing.number}/labels/${encodeURIComponent(label)}`,
+                "DELETE",
+                undefined,
+                fetchImpl,
+              ).catch(() => null),
+            ),
+          );
         }
         return {
           issueNumber: Number(existing.number),
@@ -416,9 +480,9 @@ export async function publishToGitHub(
   }
 
   const body = [fpMarker, payload.body].filter(Boolean).join("\n\n") + attachmentSection;
+  await ensureFeedbackLabels(token, owner, repo, payload.labels, fetchImpl);
   const issue = await gh(token, `/repos/${owner}/${repo}/issues`, "POST", { title: payload.title, body, labels: payload.labels }, fetchImpl);
   if (!issue.ok || !issue.data?.number) throw new Error(`GitHub issue failed (HTTP ${issue.status})`);
-  await styleNewFeedbackLabels(token, owner, repo, issue.data.labels, fetchImpl);
   return { issueNumber: Number(issue.data.number), issueUrl: String(issue.data.html_url ?? ""), deduplicated: false };
 }
 

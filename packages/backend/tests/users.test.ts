@@ -16,8 +16,8 @@ process.env.CONVEX_CLOUD_URL ??= "https://example.convex.cloud";
 
 const modules = import.meta.glob("../convex/**/*.{ts,js}");
 const filesModules = import.meta.glob([
-  "../../disposabl-kit/server/files/*.ts",
-  "../../disposabl-kit/server/files/_generated/*.ts",
+  "../node_modules/@disposabl/kit/server/files/*.ts",
+  "../node_modules/@disposabl/kit/server/files/_generated/*.ts",
 ]);
 
 const DEFAULT_TTL = {
@@ -92,6 +92,22 @@ describe.runIf(authenticationEnabled)("GDPR account deletion (users.deleteAccoun
       scopes: ["read"],
     });
     const upload = await alice.mutation(api.files.generateUploadUrl, { contentType: "text/plain" });
+    const aliceStorageId = await t.runInComponent("files", async (ctx) =>
+      ctx.storage.store(new Blob(["alice-private-file"], { type: upload.contentType })),
+    );
+    await alice.action(api.files.getFile, { fileId: upload.fileId, storageId: aliceStorageId });
+    const bobUpload = await bob.mutation(api.files.generateUploadUrl, { contentType: "text/plain" });
+    const bobStorageId = await t.runInComponent("files", async (ctx) =>
+      ctx.storage.store(new Blob(["bob-private-file"], { type: bobUpload.contentType })),
+    );
+    await bob.action(api.files.getFile, { fileId: bobUpload.fileId, storageId: bobStorageId });
+
+    // Confirm Alice's file is readable before deletion
+    const aliceFileBefore = await t.query(components.files.lib.fileInfo, {
+      userId: aliceUserId,
+      fileId: upload.fileId,
+    });
+    expect(aliceFileBefore.contentType).toBe("text/plain");
     await t.run(async (ctx) => {
       await ctx.db.insert("desktopRequests", {
         publicKey: new Uint8Array([1, 2, 3]).buffer,
@@ -139,13 +155,18 @@ describe.runIf(authenticationEnabled)("GDPR account deletion (users.deleteAccoun
     });
     expect(reclaimed.success).toBe(true);
 
-    // Bob is completely untouched
+    // Bob is completely untouched (including his uploaded file)
     expect(await bob.query(api.auth.isAuthenticated, {})).toBe(true);
     expect(await t.query(components.authUsername.public.getUsername, { userId: bobUserId })).toBe(
       "bob",
     );
     expect(await t.query(components.mcp.grants.list, { userId: bobUserId })).toHaveLength(1);
     expect(await t.run((ctx) => ctx.db.get("users", bobUserId))).not.toBeNull();
+    const bobFileAfter = await t.query(components.files.lib.fileInfo, {
+      userId: bobUserId,
+      fileId: bobUpload.fileId,
+    });
+    expect(bobFileAfter.contentType).toBe("text/plain");
 
     // purgeAccount is idempotent when called again on an already-deleted user
     const secondPurge = await t.mutation(internal.users.purgeAccount, {
