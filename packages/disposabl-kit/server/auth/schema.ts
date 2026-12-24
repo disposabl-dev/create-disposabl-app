@@ -29,5 +29,7 @@ export const authTables = {
     proofHash: v.string(),
     codeHash: v.string(),
     state: desktopRequestState,
-  }).index("by_state_expiresAt", ["state.kind", "state.expiresAt"]),
+  })
+    .index("by_state_expiresAt", ["state.kind", "state.expiresAt"])
+    .index("by_user", ["state.userId"]),
 };

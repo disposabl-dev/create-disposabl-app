@@ -2,6 +2,13 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-25
+
+### Payments and feedback for your own deployment
+Platforms: iOS, Android, Mac, Web
+
+Generated apps can now offer subscriptions and credit packs from one catalog. Feedback saves reports locally before forwarding them to `/api/feedback` with deployment-signed verification, or publishes straight to your GitHub repository. Account deletion also clears stored password records and store-account links.
+
 ## 2026-12-24
 
 ### Built-in account deletion, smarter bug triage, and faster file lookups

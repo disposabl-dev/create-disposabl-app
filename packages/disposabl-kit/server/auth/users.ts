@@ -25,6 +25,11 @@ export type AccountDeletionComponents = {
       >;
     };
   };
+  authPassword?: {
+    public: {
+      deleteUser: FunctionReference<"mutation", "internal", { userId: string }, null>;
+    };
+  };
   authEmail?: {
     verifiedEmails: {
       deleteUser: FunctionReference<"mutation", "internal", { userId: string }, unknown>;
@@ -118,7 +123,7 @@ function hasComponent<K extends keyof AccountDeletionComponents>(
  * auth components, uploaded files, MCP grants, agent threads, approved desktop approval links,
  * app-specific data (via `onDelete`), and the `users` document.
  *
- * Satisfies GDPR Article 17, Apple App Store Guideline 5.1.1(v), and Google Play Account Deletion.
+ * Apps must separately handle data held by external providers.
  * Idempotent: safe to call again if a user or their sessions were already removed.
  */
 export async function purgeUserAccount<Ctx extends AccountDeletionCtx>(
@@ -138,9 +143,11 @@ export async function purgeUserAccount<Ctx extends AccountDeletionCtx>(
       ).length
     : 0;
 
-  // @convex-dev/auth@2.1.0 authPassword lacks deleteUser; once sessions, identities, and the
-  // users doc are erased, the password hash is unreachable and holds no PII.
   const deletions: Array<Promise<unknown>> = [];
+  // The starter's auth patch adds this to the password component in v2.1.0.
+  if (hasComponent(components, "authPassword")) {
+    deletions.push(ctx.runMutation(components.authPassword.public.deleteUser, { userId }));
+  }
   if (hasComponent(components, "authEmail")) {
     deletions.push(ctx.runMutation(components.authEmail.verifiedEmails.deleteUser, { userId }));
   }
@@ -176,17 +183,10 @@ export async function purgeUserAccount<Ctx extends AccountDeletionCtx>(
   }
 
   if (options.clearDesktopRequests !== false) {
-    const approvedRequests = await ctx.db
+    const userRequests = await ctx.db
       .query("desktopRequests")
-      .withIndex("by_state_expiresAt", (q) => q.eq("state.kind", "approved"))
+      .withIndex("by_user", (q) => q.eq("state.userId", userId))
       .collect();
-    const userRequests = approvedRequests.filter(
-      (req) =>
-        typeof req.state === "object" &&
-        req.state !== null &&
-        "userId" in req.state &&
-        req.state.userId === userId,
-    );
     if (userRequests.length) {
       await Promise.all(
         userRequests.map((req) =>

@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { resolveFeatures } from '../features'
-import { resolveApp } from '../one'
+import { configurePayments, resolveApp } from '../one'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { emailFlowPaths, getAccountPaths, getWebPaths } from '../routes'
 
 const baseProject = {
@@ -125,4 +128,21 @@ describe('resolveFeatures & routes parity', () => {
     expect(accountPaths).toContain('/download')
     expect(getWebPaths(f, ['/download'])).toContain('/download')
   })
+})
+
+test('Play Billing is opt-in and can be disabled again in an existing app', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'one-billing-'))
+  const config = { ...import.meta, dir }
+  const project = { ...baseProject, platforms: ['web', 'android'], features: ['payments'] }
+  const adapter = () => readFileSync(join(dir, 'generated/store.android.ts'), 'utf8')
+  try {
+    expect(configurePayments(project, config).androidModules?.sources).toEqual(['generated/PlayBilling.kt'])
+    expect(adapter()).toContain('createGoogleStore')
+    expect(readFileSync(join(dir, 'generated/PlayBilling.kt'), 'utf8')).toContain('object PlayBilling')
+    expect(configurePayments({ ...project, features: ['authentication'] }, config)).toEqual({})
+    expect(adapter()).not.toContain('PlayBilling')
+    expect(configurePayments({ ...project, platforms: ['web'] }, config)).toEqual({})
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

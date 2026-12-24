@@ -96,9 +96,14 @@ function makeFakeCtx(opts: {
     },
     db: {
       query: (table: string) => ({
-        withIndex: (_index: string, _fn: (q: { eq: (f: string, v: unknown) => unknown }) => unknown) => ({
-          collect: async () => (table === 'desktopRequests' ? desktopRequests : []),
-        }),
+        withIndex: (index: string, fn: (q: { eq: (f: string, v: unknown) => unknown }) => unknown) => {
+          expect(index).toBe('by_user')
+          const id = fn({ eq: (field, value) => {
+            expect(field).toBe('state.userId')
+            return value
+          } })
+          return { collect: async () => desktopRequests.filter(row => row.state.userId === id) }
+        },
       }),
       get: async (table: string, id: string) =>
         table === 'users' && userExists ? { _id: id } : null,

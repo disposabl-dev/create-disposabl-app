@@ -39,6 +39,8 @@
     "./macos/build": "./macos/build.mjs",
     "./docs/*": "./docs/*",
     "./scripts/*": "./scripts/*.ts",
+    "./client/content/load-*": "./client/content/load-*.ts",
+    "./client/content/*": "./client/content/*.web.tsx",
     "./client/changelog": "./client/changelog/Changelog.web.tsx",
     "./client/changelog/helpers": "./client/changelog/helpers.ts",
     "./client/changelog/types": "./client/changelog/types.ts",

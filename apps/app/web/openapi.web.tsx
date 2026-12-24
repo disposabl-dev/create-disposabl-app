@@ -1,36 +1,18 @@
-import { OpenApiPage } from '@disposabl/kit/client/openapi'
-import { parseOpenApiSpec } from '@disposabl/kit/client/openapi/helpers'
-import { collectDocs } from '@disposabl/kit/scripts/docs-build'
-import { collectOpenApiSpec } from '@disposabl/kit/scripts/openapi-build'
-import { Head, useLoader, watchFile } from 'one'
-import { AppLogo } from '../components/AppLogo'
+import { hasDocs } from '../content.generated'
+import { OpenApiRoute } from '@disposabl/kit/client/content/OpenApiRoute'
+import { loadOpenApiRoute } from '@disposabl/kit/client/content/load-openapi'
+import { useLoader } from 'one'
 import { project } from '../lib/features'
+import { AppLogo } from '../components/AppLogo'
 
 export const hydrate = 'intent' as const
 
 export async function loader() {
-  watchFile('../../packages/backend/openapi.generated.json')
-  watchFile('../../disposabl.json')
-  const spec = collectOpenApiSpec('../..')
-  const document = parseOpenApiSpec(spec)
-  const hasDocs = collectDocs('../..').hasDocs
-  return { document, hasDocs }
+  return loadOpenApiRoute(hasDocs)
 }
 
-export default function OpenApiRoute() {
-  const { document, hasDocs } = useLoader(loader)
-  const title = `API Reference · ${project.name}`
-  const description = document.description || `OpenAPI 3.1 HTTP API reference for ${project.name}.`
+export default function Route() {
   return (
-    <>
-      <Head>
-        <title>{title}</title>
-        <meta name="description" content={description} />
-        <link rel="alternate" type="application/json" href="/openapi.json" />
-        <link rel="alternate" type="text/markdown" href="/openapi.md" />
-        <link rel="alternate" type="text/plain" href="/llms.txt" />
-      </Head>
-      <OpenApiPage document={document} logo={<AppLogo size={24} />} hasDocs={hasDocs} />
-    </>
+    <OpenApiRoute data={useLoader(loader)} appName={project.name} logo={<AppLogo size={24} />} />
   )
 }

@@ -5,6 +5,7 @@ import {
   useNativeAuthApi,
   useNativeAuthState,
 } from '@disposabl/kit/client/auth/native'
+import { useConvex } from 'convex/react'
 import { useEffect, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { FeedbackDialog } from '../components/FeedbackDialog'
@@ -13,89 +14,17 @@ import { SettingsSheet } from '../components/SettingsSheet'
 import { NativeAuthDialog } from '../components/auth/NativeAuthDialog'
 import { Button } from '../components/ui/button'
 
-function ConnectedNativeHome({ authApi }: { authApi: AuthApi }) {
-  const auth = useNativeAuthState(authApi)
+function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & { api: AuthApi } }) {
   const scheme = useAppScheme()
-  const [authOpen, setAuthOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const feedback = useConvex() ? api.feedback : undefined
+  const [panel, setPanel] = useState<'account' | 'settings' | 'feedback' | null>(null)
+  const openAccount = () => setPanel('account')
+  const openSettings = () => setPanel(isMobilePlatform ? 'settings' : 'feedback')
+  const close = () => setPanel(null)
 
   useEffect(() => {
-    if (auth.isMobile && auth.isAuthenticated) {
-      setAuthOpen(false)
-      setSettingsOpen(false)
-    }
-  }, [auth.isMobile, auth.isAuthenticated])
-
-  if (!auth.enabled) {
-    return <OfflineNativeHome />
-  }
-
-  return (
-    <div
-      className={
-        auth.isMobile
-          ? `flex min-h-screen flex-col ${scheme.value === 'dark' ? 'scheme-dark' : 'scheme-light'}`
-          : 'contents'
-      }
-    >
-      <Home
-        signedIn={auth.isAuthenticated}
-        userLabel={auth.account?.label}
-        scheme={auth.isMobile ? scheme.value : undefined}
-        onOpenLogin={() => setAuthOpen(true)}
-        onOpenSettings={() => (auth.isMobile ? setSettingsOpen(true) : setAuthOpen(true))}
-        actions={
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button size="lg" onClick={() => setAuthOpen(true)}>
-              {auth.isAuthenticated ? 'Account' : 'Sign in'}
-            </Button>
-            {auth.isMobile ? (
-              <Button variant="outline" size="lg" onClick={() => setSettingsOpen(true)}>
-                Settings
-              </Button>
-            ) : (
-              <Button variant="outline" size="lg" onClick={() => setFeedbackOpen(true)}>
-                Feedback
-              </Button>
-            )}
-          </div>
-        }
-      />
-
-      <NativeAuthDialog
-        open={authOpen}
-        onOpenChange={setAuthOpen}
-        api={authApi}
-        isMobile={auth.isMobile}
-        signedIn={auth.isAuthenticated}
-        loading={auth.isLoading}
-        providers={auth.providers}
-        site={auth.site}
-        scheme={auth.isMobile ? scheme.value : undefined}
-      />
-
-      {auth.isMobile ? (
-        <SettingsSheet
-          open={settingsOpen}
-          onOpenChange={setSettingsOpen}
-          api={authApi}
-          feedback={api.feedback}
-          site={auth.site}
-          signedIn={auth.isAuthenticated}
-          onOpenLogin={() => setAuthOpen(true)}
-        />
-      ) : (
-        <FeedbackDialog api={api.feedback} open={feedbackOpen} onOpenChange={setFeedbackOpen} />
-      )}
-    </div>
-  )
-}
-
-function OfflineNativeHome() {
-  const scheme = useAppScheme()
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [feedbackOpen, setFeedbackOpen] = useState(false)
+    if (isMobilePlatform && auth?.isAuthenticated) setPanel(null)
+  }, [auth?.isAuthenticated])
 
   return (
     <div
@@ -106,31 +35,69 @@ function OfflineNativeHome() {
       }
     >
       <Home
+        signedIn={auth?.isAuthenticated}
+        userLabel={auth?.account?.label}
         scheme={isMobilePlatform ? scheme.value : undefined}
-        onOpenSettings={isMobilePlatform ? () => setSettingsOpen(true) : undefined}
+        onOpenLogin={auth && openAccount}
+        onOpenSettings={isMobilePlatform ? openSettings : auth && openAccount}
         actions={
-          isMobilePlatform ? (
-            <Button variant="outline" size="lg" onClick={() => setSettingsOpen(true)}>
-              Settings
-            </Button>
-          ) : (
-            <Button variant="outline" size="lg" onClick={() => setFeedbackOpen(true)}>
-              Feedback
-            </Button>
-          )
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {auth && (
+              <Button size="lg" onClick={openAccount}>
+                {auth.isAuthenticated ? 'Account' : 'Sign in'}
+              </Button>
+            )}
+            {(isMobilePlatform || feedback) && (
+              <Button variant="outline" size="lg" onClick={openSettings}>
+                {isMobilePlatform ? 'Settings' : 'Feedback'}
+              </Button>
+            )}
+          </div>
         }
       />
-
+      {auth && (
+        <NativeAuthDialog
+          open={panel === 'account'}
+          onOpenChange={(open) => (open ? openAccount() : close())}
+          api={auth.api}
+          isMobile={isMobilePlatform}
+          signedIn={auth.isAuthenticated}
+          loading={auth.isLoading}
+          providers={auth.providers}
+          site={auth.site}
+          scheme={isMobilePlatform ? scheme.value : undefined}
+        />
+      )}
       {isMobilePlatform ? (
-        <SettingsSheet open={settingsOpen} onOpenChange={setSettingsOpen} feedback={api.feedback} />
+        <SettingsSheet
+          open={panel === 'settings'}
+          onOpenChange={(open) => (open ? openSettings() : close())}
+          api={auth?.api}
+          accountLabel={auth?.account?.label}
+          feedback={feedback}
+          site={auth?.site}
+          signedIn={auth?.isAuthenticated}
+          onOpenLogin={auth && openAccount}
+        />
       ) : (
-        <FeedbackDialog api={api.feedback} open={feedbackOpen} onOpenChange={setFeedbackOpen} />
+        feedback && (
+          <FeedbackDialog
+            api={feedback}
+            open={panel === 'feedback'}
+            onOpenChange={(open) => (open ? openSettings() : close())}
+          />
+        )
       )}
     </div>
   )
 }
 
+function ConnectedHome({ api }: { api: AuthApi }) {
+  const auth = useNativeAuthState(api)
+  return <NativeHome auth={auth.enabled ? { ...auth, api } : undefined} />
+}
+
 export default function Index() {
-  const authApi = useNativeAuthApi()
-  return authApi ? <ConnectedNativeHome authApi={authApi} /> : <OfflineNativeHome />
+  const api = useNativeAuthApi()
+  return api ? <ConnectedHome api={api} /> : <NativeHome />
 }

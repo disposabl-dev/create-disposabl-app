@@ -9,11 +9,13 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as features from "../features.js";
 import type * as feedback from "../feedback.js";
 import type * as files from "../files.js";
 import type * as functions from "../functions.js";
 import type * as http from "../http.js";
 import type * as machines from "../machines.js";
+import type * as payments from "../payments.js";
 import type * as platformKeys from "../platformKeys.js";
 import type * as users from "../users.js";
 import type * as viewer from "../viewer.js";
@@ -26,11 +28,13 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  features: typeof features;
   feedback: typeof feedback;
   files: typeof files;
   functions: typeof functions;
   http: typeof http;
   machines: typeof machines;
+  payments: typeof payments;
   platformKeys: typeof platformKeys;
   users: typeof users;
   viewer: typeof viewer;

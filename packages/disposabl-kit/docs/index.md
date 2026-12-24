@@ -6,6 +6,7 @@ Start with [what-to-use-when.md](./what-to-use-when.md) to pick the right guide 
 
 ## Guides
 
+- [Starter services](./starter-services.md) covers deployment URLs, feedback delivery, payments, and account deletion.
 - [get-started.md](./get-started.md) — Prerequisite checklist: `disposabl.json` platforms, app vs. game, orientation, native `<Tabs>`, app icon, and verification.
 - [what-to-use-when.md](./what-to-use-when.md) — Quick decision table for every Disposabl starter task.
 - [setup-and-theme.md](./setup-and-theme.md) — `disposabl.json`, 1024×1024 opaque PNG icon (`< 1 MB`), Tailwind v4 `globals.css`, and app-owned `components/ui/*`.

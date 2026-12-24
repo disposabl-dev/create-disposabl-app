@@ -1,7 +1,7 @@
 import { useWebAuth } from '@disposabl/kit/client/auth/web'
 import { hasBlog, hasDocs } from '../content.generated'
 import { apiEnabled, authenticationEnabled, project } from '../lib/features'
-import { useConvexAuth } from 'convex/react'
+import { useConvex, useConvexAuth } from 'convex/react'
 import { Head, Link } from 'one'
 import { lazy, Suspense, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
@@ -11,6 +11,13 @@ import { Button, buttonVariants } from '../components/ui/button'
 const LazyFeedbackDialog = lazy(() =>
   import('../components/FeedbackDialog').then((m) => ({ default: m.FeedbackDialog })),
 )
+
+const contentLinks = [
+  { href: '/docs', label: 'Docs', enabled: hasDocs },
+  { href: '/blog', label: 'Blog', enabled: hasBlog },
+  { href: '/openapi', label: 'API', enabled: apiEnabled },
+  { href: '/changelog', label: 'Changelog', enabled: true },
+].filter((link) => link.enabled)
 
 function ConnectedAuthActions() {
   const { isAuthenticated } = useConvexAuth()
@@ -35,8 +42,8 @@ function ConnectedAuthActions() {
 
 export default function Index() {
   const connection = useWebAuth()
-  const [feedbackMounted, setFeedbackMounted] = useState(false)
-  const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const client = useConvex()
+  const [feedbackOpen, setFeedbackOpen] = useState<boolean>()
 
   return (
     <>
@@ -47,33 +54,22 @@ export default function Index() {
         actions={
           <div className="flex flex-wrap items-center justify-center gap-2">
             {authenticationEnabled && connection ? <ConnectedAuthActions /> : null}
-            {hasDocs ? (
-              <a href="/docs" className={buttonVariants({ variant: 'ghost' })}>
-                Docs
+            {contentLinks.map(({ href, label }) => (
+              <a key={href} href={href} className={buttonVariants({ variant: 'ghost' })}>
+                {label}
               </a>
-            ) : null}
-            {hasBlog ? (
-              <a href="/blog" className={buttonVariants({ variant: 'ghost' })}>
-                Blog
-              </a>
-            ) : null}
-            {apiEnabled ? (
-              <a href="/openapi" className={buttonVariants({ variant: 'ghost' })}>
-                API
-              </a>
-            ) : null}
-            <Button
-              variant="ghost"
-              aria-haspopup="dialog"
-              aria-expanded={feedbackOpen}
-              onClick={() => {
-                setFeedbackMounted(true)
-                setFeedbackOpen(true)
-              }}
-            >
-              Feedback
-            </Button>
-            {feedbackMounted ? (
+            ))}
+            {client && (
+              <Button
+                variant="ghost"
+                aria-haspopup="dialog"
+                aria-expanded={!!feedbackOpen}
+                onClick={() => setFeedbackOpen(true)}
+              >
+                Feedback
+              </Button>
+            )}
+            {client && feedbackOpen !== undefined ? (
               <Suspense fallback={null}>
                 <LazyFeedbackDialog
                   api={api.feedback}

@@ -16,7 +16,7 @@ import { createInterface } from 'node:readline/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const usage = `Usage: create-disposabl-app [directory] [--name "My App"] [--id com.owner.myapp] [--icon ./logo.png] [--platforms web,android,ios,macos,api] [--features authentication,billing]
+const usage = `Usage: create-disposabl-app [directory] [--name "My App"] [--id com.owner.myapp] [--icon ./logo.png] [--platforms web,android,ios,macos,api] [--features authentication,payments,billing]
 Web is always included. Add Markdown files to docs/ or blog/ to enable /docs and /blog automatically. Use --features none to disable all optional features.`
 
 const PACKAGE_ID_RE = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*){1,7}$/
@@ -210,7 +210,7 @@ try {
     try {
       values.platforms = await terminal.question('Platforms (web,android,ios,macos,api) [all]: ')
       values.features = await terminal.question(
-        'Features (authentication,billing or none) [authentication]: ',
+        'Features (authentication,payments,billing or none) [authentication]: ',
       )
     } finally {
       terminal.close()
@@ -220,7 +220,7 @@ try {
   const features =
     values.features?.trim().toLowerCase() === 'none'
       ? []
-      : choose(values.features, ['authentication', 'billing'])
+      : choose(values.features, ['authentication', 'payments', 'billing'])
   mkdirSync(target, { recursive: true })
   const archive = fileURLToPath(new URL('./starter.tar', import.meta.url))
   execFileSync('tar', ['-xkf', archive], { cwd: target })

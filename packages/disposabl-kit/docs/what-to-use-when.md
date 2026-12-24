@@ -15,6 +15,7 @@ All kit code comes from `@disposabl/kit` (installed in `node_modules/@disposabl/
 
 ## Auth, settings, feedback, and MCP consent
 
+- [Starter services](./starter-services.md) covers deployment URLs, feedback delivery, payments, and account deletion.
 - **Headless logic** → `@disposabl/kit/client/auth`, `@disposabl/kit/client/auth/hooks`, `@disposabl/kit/client/auth/web`, `@disposabl/kit/client/auth/native`, `@disposabl/kit/client/feedback`, `@disposabl/kit/client/mcp-consent`.
 - **Editable UI** → `apps/app/components/auth/*`, `apps/app/components/SettingsSheet.tsx`, `apps/app/components/FeedbackDialog.tsx`.
 

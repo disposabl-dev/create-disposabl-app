@@ -1,5 +1,6 @@
 import { useMutation } from 'convex/react'
 import type { FunctionReference } from 'convex/server'
+import { ConvexError } from 'convex/values'
 import { platform as onePlatform, usePathname } from 'one'
 import { useState } from 'react'
 import { pickFiles, type PickedFile } from './picker'
@@ -107,7 +108,11 @@ export function useFeedbackForm(api: FeedbackApi) {
       })
       setReportId(res.reportId)
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : 'Couldn’t send report.')
+      if (err instanceof ConvexError && typeof err.data === 'string') {
+        setError(err.data)
+      } else {
+        setError(err instanceof Error && err.message ? err.message : 'Couldn’t send report.')
+      }
     } finally {
       setBusy(false)
     }

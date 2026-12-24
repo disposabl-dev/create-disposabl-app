@@ -1,6 +1,5 @@
 import type { AuthApi } from '@disposabl/kit/client/auth'
 import {
-  useAccount,
   useAppScheme,
   useAppVersion,
   useExternalLegal,
@@ -10,6 +9,8 @@ import {
 import type { FeedbackApi } from '@disposabl/kit/client/feedback'
 import { One } from 'one'
 import { useState } from 'react'
+import { AccountActions } from './auth/AccountActions'
+import { features } from '../lib/features'
 import { FeedbackForm } from './FeedbackDialog'
 import { Avatar, AvatarFallback } from './ui/avatar'
 import { Badge } from './ui/badge'
@@ -32,17 +33,16 @@ const APPEARANCE_LABELS: Record<SchemeSetting, string> = {
 }
 
 function ProfileCard({
-  api,
+  label: accountLabel,
   signedIn,
   onOpen,
 }: {
-  api: AuthApi
+  label?: string
   signedIn?: boolean
   onOpen: () => void
 }) {
-  const { account } = useAccount(api)
-  const label = signedIn ? (account?.label ?? 'Account') : 'Sign in or create account'
-  const initials = account?.label ? account.label.slice(0, 2).toUpperCase() : '?'
+  const label = signedIn ? (accountLabel ?? 'Account') : 'Sign in or create account'
+  const initials = accountLabel ? accountLabel.slice(0, 2).toUpperCase() : '?'
 
   return (
     <Card className="p-0">
@@ -113,85 +113,10 @@ function PurchasesSection() {
   )
 }
 
-function SignOutSection({ api, onDone }: { api: AuthApi; onDone: () => void }) {
-  const {
-    signOut,
-    pending,
-    error,
-    canDeleteAccount,
-    confirmingDelete,
-    deletingAccount,
-    startDeleteAccount,
-    cancelDeleteAccount,
-    deleteAccount,
-  } = useAccount(api)
-
-  return (
-    <div className="flex flex-col gap-2">
-      {error && (
-        <p
-          role="alert"
-          className="m-0 rounded-lg border border-destructive/25 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-        >
-          {error}
-        </p>
-      )}
-      {confirmingDelete ? (
-        <Card className="gap-3 border-destructive/25 p-3.5">
-          <p className="m-0 text-xs leading-relaxed text-foreground">
-            This permanently deletes your account, active sessions, and associated data. Cancel any
-            active App Store or Google Play subscriptions separately in store settings.
-          </p>
-          <div className="flex gap-2">
-            <Button
-              variant="outline"
-              className="flex-1"
-              disabled={pending}
-              onClick={cancelDeleteAccount}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              className="flex-1"
-              disabled={pending}
-              onClick={() => void deleteAccount(onDone)}
-            >
-              {deletingAccount ? 'Deleting…' : 'Delete account'}
-            </Button>
-          </div>
-        </Card>
-      ) : (
-        <>
-          <Button
-            variant="outline"
-            size="lg"
-            className="w-full text-destructive hover:text-destructive"
-            disabled={pending}
-            onClick={() => void signOut(onDone)}
-          >
-            {pending && !deletingAccount ? 'Signing out…' : 'Sign out'}
-          </Button>
-          {canDeleteAccount && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="w-full text-destructive hover:text-destructive"
-              disabled={pending}
-              onClick={startDeleteAccount}
-            >
-              Delete account
-            </Button>
-          )}
-        </>
-      )}
-    </div>
-  )
-}
-
 export type SettingsSheetProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  accountLabel?: string
   api?: AuthApi
   feedback?: FeedbackApi
   site?: string
@@ -203,6 +128,7 @@ export function SettingsSheet({
   open,
   onOpenChange,
   api,
+  accountLabel,
   feedback,
   site,
   signedIn,
@@ -249,7 +175,7 @@ export function SettingsSheet({
 
               {api && onOpenLogin && (
                 <ProfileCard
-                  api={api}
+                  label={accountLabel}
                   signedIn={signedIn}
                   onOpen={() => {
                     handleOpenChange(false)
@@ -258,7 +184,7 @@ export function SettingsSheet({
                 />
               )}
 
-              <PurchasesSection />
+              {open && !features.paymentsEnabled && <PurchasesSection />}
 
               <Card className="gap-0 overflow-hidden p-0">
                 <DropdownMenu>
@@ -351,8 +277,8 @@ export function SettingsSheet({
                 </Button>
               </Card>
 
-              {api && signedIn && (
-                <SignOutSection api={api} onDone={() => handleOpenChange(false)} />
+              {api && signedIn && open && (
+                <AccountActions api={api} onSignedOut={() => handleOpenChange(false)} />
               )}
             </>
           )}

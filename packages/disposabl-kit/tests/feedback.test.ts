@@ -1,17 +1,40 @@
 import { describe, expect, test } from 'bun:test'
+import { exportJWK, SignJWT, type JSONWebKeySet } from 'jose'
 import { computeErrorFingerprint } from '../client/feedback/errorReporter'
 import {
   DEFAULT_FEEDBACK_MODEL,
   FEEDBACK_LABELS,
   computeFeedbackFingerprint,
+  feedbackRelay,
   processFeedback,
   publishToGitHub,
   scrubSecrets,
   submitFeedback,
   triageFeedbackWithDecisionModel,
+  verifyFeedbackJwt,
 } from '../server/feedback'
 
-describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
+async function makeTestKey(kid: string) {
+  const { publicKey, privateKey } = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify'],
+  )
+  const jwk = { ...(await exportJWK(publicKey)), kid, alg: 'ES256', use: 'sig' }
+  return {
+    privateKey,
+    jwks: { keys: [jwk] } as JSONWebKeySet,
+    signToken: async ({ audience, reportId, bodyHash }: { audience: string; reportId: string; bodyHash: string }) =>
+      new SignJWT({ aud: audience, reportId, bodyHash })
+        .setProtectedHeader({ alg: 'ES256', typ: 'JWT', kid })
+        .setIssuer('https://app-123.convex.cloud')
+        .setIssuedAt()
+        .setExpirationTime(Math.floor(Date.now() / 1000) + 300)
+        .sign(privateKey),
+  }
+}
+
+describe('GitHub-Issues error & feedback loop', () => {
   test('uses google/gemini-decision-2 by default and exports complete FEEDBACK_LABELS catalog', () => {
     expect(DEFAULT_FEEDBACK_MODEL).toBe('google/gemini-decision-2')
     const expected = [
@@ -63,12 +86,20 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
     const cleaned = scrubSecrets('Bearer secret_token_1234567890 in /Users/alice/app/file.ts?key=supersecret')
     expect(cleaned).not.toContain('secret_token_1234567890')
     expect(cleaned).not.toContain('alice')
+    expect(scrubSecrets('am_sk_test_abc123 sk_live_example')).toBe('[redacted] [redacted]')
     expect(cleaned).not.toContain('supersecret')
   })
 
-  test('submitFeedback validates optional title and schedules background processing', async () => {
+  test('submitFeedback validates, scrubs, persists to feedbackReports, and schedules process by reportId', async () => {
+    const inserted: Array<{ table: string; doc: Record<string, unknown> }> = []
     const scheduled: Array<{ delay: number; args: Record<string, unknown> }> = []
     const ctx = {
+      db: {
+        insert: async (table: string, doc: Record<string, unknown>) => {
+          inserted.push({ table, doc })
+          return 'row_1'
+        },
+      },
       scheduler: {
         runAfter: async (delay: number, _ref: unknown, args: Record<string, unknown>) => {
           scheduled.push({ delay, args })
@@ -79,15 +110,26 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
 
     const ok = await submitFeedback(ctx, {
       kind: 'bug',
-      title: '  Checkout freeze on iOS  ',
-      message: '  App hangs after tapping Pay  ',
+      title: '  Checkout freeze with Bearer secret_token_1234567890  ',
+      message: '  App hangs after tapping Pay in /Users/alice/app.ts  ',
+      context: JSON.stringify({ key: 'Bearer secret_token_1234567890' }),
     })
     expect(ok.accepted).toBe(true)
     expect(ok.reportId).toMatch(/^fb_/)
-    expect(scheduled).toHaveLength(1)
-    expect(scheduled[0].args.title).toBe('Checkout freeze on iOS')
-    expect(scheduled[0].args.message).toBe('App hangs after tapping Pay')
-    expect(scheduled[0].args.source).toBe('human')
+    expect(inserted).toHaveLength(1)
+    expect(inserted[0].table).toBe('feedbackReports')
+    expect(inserted[0].doc).toMatchObject({
+      reportId: ok.reportId,
+      title: 'Checkout freeze with Bearer [redacted]',
+      message: 'App hangs after tapping Pay in /[redacted]/app.ts',
+      source: 'human',
+      platform: 'unknown',
+      status: 'pending',
+      attempts: 0,
+      attachments: [],
+    })
+    expect(String(inserted[0].doc.context)).not.toContain('secret_token_1234567890')
+    expect(scheduled).toEqual([{ delay: 0, args: { reportId: ok.reportId } }])
 
     await expect(
       submitFeedback(ctx, { kind: 'bug', title: 'x'.repeat(201), message: 'Valid body' }),
@@ -228,7 +270,7 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
     ).toBeNull()
   })
 
-  test('processFeedback end-to-end formats structured Markdown body, scrubs PII, applies decision labels, and supports free-tier fallback', async () => {
+  test('processFeedback end-to-end formats structured Markdown body, scrubs PII, applies decision labels, and falls back when AI Gateway is unavailable', async () => {
     const calls: Array<{ url: string; method: string; body?: any }> = []
     const deletedStorageIds: string[] = []
     const ctx = {
@@ -287,7 +329,13 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
       { fetchImpl: mockFetch, decision: { baseUrl: 'https://gw.test', token: 'gw_tok' } },
     )
 
-    expect(triaged).toEqual({ delivered: true, aiProcessed: true, deduplicated: false })
+    expect(triaged).toEqual({
+      delivered: true,
+      aiProcessed: true,
+      deduplicated: false,
+      issueNumber: 42,
+      issueUrl: 'https://github.com/acme/app/issues/42',
+    })
     const issueCall = calls.find((c) => c.url.endsWith('/repos/acme/app/issues') && c.method === 'POST')
     expect(issueCall?.body.title).toBe('Auth leak with Bearer [redacted]')
     expect(issueCall?.body.title).not.toContain('secret_token_abcdefghijk')
@@ -326,7 +374,13 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
       { fetchImpl: mockFetch, decision: { baseUrl: null, token: null } },
     )
 
-    expect(fallback).toEqual({ delivered: true, aiProcessed: false, deduplicated: false })
+    expect(fallback).toEqual({
+      delivered: true,
+      aiProcessed: false,
+      deduplicated: false,
+      issueNumber: 42,
+      issueUrl: 'https://github.com/acme/app/issues/42',
+    })
     const fallbackIssue = calls.find((c) => c.url.endsWith('/repos/acme/app/issues') && c.method === 'POST')
     expect(fallbackIssue?.body.title).toBe('Add dark mode support to the billing screen')
     expect(fallbackIssue?.body.labels).toEqual(['feedback', 'platform:web', 'source:human', 'triage:needed'])
@@ -474,4 +528,263 @@ describe('GitHub-Issues error & feedback loop (zero extra DB tables)', () => {
     const removedPriority = calls.find((c) => c.method === 'DELETE')
     expect(removedPriority?.url).toBe('https://api.github.com/repos/acme/app/issues/77/labels/priority%3Ahigh')
   })
+})
+
+describe('deployment-scoped feedback', () => {
+  const report = { kind: 'bug' as const, message: 'Save failed', reportId: 'fb_test' }
+  const ctx = { storage: {} } as Parameters<typeof processFeedback>[0]
+  const env = { CONVEX_SITE_URL: 'https://test-deployment.convex.site/' }
+
+  test('routes scrubbed reports to /api/feedback with deployment JWT and no local AI triage', async () => {
+    const signer = await makeTestKey('k1')
+    const requests: Array<{ url: string; auth: string; rawBody: string; body: Record<string, unknown> }> = []
+    const fetchImpl = (async (input, init) => {
+      const url = String(input)
+      const rawBody = String(init?.body ?? '')
+      requests.push({
+        url,
+        auth: new Headers(init?.headers).get('Authorization') ?? '',
+        rawBody,
+        body: JSON.parse(rawBody),
+      })
+      expect(init?.redirect).toBe('error')
+      return Response.json({
+        status: 'ok',
+        aiProcessed: true,
+        deduplicated: false,
+        issueNumber: 12,
+        issueUrl: 'https://github.com/owner/app/issues/12',
+      })
+    }) as typeof fetch
+    const branded = { ...env, DISPOSABL_SITE_URL: ' https://orbit--pr-2.disposabl.xyz/ ' }
+    for (const target of [env, branded]) {
+      const result = await processFeedback(
+        ctx,
+        { ...report, message: 'Save failed with Bearer secret_token_1234567890' },
+        target,
+        {
+          fetchImpl,
+          signToken: signer.signToken,
+          decision: { token: 'gw_tok', baseUrl: 'https://gateway.example' },
+        },
+      )
+      expect(result).toEqual({
+        delivered: true,
+        aiProcessed: true,
+        deduplicated: false,
+        issueNumber: 12,
+        issueUrl: 'https://github.com/owner/app/issues/12',
+      })
+    }
+    expect(requests.map((r) => r.url)).toEqual([
+      'https://test-deployment.convex.site/api/feedback',
+      'https://orbit--pr-2.disposabl.xyz/api/feedback',
+    ])
+    for (const req of requests) {
+      const token = req.auth.replace(/^Bearer /, '')
+      const verified = await verifyFeedbackJwt(token, {
+        issuer: 'https://app-123.convex.cloud',
+        expectedAudiences: [req.url],
+        rawBody: req.rawBody,
+        jwks: signer.jwks,
+      })
+      expect(verified).toEqual({ issuer: 'https://app-123.convex.cloud', reportId: 'fb_test' })
+      await expect(
+        verifyFeedbackJwt(token, {
+          issuer: 'https://app-123.convex.cloud',
+          expectedAudiences: [req.url],
+          rawBody: req.rawBody + ' ',
+          jwks: signer.jwks,
+        }),
+      ).rejects.toThrow('body hash')
+      expect(req.body).toEqual({
+        reportId: 'fb_test',
+        kind: 'bug',
+        source: 'human',
+        platform: 'unknown',
+        message: 'Save failed with Bearer [redacted]',
+        attachments: [],
+      })
+      expect('labels' in req.body).toBe(false)
+      expect('body' in req.body).toBe(false)
+    }
+  })
+
+  test('fails closed on partial or invalid GitHub config and invalid deployment origins', async () => {
+    let calls = 0
+    const opts = {
+      decision: { baseUrl: 'https://gateway.example', token: 'test' },
+      fetchImpl: (async () => { calls++; return Response.json({}) }) as typeof fetch,
+    }
+    for (const config of [
+      { GITHUB_TOKEN: 'example' },
+      { FEEDBACK_GITHUB_REPO: 'owner/app' },
+      { GITHUB_TOKEN: 'example', FEEDBACK_GITHUB_REPO: 'owner/repo/other' },
+    ]) {
+      expect(await processFeedback(ctx, report, config, opts)).toEqual({ delivered: false, aiProcessed: false })
+    }
+    await expect(processFeedback(ctx, report, { ...env, DISPOSABL_SITE_URL: 'http://unsafe.example' }, opts)).rejects.toThrow('HTTPS')
+    await expect(processFeedback(ctx, report, {}, opts)).rejects.toThrow('DISPOSABL_SITE_URL')
+    expect(calls).toBe(0)
+  })
+
+  test('does not report an HTML fallback as success', async () => {
+    const signer = await makeTestKey('k2')
+    await expect(processFeedback(ctx, report, env, {
+      signToken: signer.signToken,
+      fetchImpl: (async () => new Response('<html>')) as typeof fetch,
+    })).rejects.toThrow('Invalid feedback relay response')
+  })
+
+  test('skips known label writes and retains priority when an escalation fails', async () => {
+    const calls: string[] = []
+    const fetchImpl = (async (input, init) => {
+      const url = new URL(String(input))
+      calls.push(init?.method + ' ' + url.pathname)
+      if (url.pathname === '/search/issues') return Response.json({
+        items: [{ number: 2, labels: ['priority:low'] }],
+      })
+      if (url.searchParams.has('per_page')) return Response.json([{ name: 'BUG' }, { name: 'priority:high' }])
+      if (url.pathname.endsWith('/issues/2/labels')) return new Response(null, { status: 403 })
+      return Response.json({})
+    }) as typeof fetch
+    await publishToGitHub('token', 'org', 'repo', {
+      reportId: report.reportId, title: 'Bug', body: 'Details', labels: ['bug', 'priority:high'],
+      attachments: [], fingerprint: '01234567',
+    }, fetchImpl)
+    expect(calls).toContain('POST /repos/org/repo/issues/2/labels')
+    expect(calls).not.toContain('POST /repos/org/repo/labels')
+    expect(calls.some(call => call.startsWith('DELETE'))).toBe(false)
+  })
+})
+
+test('feedback relay verifies deployment JWT via JWKS, refreshes rotated keys, triages, and publishes to GitHub', async () => {
+  const oldKey = await makeTestKey('old')
+  const newKey = await makeTestKey('new')
+  const calls: Array<{ url: string; method: string; body?: any }> = []
+  let serveNewKey = false
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    calls.push({ url, method, body })
+    if (url === 'https://app-123.convex.cloud/.well-known/jwks.json') {
+      return Response.json(serveNewKey ? newKey.jwks : oldKey.jwks)
+    }
+    if (url.endsWith('/alpha/decisions')) {
+      return Response.json({
+        model: 'google/gemini-decision-2',
+        answers: {
+          kind: { type: 'choice', choice: 'bug', probabilities: { bug: 0.95, feedback: 0.05 } },
+          priority: { type: 'choice', choice: 'high', probabilities: { high: 0.9 } },
+          crash: { type: 'noul', noul: 0.85 },
+        },
+      })
+    }
+    if (url.endsWith('/repos/owner/app/issues') && method === 'POST') {
+      return Response.json({ number: 7, html_url: 'https://github.com/owner/app/issues/7' })
+    }
+    return Response.json([])
+  }) as typeof fetch
+
+  const relay = feedbackRelay(
+    { GITHUB_TOKEN: 'test' },
+    {
+      fetchImpl,
+      decision: { baseUrl: 'https://gw.test', token: 'gw_tok' },
+      resolveIssuer: (issuer) =>
+        issuer === 'https://app-123.convex.cloud'
+          ? {
+              issuer,
+              owner: 'owner',
+              repo: 'app',
+              expectedAudiences: ['https://orbit.disposabl.xyz/api/feedback'],
+            }
+          : null,
+    },
+  ) as unknown as { _handler: (ctx: unknown, req: Request) => Promise<Response> }
+  const unconfigured = feedbackRelay({}) as unknown as {
+    _handler: (ctx: unknown, req: Request) => Promise<Response>
+  }
+
+  expect((await unconfigured._handler({}, new Request('https://example.convex.site/api/feedback', {
+    method: 'POST', body: '{}',
+  }))).status).toBe(503)
+
+  const signFor = async (body: string, signer = oldKey, reportId = 'fb_relay_1', aud = 'https://orbit.disposabl.xyz/api/feedback') => {
+    const hash = Array.from(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))),
+      (b) => String.fromCharCode(b),
+    ).join('')
+    const bodyHash = btoa(hash).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+    return signer.signToken({ audience: aud, reportId, bodyHash })
+  }
+
+  const validBody = JSON.stringify({
+    reportId: 'fb_relay_1',
+    kind: 'bug',
+    source: 'human',
+    platform: 'web',
+    message: 'Crash on save with Bearer secret_token_1234567890',
+    attachments: [],
+  })
+
+  // Missing token -> 401
+  expect((await relay._handler({}, new Request('https://disposabl.dev/api/feedback', {
+    method: 'POST', body: validBody,
+  }))).status).toBe(401)
+
+  // Component sub-issuer -> 401 (never even fetches JWKS)
+  const subIssuerToken = await new SignJWT({ aud: 'https://orbit.disposabl.xyz/api/feedback', reportId: 'fb_relay_1', bodyHash: 'x' })
+    .setProtectedHeader({ alg: 'ES256', typ: 'JWT', kid: 'old' })
+    .setIssuer('https://app-123.convex.cloud/components/auth')
+    .setIssuedAt()
+    .setExpirationTime(Math.floor(Date.now() / 1000) + 300)
+    .sign(oldKey.privateKey)
+  expect((await relay._handler({}, new Request('https://disposabl.dev/api/feedback', {
+    method: 'POST', headers: { Authorization: `Bearer ${subIssuerToken}` }, body: validBody,
+  }))).status).toBe(401)
+  expect(calls).toHaveLength(0)
+
+  // Wrong audience -> 401
+  const wrongAud = await signFor(validBody, oldKey, 'fb_relay_1', 'https://other.example/api/feedback')
+  expect((await relay._handler({}, new Request('https://disposabl.dev/api/feedback', {
+    method: 'POST', headers: { Authorization: `Bearer ${wrongAud}` }, body: validBody,
+  }))).status).toBe(401)
+
+  // Mismatched reportId claim -> 401
+  const wrongReport = await signFor(validBody, oldKey, 'fb_other')
+  expect((await relay._handler({}, new Request('https://disposabl.dev/api/feedback', {
+    method: 'POST', headers: { Authorization: `Bearer ${wrongReport}` }, body: validBody,
+  }))).status).toBe(401)
+
+  // Invalid reportId format with matching claim -> 400
+  const badBody = JSON.stringify({
+    reportId: 'bad id!', kind: 'bug', source: 'human', platform: 'web', message: 'hi', attachments: [],
+  })
+  const badToken = await signFor(badBody, oldKey, 'bad id!')
+  expect((await relay._handler({}, new Request('https://disposabl.dev/api/feedback', {
+    method: 'POST', headers: { Authorization: `Bearer ${badToken}` }, body: badBody,
+  }))).status).toBe(400)
+
+  // Key rotation: cache holds old key, new key triggers one JWKS refresh and succeeds!
+  serveNewKey = true
+  const rotatedToken = await signFor(validBody, newKey)
+  const ok = await relay._handler({}, new Request('https://disposabl.dev/api/feedback', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${rotatedToken}`, 'Content-Type': 'application/json' },
+    body: validBody,
+  }))
+  expect(ok.status).toBe(200)
+  expect(await ok.json()).toEqual({
+    status: 'ok',
+    aiProcessed: true,
+    issueNumber: 7,
+    issueUrl: 'https://github.com/owner/app/issues/7',
+    deduplicated: false,
+  })
+  const issueCall = calls.find((c) => c.url.endsWith('/repos/owner/app/issues') && c.method === 'POST')
+  expect(issueCall?.body.labels).toContain('priority:high')
+  expect(issueCall?.body.labels).toContain('crash')
+  expect(issueCall?.body.title).toBe('Crash on save with Bearer [redacted]')
 })

@@ -62,7 +62,7 @@ export function useNativeAuthState(api: AuthApi): {
   isAuthenticated: boolean
   isLoading: boolean
   providers: ProvidersConfig | undefined
-  account: { label: string; username?: string } | null | undefined
+  account: { label: string; username?: string | null } | null | undefined
   site: string | undefined
   enabled: boolean
   isMobile: boolean

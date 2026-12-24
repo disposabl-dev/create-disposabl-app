@@ -1,4 +1,5 @@
 import { providerLabel } from "@disposabl/kit/server/auth/providers";
+import { deleteStoreAccount } from "@disposabl/kit/server/payments/accounts";
 import { accountDeletionApi } from "@disposabl/kit/server/auth/users";
 import { ConvexError, v } from "convex/values";
 import { components } from "./_generated/api";
@@ -24,11 +25,12 @@ export const me = platform.internalQuery({
 export const { purgeAccount, deleteAccount } = accountDeletionApi(
   {
     auth: components.auth,
+    authPassword: components.authPassword,
     authUsername: components.authUsername,
     authGoogle: components.authGoogle,
     authApple: components.authApple,
     files: components.files,
     mcp: components.mcp,
   },
-  { enabled: authenticationEnabled },
+  { enabled: authenticationEnabled, onDelete: deleteStoreAccount },
 );

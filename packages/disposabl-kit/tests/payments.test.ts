@@ -1,3 +1,4 @@
+import { paymentsApi, storeWebhook } from "../server/payments/api";
 import { describe, expect, it } from "bun:test";
 import { creditsFromUsage, definePaymentsCatalog, isSubscription } from "../payments";
 import { autumnPlanId, billing } from "../server/payments/autumn";
@@ -754,4 +755,81 @@ describe("Native store receipt verification (Apple & Google Play)", () => {
       ),
     ).rejects.toThrow("Restore an active subscription");
   });
+});
+
+describe("starter payment actions", () => {
+  const features = { paymentsEnabled: true, iosBundleId: "dev.example", androidApplicationId: "dev.example" };
+  const env = {
+    AUTUMN_SECRET_KEY: "am_sk_test_example",
+    CONVEX_SITE_URL: "https://example.convex.site",
+    DISPOSABL_SITE_URL: "https://orbit.disposabl.xyz/",
+  };
+  const ctx = {
+    auth: { getUserIdentity: async () => ({ subject: "session" }) },
+    runQuery: async () => ({ userId: "customer" }),
+  };
+  const handler = (fn: unknown) => (fn as { _handler: (context: unknown, args: unknown) => Promise<unknown> })._handler;
+
+  it("binds checkout and portal links to the session and configured site", async () => {
+    const api = paymentsApi({ env, features, catalog });
+    const calls: Array<{ endpoint: string; body: Record<string, unknown> }> = [];
+    const restore = mockAutumn({
+      subscriptions: [{ id: "web_01", plan_id: "app_factory", status: "active", past_due: false, expires_at: null }],
+      credits: 42,
+      calls,
+    });
+    try {
+      expect(await handler(api.current)(ctx, {})).toMatchObject({ credits: 42, plan: "app_factory", sandbox: true });
+      expect(await handler(api.open)(ctx, { productId: "credits_500_topup" })).toEqual({
+        url: "https://checkout.stripe.com/pay/cs_test_123",
+      });
+      await handler(api.open)(ctx, {});
+      expect(calls.find(c => c.endpoint === "billing.attach")?.body).toMatchObject({
+        customer_id: "customer", success_url: "https://orbit.disposabl.xyz/?billing=success",
+      });
+      expect(calls.find(c => c.endpoint === "billing.open_customer_portal")?.body).toMatchObject({
+        customer_id: "customer", return_url: "https://orbit.disposabl.xyz",
+      });
+      await expect(handler(api.open)(ctx, { productId: "unknown" })).rejects.toThrow("Unknown product");
+    } finally {
+      restore();
+    }
+  });
+
+  it("rejects unauthenticated, disabled and unconfigured actions before contacting providers", async () => {
+    const api = paymentsApi({ env, features, catalog });
+    const anon = { auth: { getUserIdentity: async () => null } };
+    for (const action of [api.current, api.prepare, api.open, api.sync]) {
+      await expect(handler(action)(anon, {})).rejects.toThrow("Sign in required");
+    }
+    const disabled = paymentsApi({ env, features: { ...features, paymentsEnabled: false }, catalog });
+    await expect(handler(disabled.current)(ctx, {})).rejects.toThrow("Payments are disabled");
+    const missing = paymentsApi({ env: {}, features, catalog });
+    await expect(handler(missing.current)(ctx, {})).rejects.toThrow("AUTUMN_SECRET_KEY");
+    await expect(handler(api.prepare)(ctx, { store: "google", productId: "app_factory" })).rejects.toThrow("unavailable");
+  });
+});
+
+it("only reconciles authenticated store notifications for this app", async () => {
+  const webhook = storeWebhook({
+    catalog,
+    env: { STORE_WEBHOOK_SECRET: "secret" },
+    features: { paymentsEnabled: true, iosBundleId: "dev.example", androidApplicationId: "dev.example" },
+  }) as unknown as { _handler: (ctx: unknown, req: Request) => Promise<Response> };
+  const actions: unknown[] = [];
+  const ctx = { runAction: async (_ref: unknown, args: unknown) => actions.push(args) };
+  const send = (token: string, packageName: string) => webhook._handler(ctx, new Request(
+    "https://example.convex.site/payments/store?token=" + token,
+    {
+      method: "POST",
+      body: JSON.stringify({ message: { data: btoa(JSON.stringify({
+        packageName, subscriptionNotification: { purchaseToken: "order" },
+      })) } }),
+    },
+  ));
+  expect((await send("wrong", "dev.example")).status).toBe(401);
+  expect((await send("secret", "other.app")).status).toBe(204);
+  expect(actions).toHaveLength(0);
+  expect((await send("secret", "dev.example")).status).toBe(204);
+  expect(actions).toEqual([{ receipt: { store: "google", token: "order", subscription: true } }]);
 });

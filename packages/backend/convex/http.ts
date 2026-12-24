@@ -1,10 +1,22 @@
+import { feedbackRelay, feedbackRelayPath } from "@disposabl/kit/server/feedback";
+import { storeWebhook } from "@disposabl/kit/server/payments/api";
+import { catalog } from "../../../payments";
+import { env } from "./_generated/server";
 import { createHttpRouter } from "@disposabl/kit/server/lib/http";
 import { cliConfig } from "../cli.generated";
 import { components } from "./_generated/api";
 import { features } from "./features";
 import { registerRoutes } from "./platformKeys";
 
-export default createHttpRouter(components.staticHosting, registerRoutes, [], {
+const http = createHttpRouter(components.staticHosting, registerRoutes, [], {
   features,
   cliConfig,
 });
+
+http.route({ path: feedbackRelayPath, method: "POST", handler: feedbackRelay(env) });
+
+if (features.paymentsEnabled) {
+  http.route({ path: "/payments/store", method: "POST", handler: storeWebhook({ env, features, catalog }) });
+}
+
+export default http;

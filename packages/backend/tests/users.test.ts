@@ -1,5 +1,6 @@
 import { registerAppleOauth } from "@convex-dev/auth/components/apple/test";
 import { registerGoogleOauth } from "@convex-dev/auth/components/google/test";
+import { registerPassword } from "@convex-dev/auth/components/password/test";
 import { registerUsername } from "@convex-dev/auth/components/username/test";
 import { registerCore, sessionIdentity } from "@convex-dev/auth/test";
 import { register as registerMcp } from "@convex-dev/mcp/test";
@@ -30,6 +31,7 @@ function setupTest() {
   const t = convexTest(schema, modules);
   registerCore(t);
   registerUsername(t);
+  registerPassword(t);
   registerGoogleOauth(t);
   registerAppleOauth(t);
   registerMcp(t);
@@ -124,8 +126,26 @@ describe.runIf(authenticationEnabled)("GDPR account deletion (users.deleteAccoun
 
     expect(await alice.query(api.auth.isAuthenticated, {})).toBe(true);
 
+    await t.runInComponent("authPassword", async (ctx) => {
+      for (const userId of [aliceUserId, bobUserId]) {
+        await ctx.db.insert("passwords", { userId, passwordHashPHC: "fixture" });
+      }
+    });
+    const aliceToken = await t.mutation(internal.payments.storeAccount, { userId: aliceUserId });
+    const bobToken = await t.mutation(internal.payments.storeAccount, { userId: bobUserId });
+    expect(await t.mutation(internal.payments.storeAccount, { userId: aliceUserId })).toBe(aliceToken);
+    expect(await t.query(internal.payments.owner, { token: aliceToken })).toBe(aliceUserId);
+
     // Delete Alice's account via the public authenticated mutation
     expect(await alice.mutation(api.users.deleteAccount, {})).toBeNull();
+
+    expect(await t.query(internal.payments.owner, { token: aliceToken })).toBeNull();
+    expect(await t.query(internal.payments.owner, { token: bobToken })).toBe(bobUserId);
+    expect(await t.run((ctx) => ctx.db.query("storeAccounts").collect())).toHaveLength(1);
+    await expect(t.mutation(internal.payments.storeAccount, { userId: aliceUserId })).rejects.toThrow("Account unavailable");
+
+    const credentials = await t.runInComponent("authPassword", (ctx) => ctx.db.query("passwords").collect());
+    expect(credentials.map((row) => row.userId)).toEqual([bobUserId]);
 
     // All of Alice's sessions are revoked and refresh tokens are invalid
     expect(await alice.query(api.auth.isAuthenticated, {})).toBe(false);

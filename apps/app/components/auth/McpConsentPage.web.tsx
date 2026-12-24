@@ -57,6 +57,14 @@ function ConsentCardBody({
     )
   }
 
+  if (consent.status === 'complete') {
+    return (
+      <p role="status" className="text-center">
+        Return to your agent to continue.
+      </p>
+    )
+  }
+
   if (consent.status === 'expired') {
     return (
       <div className="flex flex-col items-center gap-2 text-center">
@@ -84,11 +92,18 @@ function ConsentCardBody({
           <strong className="font-semibold text-foreground">
             <bdi>{consent.clientName}</bdi>
           </strong>{' '}
-          to access your account.
+          (unverified client) to access your account.
         </p>
       </div>
 
       <SignedInBadge api={authApi} />
+
+      {consent.userCode && (
+        <p className="text-center text-sm">
+          Only approve if your agent shows this code.
+          <strong className="block font-mono text-xl">{consent.userCode}</strong>
+        </p>
+      )}
 
       {consent.scopes.length > 0 && (
         <div className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5">
@@ -100,8 +115,8 @@ function ConsentCardBody({
             <CollapsibleContent className="pt-2.5">
               <Separator className="mb-2.5" />
               <ul className="m-0 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
-                {consent.scopes.map((scope) => (
-                  <li key={scope}>{scope}</li>
+                {consent.scopes.map((scope, index) => (
+                  <li key={index}>{scope}</li>
                 ))}
               </ul>
             </CollapsibleContent>
@@ -122,8 +137,8 @@ function ConsentCardBody({
         <Button variant="outline" size="lg" className="flex-1" onClick={() => void consent.deny()}>
           Cancel
         </Button>
-        <Button size="lg" className="flex-1" onClick={() => void consent.approve()}>
-          Allow
+        <Button size="lg" className="flex-1" onClick={() => void consent.approve(consent.userCode)}>
+          {consent.userCode ? 'Code matches · Allow' : 'Allow'}
         </Button>
       </div>
     </div>

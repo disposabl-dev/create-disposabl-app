@@ -213,7 +213,7 @@ export function detectNativeChanges(options: {
   };
 
   for (const file of changedFiles) {
-    if (file.startsWith("apps/app/native/")) {
+    if (file.startsWith("apps/app/native/") || (file.startsWith("packages/disposabl-kit/client/") && ANDROID_NATIVE_EXT_RE.test(file))) {
       if (nativeSourcePlatforms(file, readFile).includes(platform)) add(file);
       continue;
     }
@@ -335,6 +335,7 @@ export function detectFrontendChanges(options: {
     if (
       file.startsWith("packages/backend/") ||
       file.startsWith("packages/disposabl-kit/server/") ||
+      (file.startsWith("packages/disposabl-kit/client/") && ANDROID_NATIVE_EXT_RE.test(file)) ||
       file.startsWith("packages/disposabl-kit/scripts/") ||
       file.startsWith("packages/disposabl-kit/tests/") ||
       file.startsWith("packages/disposabl-kit/docs/") ||
@@ -379,6 +380,7 @@ export function detectFrontendChanges(options: {
 
     if (
       file === "packages/disposabl-kit/features.ts" ||
+      file === "payments.ts" ||
       file === "packages/disposabl-kit/payments.ts" ||
       file === "packages/disposabl-kit/routes.ts" ||
       file === "packages/disposabl-kit/one.ts"

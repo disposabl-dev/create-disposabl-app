@@ -64,6 +64,15 @@ describe('plan-release surface & native change detection', () => {
     }
   })
 
+  test('ships catalog edits over the air and rebuilds Android for the kit billing bridge', () => {
+    const bridge = 'packages/disposabl-kit/client/payments/PlayBilling.kt'
+    for (const platform of ['android', 'ios', 'macos'] as const) {
+      const input = { platform, changedFiles: ['payments.ts', bridge], headProject: project }
+      expect(detectNativeChanges(input)).toEqual(platform === 'android' ? [bridge] : [])
+      expect(detectFrontendChanges(input)).toEqual(['payments.ts'])
+    }
+  })
+
   test('scopes PlayBilling.kt to Android only and macOS Swift package to macOS only', () => {
     const files = [
       'apps/app/native/PlayBilling.kt',

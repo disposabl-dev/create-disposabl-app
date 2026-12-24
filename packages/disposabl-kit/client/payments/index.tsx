@@ -21,6 +21,7 @@ import type {
   TestOrder,
 } from './types'
 
+export { createStore } from './store'
 export { openCheckout, openExternalUrl, subscribeActive }
 export type {
   NativeStore,

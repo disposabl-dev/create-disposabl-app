@@ -11,11 +11,11 @@ npm create disposabl-app@latest my-app
 
 The CLI copies the starter into a new or empty directory. Omit the directory to use `my-app`, or pass `.` to use the current directory. Each release includes the committed repository except the CLI and its publishing workflow.
 
-Choose platforms and features at the prompts or pass them directly. For example, `bun create disposabl-app my-app --platforms ios,android --features authentication,billing` includes web and both mobile apps. Web is always included. Use `--features none` to start without accounts or billing. Unattended installs default to all supported platforms with authentication.
+Choose platforms and features at the prompts or pass them directly. For example, `bun create disposabl-app my-app --platforms ios,android --features payments` includes web, both mobile apps, authentication, and payment controls. Configure the catalog and provider credentials before taking payments. Web is always included. Use `--features none` to start without accounts or billing. Unattended installs default to all supported platforms with authentication.
 
 ## Get started (first step before building)
 
-Before writing feature code, configure your app identity and icon so iOS, macOS, Android, and Web builds work cleanly out of the box (see [`AGENTS.md`](AGENTS.md) and [`.agents/skills/disposabl/SKILL.md`](.agents/skills/disposabl/SKILL.md) for the full Disposabl manual):
+Before writing feature code, configure your app identity and icon so iOS, macOS, Android, and Web builds work cleanly out of the box (see [`AGENTS.md`](AGENTS.md) and [the kit guides](node_modules/@disposabl/kit/docs/index.md) for the full Disposabl manual):
 
 1. **Configure [`disposabl.json`](disposabl.json):**
    - `name`: display name starting with an ASCII letter (native iOS/macOS executables derive from `name`).
@@ -40,7 +40,11 @@ Open the local URL printed by One. Edit [Home.tsx](apps/app/components/Home.tsx)
 
 iOS and Android launch directly into [Home.tsx](apps/app/components/Home.tsx) with app-owned Sign in / Account ([NativeAuthDialog.tsx](apps/app/components/auth/NativeAuthDialog.tsx)) and Settings ([SettingsSheet.tsx](apps/app/components/SettingsSheet.tsx)) sheets built on [`apps/app/components/ui/`](apps/app/components/ui/) and headless hooks from `@disposabl/kit`. Customize or replace any of these screens directly in `apps/app/components/`.
 
-The optional `billing` feature enables subscription management and purchase restoration on iOS through StoreKit. Configure products in App Store Connect before release. Android hides these controls because One 3.5 has no Android purchases implementation.
+## Payments and feedback
+
+Use `--features payments` for hosted checkout on web and macOS, StoreKit on iOS, and Google Play Billing on Android. Edit [payments.ts](payments.ts) to match the products you sell. The separate `billing` option retains iOS subscription management and restoration only.
+
+Set `DISPOSABL_SITE_URL` on Convex for a branded deployment. Feedback is saved to `feedbackReports` first and forwarded to `/api/feedback` using a short-lived Convex deployment JWT (`signJwt`) for Decision 2 triage and GitHub App delivery, or published directly with a configured GitHub repository and token. See the [starter services guide](node_modules/@disposabl/kit/docs/starter-services.md) for provider setup and account deletion.
 
 ## Connect Convex (optional)
 
@@ -54,7 +58,7 @@ For new static pages, list their clean URLs in [the HTTP router](packages/backen
 
 Set `name` in [disposabl.json](disposabl.json) to change the name shown in the app, on the login and consent pages, and in MCP clients. Replace [app-icon.png](apps/app/public/app-icon.png) to change the logo.
 
-Include `"authentication"` in `features` for accounts, desktop browser sign-in and authenticated API access. Omit it to run the app without sign-in. See [authentication setup](packages/backend/README.md#authentication) for provider settings and how to change this later.
+Include `"authentication"` in `features` for accounts, desktop browser sign-in and authenticated API access. Omit both `authentication` and `payments` to run without sign-in. See [authentication setup](packages/backend/README.md#authentication) for provider settings and how to change this later.
 
 See the [backend guide](packages/backend/README.md) to expose internal functions through the HTTP API and MCP, create API keys, and configure browser consent.
 

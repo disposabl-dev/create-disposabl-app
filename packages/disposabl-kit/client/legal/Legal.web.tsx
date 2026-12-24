@@ -170,13 +170,12 @@ export function DeleteAccountPage({
       <h2>Delete directly in the app or on the web</h2>
       <ol>
         <li>Open {appName} and sign in.</li>
-        <li>Go to Settings.</li>
+        <li>Open Account, or go to Settings on your phone.</li>
         <li>Select Delete account and confirm permanent deletion.</li>
       </ol>
       <h2>Delete specific data without deleting your account</h2>
       <p>
-        You can delete individual content, chats, and uploaded files directly inside {appName} while
-        keeping your account active. To request deletion of some or all associated data{' '}
+        To request deletion of specific data{' '}
         <strong>without</strong> deleting your account,{' '}
         {supportEmail ? (
           <>
@@ -204,9 +203,9 @@ export function DeleteAccountPage({
       </p>
       <h2>What gets deleted</h2>
       <ul>
-        <li>Your account profile, username, email address, and sign-in credentials.</li>
+        <li>Your account profile, username, and linked sign-in identities.</li>
         <li>Active device sessions and approval links.</li>
-        <li>Content, uploaded files, and saved preferences associated with your account.</li>
+        <li>Uploaded files and API access grants associated with your account.</li>
       </ul>
       <h2>What may be retained</h2>
       <ul>
@@ -220,9 +219,8 @@ export function DeleteAccountPage({
       </ul>
       <h2>Active subscriptions</h2>
       <p>
-        Deleting your account does not automatically cancel recurring App Store or Google Play
-        subscriptions. Cancel active subscriptions in your Apple Account or Google Play settings to
-        prevent future renewal charges.
+        Deleting your account does not cancel subscriptions. Before deleting it, open Account and
+        choose Manage subscription, or cancel through the store where you subscribed.
       </p>
     </LegalPage>
   )

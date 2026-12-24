@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 const nativeTargets = ["web", "android", "ios", "macos"] as const;
 const orientations = ["default", "portrait", "landscape"] as const;
 const supported = [
@@ -27,6 +30,7 @@ type Project = {
   iconBackgroundColor?: string;
   orientation?: string;
   platforms?: string[];
+  features?: string[];
   updates?: { runtimeVersion: string };
 };
 
@@ -115,4 +119,40 @@ export function resolveApp(
           : false,
     },
   } as const;
+}
+
+// One compiles Kotlin from the app source tree. Keep Play Billing and its Gradle
+// dependency out of builds that don't use it, including after a feature toggle.
+export function configurePayments(project: Project, config: ImportMeta): ResolveAppExtras {
+  const dir = join(config.dir, "generated");
+  mkdirSync(dir, { recursive: true });
+  const sync = (name: string, content: string) => {
+    const path = join(dir, name);
+    if (!existsSync(path) || readFileSync(path, "utf8") !== content) writeFileSync(path, content);
+  };
+  const base = 'export { createStore } from "@disposabl/kit/client/payments"\n';
+  sync("store.ts", base);
+  if (!project.platforms?.includes("android") || !project.features?.includes("payments")) {
+    sync("store.android.ts", base);
+    return {};
+  }
+  sync("PlayBilling.kt", readFileSync(join(import.meta.dir, "client/payments/PlayBilling.kt"), "utf8"));
+  // One replaces this initial declaration with its own bindings during native builds.
+  if (!existsSync(join(dir, "PlayBilling.d.kt.ts"))) {
+    sync("PlayBilling.d.kt.ts", 'export declare const PlayBilling: import("@disposabl/kit/client/payments").PlayBillingBridge\n');
+  }
+  sync("store.android.ts", `import type { PaymentsCatalog } from "@disposabl/kit/payments"
+import { createGoogleStore } from "@disposabl/kit/client/payments/google"
+import { PlayBilling } from "./PlayBilling.kt"
+
+export function createStore(catalog: PaymentsCatalog) {
+  return createGoogleStore(catalog, PlayBilling)
+}
+`);
+  return {
+    androidModules: {
+      sources: ["generated/PlayBilling.kt"],
+      dependencies: ["com.android.billingclient:billing:9.1.0"],
+    },
+  };
 }

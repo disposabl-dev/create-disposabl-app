@@ -1,11 +1,11 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
-  "globalDependencies": ["disposabl.json", "patches/**", "packages/disposabl-kit/{one,routes,features}.ts", "packages/disposabl-kit/eslint*.mjs", "packages/disposabl-kit/{client,server,scripts}/**"],
+  "globalDependencies": ["disposabl.json", "payments.ts", "patches/**", "packages/disposabl-kit/{one,routes,features,payments}.ts", "packages/disposabl-kit/eslint*.mjs", "packages/disposabl-kit/{client,server,scripts}/**"],
   "tasks": {
     "check": { "dependsOn": ["^check"] },
     "lint": {},
     "format": { "cache": false },
     "dev": { "cache": false, "persistent": true, "env": ["VITE_CONVEX_URL", "CONVEX_DEPLOYMENT"] },
-    "build": { "dependsOn": ["^build"], "outputs": ["dist/**"], "env": ["VITE_CONVEX_URL"] }
+    "build": { "dependsOn": ["^build"], "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/**", "$TURBO_ROOT$/blog/**", "$TURBO_ROOT$/CHANGELOG.md", "$TURBO_ROOT$/packages/backend/openapi.generated.json"], "outputs": ["dist/**"], "env": ["VITE_CONVEX_URL"] }
   }
 }

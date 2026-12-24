@@ -132,8 +132,8 @@
     "/api/feedback/report": {
       "post": {
         "operationId": "feedback_report",
-        "summary": "Submit a bug report or product feedback with optional title, structured JSON context, deduplication fingerprint, and attachments. Reports are automatically triaged with Gemini Decision 2 and synced to GitHub Issues.",
-        "description": "Submit a bug report or product feedback with optional title, structured JSON context, deduplication fingerprint, and attachments. Reports are automatically triaged with Gemini Decision 2 and synced to GitHub Issues.",
+        "summary": "Submit a bug report or product feedback with optional title, structured JSON context, deduplication fingerprint, and attachments. Reports are saved to the database first and forwarded to /api/feedback for triage and GitHub issue creation.",
+        "description": "Submit a bug report or product feedback with optional title, structured JSON context, deduplication fingerprint, and attachments. Reports are saved to the database first and forwarded to /api/feedback for triage and GitHub issue creation.",
         "tags": [
           "feedback"
         ],

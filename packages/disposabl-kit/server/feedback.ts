@@ -1,6 +1,7 @@
+import { checkValue } from "@convex-dev/mcp";
 import {
-  getServiceToken,
-  getServiceUrl,
+  httpActionGeneric,
+  internalActionGeneric,
   makeFunctionReference,
   mutationGeneric,
   type GenericActionCtx,
@@ -8,78 +9,83 @@ import {
   type GenericMutationCtx,
 } from "convex/server";
 import { ConvexError, v, type Infer } from "convex/values";
+import type { JSONWebKeySet } from "jose";
+import {
+  extractBearerToken,
+  normalizeIssuerOrigin,
+  readUnverifiedFeedbackIssuer,
+  requestAudience,
+  signFeedbackToken,
+  verifyFeedbackJwt,
+  type SignFeedbackTokenFn,
+} from "./feedback/auth";
+import {
+  triageFeedbackWithDecisionModel,
+  type FeedbackDecisionOptions,
+  type FeedbackDecisionTriage,
+  type FeedbackSource,
+} from "./feedback/decision";
+import {
+  computeFeedbackFingerprint,
+  dec,
+  deriveFeedbackTitle,
+  enc,
+  FINGERPRINT_RE,
+  formatFeedbackBody,
+  scrubSecrets,
+  toBase64,
+} from "./feedback/format";
+import { mintGitHubAppToken, publishToGitHub } from "./feedback/github";
+import {
+  feedbackAttachment,
+  feedbackKind,
+  feedbackSource,
+  getFeedbackReport,
+  getRef,
+  markFeedbackForwarded,
+  markForwardedRef,
+  recordFailureRef,
+  recordFeedbackFailure,
+  signFeedbackRelayToken,
+  signTokenRef,
+} from "./feedback/store";
+import { deploymentEnv, deploymentOrigin, type DeploymentEnv } from "./lib/deployment";
+
+export * from "./feedback/auth";
+export * from "./feedback/decision";
+export * from "./feedback/github";
+export { computeFeedbackFingerprint, scrubSecrets } from "./feedback/format";
+export {
+  feedbackTables,
+  feedbackReportDoc,
+  feedbackReportFields,
+  type FeedbackReportDoc,
+} from "./feedback/store";
 
 export const MAX_ATTACHMENTS = 5;
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_ENCODED_ATTACHMENT_LENGTH = Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 4;
+const MAX_RELAY_BODY_LENGTH = MAX_ATTACHMENTS * MAX_ENCODED_ATTACHMENT_LENGTH + 128_000;
 export const MAX_FEEDBACK_TITLE_LENGTH = 200;
-export const DEFAULT_FEEDBACK_MODEL = "google/gemini-decision-2";
-export const DEFAULT_FEEDBACK_RELAY_URL = "https://patient-giraffe-483.convex.site/github/feedback";
-
-export type FeedbackKind = "bug" | "feedback";
-export type FeedbackSource = "human" | "agent" | "runtime";
-export type FeedbackPriority = "critical" | "high" | "medium" | "low";
-export type FeedbackCategory = "enhancement" | "ux" | "crash" | "performance" | "docs" | "security";
-
-export type FeedbackLabelSpec = {
-  color: string;
-  description: string;
-};
-
-export const FEEDBACK_LABELS: Record<string, FeedbackLabelSpec> = {
-  bug: { color: "d73a4a", description: "Software defect, broken behavior, or regression" },
-  feedback: { color: "0e8a16", description: "Feature request, UX suggestion, or product feedback" },
-  crash: { color: "b60205", description: "Uncaught exception, crash, or fatal runtime error" },
-  security: { color: "ee0701", description: "Security vulnerability, auth flaw, or secret exposure" },
-  performance: { color: "fbca04", description: "Latency, memory, rendering, or throughput issue" },
-  ux: { color: "d4c5f9", description: "Usability, layout, accessibility, or visual polish" },
-  enhancement: { color: "a2eeef", description: "New feature or improvement request" },
-  docs: { color: "0075ca", description: "Documentation clarity, error, or gap" },
-  "priority:critical": { color: "b60205", description: "Crash, data loss, security flaw, or core blocker" },
-  "priority:high": { color: "d93f0b", description: "Major broken workflow or severe UX/perf impact" },
-  "priority:medium": { color: "fbca04", description: "Noticeable bug, UX friction, or strong enhancement" },
-  "priority:low": { color: "c5def5", description: "Minor polish, cosmetic tweak, or nice-to-have" },
-  "source:human": { color: "1d76db", description: "Submitted by a human user" },
-  "source:agent": { color: "5319e7", description: "Submitted by an AI agent via MCP/API" },
-  "source:runtime": { color: "e99695", description: "Captured automatically from runtime error telemetry" },
-  "triage:needed": { color: "ededed", description: "Awaiting human or automated review" },
-  "needs-repro": { color: "fef2c0", description: "Needs clearer reproduction steps or context" },
-};
-
-const CATEGORY_LABELS: readonly FeedbackCategory[] = ["crash", "security", "performance", "ux", "enhancement", "docs"];
-const PRIORITIES = new Set<FeedbackPriority>(["critical", "high", "medium", "low"]);
-const PRIORITY_RANK: Record<string, number> = {
-  "priority:low": 1,
-  "priority:medium": 2,
-  "priority:high": 3,
-  "priority:critical": 4,
-};
-const KIND_LABELS = new Set(["bug", "feedback"]);
-const CATEGORY_THRESHOLD = 0.65;
-const MAX_CATEGORY_LABELS = 3;
-const KIND_OVERRIDE_THRESHOLD = 0.7;
-const NEEDS_REPRO_THRESHOLD = 0.7;
-const FINGERPRINT_RE = /^[a-f0-9]{8,64}$/i;
-const enc = new TextEncoder();
-const dec = new TextDecoder();
+const MAX_FEEDBACK_MESSAGE_LENGTH = 16_000;
+const MAX_FEEDBACK_CONTEXT_LENGTH = 16_000;
+const REPORT_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 
 export const feedbackEnv = {
-  DISPOSABL_FEEDBACK_KEY: v.optional(v.string()),
-  DISPOSABL_FEEDBACK_URL: v.optional(v.string()),
+  ...deploymentEnv,
   FEEDBACK_GITHUB_REPO: v.optional(v.string()),
   GITHUB_TOKEN: v.optional(v.string()),
 };
 
 export const feedbackArgs = {
-  kind: v.union(v.literal("bug"), v.literal("feedback")),
+  kind: feedbackKind,
   title: v.optional(v.string()),
   message: v.string(),
-  source: v.optional(v.union(v.literal("human"), v.literal("agent"), v.literal("runtime"))),
+  source: v.optional(feedbackSource),
   platform: v.optional(v.string()),
   context: v.optional(v.string()),
   fingerprint: v.optional(v.string()),
-  attachments: v.optional(
-    v.array(v.object({ storageId: v.id("_storage"), filename: v.string(), contentType: v.optional(v.string()) })),
-  ),
+  attachments: v.optional(v.array(feedbackAttachment)),
 };
 export const feedbackProcessArgs = { reportId: v.string(), ...feedbackArgs };
 export const feedbackResult = v.object({ accepted: v.literal(true), reportId: v.string() });
@@ -88,6 +94,24 @@ export const feedbackProcessResult = v.object({
   delivered: v.boolean(),
   aiProcessed: v.boolean(),
   deduplicated: v.optional(v.boolean()),
+  issueNumber: v.optional(v.number()),
+  issueUrl: v.optional(v.string()),
+});
+export const feedbackEncodedAttachment = v.object({
+  filename: v.string(),
+  contentType: v.string(),
+  base64: v.string(),
+});
+export const feedbackRelayPayload = v.object({
+  reportId: v.string(),
+  kind: feedbackKind,
+  source: feedbackSource,
+  platform: v.string(),
+  title: v.optional(v.string()),
+  message: v.string(),
+  context: v.optional(v.string()),
+  fingerprint: v.optional(v.string()),
+  attachments: v.array(feedbackEncodedAttachment),
 });
 export const feedbackPayload = v.object({
   reportId: v.string(),
@@ -95,563 +119,355 @@ export const feedbackPayload = v.object({
   body: v.string(),
   labels: v.array(v.string()),
   fingerprint: v.optional(v.string()),
-  attachments: v.array(v.object({ filename: v.string(), contentType: v.string(), base64: v.string() })),
+  attachments: v.array(feedbackEncodedAttachment),
 });
 
-export type FeedbackDecisionInput = {
-  kind: FeedbackKind;
-  source: FeedbackSource;
-  platform: string;
-  title?: string;
-  message: string;
-  context?: string;
-  hasAttachments?: boolean;
-};
-
-export type FeedbackDecisionOptions = {
-  model?: string;
-  baseUrl?: string | null;
-  token?: string | null;
-  fetchImpl?: typeof fetch;
-};
-
-export type FeedbackDecisionTriage = {
-  model: string;
-  kind: FeedbackKind;
-  priority: FeedbackPriority;
-  labels: FeedbackCategory[];
-  needsRepro: boolean;
-  confidence: {
-    kind: number;
-    priority: number;
-    needsRepro: number;
-    labels: Partial<Record<FeedbackCategory, number>>;
-  };
-  usage?: {
-    input_tokens?: number;
-    output_tokens?: number;
-    cost?: number;
-  };
-};
+export type FeedbackRelayPayload = Infer<typeof feedbackRelayPayload>;
+export type FeedbackPayload = Infer<typeof feedbackPayload>;
+export type FeedbackResult = Infer<typeof feedbackResult>;
+export type UploadUrlResult = Infer<typeof uploadUrlResult>;
+export type ProcessFeedbackResult = Infer<typeof feedbackProcessResult>;
+export type FeedbackEnv = DeploymentEnv &
+  Partial<
+    Record<
+      "FEEDBACK_GITHUB_REPO" | "GITHUB_TOKEN" | "GITHUB_CLIENT_ID" | "GITHUB_APP_PRIVATE_KEY",
+      string
+    >
+  >;
 
 export type ProcessFeedbackOptions = {
   model?: string;
   fetchImpl?: typeof fetch;
   decision?: FeedbackDecisionOptions;
+  signToken?: SignFeedbackTokenFn;
 };
 
-export type FeedbackPayload = Infer<typeof feedbackPayload>;
-export type FeedbackResult = Infer<typeof feedbackResult>;
-export type UploadUrlResult = Infer<typeof uploadUrlResult>;
-export type FeedbackEnv = Partial<
-  Record<
-    | "DISPOSABL_FEEDBACK_KEY"
-    | "DISPOSABL_FEEDBACK_URL"
-    | "FEEDBACK_GITHUB_REPO"
-    | "GITHUB_TOKEN"
-    | "GITHUB_CLIENT_ID"
-    | "GITHUB_APP_PRIVATE_KEY",
-    string
-  >
->;
+export type FeedbackRelayTarget = {
+  owner: string;
+  repo: string;
+  issuer: string;
+  expectedAudiences?: readonly string[];
+  token?: string;
+  appId?: string;
+  privateKey?: string;
+  jwks?: JSONWebKeySet;
+};
+
+export type FeedbackRelayOptions = ProcessFeedbackOptions & {
+  resolveIssuer?: (issuer: string) => Promise<FeedbackRelayTarget | null> | FeedbackRelayTarget | null;
+  allowedIssuers?: readonly string[];
+  jwks?: JSONWebKeySet;
+};
 
 type SubmitInput = Infer<ReturnType<typeof v.object<typeof feedbackArgs>>>;
 type ProcessInput = Infer<ReturnType<typeof v.object<typeof feedbackProcessArgs>>>;
+type ValidatableInput = Omit<SubmitInput, "attachments"> & {
+  attachments?: ReadonlyArray<{ filename: string; contentType?: string }>;
+};
 
-const processRef = makeFunctionReference<"action", ProcessInput, Infer<typeof feedbackProcessResult>>("feedback:process");
+const processRef = makeFunctionReference<"action", { reportId: string }, ProcessFeedbackResult>(
+  "feedback:process",
+);
 
-function toBase64(bytes: Uint8Array) {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-const b64u = (bytes: Uint8Array) => toBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-const pemBytes = (pem: string) =>
-  Uint8Array.from(atob(pem.replaceAll("\\n", "\n").replace(/-----[^-]+-----|\s+/g, "")), (c) => c.charCodeAt(0));
+export const feedbackRelayPath = "/api/feedback";
 
-function clamp01(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-  return Math.max(0, Math.min(1, value));
-}
-
-function formatPct(score: number): string {
-  return `${Math.round(Math.max(0, Math.min(1, score)) * 100)}%`;
+function hasAnyGithubConfig(env: FeedbackEnv) {
+  return Boolean(
+    env.FEEDBACK_GITHUB_REPO?.trim() ||
+      env.GITHUB_TOKEN?.trim() ||
+      env.GITHUB_CLIENT_ID?.trim() ||
+      env.GITHUB_APP_PRIVATE_KEY?.trim(),
+  );
 }
 
-function deriveFeedbackTitle(message: string, kind: FeedbackKind, explicitTitle?: string): string {
-  const raw = explicitTitle?.trim()
-    ? scrubSecrets(explicitTitle)
-    : scrubSecrets(message)
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find(Boolean)
-        ?.replace(/^#+\s+/, "") ?? "";
-  const singleLine = raw.replace(/\s+/g, " ").trim();
-  if (!singleLine) return kind;
-  if (singleLine.length <= 100) return singleLine;
-  return `${singleLine.slice(0, 99).trimEnd()}…`;
+// Direct GitHub mode is used only when repo/auth vars are explicitly configured;
+// malformed or partial GitHub config fails closed instead of forwarding to the relay.
+export function feedbackDestination(env: FeedbackEnv) {
+  if (hasAnyGithubConfig(env)) return githubDestination(env);
+  return { kind: "relay" as const, url: new URL(feedbackRelayPath, deploymentOrigin(env)).href };
 }
 
-function formatContextBlock(rawContext?: string): string | undefined {
-  if (!rawContext) return undefined;
-  const scrubbed = scrubSecrets(rawContext).trim();
-  if (!scrubbed) return undefined;
-  let lang = "";
-  let content = scrubbed;
-  try {
-    const parsed: unknown = JSON.parse(scrubbed);
-    if (parsed !== null && typeof parsed === "object") {
-      lang = "json";
-      content = scrubSecrets(JSON.stringify(parsed, null, 2));
-    }
-  } catch {
-    // Non-JSON context stays as plain fenced text.
+function githubDestination(env: FeedbackEnv) {
+  const match = /^([\w-]+)\/([\w.-]+)$/.exec(env.FEEDBACK_GITHUB_REPO?.trim() ?? "");
+  if (!match || match[2] === "." || match[2] === "..") return null;
+  const [, owner, repo] = match;
+  const appId = env.GITHUB_CLIENT_ID?.trim();
+  const privateKey = env.GITHUB_APP_PRIVATE_KEY?.trim();
+  const token = env.GITHUB_TOKEN?.trim();
+  if (!token && !(appId && privateKey)) return null;
+  return { kind: "github" as const, owner, repo, token, appId, privateKey };
+}
+
+function validateFeedbackInput(args: ValidatableInput) {
+  const message = args.message.trim();
+  if (!message || message.length > MAX_FEEDBACK_MESSAGE_LENGTH) throw new ConvexError("INVALID_FEEDBACK");
+  if (
+    (args.context?.length ?? 0) > MAX_FEEDBACK_CONTEXT_LENGTH ||
+    (args.platform?.length ?? 0) > 64 ||
+    (args.fingerprint?.length ?? 0) > 64 ||
+    args.attachments?.some((file) => file.filename.length > 255 || (file.contentType?.length ?? 0) > 255)
+  ) {
+    throw new ConvexError("INVALID_FEEDBACK");
   }
-  const safe = content.slice(0, 4000).replaceAll("```", "` ` `");
-  return `### Context\n\n\`\`\`${lang}\n${safe}\n\`\`\``;
+  const title = args.title?.trim();
+  if (title && title.length > MAX_FEEDBACK_TITLE_LENGTH) throw new ConvexError("INVALID_FEEDBACK");
+  if ((args.attachments?.length ?? 0) > MAX_ATTACHMENTS) throw new ConvexError("TOO_MANY_ATTACHMENTS");
+  return { message, title: title || undefined };
 }
 
-function formatFeedbackBody(args: {
-  reportId: string;
-  kind: FeedbackKind;
+function normalizeReport(args: ProcessInput) {
+  const source: FeedbackSource = args.source ?? "human";
+  const platform =
+    args.platform && /^[a-z0-9-]{1,20}$/i.test(args.platform) ? args.platform.toLowerCase() : "unknown";
+  const message = scrubSecrets(args.message);
+  const context = args.context ? scrubSecrets(args.context) : undefined;
+  const explicitTitle = args.title?.trim() ? scrubSecrets(args.title.trim()) : undefined;
+  return { source, platform, message, context, explicitTitle };
+}
+
+async function resolveFingerprint(args: {
+  kind: FeedbackRelayPayload["kind"];
   source: FeedbackSource;
   platform: string;
   message: string;
-  context?: string;
-  triage: FeedbackDecisionTriage | null;
-}): string {
-  const { reportId, kind, source, platform, message, context, triage } = args;
-  const rows: Array<[string, string]> = [
-    ["Type", triage && triage.confidence.kind > 0 ? `\`${kind}\` (${formatPct(triage.confidence.kind)})` : `\`${kind}\``],
-    ...(triage
-      ? [
-          [
-            "Priority",
-            triage.confidence.priority > 0
-              ? `\`${triage.priority}\` (${formatPct(triage.confidence.priority)})`
-              : `\`${triage.priority}\``,
-          ] as [string, string],
-        ]
-      : []),
-    ["Source", `\`${source}\``],
-    ["Platform", `\`${platform}\``],
-    ["Report ID", `\`${reportId}\``],
-    ["Triage", triage ? `\`${triage.model}\`` : "`direct fallback`"],
-  ];
-  const table = ["| Field | Value |", "| --- | --- |", ...rows.map(([k, v]) => `| **${k}** | ${v} |`)].join("\n");
-  const contextSection = formatContextBlock(context);
-  return [table, `### Description\n\n${message}`, contextSection].filter(Boolean).join("\n\n");
+  fingerprint?: string;
+}) {
+  if (args.fingerprint && FINGERPRINT_RE.test(args.fingerprint)) return args.fingerprint.toLowerCase();
+  return args.source === "runtime"
+    ? computeFeedbackFingerprint({ kind: args.kind, message: args.message, platform: args.platform })
+    : undefined;
 }
 
-export const scrubSecrets = (text: string) =>
-  text
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[redacted]")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, "Bearer [redacted]")
-    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[redacted]")
-    .replace(/\b(?:dsp_(?:publish|feedback|api)?_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:prod|preview):[a-z0-9:_-]+\|[A-Za-z0-9+/=_-]{16,})\b/g, "[redacted]")
-    .replace(/([?&](?:token|key|secret|password|code|session)=)[^&#\s]+/gi, "$1[redacted]")
-    .replace(/\/(?:Users|home)\/[^/\s"'`]+/g, "/[redacted]");
-
-/** Normalize volatile IDs/timestamps/line numbers and hash into a stable 16-char hex fingerprint. */
-export async function computeFeedbackFingerprint(input: {
-  kind?: string;
-  message: string;
-  platform?: string;
-}): Promise<string> {
-  const normalized = scrubSecrets(input.message)
-    .toLowerCase()
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, "<uuid>")
-    .replace(/\b0x[0-9a-f]+\b/g, "<hex>")
-    .replace(/:\d+:\d+/g, ":<line>:<col>")
-    .replace(/\b\d{4,}\b/g, "<num>")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 300);
-  const key = `${input.kind ?? "bug"}|${(input.platform ?? "unknown").toLowerCase()}|${normalized}`;
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(key)));
-  return Array.from(digest.subarray(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function gh(token: string, path: string, method = "GET", body?: unknown, fetchImpl: typeof fetch = fetch) {
-  const res = await fetchImpl(`https://api.github.com${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
-      "User-Agent": "disposabl-feedback",
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
+export async function buildFeedbackIssue(
+  args: ProcessInput,
+  triage: FeedbackDecisionTriage | null,
+): Promise<Omit<FeedbackPayload, "attachments">> {
+  const { source, platform, message, context, explicitTitle } = normalizeReport(args);
+  const kind = triage?.kind ?? args.kind;
+  const title = deriveFeedbackTitle(message, kind, explicitTitle);
+  const labels = new Set<string>([
+    kind,
+    `source:${source}`,
+    "triage:needed",
+    ...(source === "runtime" ? ["crash"] : []),
+    ...(platform !== "unknown" ? [`platform:${platform}`] : []),
+  ]);
+  if (triage) {
+    labels.add(`priority:${triage.priority}`);
+    for (const category of triage.labels) labels.add(category);
+    if (triage.needsRepro) labels.add("needs-repro");
+  }
+  const fingerprint = await resolveFingerprint({
+    kind,
+    source,
+    platform,
+    message,
+    fingerprint: args.fingerprint,
   });
-  return { ok: res.ok, status: res.status, data: (await res.json().catch(() => null)) as Record<string, any> | null };
+  return {
+    reportId: args.reportId,
+    title,
+    body: formatFeedbackBody({
+      reportId: args.reportId,
+      kind,
+      source,
+      platform,
+      message,
+      context,
+      triage,
+    }),
+    labels: [...labels].sort(),
+    ...(fingerprint ? { fingerprint } : {}),
+  };
 }
 
-export async function mintGitHubAppToken(
-  appId: string,
-  privateKey: string,
-  target: { owner: string; repo: string } | { installationId: string; repositoryId: number },
-  withContents: boolean,
-  fetchImpl: typeof fetch = fetch,
-): Promise<string | null> {
-  const now = Math.floor(Date.now() / 1000);
-  const data = `${b64u(enc.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })))}.${b64u(enc.encode(JSON.stringify({ iss: appId, iat: now - 60, exp: now + 540 })))}`;
-  const key = await crypto.subtle.importKey("pkcs8", pemBytes(privateKey), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
-  const jwt = `${data}.${b64u(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, enc.encode(data))))}`;
-  const isId = "installationId" in target;
-  const inst = isId ? null : await gh(jwt, `/repos/${target.owner}/${target.repo}/installation`, "GET", undefined, fetchImpl);
-  const id = Number(isId ? target.installationId : inst?.data?.id);
-  if ((!isId && !inst?.ok) || !Number.isSafeInteger(id)) return null;
-  const tok = await gh(
-    jwt,
-    `/app/installations/${id}/access_tokens`,
-    "POST",
-    {
-      ...(isId ? { repository_ids: [target.repositoryId] } : { repositories: [target.repo] }),
-      permissions: withContents ? { issues: "write", contents: "write" } : { issues: "write" },
-    },
-    fetchImpl,
-  );
-  return tok.ok && typeof tok.data?.token === "string" ? tok.data.token : null;
+export async function encodeAttachment(blob: Blob, ref: { filename: string; contentType?: string }) {
+  if (!blob.size || blob.size > MAX_ATTACHMENT_BYTES) return null;
+  const contentType = (ref.contentType || blob.type || "application/octet-stream")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const base64 =
+    contentType.startsWith("text/") || contentType === "application/json"
+      ? toBase64(enc.encode(scrubSecrets(dec.decode(bytes))))
+      : toBase64(bytes);
+  return { filename: ref.filename, contentType, base64 };
 }
 
-/**
- * Atomically creates missing catalog labels with their default color & description via
- * `POST /repos/{owner}/{repo}/labels`. Existing labels (422 already_exists) are left untouched so
- * repository-custom colors and descriptions are never overwritten.
- */
-async function ensureFeedbackLabels(
-  token: string,
-  owner: string,
-  repo: string,
-  labelNames: readonly string[],
+async function publishReport(
+  target: NonNullable<ReturnType<typeof githubDestination>>,
+  payload: FeedbackPayload,
   fetchImpl: typeof fetch,
 ) {
-  const seen = new Set<string>();
-  const toCreate: Array<{ name: string; spec: FeedbackLabelSpec }> = [];
-  for (const name of labelNames) {
-    const key = name.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const spec = FEEDBACK_LABELS[key];
-    if (spec) toCreate.push({ name, spec });
-  }
-  if (!toCreate.length) return;
-  await Promise.all(
-    toCreate.map(({ name, spec }) =>
-      gh(
-        token,
-        `/repos/${owner}/${repo}/labels`,
-        "POST",
-        { name, color: spec.color, description: spec.description },
-        fetchImpl,
-      ).catch(() => null),
-    ),
-  );
+  const { owner, repo, appId, privateKey } = target;
+  const token =
+    appId && privateKey
+      ? await mintGitHubAppToken(appId, privateKey, { owner, repo }, payload.attachments.length > 0, fetchImpl)
+      : target.token;
+  if (!token) throw new Error("GitHub feedback authorization failed.");
+  return publishToGitHub(token, owner, repo, payload, fetchImpl);
 }
 
-function planDeduplicatedLabelUpdate(
-  existingRawLabels: unknown,
-  incomingLabels: readonly string[],
-): { labelsToAdd: string[]; labelsToRemove: string[] } {
-  const existingNames = (Array.isArray(existingRawLabels) ? existingRawLabels : [])
-    .map((l: unknown) =>
-      typeof l === "string"
-        ? l
-        : l && typeof l === "object" && typeof (l as { name?: unknown }).name === "string"
-          ? (l as { name: string }).name
-          : "",
-    )
-    .filter(Boolean);
-  const existingLower = new Set(existingNames.map((n) => n.toLowerCase()));
-  const existingPriorities = existingNames.filter((n) => n.toLowerCase() in PRIORITY_RANK);
-  const maxExistingPriorityRank = existingPriorities.reduce(
-    (max, n) => Math.max(max, PRIORITY_RANK[n.toLowerCase()] ?? 0),
-    0,
-  );
-  const hasExistingKind = existingNames.some((n) => KIND_LABELS.has(n.toLowerCase()));
-
-  let bestIncomingPriority: { label: string; rank: number } | null = null;
-  const labelsToAdd: string[] = [];
-  for (const label of incomingLabels) {
-    const lower = label.toLowerCase();
-    if (lower in PRIORITY_RANK) {
-      const rank = PRIORITY_RANK[lower] ?? 0;
-      if (!bestIncomingPriority || rank > bestIncomingPriority.rank) {
-        bestIncomingPriority = { label, rank };
-      }
-      continue;
-    }
-    if (KIND_LABELS.has(lower) && hasExistingKind) continue;
-    if (!existingLower.has(lower)) labelsToAdd.push(label);
-  }
-
-  const labelsToRemove: string[] = [];
-  if (bestIncomingPriority) {
-    if (maxExistingPriorityRank === 0) {
-      labelsToAdd.push(bestIncomingPriority.label);
-    } else if (bestIncomingPriority.rank > maxExistingPriorityRank) {
-      // Escalate strictly higher severity and replace the lower priority:* label(s) so an issue never holds conflicting priorities.
-      labelsToRemove.push(...existingPriorities);
-      labelsToAdd.push(bestIncomingPriority.label);
-    }
-  }
-
-  return { labelsToAdd, labelsToRemove };
-}
-
-export async function publishToGitHub(
-  token: string,
-  owner: string,
-  repo: string,
-  payload: FeedbackPayload,
-  fetchImpl: typeof fetch = fetch,
+async function triageAndPublish(
+  target: NonNullable<ReturnType<typeof githubDestination>>,
+  report: ProcessInput,
+  attachments: FeedbackPayload["attachments"],
+  opts?: ProcessFeedbackOptions,
 ) {
-  const uploaded: string[] = [];
-  if (payload.attachments.length) {
-    const branch = "feedback-assets";
-    const ref = await gh(token, `/repos/${owner}/${repo}/git/ref/heads/${branch}`, "GET", undefined, fetchImpl);
-    if (!ref.ok && ref.status === 404) {
-      const blob = await gh(token, `/repos/${owner}/${repo}/git/blobs`, "POST", { content: "Feedback attachments\n", encoding: "utf-8" }, fetchImpl);
-      const tree = blob.data?.sha && (await gh(token, `/repos/${owner}/${repo}/git/trees`, "POST", { tree: [{ path: "README.md", mode: "100644", type: "blob", sha: blob.data.sha }] }, fetchImpl));
-      const commit = tree?.data?.sha && (await gh(token, `/repos/${owner}/${repo}/git/commits`, "POST", { message: "Init feedback assets", tree: tree.data.sha, parents: [] }, fetchImpl));
-      if (commit?.data?.sha) await gh(token, `/repos/${owner}/${repo}/git/refs`, "POST", { ref: `refs/heads/${branch}`, sha: commit.data.sha }, fetchImpl);
-    }
-    const day = new Date().toISOString().slice(0, 10);
-    for (const [i, file] of payload.attachments.entries()) {
-      const safe = (file.filename.split(/[/\\]/).pop() ?? `file-${i + 1}`).replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 80);
-      const path = `reports/${day}/${payload.reportId}/${i + 1}-${safe}`;
-      if ((await gh(token, `/repos/${owner}/${repo}/contents/${path}`, "PUT", { message: `Feedback ${payload.reportId}`, content: file.base64, branch }, fetchImpl)).ok) {
-        const img = file.contentType.startsWith("image/");
-        uploaded.push(`${img ? "!" : ""}[${safe}](https://github.com/${owner}/${repo}/blob/${branch}/${path}${img ? "?raw=true" : ""})`);
+  const { source, platform, message, context, explicitTitle } = normalizeReport(report);
+  const triage = await triageFeedbackWithDecisionModel(
+    {
+      kind: report.kind,
+      source,
+      platform,
+      ...(explicitTitle ? { title: explicitTitle } : {}),
+      message,
+      ...(context ? { context: context.slice(0, 4000) } : {}),
+      hasAttachments: attachments.length > 0,
+    },
+    {
+      ...(opts?.model ? { model: opts.model } : {}),
+      ...(opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+      ...opts?.decision,
+    },
+  );
+  const issue = await buildFeedbackIssue(report, triage);
+  const published = await publishReport(target, { ...issue, attachments }, opts?.fetchImpl ?? fetch);
+  return { aiProcessed: Boolean(triage), ...published };
+}
+
+// The relay verifies the deployment-signed ES256 JWT against the registered
+// issuer's JWKS, triages via Decision 2 when available, and publishes to GitHub.
+export function feedbackRelay(env: FeedbackEnv, opts?: FeedbackRelayOptions) {
+  const allowedIssuers = new Set(
+    (opts?.allowedIssuers ?? [])
+      .map((issuer) => normalizeIssuerOrigin(issuer))
+      .filter((issuer): issuer is string => issuer !== null),
+  );
+  return httpActionGeneric(async (_ctx, request) => {
+    const envTarget = githubDestination(env);
+    if (!opts?.resolveIssuer && !envTarget) return new Response(null, { status: 503 });
+
+    const jwt = extractBearerToken(request.headers.get("Authorization"));
+    const issuer = jwt ? readUnverifiedFeedbackIssuer(jwt) : null;
+    if (!jwt || !issuer) return new Response(null, { status: 401 });
+
+    let publishTarget: NonNullable<ReturnType<typeof githubDestination>>;
+    let verifyIssuer = issuer;
+    let expectedAudiences: readonly string[] = [requestAudience(request.url)];
+    let jwks = opts?.jwks;
+
+    if (opts?.resolveIssuer) {
+      const resolved = await opts.resolveIssuer(issuer);
+      const resolvedIssuer = resolved ? normalizeIssuerOrigin(resolved.issuer) : null;
+      if (!resolved || !resolvedIssuer || resolvedIssuer !== issuer) {
+        return new Response(null, { status: 401 });
       }
-    }
-  }
-
-  const fingerprint = payload.fingerprint && FINGERPRINT_RE.test(payload.fingerprint) ? payload.fingerprint.toLowerCase() : null;
-  const fpMarker = fingerprint ? `<!-- disposabl-fingerprint:${fingerprint} -->` : null;
-  const attachmentSection = uploaded.length ? `\n\n### Attachments\n${uploaded.join("\n")}` : "";
-
-  // Deduplicate recurring runtime errors / bug reports directly against open GitHub Issues (zero DB tables).
-  if (fpMarker) {
-    const query = encodeURIComponent(`repo:${owner}/${repo} is:issue is:open "disposabl-fingerprint:${fingerprint}"`);
-    const search = await gh(token, `/search/issues?q=${query}&per_page=1`, "GET", undefined, fetchImpl);
-    const existing = Array.isArray(search.data?.items) ? search.data.items[0] : null;
-    if (search.ok && typeof existing?.number === "number") {
-      const commentBody = `### New Occurrence (\`${payload.reportId}\`)\n\n${payload.body}${attachmentSection}`;
-      const commented = await gh(
+      const token = resolved.token?.trim() || env.GITHUB_TOKEN?.trim();
+      const appId = resolved.appId?.trim() || env.GITHUB_CLIENT_ID?.trim();
+      const privateKey = resolved.privateKey?.trim() || env.GITHUB_APP_PRIVATE_KEY?.trim();
+      if (!token && !(appId && privateKey)) return new Response(null, { status: 503 });
+      publishTarget = {
+        kind: "github",
+        owner: resolved.owner,
+        repo: resolved.repo,
         token,
-        `/repos/${owner}/${repo}/issues/${existing.number}/comments`,
-        "POST",
-        { body: commentBody },
-        fetchImpl,
-      );
-      if (commented.ok) {
-        const { labelsToAdd, labelsToRemove } = planDeduplicatedLabelUpdate(existing.labels, payload.labels);
-        if (labelsToAdd.length) {
-          await ensureFeedbackLabels(token, owner, repo, labelsToAdd, fetchImpl);
-          await gh(
-            token,
-            `/repos/${owner}/${repo}/issues/${existing.number}/labels`,
-            "POST",
-            { labels: labelsToAdd },
-            fetchImpl,
-          ).catch(() => null);
-        }
-        if (labelsToRemove.length) {
-          await Promise.all(
-            labelsToRemove.map((label) =>
-              gh(
-                token,
-                `/repos/${owner}/${repo}/issues/${existing.number}/labels/${encodeURIComponent(label)}`,
-                "DELETE",
-                undefined,
-                fetchImpl,
-              ).catch(() => null),
-            ),
-          );
-        }
-        return {
-          issueNumber: Number(existing.number),
-          issueUrl: String(existing.html_url ?? ""),
-          deduplicated: true,
-        };
-      }
-    }
-  }
-
-  const body = [fpMarker, payload.body].filter(Boolean).join("\n\n") + attachmentSection;
-  await ensureFeedbackLabels(token, owner, repo, payload.labels, fetchImpl);
-  const issue = await gh(token, `/repos/${owner}/${repo}/issues`, "POST", { title: payload.title, body, labels: payload.labels }, fetchImpl);
-  if (!issue.ok || !issue.data?.number) throw new Error(`GitHub issue failed (HTTP ${issue.status})`);
-  return { issueNumber: Number(issue.data.number), issueUrl: String(issue.data.html_url ?? ""), deduplicated: false };
-}
-
-/**
- * Single-pass zero-output-token triage via Convex AI Gateway Decisions API (`google/gemini-decision-2`).
- * Returns `null` when AI Gateway is unavailable (e.g. Convex free tier) or returns an error.
- */
-export async function triageFeedbackWithDecisionModel(
-  input: FeedbackDecisionInput,
-  opts?: FeedbackDecisionOptions,
-): Promise<FeedbackDecisionTriage | null> {
-  try {
-    const [baseUrl, token] = await Promise.all([
-      opts?.baseUrl !== undefined ? Promise.resolve(opts.baseUrl) : getServiceUrl("ai-gateway").catch(() => undefined),
-      opts?.token !== undefined ? Promise.resolve(opts.token) : getServiceToken("ai-gateway").catch(() => undefined),
-    ]);
-    if (!baseUrl || !token) return null;
-
-    const model = opts?.model ?? DEFAULT_FEEDBACK_MODEL;
-    const fetchImpl = opts?.fetchImpl ?? fetch;
-    const res = await fetchImpl(`${baseUrl.replace(/\/+$/, "")}/alpha/decisions`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        state: {
-          reportedKind: input.kind,
-          source: input.source,
-          platform: input.platform,
-          ...(input.title ? { title: input.title } : {}),
-          message: input.message.slice(0, 6_000),
-          ...(input.context ? { context: input.context.slice(0, 2_000) } : {}),
-          hasAttachments: Boolean(input.hasAttachments),
-        },
-        questions: {
-          kind: {
-            type: "choice",
-            instructions: "Classify whether this report describes a bug or general product feedback.",
-            criteria: {
-              bug: "Software defect, crash, broken behavior, error, or regression.",
-              feedback: "Feature request, UX suggestion, praise, question, or general product feedback.",
-            },
-          },
-          priority: {
-            type: "choice",
-            instructions: "Assess engineering triage priority for this report.",
-            criteria: {
-              critical: "App crash, data loss, security vulnerability, auth/billing broken, or blocker.",
-              high: "Major broken workflow or severe UX/performance issue with no easy workaround.",
-              medium: "Noticeable bug, UX friction, or high-value enhancement.",
-              low: "Minor polish, cosmetic tweak, docs improvement, or nice-to-have idea.",
-            },
-          },
-          enhancement: {
-            type: "noul",
-            instructions: "True if this requests a new capability, feature, or product improvement.",
-          },
-          ux: {
-            type: "noul",
-            instructions: "True if this involves usability, layout, navigation, accessibility, or visual polish.",
-          },
-          crash: {
-            type: "noul",
-            instructions: "True if this reports an uncaught exception, freeze, white screen, or app crash.",
-          },
-          performance: {
-            type: "noul",
-            instructions: "True if this reports slowness, lag, high memory/CPU usage, or poor responsiveness.",
-          },
-          docs: {
-            type: "noul",
-            instructions: "True if this concerns documentation, onboarding copy, API reference, or unclear instructions.",
-          },
-          security: {
-            type: "noul",
-            instructions: "True if this involves a security vulnerability, auth/permission bypass, or secret exposure.",
-          },
-          needsRepro: {
-            type: "noul",
-            instructions: "True if this is a bug report lacking clear reproduction steps, error details, or context.",
-          },
-        },
-      }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) return null;
-
-    const data = (await res.json().catch(() => null)) as {
-      model?: unknown;
-      answers?: Record<string, { type?: unknown; choice?: unknown; probabilities?: Record<string, unknown>; noul?: unknown }>;
-      usage?: { input_tokens?: number; output_tokens?: number; cost?: number };
-    } | null;
-    if (!data || typeof data !== "object" || !data.answers || typeof data.answers !== "object") return null;
-
-    const answers = data.answers;
-    const rawPriority = answers.priority?.choice;
-    if (typeof rawPriority !== "string" || !PRIORITIES.has(rawPriority as FeedbackPriority)) return null;
-    const priority = rawPriority as FeedbackPriority;
-    const priorityConfidence = clamp01(answers.priority?.probabilities?.[priority]) ?? 0;
-
-    let kind: FeedbackKind = input.kind;
-    let kindConfidence = 0;
-    const rawKind = answers.kind?.choice;
-    if (rawKind === "bug" || rawKind === "feedback") {
-      const choiceProb = clamp01(answers.kind?.probabilities?.[rawKind]);
-      if (rawKind === input.kind || choiceProb === undefined || choiceProb >= KIND_OVERRIDE_THRESHOLD) {
-        kind = rawKind;
-        kindConfidence = choiceProb ?? 1;
-      } else {
-        kind = input.kind;
-        kindConfidence = clamp01(answers.kind?.probabilities?.[input.kind]) ?? 1 - choiceProb;
-      }
+        appId,
+        privateKey,
+      };
+      verifyIssuer = resolvedIssuer;
+      if (resolved.expectedAudiences?.length) expectedAudiences = resolved.expectedAudiences;
+      if (resolved.jwks) jwks = resolved.jwks;
+    } else if (allowedIssuers.has(issuer) && envTarget) {
+      publishTarget = envTarget;
+    } else {
+      return new Response(null, { status: 401 });
     }
 
-    const scoredCategories = CATEGORY_LABELS.map((category) => ({
-      category,
-      score: clamp01(answers[category]?.noul),
-    }))
-      .filter((entry): entry is { category: FeedbackCategory; score: number } => entry.score !== undefined && entry.score >= CATEGORY_THRESHOLD)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, MAX_CATEGORY_LABELS);
+    const rawBody = await request.text();
+    if (rawBody.length > MAX_RELAY_BODY_LENGTH) return new Response(null, { status: 413 });
 
-    const labels = scoredCategories.map((entry) => entry.category);
-    const labelScores: Partial<Record<FeedbackCategory, number>> = {};
-    for (const entry of scoredCategories) labelScores[entry.category] = entry.score;
+    let verified: Awaited<ReturnType<typeof verifyFeedbackJwt>>;
+    try {
+      verified = await verifyFeedbackJwt(jwt, {
+        issuer: verifyIssuer,
+        expectedAudiences,
+        rawBody,
+        ...(jwks ? { jwks } : {}),
+        ...(opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+      });
+    } catch {
+      return new Response(null, { status: 401 });
+    }
 
-    const needsReproConfidence = clamp01(answers.needsRepro?.noul) ?? 0;
-    const needsRepro = needsReproConfidence >= NEEDS_REPRO_THRESHOLD && kind === "bug" && input.source !== "runtime";
-
-    return {
-      model: typeof data.model === "string" && data.model.trim() ? data.model : model,
-      kind,
-      priority,
-      labels,
-      needsRepro,
-      confidence: {
-        kind: kindConfidence,
-        priority: priorityConfidence,
-        needsRepro: needsReproConfidence,
-        labels: labelScores,
-      },
-      ...(data.usage && typeof data.usage === "object" ? { usage: data.usage } : {}),
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(rawBody);
+    } catch {
+      return new Response(null, { status: 400 });
+    }
+    const parsed = checkValue(feedbackRelayPayload, rawJson);
+    if (!parsed.ok) return new Response(null, { status: 400 });
+    const payload = parsed.value as FeedbackRelayPayload;
+    if (verified.reportId !== payload.reportId) return new Response(null, { status: 401 });
+    if (
+      !REPORT_ID_RE.test(payload.reportId) ||
+      payload.attachments.some((file) => file.base64.length > MAX_ENCODED_ATTACHMENT_LENGTH)
+    ) {
+      return new Response(null, { status: 400 });
+    }
+    let normalized: ReturnType<typeof validateFeedbackInput>;
+    try {
+      normalized = validateFeedbackInput(payload);
+    } catch {
+      return new Response(null, { status: 400 });
+    }
+    const report: ProcessInput = {
+      reportId: payload.reportId,
+      kind: payload.kind,
+      source: payload.source,
+      platform: payload.platform,
+      message: normalized.message,
+      ...(normalized.title ? { title: normalized.title } : {}),
+      ...(payload.context ? { context: payload.context } : {}),
+      ...(payload.fingerprint ? { fingerprint: payload.fingerprint } : {}),
     };
-  } catch {
-    return null;
-  }
+    const result = await triageAndPublish(publishTarget, report, payload.attachments, opts);
+    return Response.json({ status: "ok", ...result });
+  });
 }
 
-export async function createUploadUrl(ctx: Pick<GenericMutationCtx<GenericDataModel>, "storage">): Promise<UploadUrlResult> {
+export async function createUploadUrl(
+  ctx: Pick<GenericMutationCtx<GenericDataModel>, "storage">,
+): Promise<UploadUrlResult> {
   return { uploadUrl: await ctx.storage.generateUploadUrl(), maxBytes: MAX_ATTACHMENT_BYTES };
 }
 
-export async function submitFeedback(ctx: Pick<GenericMutationCtx<GenericDataModel>, "scheduler">, args: SubmitInput): Promise<FeedbackResult> {
-  const message = args.message.trim();
-  if (!message || message.length > 16_000) throw new ConvexError("INVALID_FEEDBACK");
-  const { title: rawTitle, ...rest } = args;
-  const title = rawTitle?.trim();
-  if (title && title.length > MAX_FEEDBACK_TITLE_LENGTH) throw new ConvexError("INVALID_FEEDBACK");
-  if ((args.attachments?.length ?? 0) > MAX_ATTACHMENTS) throw new ConvexError("TOO_MANY_ATTACHMENTS");
-  const hex = Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
+export async function submitFeedback(
+  ctx: Pick<GenericMutationCtx<GenericDataModel>, "scheduler" | "db">,
+  args: SubmitInput,
+): Promise<FeedbackResult> {
+  const { message, title } = validateFeedbackInput(args);
+  const hex = Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join(
+    "",
+  );
   const reportId = `fb_${Date.now().toString(36)}_${hex}`;
-  await ctx.scheduler.runAfter(0, processRef, {
-    ...rest,
-    ...(title ? { title } : {}),
-    message,
+  await ctx.db.insert("feedbackReports", {
     reportId,
+    kind: args.kind,
+    ...(title ? { title: scrubSecrets(title) } : {}),
+    message: scrubSecrets(message),
     source: args.source ?? "human",
     platform: args.platform ?? "unknown",
+    ...(args.context ? { context: scrubSecrets(args.context) } : {}),
+    ...(args.fingerprint ? { fingerprint: args.fingerprint } : {}),
+    attachments: args.attachments ?? [],
+    status: "pending",
+    attempts: 0,
+    createdAt: Date.now(),
   });
+  await ctx.scheduler.runAfter(0, processRef, { reportId });
   return { accepted: true as const, reportId };
 }
 
@@ -660,104 +476,129 @@ export async function processFeedback(
   args: ProcessInput,
   env: FeedbackEnv,
   opts?: ProcessFeedbackOptions,
-) {
-  const ids = (args.attachments ?? []).map((a) => a.storageId);
-  const source: FeedbackSource = args.source ?? "human";
-  const platform = (args.platform ?? "unknown").toLowerCase();
+): Promise<ProcessFeedbackResult> {
+  const destination = feedbackDestination(env);
+  if (!destination) return { delivered: false, aiProcessed: false };
+
+  const { source, platform, message, context, explicitTitle } = normalizeReport(args);
   const fetchImpl = opts?.fetchImpl ?? fetch;
-  try {
-    const message = scrubSecrets(args.message);
-    const context = args.context ? scrubSecrets(args.context) : undefined;
-    const explicitTitle = args.title?.trim() ? scrubSecrets(args.title.trim()) : undefined;
-    // Convex free-tier apps cannot use AI Gateway; fall back cleanly to creating a GitHub issue directly.
-    const triage = await triageFeedbackWithDecisionModel(
-      {
-        kind: args.kind,
-        source,
-        platform,
-        ...(explicitTitle ? { title: explicitTitle } : {}),
-        message,
-        ...(context ? { context: context.slice(0, 4000) } : {}),
-        hasAttachments: (args.attachments?.length ?? 0) > 0,
-      },
-      {
-        ...(opts?.model ? { model: opts.model } : {}),
-        ...(opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
-        ...opts?.decision,
-      },
-    );
-    const kind: FeedbackKind = triage?.kind ?? args.kind;
-    const title = deriveFeedbackTitle(message, kind, explicitTitle);
-    const labels = new Set<string>([
-      kind,
-      `source:${source}`,
-      "triage:needed",
-      ...(source === "runtime" ? ["crash"] : []),
-      ...(/^[a-z0-9-]{1,20}$/.test(platform) && platform !== "unknown" ? [`platform:${platform}`] : []),
-    ]);
-    if (triage) {
-      labels.add(`priority:${triage.priority}`);
-      for (const category of triage.labels) labels.add(category);
-      if (triage.needsRepro) labels.add("needs-repro");
-    }
-    const attachments: FeedbackPayload["attachments"] = [];
-    for (const ref of (args.attachments ?? []).slice(0, MAX_ATTACHMENTS)) {
-      const blob = await ctx.storage.get(ref.storageId);
-      if (!blob || !blob.size || blob.size > MAX_ATTACHMENT_BYTES) continue;
-      const contentType = (ref.contentType || blob.type || "application/octet-stream").split(";")[0].trim().toLowerCase();
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      const base64 = contentType.startsWith("text/") || contentType === "application/json" ? toBase64(enc.encode(scrubSecrets(dec.decode(bytes)))) : toBase64(bytes);
-      attachments.push({ filename: ref.filename, contentType, base64 });
-    }
-    const fingerprint =
-      args.fingerprint && FINGERPRINT_RE.test(args.fingerprint)
-        ? args.fingerprint.toLowerCase()
-        : source === "runtime"
-          ? await computeFeedbackFingerprint({ kind, message, platform })
-          : undefined;
-    const payload: FeedbackPayload = {
+  const attachments: FeedbackRelayPayload["attachments"] = [];
+  for (const ref of (args.attachments ?? []).slice(0, MAX_ATTACHMENTS)) {
+    const blob = await ctx.storage.get(ref.storageId);
+    const encoded = blob && (await encodeAttachment(blob, ref));
+    if (encoded) attachments.push(encoded);
+  }
+
+  // Relay mode forwards the scrubbed report so Disposabl runs Decision 2 triage
+  // and publishes with its GitHub App installation token.
+  if (destination.kind === "relay") {
+    const fingerprint = await resolveFingerprint({
+      kind: args.kind,
+      source,
+      platform,
+      message,
+      fingerprint: args.fingerprint,
+    });
+    const payload: FeedbackRelayPayload = {
       reportId: args.reportId,
-      title,
-      body: formatFeedbackBody({
-        reportId: args.reportId,
-        kind,
-        source,
-        platform,
-        message,
-        context,
-        triage,
-      }),
-      labels: [...labels].sort(),
+      kind: args.kind,
+      source,
+      platform,
+      ...(explicitTitle ? { title: explicitTitle } : {}),
+      message,
+      ...(context ? { context } : {}),
       ...(fingerprint ? { fingerprint } : {}),
       attachments,
     };
-    const key = env.DISPOSABL_FEEDBACK_KEY?.trim();
-    if (key) {
-      const res = await fetchImpl(env.DISPOSABL_FEEDBACK_URL?.trim() || DEFAULT_FEEDBACK_RELAY_URL, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) throw new Error(`Feedback relay failed (HTTP ${res.status})`);
-      const relayJson = (await res.json().catch(() => null)) as { deduplicated?: boolean } | null;
-      return { delivered: true, aiProcessed: Boolean(triage), ...(relayJson?.deduplicated !== undefined ? { deduplicated: Boolean(relayJson.deduplicated) } : {}) };
+    const body = JSON.stringify(payload);
+    const token = await signFeedbackToken({
+      audience: destination.url,
+      reportId: payload.reportId,
+      body,
+      signTokenFn: opts?.signToken,
+    });
+    const res = await fetchImpl(destination.url, {
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body,
+    });
+    if (!res.ok) throw new Error(`Feedback relay failed (HTTP ${res.status})`);
+    const relayJson = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (
+      !relayJson ||
+      typeof relayJson !== "object" ||
+      Array.isArray(relayJson) ||
+      ("status" in relayJson && relayJson.status !== "ok") ||
+      "error" in relayJson
+    ) {
+      throw new Error("Invalid feedback relay response");
     }
-    const [owner, repo] = (env.FEEDBACK_GITHUB_REPO?.trim() || "disposabl-dev/disposabl").split("/");
-    const token =
-      owner && repo && env.GITHUB_CLIENT_ID?.trim() && env.GITHUB_APP_PRIVATE_KEY?.trim()
-        ? await mintGitHubAppToken(env.GITHUB_CLIENT_ID.trim(), env.GITHUB_APP_PRIVATE_KEY.trim(), { owner, repo }, attachments.length > 0, fetchImpl)
-        : env.GITHUB_TOKEN?.trim() || null;
-    if (owner && repo && token) {
-      const published = await publishToGitHub(token, owner, repo, payload, fetchImpl);
-      return { delivered: true, aiProcessed: Boolean(triage), deduplicated: published.deduplicated };
-    }
-    return { delivered: false, aiProcessed: Boolean(triage) };
-  } finally {
-    await Promise.all(ids.map((id) => ctx.storage.delete(id).catch(() => null)));
+    return {
+      delivered: true,
+      aiProcessed: Boolean(relayJson.aiProcessed),
+      ...(relayJson.deduplicated !== undefined ? { deduplicated: Boolean(relayJson.deduplicated) } : {}),
+      ...(typeof relayJson.issueNumber === "number" ? { issueNumber: relayJson.issueNumber } : {}),
+      ...(typeof relayJson.issueUrl === "string" && /^https:\/\//.test(relayJson.issueUrl)
+        ? { issueUrl: relayJson.issueUrl }
+        : {}),
+    };
   }
+
+  const result = await triageAndPublish(destination, args, attachments, opts);
+  return { delivered: true, ...result };
 }
 
-export const feedbackApi = () => ({
-  uploadUrl: mutationGeneric({ args: {}, returns: uploadUrlResult, handler: (ctx) => createUploadUrl(ctx) }),
-  submit: mutationGeneric({ args: feedbackArgs, returns: feedbackResult, handler: (ctx, args) => submitFeedback(ctx, args) }),
+export const feedbackApi = (env?: FeedbackEnv) => ({
+  uploadUrl: mutationGeneric({
+    args: {},
+    returns: uploadUrlResult,
+    handler: createUploadUrl,
+  }),
+  submit: mutationGeneric({
+    args: feedbackArgs,
+    returns: feedbackResult,
+    handler: submitFeedback,
+  }),
+  get: getFeedbackReport,
+  markForwarded: markFeedbackForwarded,
+  recordFailure: recordFeedbackFailure,
+  signToken: signFeedbackRelayToken,
+  process: internalActionGeneric({
+    args: { reportId: v.string() },
+    returns: feedbackProcessResult,
+    handler: async (ctx, { reportId }): Promise<ProcessFeedbackResult> => {
+      const row = await ctx.runQuery(getRef, { reportId });
+      if (!row) return { delivered: false, aiProcessed: false };
+      if (row.status === "forwarded") {
+        return {
+          delivered: true,
+          aiProcessed: Boolean(row.aiProcessed),
+          ...(row.deduplicated !== undefined ? { deduplicated: row.deduplicated } : {}),
+          ...(row.issueNumber !== undefined ? { issueNumber: row.issueNumber } : {}),
+          ...(row.issueUrl !== undefined ? { issueUrl: row.issueUrl } : {}),
+        };
+      }
+      try {
+        const result = await processFeedback(ctx, row, env ?? {}, {
+          signToken: (args) => ctx.runMutation(signTokenRef, args),
+        });
+        if (result.delivered) {
+          await ctx.runMutation(markForwardedRef, {
+            reportId,
+            aiProcessed: result.aiProcessed,
+            ...(result.deduplicated !== undefined ? { deduplicated: result.deduplicated } : {}),
+            ...(result.issueNumber !== undefined ? { issueNumber: result.issueNumber } : {}),
+            ...(result.issueUrl !== undefined ? { issueUrl: result.issueUrl } : {}),
+          });
+        }
+        return result;
+      } catch (err) {
+        const error = scrubSecrets(err instanceof Error ? err.message : String(err)).slice(0, 500);
+        await ctx.runMutation(recordFailureRef, { reportId, error });
+        throw err;
+      }
+    },
+  }),
 });

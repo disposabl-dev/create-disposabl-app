@@ -26,18 +26,23 @@ function resolveOAuthRedirectUrl(redirectUrl: string): string {
   return redirectUrl
 }
 
-export type McpConsentStatus = 'loading' | 'expired' | 'signed-out' | 'ready' | 'submitting'
+export type McpConsentStatus =
+  'loading' | 'expired' | 'signed-out' | 'ready' | 'submitting' | 'complete'
 
 export function useMcpConsent({ api, requestId }: { api: McpConsentApi; requestId: string }) {
   const request = useQuery(api.getAuthRequest, { requestId })
   const authorize = useAction(api.authorize)
   const { isAuthenticated, isLoading } = useConvexAuth()
-  const [submission, setSubmission] = useState<'idle' | 'pending' | 'failed'>('idle')
+  const [submission, setSubmission] = useState<'idle' | 'pending' | 'failed' | 'complete'>('idle')
 
-  async function decide(approve: boolean) {
+  async function decide(approve: boolean, userCode?: string) {
     setSubmission('pending')
     try {
-      const { redirectUrl } = await authorize({ requestId, approve })
+      const { redirectUrl } = await authorize({ requestId, approve, userCode })
+      if (redirectUrl === null) {
+        setSubmission('complete')
+        return
+      }
       window.location.assign(resolveOAuthRedirectUrl(redirectUrl))
     } catch {
       setSubmission('failed')
@@ -45,7 +50,9 @@ export function useMcpConsent({ api, requestId }: { api: McpConsentApi; requestI
   }
 
   let status: McpConsentStatus
-  if (submission === 'pending') {
+  if (submission === 'complete') {
+    status = 'complete'
+  } else if (submission === 'pending') {
     status = 'submitting'
   } else if (request === undefined) {
     status = 'loading'
@@ -62,9 +69,10 @@ export function useMcpConsent({ api, requestId }: { api: McpConsentApi; requestI
   return {
     status,
     clientName: request?.clientName || 'This app',
-    scopes: (request?.scopes ?? []) as string[],
+    scopes: request?.scopes.map((scope) => scope.description || scope.name) ?? [],
+    userCode: request?.userCode,
     error: submission === 'failed' ? 'Couldn’t complete this request. Try again.' : undefined,
-    approve: () => decide(true),
+    approve: (confirmedCode?: string) => decide(true, confirmedCode),
     deny: () => decide(false),
   }
 }

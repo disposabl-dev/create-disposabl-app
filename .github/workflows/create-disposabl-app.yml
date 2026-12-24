@@ -147,9 +147,11 @@ jobs:
           ONE_VERSION: ${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}
           DISPOSABL_KIT_SPEC: ${{ runner.temp }}/disposabl-kit.tgz
         run: |
-          npm exec --yes --offline -- ./create-disposabl-app-*.tgz starter
+          npm exec --yes --offline -- ./create-disposabl-app-*.tgz starter --features payments
           cd starter
           test ! -e packages/disposabl-kit
+          printf '# Getting started\n\nWelcome to the guide.\n' > docs/index.md
+          printf '# Release notes\n\nWelcome to the blog.\n' > blog/2026-01-01-release.md
           bun scripts/install-one.ts --strict
           export PATH="$HOME/.local/bin:$PATH"
           one version
@@ -160,6 +162,10 @@ jobs:
           bun run lint
           bun run build
           test -s apps/app/dist/static/index.html
+          test -s apps/app/generated/PlayBilling.kt
+          grep -q 'Welcome to the guide' apps/app/dist/static/docs.html
+          grep -q 'Welcome to the blog' apps/app/dist/static/blog/release.html
+          test -s apps/app/dist/static/legal/delete-account.html
           bun "$GITHUB_WORKSPACE/packages/create-disposabl-app/test-uploads.mjs"
 
   publish:
