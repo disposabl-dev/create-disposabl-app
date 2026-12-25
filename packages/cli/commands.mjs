@@ -26,8 +26,8 @@ export function normalizeManifest(raw) {
 
 export function resolveManifestPath(pkgDir) {
   for (const candidate of [
-    join(pkgDir, "platforms.generated.json"),
     join(pkgDir, "../backend/platforms.generated.json"),
+    join(pkgDir, "platforms.generated.json"),
   ]) {
     if (existsSync(candidate)) return candidate;
   }

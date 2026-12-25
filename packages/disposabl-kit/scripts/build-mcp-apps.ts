@@ -111,6 +111,20 @@ export type BuiltMcpApp = {
 async function discoverAutoSources(appDir: string): Promise<ResolvedUiSource[]> {
   const backendDir = join(findRepoRoot(appDir), "packages/backend");
   const specPath = join(backendDir, PLATFORM_SPEC_FILE);
+  const convexDir = join(backendDir, "convex");
+  const platformsScript = join(import.meta.dir, "platforms.ts");
+  if (existsSync(convexDir) && existsSync(join(backendDir, "package.json")) && existsSync(platformsScript)) {
+    const refresh = Bun.spawnSync([process.execPath, platformsScript], {
+      cwd: backendDir,
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    if (refresh.exitCode !== 0) {
+      throw new Error(
+        `Failed to refresh ${PLATFORM_SPEC_FILE} before building MCP Apps (exit ${refresh.exitCode}).`,
+      );
+    }
+  }
   if (existsSync(specPath)) {
     const spec = JSON.parse(readFileSync(specPath, "utf8")) as PlatformSpec;
     const { sources, errors } = collectMcpUiSourcesFromSpec(backendDir, spec);

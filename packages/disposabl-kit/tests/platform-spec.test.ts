@@ -176,4 +176,27 @@ describe("unified platform spec", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("CLI manifest resolution prefers monorepo backend spec over stale staged copy", async () => {
+    const { resolveManifestPath } = await import("../../cli/commands.mjs");
+    const dir = mkdtempSync(join(tmpdir(), "disposabl-cli-resolve-"));
+    try {
+      const cliDir = join(dir, "packages/cli");
+      const backendDir = join(dir, "packages/backend");
+      mkdirSync(cliDir, { recursive: true });
+      mkdirSync(backendDir, { recursive: true });
+      const stagedPath = join(cliDir, PLATFORM_SPEC_FILE);
+      const backendPath = join(backendDir, PLATFORM_SPEC_FILE);
+
+      // Standalone install: only bundled copy exists
+      writeFileSync(stagedPath, "{}");
+      expect(resolveManifestPath(cliDir)).toBe(stagedPath);
+
+      // Workspace checkout: backend spec wins even if a stale staged file remains
+      writeFileSync(backendPath, "{}");
+      expect(resolveManifestPath(cliDir)).toBe(backendPath);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
