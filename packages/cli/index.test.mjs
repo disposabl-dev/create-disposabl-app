@@ -89,47 +89,52 @@ function createIsolatedCli(manifestOverrides, pkgOverrides = {}) {
     ...pkgOverrides,
   };
   writeFileSync(join(dir, "package.json"), JSON.stringify(pkg, null, 2));
-  const manifest = {
-    name: "Disposabl",
-    bin: "disposabl",
-    scheme: "disposabl",
+  const spec = {
+    version: 1,
+    app: { name: "Disposabl", version: "1.0.0", scheme: "disposabl" },
+    cli: {
+      name: "Disposabl",
+      packageName: pkg.name,
+      bin: "disposabl",
+      scheme: "disposabl",
+      private: Boolean(pkg.private),
+    },
     operations: [
       {
         path: "users/me",
         name: "users_me",
-        command: ["users", "me"],
-        aliases: ["", ""],
         method: "GET",
         kind: "query",
         destructive: false,
         description: "View your profile.",
+        platforms: { api: true, mcp: true },
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        outputSchema: { type: "object", properties: {} },
       },
       {
         path: "apps/get",
         name: "apps_get",
-        command: ["apps", "get"],
-        aliases: ["", ""],
         method: "GET",
         kind: "query",
         destructive: false,
         description: "View your app.",
+        platforms: { api: true, mcp: true },
         inputSchema: {
           type: "object",
           properties: { appId: { type: "string" } },
           required: ["appId"],
           additionalProperties: false,
         },
+        outputSchema: { type: "object", properties: {} },
       },
       {
         path: "apps/actions/create",
         name: "apps_actions_create",
-        command: ["apps", "actions", "create"],
-        aliases: ["", "", ""],
         method: "POST",
         kind: "action",
         destructive: false,
         description: "Create new apps.",
+        platforms: { api: true, mcp: true },
         inputSchema: {
           type: "object",
           properties: {
@@ -141,16 +146,16 @@ function createIsolatedCli(manifestOverrides, pkgOverrides = {}) {
           required: ["name"],
           additionalProperties: false,
         },
+        outputSchema: { type: "object", properties: {} },
       },
       {
         path: "agent/sendMessage",
         name: "agent_sendMessage",
-        command: ["agent", "send-message"],
-        aliases: ["", "sendMessage"],
         method: "POST",
         kind: "mutation",
         destructive: false,
         description: "Send a message.",
+        platforms: { api: true, mcp: true },
         inputSchema: {
           type: "object",
           properties: {
@@ -159,27 +164,39 @@ function createIsolatedCli(manifestOverrides, pkgOverrides = {}) {
           },
           additionalProperties: false,
         },
+        outputSchema: { type: "object", properties: {} },
       },
       {
         path: "apps/delete",
         name: "apps_delete",
-        command: ["apps", "delete"],
-        aliases: ["", ""],
         method: "DELETE",
         kind: "mutation",
         destructive: true,
         description: "Delete an app.",
+        platforms: { api: true, mcp: false },
         inputSchema: {
           type: "object",
           properties: { appId: { type: "string" } },
           required: ["appId"],
           additionalProperties: false,
         },
+        outputSchema: { type: "object", properties: {} },
+      },
+      {
+        path: "internal/mcpOnly",
+        name: "internal_mcpOnly",
+        method: "POST",
+        kind: "action",
+        destructive: false,
+        description: "Hidden from CLI.",
+        platforms: { api: false, mcp: true },
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        outputSchema: { type: "null" },
       },
     ],
     ...manifestOverrides,
   };
-  writeFileSync(join(dir, "commands.generated.json"), JSON.stringify(manifest, null, 2));
+  writeFileSync(join(dir, "platforms.generated.json"), JSON.stringify(spec, null, 2));
   return dir;
 }
 
@@ -276,6 +293,9 @@ test("dynamic commands map GET, POST, DELETE, aliases, JSON input and destructiv
 
         // Missing required flag fails before network call
         await assert.rejects(runBin(binPath, ["apps", "get"], { env }), /--app-id/);
+
+        // MCP-only operations are excluded from CLI commands
+        await assert.rejects(runBin(binPath, ["internal", "mcp-only"], { env }), /Unknown command/);
       },
     );
     assert.equal(calls.length, 6);

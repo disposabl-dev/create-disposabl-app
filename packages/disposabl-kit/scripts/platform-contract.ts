@@ -1,6 +1,10 @@
 import { toJsonSchema } from "@convex-dev/mcp";
 import type { FunctionType } from "convex/server";
 import { v, type GenericValidator, type PropertyValidators } from "convex/values";
+import type { McpUiCsp, McpUiMeta } from "../server/lib/functions";
+import { normalizeUiTarget } from "../server/lib/mcpApps";
+
+export const PLATFORM_SPEC_FILE = "platforms.generated.json";
 
 export type ExposedDefinition = {
   kind: FunctionType;
@@ -9,6 +13,7 @@ export type ExposedDefinition = {
   returns: GenericValidator;
   description?: string;
   destructive?: boolean;
+  ui?: string | McpUiMeta;
 };
 
 export type JsonSchema = {
@@ -26,18 +31,55 @@ export type JsonSchema = {
   anyOf?: JsonSchema[];
 };
 
+export type PlatformUiBinding = {
+  slug: string;
+  target: string;
+  exportName?: string;
+  title?: string;
+  description?: string;
+  visibility?: Array<"model" | "app">;
+  csp?: McpUiCsp;
+  prefersBorder?: boolean;
+};
+
 export type PlatformOperation = {
   path: string;
   name: string;
   kind: FunctionType;
   method: "GET" | "POST" | "DELETE";
   destructive: boolean;
+  description: string;
   platforms: { api: boolean; mcp: boolean };
+  ui?: PlatformUiBinding;
   inputSchema: JsonSchema;
   outputSchema: JsonSchema;
 };
 
-export type PlatformContract = { version: 1; operations: PlatformOperation[] };
+export type PlatformAppMeta = {
+  name: string;
+  version: string;
+  scheme: string;
+};
+
+export type PlatformCliMeta = {
+  name: string;
+  packageName: string;
+  bin: string;
+  scheme: string;
+  private: boolean;
+  defaultOrigin?: string;
+  defaultCloudOrigin?: string;
+};
+
+export type PlatformSpec = {
+  version: 1;
+  app: PlatformAppMeta;
+  cli: PlatformCliMeta | null;
+  operations: PlatformOperation[];
+};
+
+export type PlatformContractOperation = Omit<PlatformOperation, "description" | "ui">;
+export type PlatformContract = { version: 1; operations: PlatformContractOperation[] };
 export type BreakingChange = { operation: string; platforms: string[]; path: string; message: string };
 
 const ID_DESC = /^ID of a document in "(.+)"$/;
@@ -51,11 +93,29 @@ export function isBreakingOverrideEnabled(
   return raw === "1" || raw === "true" || raw === "yes";
 }
 
+function normalizeUiBinding(ui: string | McpUiMeta | undefined): PlatformUiBinding | undefined {
+  if (!ui) return undefined;
+  const config = typeof ui === "string" ? { component: ui } : ui;
+  const rawTarget = config.component ?? config.resource;
+  if (!rawTarget) return undefined;
+  const { slug, target } = normalizeUiTarget(rawTarget);
+  return {
+    slug,
+    target,
+    ...(config.export ? { exportName: config.export } : {}),
+    ...(config.title ? { title: config.title } : {}),
+    ...(config.description ? { description: config.description } : {}),
+    ...(config.visibility?.length ? { visibility: config.visibility } : {}),
+    ...(config.csp ? { csp: config.csp } : {}),
+    ...(config.prefersBorder !== undefined ? { prefersBorder: config.prefersBorder } : {}),
+  };
+}
+
 export function extractExposedOperations(
   modules: Record<string, Record<string, unknown>>,
   exposedMap: WeakMap<object, ExposedDefinition>,
-): Array<PlatformOperation & { description: string }> {
-  const ops: Array<PlatformOperation & { description: string }> = [];
+): PlatformOperation[] {
+  const ops: PlatformOperation[] = [];
   for (const [module, exports] of Object.entries(modules)) {
     for (const [exportName, fn] of Object.entries(exports)) {
       if (!fn || (typeof fn !== "object" && typeof fn !== "function")) continue;
@@ -68,6 +128,7 @@ export function extractExposedOperations(
       const { userId: _userId, ...args } = def.args;
       const path = [module.replace(/(^|\/)internal$/, ""), exportName].filter(Boolean).join("/");
       const destructive = Boolean(def.destructive);
+      const ui = mcp ? normalizeUiBinding(def.ui) : undefined;
       ops.push({
         path,
         name: path.replaceAll("/", "_"),
@@ -76,6 +137,7 @@ export function extractExposedOperations(
         destructive,
         description: def.description?.trim() || path,
         platforms: { api, mcp },
+        ...(ui ? { ui } : {}),
         inputSchema: toJsonSchema(v.object(args as Record<string, GenericValidator>)) as JsonSchema,
         outputSchema: toJsonSchema(def.returns) as JsonSchema,
       });
@@ -84,7 +146,58 @@ export function extractExposedOperations(
   return ops.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export function toPlatformContract(ops: readonly PlatformOperation[]): PlatformContract {
+export type ProjectConfigInput = {
+  name?: string;
+  version?: string;
+  scheme?: string;
+};
+
+export type CliPackageInput = {
+  name?: string;
+  private?: boolean;
+  bin?: string | Record<string, string>;
+  disposabl?: { origin?: string; cloudOrigin?: string };
+};
+
+export function buildPlatformSpec(options: {
+  operations: readonly PlatformOperation[];
+  project?: ProjectConfigInput;
+  cliPkg?: CliPackageInput | null;
+  hasCli: boolean;
+}): PlatformSpec {
+  const appName = options.project?.name?.trim() || "App";
+  const appVersion = options.project?.version?.trim() || "1.0.0";
+  const pkg = options.cliPkg ?? {};
+
+  const bin =
+    typeof pkg.bin === "string"
+      ? pkg.name?.replace(/^@[^/]+\//, "") || options.project?.scheme || "app"
+      : pkg.bin && Object.keys(pkg.bin)[0]
+        ? Object.keys(pkg.bin)[0]!
+        : options.project?.scheme || "app";
+
+  const scheme = options.project?.scheme?.trim() || bin;
+  const cli: PlatformCliMeta | null = options.hasCli
+    ? {
+        name: appName,
+        packageName: pkg.name || bin,
+        bin,
+        scheme,
+        private: Boolean(pkg.private),
+        ...(pkg.disposabl?.origin ? { defaultOrigin: pkg.disposabl.origin } : {}),
+        ...(pkg.disposabl?.cloudOrigin ? { defaultCloudOrigin: pkg.disposabl.cloudOrigin } : {}),
+      }
+    : null;
+
+  return {
+    version: 1,
+    app: { name: appName, version: appVersion, scheme },
+    cli,
+    operations: [...options.operations].sort((a, b) => a.path.localeCompare(b.path)),
+  };
+}
+
+export function toPlatformContract(ops: readonly PlatformContractOperation[]): PlatformContract {
   return {
     version: 1,
     operations: ops.map(({ path, name, kind, method, destructive, platforms, inputSchema, outputSchema }) => ({
@@ -276,8 +389,8 @@ function diffSchema(prev: JsonSchema, next: JsonSchema, dir: "in" | "out", path:
 }
 
 export function detectBreakingChanges(
-  baseline: PlatformContract,
-  next: PlatformContract,
+  baseline: Pick<PlatformContract, "operations">,
+  next: Pick<PlatformContract, "operations">,
   hasCli = false,
 ): BreakingChange[] {
   const nextByPath = new Map(next.operations.map((op) => [op.path, op]));
@@ -325,7 +438,7 @@ export function formatBreakingReport(changes: readonly BreakingChange[], overrid
 
   if (override) {
     return [
-      `⚠ Overriding ${count} in exposed platform operations (updating packages/backend/platforms.contract.json):`,
+      `⚠ Overriding ${count} in exposed platform operations (updating packages/backend/${PLATFORM_SPEC_FILE}):`,
       ...changes.map((c) => `  • ${c.operation}: ${c.path ? `${c.path}: ` : ""}${c.message}`),
     ].join("\n");
   }
@@ -341,7 +454,7 @@ export function formatBreakingReport(changes: readonly BreakingChange[], overrid
     "Action required:",
     "  1. Prefer a backwards-compatible change (keep existing fields/arguments, add new arguments as optional).",
     "  2. If you are an agent: STOP and evaluate impact or ask the user before overriding.",
-    "  3. To override and update packages/backend/platforms.contract.json, re-run with:",
+    `  3. To override and update packages/backend/${PLATFORM_SPEC_FILE}, re-run with:`,
     "     bun run --cwd packages/backend generate:platforms --allow-breaking",
     "     (or ALLOW_BREAKING_CHANGES=1 bun run --cwd packages/backend generate:platforms)",
     "",

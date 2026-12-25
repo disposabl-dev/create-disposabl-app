@@ -10,7 +10,6 @@ const BUN_SCRIPTS = {
   'build-mcp-apps': 'scripts/build-mcp-apps.ts',
   changelog: 'scripts/changelog.ts',
   'check-changelog': 'scripts/check-changelog.ts',
-  'cli-manifest': 'scripts/cli-manifest.ts',
   diagrams: 'scripts/diagrams.ts',
   'plan-release': 'scripts/plan-release.ts',
   platforms: 'scripts/platforms.ts',

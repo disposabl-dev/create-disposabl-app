@@ -3,14 +3,14 @@ import { storeWebhook } from "@disposabl/kit/server/payments/api";
 import { catalog } from "../../../payments";
 import { env } from "./_generated/server";
 import { createHttpRouter } from "@disposabl/kit/server/lib/http";
-import { cliConfig } from "../cli.generated";
+import platforms from "../platforms.generated.json";
 import { components } from "./_generated/api";
 import { features } from "./features";
 import { registerRoutes } from "./platformKeys";
 
 const http = createHttpRouter(components.staticHosting, registerRoutes, [], {
   features,
-  cliConfig,
+  cliConfig: platforms.cli,
 });
 
 http.route({ path: feedbackRelayPath, method: "POST", handler: feedbackRelay(env) });

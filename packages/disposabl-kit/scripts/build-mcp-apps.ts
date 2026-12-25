@@ -2,8 +2,9 @@ import type { BunPlugin } from "bun";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { collectMcpUiSources, type ResolvedUiSource } from "./verify-mcp-apps";
+import { collectMcpUiSources, collectMcpUiSourcesFromSpec, type ResolvedUiSource } from "./verify-mcp-apps";
 import { findRepoRoot } from "./markdown-utils";
+import { PLATFORM_SPEC_FILE, type PlatformSpec } from "./platform-contract";
 
 const CUSTOM_ENTRY_GLOB = new Bun.Glob("*.web.{ts,tsx}");
 const DATAURL_LOADERS = {
@@ -109,6 +110,13 @@ export type BuiltMcpApp = {
 
 async function discoverAutoSources(appDir: string): Promise<ResolvedUiSource[]> {
   const backendDir = join(findRepoRoot(appDir), "packages/backend");
+  const specPath = join(backendDir, PLATFORM_SPEC_FILE);
+  if (existsSync(specPath)) {
+    const spec = JSON.parse(readFileSync(specPath, "utf8")) as PlatformSpec;
+    const { sources, errors } = collectMcpUiSourcesFromSpec(backendDir, spec);
+    if (errors.length > 0) throw new Error(errors.join("\n"));
+    return sources;
+  }
   const platformsPath = join(backendDir, "platforms.generated.ts");
   if (!existsSync(platformsPath)) return [];
   const imported = (await import(pathToFileURL(platformsPath).href)) as {

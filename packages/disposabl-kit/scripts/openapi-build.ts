@@ -184,6 +184,22 @@ export function collectOpenApiSpec(rootDir: string): OpenApiSpec {
   const appName = manifest.name?.trim() || "App";
   const version = manifest.version?.trim() || "1.0.0";
 
+  const specPath = join(rootDir, "packages/backend/platforms.generated.json");
+  if (existsSync(specPath)) {
+    try {
+      const spec = JSON.parse(readFileSync(specPath, "utf8")) as {
+        app?: { name?: string; version?: string };
+        operations?: OpenApiSourceOperation[];
+      };
+      return buildOpenApiSpec(spec.operations ?? [], {
+        name: spec.app?.name?.trim() || appName,
+        version: spec.app?.version?.trim() || version,
+      });
+    } catch {
+      // Fall back to legacy artifacts or empty spec below.
+    }
+  }
+
   const generatedPath = join(rootDir, "packages/backend/openapi.generated.json");
   if (existsSync(generatedPath)) {
     try {
