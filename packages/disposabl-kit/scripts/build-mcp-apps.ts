@@ -108,20 +108,20 @@ export type BuiltMcpApp = {
   bytes: number;
 };
 
-async function discoverAutoSources(appDir: string): Promise<ResolvedUiSource[]> {
+async function discoverAutoSources(appDir: string, refresh: boolean): Promise<ResolvedUiSource[]> {
   const backendDir = join(findRepoRoot(appDir), "packages/backend");
   const specPath = join(backendDir, PLATFORM_SPEC_FILE);
   const convexDir = join(backendDir, "convex");
   const platformsScript = join(import.meta.dir, "platforms.ts");
-  if (existsSync(convexDir) && existsSync(join(backendDir, "package.json")) && existsSync(platformsScript)) {
-    const refresh = Bun.spawnSync([process.execPath, platformsScript], {
+  if (refresh && existsSync(convexDir) && existsSync(join(backendDir, "package.json")) && existsSync(platformsScript)) {
+    const result = Bun.spawnSync([process.execPath, platformsScript], {
       cwd: backendDir,
       stdout: "inherit",
       stderr: "inherit",
     });
-    if (refresh.exitCode !== 0) {
+    if (result.exitCode !== 0) {
       throw new Error(
-        `Failed to refresh ${PLATFORM_SPEC_FILE} before building MCP Apps (exit ${refresh.exitCode}).`,
+        `Failed to refresh ${PLATFORM_SPEC_FILE} before building MCP Apps (exit ${result.exitCode}).`,
       );
     }
   }
@@ -144,6 +144,7 @@ async function discoverAutoSources(appDir: string): Promise<ResolvedUiSource[]> 
 export async function buildMcpApps(options?: {
   appDir?: string;
   outDir?: string;
+  refresh?: boolean;
 }): Promise<BuiltMcpApp[]> {
   const appDir = resolve(options?.appDir ?? process.cwd());
   const kitDir = resolve(import.meta.dir, "..");
@@ -151,7 +152,7 @@ export async function buildMcpApps(options?: {
   const hostModulePath = join(kitDir, "client/mcp-app-host.web.tsx");
 
   const targets = new Map<string, ResolvedUiSource>();
-  for (const source of await discoverAutoSources(appDir)) targets.set(source.slug, source);
+  for (const source of await discoverAutoSources(appDir, options?.refresh ?? true)) targets.set(source.slug, source);
 
   const customDir = join(appDir, "mcp-apps");
   if (existsSync(customDir)) {
@@ -252,7 +253,8 @@ export async function buildMcpApps(options?: {
 }
 
 if (import.meta.main) {
-  for (const item of await buildMcpApps()) {
+  const refresh = !process.argv.slice(2).includes("--no-refresh");
+  for (const item of await buildMcpApps({ refresh })) {
     console.log(`Built MCP App "${item.name}" → ${item.outputPath} (${(item.bytes / 1024).toFixed(1)} KiB)`);
   }
 }
