@@ -1,5 +1,17 @@
 {
   "version": 1,
+  "app": {
+    "name": "Disposabl",
+    "version": "1.0.0",
+    "scheme": "disposabl-starter"
+  },
+  "cli": {
+    "name": "Disposabl",
+    "packageName": "@disposabl/cli",
+    "bin": "disposabl-starter",
+    "scheme": "disposabl-starter",
+    "private": true
+  },
   "operations": [
     {
       "path": "feedback/createUploadUrlForAgent",
@@ -7,6 +19,7 @@
       "kind": "mutation",
       "method": "POST",
       "destructive": false,
+      "description": "Get a one-time upload URL (max 10 MB) for attaching screenshots, logs, or files to a bug or feedback report.",
       "platforms": {
         "api": true,
         "mcp": true
@@ -39,6 +52,7 @@
       "kind": "mutation",
       "method": "POST",
       "destructive": false,
+      "description": "Submit a bug report or product feedback with optional title, structured JSON context, deduplication fingerprint, and attachments. Reports are saved to the database first and forwarded to /api/feedback for triage and GitHub issue creation.",
       "platforms": {
         "api": true,
         "mcp": true
@@ -127,6 +141,7 @@
       "kind": "query",
       "method": "GET",
       "destructive": false,
+      "description": "Read your user ID, account label and username if set.",
       "platforms": {
         "api": true,
         "mcp": true

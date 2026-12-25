@@ -1,17 +1,47 @@
 import { existsSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { exposed } from "../server/lib/functions";
+import { buildOpenApiSpec } from "./openapi-build";
+import {
+  buildPlatformSpec,
+  detectBreakingChanges,
+  extractExposedOperations,
+  formatBreakingReport,
+  isBreakingOverrideEnabled,
+  PLATFORM_SPEC_FILE,
+  toPlatformContract,
+  type CliPackageInput,
+  type PlatformContract,
+  type PlatformSpec,
+  type ProjectConfigInput,
+} from "./platform-contract";
+import { verifyMcpUiEntries } from "./verify-mcp-apps";
 
 const backend = process.cwd();
 const root = resolve(backend, "../..");
 const convex = join(backend, "convex");
-const output = join(backend, "platforms.generated.ts");
-const cliManifestScript = join(import.meta.dir, "cli-manifest.ts");
+const moduleMapPath = join(backend, "platforms.generated.ts");
+const specPath = join(backend, PLATFORM_SPEC_FILE);
+const legacyContractPath = join(backend, "platforms.contract.json");
+const cliDir = resolve(backend, "../cli");
 const files = new Bun.Glob("**/*.{ts,tsx,mts,cts}");
 const ts = new Bun.Transpiler({ loader: "ts" });
 const tsx = new Bun.Transpiler({ loader: "tsx" });
 
 function modulePath(file: string) {
   return file.replaceAll(sep, "/");
+}
+
+function readJson<T>(file: string): T {
+  return JSON.parse(readFileSync(file, "utf8")) as T;
+}
+
+function writeAtomic(file: string, content: string) {
+  if (existsSync(file) && readFileSync(file, "utf8") === content) return;
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, content);
+  renameSync(temporary, file);
 }
 
 // Match Convex's TypeScript entry points. Nested components have their own API.
@@ -45,7 +75,7 @@ function isModule(file: string) {
   return usesKitFunctions || usesLocalFunctions;
 }
 
-function generate(exitOnFail = false) {
+function writeModuleMap() {
   const modules = [...files.scanSync({ cwd: convex, dot: true })]
     .map(modulePath)
     .filter(isModule)
@@ -66,21 +96,160 @@ function generate(exitOnFail = false) {
     "};",
     "",
   ].join("\n");
-  if (!Bun.file(output).size || readFileSync(output, "utf8") !== source) {
-    const temporary = `${output}.${process.pid}.tmp`;
-    writeFileSync(temporary, source);
-    renameSync(temporary, output);
+  writeAtomic(moduleMapPath, source);
+}
+
+async function emitSpec() {
+  const allowBreaking = isBreakingOverrideEnabled();
+  const hasCli = existsSync(cliDir);
+
+  const imported = (await import(pathToFileURL(moduleMapPath).href)) as {
+    default: Record<string, Record<string, unknown>>;
+  };
+  const modules = imported.default ?? {};
+
+  const uiErrors = verifyMcpUiEntries(backend, modules);
+  if (uiErrors.length > 0) {
+    for (const err of uiErrors) console.error(`✖ ${err}`);
+    process.exit(1);
   }
-  generateCliManifest(exitOnFail);
+
+  const exposedOps = extractExposedOperations(modules, exposed);
+  const projectPath = join(root, "disposabl.json");
+  const project: ProjectConfigInput = existsSync(projectPath) ? readJson(projectPath) : {};
+  const cliPkgPath = join(cliDir, "package.json");
+  const cliPkg: CliPackageInput | null = hasCli && existsSync(cliPkgPath) ? readJson(cliPkgPath) : null;
+  const spec = buildPlatformSpec({ operations: exposedOps, project, cliPkg, hasCli });
+
+  const baselinePath = existsSync(specPath)
+    ? specPath
+    : existsSync(legacyContractPath)
+      ? legacyContractPath
+      : null;
+
+  if (baselinePath) {
+    let baseline: PlatformContract;
+    try {
+      baseline = readJson<PlatformContract>(baselinePath);
+    } catch (error) {
+      if (!allowBreaking) {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.error(
+          `✖ Failed to parse ${baselinePath}: ${msg}\nRegenerate with \`bun run --cwd packages/backend generate:platforms --allow-breaking\`.`,
+        );
+        process.exit(1);
+      }
+      baseline = { version: 1, operations: [] };
+    }
+
+    const breaking = detectBreakingChanges(baseline, spec, hasCli);
+    if (breaking.length > 0) {
+      if (!allowBreaking) {
+        console.error(formatBreakingReport(breaking, false));
+        process.exit(1);
+      }
+      console.warn(formatBreakingReport(breaking, true));
+    }
+  }
+
+  writeAtomic(specPath, JSON.stringify(spec, null, 2) + "\n");
+  syncLegacyArtifacts(spec);
+}
+
+function toKebab(segment: string) {
+  return segment
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
+    .toLowerCase();
+}
+
+// Keep pre-unification checkouts working when they upgrade @disposabl/kit via ^1.x
+// without migrating their template yet: only refresh legacy files that already exist.
+function syncLegacyArtifacts(spec: PlatformSpec) {
+  if (existsSync(legacyContractPath)) {
+    writeAtomic(legacyContractPath, JSON.stringify(toPlatformContract(spec.operations), null, 2) + "\n");
+  }
+
+  const legacyOpenApiPath = join(backend, "openapi.generated.json");
+  if (existsSync(legacyOpenApiPath)) {
+    const openApi = buildOpenApiSpec(spec.operations, { name: spec.app.name, version: spec.app.version });
+    writeAtomic(legacyOpenApiPath, JSON.stringify(openApi, null, 2) + "\n");
+  }
+
+  const legacyCliGeneratedPath = join(backend, "cli.generated.ts");
+  if (existsSync(legacyCliGeneratedPath)) {
+    const cliConfig = spec.cli
+      ? {
+          name: spec.cli.name,
+          packageName: spec.cli.packageName,
+          bin: spec.cli.bin,
+          private: spec.cli.private,
+        }
+      : null;
+    writeAtomic(
+      legacyCliGeneratedPath,
+      [
+        "// Generated by bun run generate:platforms. Do not edit.",
+        'import type { CliInstallConfig } from "@disposabl/kit/server/lib/install";',
+        "",
+        `export const cliConfig: CliInstallConfig | null = ${JSON.stringify(cliConfig, null, 2)};`,
+        "",
+      ].join("\n"),
+    );
+  }
+
+  const legacyCommandsPath = join(cliDir, "commands.generated.json");
+  if (spec.cli && existsSync(legacyCommandsPath)) {
+    const operations = spec.operations
+      .filter((op) => op.platforms.api)
+      .map((op) => {
+        const segments = op.path.split("/");
+        const command = segments.map(toKebab);
+        const aliases = segments.map((segment, index) => (segment === command[index] ? "" : segment));
+        return {
+          path: op.path,
+          name: op.name,
+          command,
+          aliases,
+          method: op.method,
+          kind: op.kind,
+          destructive: op.destructive,
+          description: op.description,
+          inputSchema: op.inputSchema,
+        };
+      });
+    const manifest = {
+      name: spec.cli.name,
+      bin: spec.cli.bin,
+      scheme: spec.cli.scheme,
+      ...(spec.cli.defaultOrigin ? { defaultOrigin: spec.cli.defaultOrigin } : {}),
+      ...(spec.cli.defaultCloudOrigin ? { defaultCloudOrigin: spec.cli.defaultCloudOrigin } : {}),
+      operations,
+    };
+    writeAtomic(legacyCommandsPath, JSON.stringify(manifest, null, 2) + "\n");
+  }
 }
 
 const rawArgs = process.argv.slice(2);
+const emitSpecOnly = rawArgs.includes("--emit-spec");
 const isDev = rawArgs.includes("--dev");
 const allowBreaking = rawArgs.includes("--allow-breaking") || rawArgs.includes("--override-breaking");
-const devArgs = rawArgs.filter((a) => a !== "--dev" && a !== "--allow-breaking" && a !== "--override-breaking");
+const devArgs = rawArgs.filter(
+  (a) => a !== "--dev" && a !== "--emit-spec" && a !== "--allow-breaking" && a !== "--override-breaking",
+);
 
-function generateCliManifest(exitOnFail = false) {
-  const cmd = allowBreaking ? [process.execPath, cliManifestScript, "--allow-breaking"] : [process.execPath, cliManifestScript];
+if (emitSpecOnly) {
+  await emitSpec();
+  process.exit(0);
+}
+
+function spawnEmitSpec(exitOnFail = false) {
+  const cmd = [
+    process.execPath,
+    import.meta.filename,
+    "--emit-spec",
+    ...(allowBreaking ? ["--allow-breaking"] : []),
+  ];
   const result = Bun.spawnSync(cmd, {
     cwd: backend,
     stdout: "inherit",
@@ -88,47 +257,52 @@ function generateCliManifest(exitOnFail = false) {
   });
   if (result.exitCode !== 0) {
     if (exitOnFail) process.exit(result.exitCode || 1);
-    throw new Error(`Failed to generate CLI manifest (exit ${result.exitCode}).`);
+    throw new Error(`Failed to generate ${PLATFORM_SPEC_FILE} (exit ${result.exitCode}).`);
   }
 }
 
-generate(true);
+if (!isDev) {
+  writeModuleMap();
+  await emitSpec();
+  process.exit(0);
+}
 
-if (isDev) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let needsFull = false;
-  const schedule = (full: boolean) => {
-    needsFull = needsFull || full;
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      const runFull = needsFull;
-      needsFull = false;
-      timer = undefined;
-      try {
-        if (runFull) generate();
-        else generateCliManifest();
-      } catch (error) {
-        console.error(error);
-      }
-    }, 150);
-  };
-  const watchers = [
-    watch(convex, { recursive: true }, (_, path) => {
-      if (path && modulePath(path).startsWith("_generated/")) return;
-      schedule(true);
-    }),
-  ];
-  for (const watchedFile of [join(root, "disposabl.json"), resolve(backend, "../cli/package.json")]) {
-    if (existsSync(watchedFile)) watchers.push(watch(watchedFile, () => schedule(false)));
-  }
-  const child = Bun.spawn(["bunx", "convex", "dev", ...devArgs], {
-    cwd: backend,
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
-  process.exitCode = await child.exited;
+writeModuleMap();
+spawnEmitSpec(true);
+
+let timer: ReturnType<typeof setTimeout> | undefined;
+let needsFull = false;
+const schedule = (full: boolean) => {
+  needsFull = needsFull || full;
   if (timer) clearTimeout(timer);
-  for (const watcher of watchers) watcher.close();
+  timer = setTimeout(() => {
+    const runFull = needsFull;
+    needsFull = false;
+    timer = undefined;
+    try {
+      if (runFull) writeModuleMap();
+      spawnEmitSpec(false);
+    } catch (error) {
+      console.error(error);
+    }
+  }, 150);
+};
+const watchers = [
+  watch(convex, { recursive: true }, (_, path) => {
+    if (path && modulePath(path).startsWith("_generated/")) return;
+    schedule(true);
+  }),
+];
+for (const watchedFile of [join(root, "disposabl.json"), join(cliDir, "package.json")]) {
+  if (existsSync(watchedFile)) watchers.push(watch(watchedFile, () => schedule(false)));
 }
+const child = Bun.spawn(["bunx", "convex", "dev", ...devArgs], {
+  cwd: backend,
+  stdin: "inherit",
+  stdout: "inherit",
+  stderr: "inherit",
+});
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
+process.exitCode = await child.exited;
+if (timer) clearTimeout(timer);
+for (const watcher of watchers) watcher.close();

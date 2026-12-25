@@ -138,8 +138,8 @@ is omitted, so `convex/items/internal.ts` exporting `save` becomes
 Use `description` to explain the operation in the tool listing and consent page.
 
 Run `bun run dev` in this package for automatic module discovery. Commit
-`platforms.generated.ts` with the Convex generated files. `bun run deploy`
-refreshes it before deployment. If running the Convex CLI directly, run
+`platforms.generated.json` and `platforms.generated.ts` with the Convex generated files. `bun run deploy`
+refreshes them before deployment. If running the Convex CLI directly, run
 `bun run generate:platforms` first. Keep exposed definitions in the Convex
 runtime. For Node dependencies, call a separate Node action from the handler.
 

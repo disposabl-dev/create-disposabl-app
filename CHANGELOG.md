@@ -4,6 +4,14 @@
 
 ## 2026-12-25
 
+### Single generated platform spec across CLI, OpenAPI, and MCP Apps
+Platforms: iOS, Android, Mac, Web
+
+`disposabl-kit platforms` now writes a single source-of-truth spec (`packages/backend/platforms.generated.json`) alongside Convex's static module map, replacing the separate `disposabl-kit cli-manifest` command and redundant generated files (`openapi.generated.json`, `platforms.contract.json`, `commands.generated.json`, and `cli.generated.ts`).
+
+- Unified OpenAPI docs, CLI commands, install config, breaking-change detection, and MCP App discovery onto `platforms.generated.json`.
+- Preserved automatic legacy artifact updates for existing apps that have not yet migrated their templates.
+
 ### Payments and feedback for your own deployment
 Platforms: iOS, Android, Mac, Web
 
