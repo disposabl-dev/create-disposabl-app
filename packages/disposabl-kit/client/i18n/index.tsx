@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -305,7 +306,7 @@ export function I18nProvider<
   const deviceLocales = useLocales()
   const [hydrated, setHydrated] = useState(One.platform !== 'web')
   const [retryCount, setRetryCount] = useState(0)
-  const [failedKey, setFailedKey] = useState<string | null>(null)
+  const failedKeyRef = useRef<string | null>(null)
   const [setting, setSettingState] = useState<LocaleSetting<TLocale>>(() => {
     if (One.platform === 'web') return 'system'
     const stored = readStorage(SETTING_STORAGE_KEY)
@@ -379,10 +380,12 @@ export function I18nProvider<
   }, [effectiveLocale, dir])
 
   const targetCacheKey = manifestEntry ? `${resolvedLocale}:${manifestEntry.hash}` : null
+  const targetCacheKeyRef = useRef<string | null>(targetCacheKey)
+  targetCacheKeyRef.current = targetCacheKey
 
   useEffect(() => {
     if (resolvedLocale === config.defaultLocale) {
-      setFailedKey(null)
+      failedKeyRef.current = null
       setLoaded({
         locale: config.defaultLocale,
         hash: config.manifest[config.defaultLocale as unknown as TLocale]?.hash ?? '',
@@ -398,7 +401,7 @@ export function I18nProvider<
     // 1. Check single-slot local cache first (instant offline hit).
     const cached = readCachedLocale(resolvedLocale, entry.hash)
     if (cached) {
-      setFailedKey(null)
+      failedKeyRef.current = null
       setLoaded({ locale: resolvedLocale, hash: entry.hash, messages: cached })
       return
     }
@@ -406,11 +409,11 @@ export function I18nProvider<
     // 2. Cache miss: fetch ONLY this user's 1 content-hashed locale JSON from CDN/origin.
     const origin = resolveLocaleAssetOrigin(site)
     if (One.platform !== 'web' && !origin) {
-      setFailedKey(key)
+      failedKeyRef.current = null
       return
     }
 
-    setFailedKey(null)
+    failedKeyRef.current = null
     let cancelled = false
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined
     const url = `${origin}${entry.path}`
@@ -425,13 +428,13 @@ export function I18nProvider<
         if (cancelled) return
         const messages = data as MessageCatalog
         writeCachedLocale({ locale: resolvedLocale, hash: entry.hash, messages })
-        setFailedKey(null)
+        failedKeyRef.current = null
         setLoaded({ locale: resolvedLocale, hash: entry.hash, messages })
       })
       .catch(() => {
         if (cancelled) return
-        // Offline on first launch: stay gracefully on bundled defaultMessages until reconnect/retry.
-        setFailedKey(key)
+        // Offline or transient error: stay gracefully on bundled defaultMessages until reconnect/foreground/retry.
+        failedKeyRef.current = key
       })
 
     return () => {
@@ -441,45 +444,60 @@ export function I18nProvider<
   }, [config.defaultLocale, config.defaultMessages, config.manifest, resolvedLocale, retryCount, site])
 
   const retry = useCallback(() => {
-    setFailedKey(null)
+    failedKeyRef.current = null
     setRetryCount((n) => n + 1)
   }, [])
 
-  // Only attach reconnect/foreground retry listeners AFTER a fetch actually fails so
-  // initial One.Network.addStateListener() emissions never abort an in-flight download.
+  // Keep reconnect/foreground listeners mounted stably across retries (keyed only on `ready`),
+  // triggering only after a real fetch failure AND on a genuine offline->online or background->active
+  // transition so One.Network's initial snapshot never aborts or loops an in-flight download.
   useEffect(() => {
-    if (ready || !targetCacheKey || failedKey !== targetCacheKey) return
+    if (ready) return
     const cleanups: Array<() => void> = []
 
-    const triggerRetry = () => {
-      setFailedKey(null)
+    const triggerRetryIfFailed = () => {
+      const currentTarget = targetCacheKeyRef.current
+      if (!currentTarget || failedKeyRef.current !== currentTarget) return
+      failedKeyRef.current = null
       setRetryCount((n) => n + 1)
     }
 
     if (One.platform === 'web') {
       if (typeof window !== 'undefined') {
-        window.addEventListener('online', triggerRetry)
-        cleanups.push(() => window.removeEventListener('online', triggerRetry))
+        window.addEventListener('online', triggerRetryIfFailed)
+        cleanups.push(() => window.removeEventListener('online', triggerRetryIfFailed))
       }
       if (typeof document !== 'undefined') {
         const onVisible = () => {
-          if (document.visibilityState === 'visible') triggerRetry()
+          if (document.visibilityState === 'visible') triggerRetryIfFailed()
         }
         document.addEventListener('visibilitychange', onVisible)
         cleanups.push(() => document.removeEventListener('visibilitychange', onVisible))
       }
     } else {
+      let wasInactive = false
       try {
         const unsubApp = One.AppState?.subscribe((state) => {
-          if (state === 'active') triggerRetry()
+          if (state === 'active') {
+            if (wasInactive) triggerRetryIfFailed()
+            wasInactive = false
+          } else {
+            wasInactive = true
+          }
         })
         if (typeof unsubApp === 'function') cleanups.push(unsubApp)
       } catch {
         // Ignore hosts without AppState subscription support.
       }
+
+      let wasConnected: boolean | null = null
       try {
         const subNet = One.Network?.addStateListener((state) => {
-          if (state?.isConnected) triggerRetry()
+          const connected = Boolean(state?.isConnected)
+          if (wasConnected === false && connected) {
+            triggerRetryIfFailed()
+          }
+          wasConnected = connected
         })
         if (subNet && typeof subNet.remove === 'function') {
           cleanups.push(() => subNet.remove())
@@ -492,7 +510,7 @@ export function I18nProvider<
     return () => {
       for (const fn of cleanups) fn()
     }
-  }, [failedKey, ready, targetCacheKey])
+  }, [ready])
 
   const setLocale = useCallback(
     (next: LocaleSetting<TLocale>) => {
@@ -500,7 +518,7 @@ export function I18nProvider<
         removeStorage(SETTING_STORAGE_KEY)
         setSettingState('system')
         if (!ready) {
-          setFailedKey(null)
+          failedKeyRef.current = null
           setRetryCount((n) => n + 1)
         }
         return
@@ -509,7 +527,7 @@ export function I18nProvider<
       writeStorage(SETTING_STORAGE_KEY, next)
       setSettingState(next)
       if (!ready) {
-        setFailedKey(null)
+        failedKeyRef.current = null
         setRetryCount((n) => n + 1)
       }
     },
