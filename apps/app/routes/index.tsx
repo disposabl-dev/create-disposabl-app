@@ -10,6 +10,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { FeedbackDialog } from '../components/FeedbackDialog'
 import Home from '../components/Home'
+import { LanguagePicker } from '../components/LanguagePicker'
 import { SettingsSheet } from '../components/SettingsSheet'
 import { NativeAuthDialog } from '../components/auth/NativeAuthDialog'
 import { Button } from '../components/ui/button'
@@ -54,6 +55,7 @@ function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & {
                 {isMobilePlatform ? t('nav.settings') : t('nav.feedback')}
               </Button>
             )}
+            {!isMobilePlatform && <LanguagePicker variant="outline" size="lg" />}
           </div>
         }
       />

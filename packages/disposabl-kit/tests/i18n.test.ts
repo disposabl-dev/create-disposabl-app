@@ -16,7 +16,7 @@ import {
   validateCatalogs,
 } from '../i18n'
 import { configureI18n, resolveApp } from '../one'
-import { detectNativeChanges } from '../scripts/plan-release'
+import { detectFrontendChanges, detectNativeChanges } from '../scripts/plan-release'
 import { syncI18n } from '../scripts/i18n'
 
 const ROOT = resolve(import.meta.dir, '../../..')
@@ -176,6 +176,49 @@ describe('fail-closed catalog validation', () => {
     expect(res.issues).toEqual([])
     expect(res.missingByLocale).toEqual({})
   })
+
+  test('enforces per-form placeholder and rich-tag parity on plural keys while keeping {{count}} optional per form', () => {
+    const pluralBase = {
+      'folder.files': {
+        one: 'One file in <bdi>{{folder}}</bdi>',
+        other: '{{count}} files in <bdi>{{folder}}</bdi>',
+      },
+    }
+
+    // Dropping {{folder}} or <bdi> from only one plural form must fail even if present in `other`.
+    const droppedInOne = validateCatalogs({
+      locales: ['en', 'es'],
+      catalogs: {
+        en: pluralBase,
+        es: {
+          'folder.files': {
+            one: 'Un archivo',
+            other: '{{count}} archivos en <bdi>{{folder}}</bdi>',
+          },
+        },
+      },
+    })
+    expect(droppedInOne.ok).toBe(false)
+    expect(droppedInOne.issues.some((i) => i.code === 'placeholder_mismatch')).toBe(true)
+    expect(droppedInOne.issues.some((i) => i.code === 'tag_mismatch')).toBe(true)
+
+    // Keeping {{folder}} and <bdi> in every form while omitting {{count}} from `one` passes.
+    // Note: CLDR Spanish (`es`) requires `one`, `many`, and `other`.
+    const validEs = validateCatalogs({
+      locales: ['en', 'es'],
+      catalogs: {
+        en: pluralBase,
+        es: {
+          'folder.files': {
+            one: 'Un archivo en <bdi>{{folder}}</bdi>',
+            many: '{{count}} de archivos en <bdi>{{folder}}</bdi>',
+            other: '{{count}} archivos en <bdi>{{folder}}</bdi>',
+          },
+        },
+      },
+    })
+    expect(validEs.ok).toBe(true)
+  })
 })
 
 describe('syncI18n, configureI18n, resolveApp, CLI, and release planning', () => {
@@ -302,12 +345,36 @@ describe('syncI18n, configureI18n, resolveApp, CLI, and release planning', () =>
         { encoding: 'utf8' },
       )
       expect(JSON.parse(okStdout).ok).toBe(true)
+
+      // CLI `--json` returns clean JSON `{ ok: false, error }` on invalid `disposabl.json` locales (never a stack trace).
+      const invalidManifest = join(dir, 'invalid-disposabl.json')
+      writeFileSync(
+        invalidManifest,
+        JSON.stringify({ ...baseProject, locales: ['en', 'EN'] }, null, 2),
+      )
+      for (const sub of ['check', 'build'] as const) {
+        let exitedNonZero = false
+        try {
+          execFileSync(
+            'node',
+            [BIN_PATH, 'i18n', sub, '--json', '--app', appDir, '--project', invalidManifest],
+            { encoding: 'utf8', stdio: 'pipe' },
+          )
+        } catch (err) {
+          exitedNonZero = true
+          const stdout = (err as { stdout?: string }).stdout ?? ''
+          const parsed = JSON.parse(stdout) as { ok: boolean; error?: string }
+          expect(parsed.ok).toBe(false)
+          expect(parsed.error).toContain('duplicate locale')
+        }
+        expect(exitedNonZero).toBe(true)
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test('triggers Apple native rebuild when disposabl.json locales change, while public/locales stays web-scoped', () => {
+  test('triggers Apple native rebuild and all-platform frontend releases when disposabl.json locales or kit i18n.ts change', () => {
     const baseManifest = JSON.stringify({ ...baseProject, locales: ['en'] })
     const headProject = { ...baseProject, locales: ['en', 'ar'] }
 
@@ -338,6 +405,26 @@ describe('syncI18n, configureI18n, resolveApp, CLI, and release planning', () =>
       }),
     ).toEqual([])
 
+    // Reordering locales changes the bundled default language -> must trigger Android/iOS/macOS frontend updates.
+    expect(
+      detectFrontendChanges({
+        platform: 'android',
+        changedFiles: ['disposabl.json'],
+        baseManifestText: JSON.stringify({ ...baseProject, locales: ['en', 'ar'] }),
+        headProject: { ...baseProject, locales: ['ar', 'en'] },
+      }),
+    ).toEqual(['disposabl.json'])
+
+    // Editing packages/disposabl-kit/i18n.ts must trigger frontend updates on every native platform.
+    expect(
+      detectFrontendChanges({
+        platform: 'android',
+        changedFiles: ['packages/disposabl-kit/i18n.ts'],
+        baseManifestText: baseManifest,
+        headProject: { ...baseProject, locales: ['en'] },
+      }),
+    ).toEqual(['packages/disposabl-kit/i18n.ts'])
+
     expect(
       detectNativeChanges({
         platform: 'ios',
@@ -346,6 +433,180 @@ describe('syncI18n, configureI18n, resolveApp, CLI, and release planning', () =>
         headProject: { ...baseProject, locales: ['en'] },
       }),
     ).toEqual([])
+  })
+
+  test('MCP shim exports One.Storage, useLocales, and getURL; I18nProvider handles storage, RTL deferral, fallback plurals, offline retry, and safe tRich', () => {
+    const shimSrc = readFileSync(
+      resolve(ROOT, 'packages/disposabl-kit/client/one-mcp-shim.web.tsx'),
+      'utf8',
+    )
+    expect(shimSrc).toContain('export function useLocales')
+    expect(shimSrc).toContain('export function getURL')
+    expect(shimSrc).toContain('getItem(key: string)')
+    expect(shimSrc).toContain('setItem(key: string, value: string)')
+    expect(shimSrc).toContain('removeItem(key: string)')
+
+    // Run real I18nProvider + createTypedI18n behavior in an isolated Bun process to avoid
+    // global `mock.module('one')` collisions with sibling test suites.
+    const script = `
+      import { mock } from 'bun:test'
+      import React from 'react'
+      import * as jsxRuntime from 'react/jsx-runtime'
+      import * as jsxDevRuntime from 'react/jsx-dev-runtime'
+      import { renderToStaticMarkup } from 'react-dom/server'
+
+      mock.module('one/jsx-runtime', () => jsxRuntime)
+      mock.module('one/jsx-dev-runtime', () => jsxDevRuntime)
+
+      const store = new Map()
+      const storageOps = []
+      const docAttrs = {}
+      const appListeners = []
+      const netListeners = []
+      let deviceTags = [{ languageTag: 'ar-SA', textDirection: 'rtl' }]
+
+      globalThis.document = {
+        documentElement: {
+          setAttribute(k, v) { docAttrs[k] = v },
+        },
+      }
+
+      let fetchAttempt = 0
+      const arMessages = {
+        'files.count': {
+          zero: 'لا ملفات',
+          one: 'ملف واحد',
+          two: 'ملفان',
+          few: '{{count}} ملفات',
+          many: '{{count}} ملفًا',
+          other: '{{count}} ملف',
+        },
+        'home.edit': 'عدّل <code>{{file}}</code> الآن.',
+      }
+      const jaMessages = {
+        'files.count': { other: '{{count}} 件のファイル' },
+        'home.edit': '<code>{{file}}</code> を編集します。',
+      }
+
+      globalThis.fetch = async (url) => {
+        fetchAttempt++
+        if (fetchAttempt === 1) throw new Error('offline')
+        if (String(url).includes('/locales/ar.')) {
+          return new Response(JSON.stringify(arMessages), { status: 200 })
+        }
+        return new Response(JSON.stringify(jaMessages), { status: 200 })
+      }
+
+      mock.module('one', () => ({
+        One: {
+          platform: 'ios',
+          Storage: {
+            getItem(k) { storageOps.push(['get', k]); return store.get(k) ?? null },
+            setItem(k, v) { storageOps.push(['set', k]); store.set(k, v) },
+            removeItem(k) { storageOps.push(['remove', k]); store.delete(k) },
+          },
+          AppState: {
+            subscribe(fn) { appListeners.push(fn); return () => {} },
+          },
+          Network: {
+            addStateListener(fn) { netListeners.push(fn); return { remove: () => {} } },
+          },
+        },
+        getURL: () => 'https://app.example.test',
+        useLocales: () => deviceTags,
+      }))
+
+      const { createTypedI18n } = await import(${JSON.stringify(resolve(ROOT, 'packages/disposabl-kit/client/i18n/index.tsx'))})
+
+      const config = {
+        defaultLocale: 'en',
+        locales: ['en', 'ar', 'ja'],
+        defaultMessages: {
+          'files.count': { one: '{{count}} file', other: '{{count}} files' },
+          'home.edit': 'Edit <code>{{file}}</code> now.',
+        },
+        manifest: {
+          en: { locale: 'en', hash: 'h-en', dir: 'ltr', path: '/locales/en.h-en.json', nativeName: 'English' },
+          ar: { locale: 'ar', hash: 'h-ar', dir: 'rtl', path: '/locales/ar.h-ar.json', nativeName: 'العربية' },
+          ja: { locale: 'ja', hash: 'h-ja', dir: 'ltr', path: '/locales/ja.h-ja.json', nativeName: '日本語' },
+        },
+      }
+
+      const typed = createTypedI18n(config)
+
+      // 1. Standalone fallback (MCP App without <I18nProvider>) + tRich safe param isolation.
+      function StandaloneProbe() {
+        const i18n = typed.useI18n()
+        const rich = i18n.tRich(
+          'home.edit',
+          { code: (text) => React.createElement('code', null, text) },
+          { file: '</code><bad>x' },
+        )
+        return React.createElement('div', { 'data-locale': i18n.locale, 'data-dir': i18n.dir },
+          i18n.t('files.count', { count: 1 }), '|', rich)
+      }
+      const standaloneHtml = renderToStaticMarkup(React.createElement(StandaloneProbe))
+      if (!standaloneHtml.includes('1 file|Edit <code>&lt;/code&gt;&lt;bad&gt;x</code> now.')) {
+        throw new Error('Unexpected standalone/tRich output: ' + standaloneHtml)
+      }
+
+      // 2. While Japanese catalog is not cached yet, fallback MUST use English plural rules ("1 file", NOT "1 files")
+      //    and RTL locale MUST NOT flip dir to rtl before catalog loads!
+      deviceTags = [{ languageTag: 'ja-JP', textDirection: 'ltr' }]
+      function ProviderProbe() {
+        const i18n = typed.useI18n()
+        return React.createElement('span', {
+          'data-locale': i18n.locale,
+          'data-dir': i18n.dir,
+          'data-ready': String(i18n.ready),
+        }, i18n.t('files.count', { count: 1 }))
+      }
+      const jaFallbackHtml = renderToStaticMarkup(
+        React.createElement(typed.I18nProvider, null, React.createElement(ProviderProbe)),
+      )
+      if (!jaFallbackHtml.includes('data-locale="en"') || !jaFallbackHtml.includes('>1 file<')) {
+        throw new Error('Japanese fallback used wrong plural rules: ' + jaFallbackHtml)
+      }
+
+      // 3. Uncached Arabic stays dir="ltr" on frame 1 (no mirrored English!), whereas cached Arabic uses One.Storage.getItem
+      //    and renders Arabic RTL synchronously on frame 1!
+      deviceTags = [{ languageTag: 'ar-SA', textDirection: 'rtl' }]
+      const uncachedArHtml = renderToStaticMarkup(
+        React.createElement(typed.I18nProvider, null, React.createElement(ProviderProbe)),
+      )
+      if (!uncachedArHtml.includes('data-dir="ltr"') || !uncachedArHtml.includes('data-ready="false"')) {
+        throw new Error('Uncached Arabic flipped dir prematurely: ' + uncachedArHtml)
+      }
+      if (!storageOps.some(([op]) => op === 'get')) {
+        throw new Error('Expected One.Storage.getItem to be called')
+      }
+
+      // Seed single-slot cache for Arabic and verify synchronous cache hit + RTL!
+      store.set('disposabl:i18n:cache', JSON.stringify({ locale: 'ar', hash: 'h-ar', messages: arMessages }))
+      const cachedArHtml = renderToStaticMarkup(
+        React.createElement(typed.I18nProvider, null, React.createElement(ProviderProbe)),
+      )
+      if (!cachedArHtml.includes('data-locale="ar"') || !cachedArHtml.includes('data-dir="rtl"') || !cachedArHtml.includes('data-ready="true"') || !cachedArHtml.includes('ملف واحد')) {
+        throw new Error('Cached Arabic did not render synchronously in RTL: ' + cachedArHtml)
+      }
+
+      // Verify persisted language setting via One.Storage.getItem overrides device locale.
+      store.set('disposabl:i18n:setting', 'ja')
+      store.set('disposabl:i18n:cache', JSON.stringify({ locale: 'ja', hash: 'h-ja', messages: jaMessages }))
+      const persistedJaHtml = renderToStaticMarkup(
+        React.createElement(typed.I18nProvider, null, React.createElement(ProviderProbe)),
+      )
+      if (!persistedJaHtml.includes('data-locale="ja"') || !persistedJaHtml.includes('1 件のファイル')) {
+        throw new Error('Persisted Japanese override failed: ' + persistedJaHtml)
+      }
+
+      console.log('I18N_CLIENT_RUNTIME_OK')
+    `
+    const output = execFileSync('bun', ['-e', script], {
+      cwd: resolve(ROOT, 'apps/app'),
+      encoding: 'utf8',
+    })
+    expect(output).toContain('I18N_CLIENT_RUNTIME_OK')
   })
 
   test('starter repo ships valid default English catalog, RTL custom variant, and i18n documentation', () => {

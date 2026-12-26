@@ -389,6 +389,7 @@ export function detectFrontendChanges(options: {
 
     if (
       file === "packages/disposabl-kit/features.ts" ||
+      file === "packages/disposabl-kit/i18n.ts" ||
       file === "payments.ts" ||
       file === "packages/disposabl-kit/payments.ts" ||
       file === "packages/disposabl-kit/routes.ts" ||
@@ -406,10 +407,13 @@ export function detectFrontendChanges(options: {
           const base = JSON.parse(baseManifestText) as ProjectConfig;
           const baseFeatures = JSON.stringify(base.features ?? []);
           const headFeatures = JSON.stringify(headProject.features ?? []);
+          const baseLocales = JSON.stringify(base.locales ?? ["en"]);
+          const headLocales = JSON.stringify(headProject.locales ?? ["en"]);
           if (
             base.name !== headProject.name ||
             base.scheme !== headProject.scheme ||
             baseFeatures !== headFeatures ||
+            baseLocales !== headLocales ||
             (base.version ?? null) !== (headProject.version ?? null)
           ) {
             add("disposabl.json");

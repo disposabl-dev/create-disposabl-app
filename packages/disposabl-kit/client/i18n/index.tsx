@@ -12,8 +12,10 @@ import {
 import {
   formatMessage,
   getLocaleDirection,
+  interpolateText,
   matchSupportedLocale,
   parseRichSegments,
+  selectMessageTemplate,
   type I18nConfig,
   type LocaleManifestEntry,
   type MessageCatalog,
@@ -50,6 +52,7 @@ export type I18nContextValue<
   manifest: Readonly<Record<TLocale, LocaleManifestEntry>>
   ready: boolean
   setLocale: (next: LocaleSetting<TLocale>) => void
+  retry: () => void
   t: <K extends TKey>(
     key: K,
     ...args: TParams[K] extends undefined ? [params?: undefined] : [params: TParams[K]]
@@ -79,7 +82,7 @@ function readStorage(key: string): string | null {
     if (One.platform === 'web') {
       return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null
     }
-    return One.Storage?.getString(key) ?? null
+    return One.Storage?.getItem(key) ?? null
   } catch {
     return null
   }
@@ -91,7 +94,7 @@ function writeStorage(key: string, value: string): void {
       if (typeof window !== 'undefined') window.localStorage.setItem(key, value)
       return
     }
-    One.Storage?.set(key, value)
+    One.Storage?.setItem(key, value)
   } catch {
     // Ignore storage quota / privacy mode errors cleanly.
   }
@@ -103,7 +106,7 @@ function removeStorage(key: string): void {
       if (typeof window !== 'undefined') window.localStorage.removeItem(key)
       return
     }
-    One.Storage?.delete(key)
+    One.Storage?.removeItem(key)
   } catch {
     // Ignore storage errors cleanly.
   }
@@ -184,11 +187,87 @@ function applyDocumentDirection(locale: string, dir: TextDirection): void {
   if (typeof document === 'undefined' || !document.documentElement) return
   try {
     document.documentElement.setAttribute('lang', locale)
-    // Always sync `dir` explicitly with the resolved locale so Web + Native pages
-    // (and iOS <Tabs>, <Stack>, back swipe, and sheets) match the active language.
+    // Always sync `dir` explicitly with the effective loaded locale so Web + Native pages
+    // (and iOS <Tabs>, <Stack>, back swipe, and sheets) match the active rendered language.
     document.documentElement.setAttribute('dir', dir)
   } catch {
     // Ignore on non-DOM hosts.
+  }
+}
+
+function renderRichMessage(
+  locale: string,
+  entry: MessageCatalog[string],
+  tags: Record<string, RichTagRenderer>,
+  params?: Record<string, string | number>,
+): ReactNode {
+  // Parse catalog markup BEFORE interpolating runtime params so user-controlled values
+  // cannot inject tags or break balanced catalog markup.
+  const rawTemplate = selectMessageTemplate(locale, entry, params)
+  const { segments } = parseRichSegments(rawTemplate)
+  return segments.map((segment, index) => {
+    const text = interpolateText(segment.text, params)
+    if (segment.type === 'text') {
+      return <Fragment key={index}>{text}</Fragment>
+    }
+    const render = tags[segment.name]
+    return <Fragment key={index}>{render ? render(text) : text}</Fragment>
+  })
+}
+
+function createStaticFallbackContext<
+  TDefaultLocale extends string,
+  TLocale extends string,
+  TMessages extends MessageCatalog,
+  TParams extends Record<
+    Extract<keyof TMessages, string>,
+    Record<string, string | number> | undefined
+  >,
+  TRichTags extends Partial<Record<Extract<keyof TMessages, string>, string>>,
+>(
+  config: I18nConfig<TDefaultLocale, TLocale, TMessages, TParams, TRichTags>,
+): I18nContextValue<TLocale, Extract<keyof TMessages, string>, TParams, TRichTags> {
+  const defaultLocale = config.defaultLocale as unknown as TLocale
+  const dir = config.manifest[defaultLocale]?.dir ?? getLocaleDirection(defaultLocale)
+  const t = (key: string, params?: Record<string, string | number>): string => {
+    const entry = config.defaultMessages[key]
+    return entry ? formatMessage(config.defaultLocale, entry, params) : key
+  }
+  const tRich = (
+    key: string,
+    tags: Record<string, RichTagRenderer>,
+    params?: Record<string, string | number>,
+  ): ReactNode => {
+    const entry = config.defaultMessages[key]
+    return entry ? renderRichMessage(config.defaultLocale, entry, tags, params) : key
+  }
+
+  return {
+    locale: defaultLocale,
+    setting: 'system',
+    dir,
+    isRtl: dir === 'rtl',
+    locales: config.locales,
+    manifest: config.manifest,
+    ready: true,
+    setLocale: () => {},
+    retry: () => {},
+    t: t as I18nContextValue<TLocale, Extract<keyof TMessages, string>, TParams, TRichTags>['t'],
+    tRich: tRich as I18nContextValue<
+      TLocale,
+      Extract<keyof TMessages, string>,
+      TParams,
+      TRichTags
+    >['tRich'],
+    formatNumber: (value, options) => new Intl.NumberFormat(defaultLocale, options).format(value),
+    formatCurrency: (value, currency, options) =>
+      new Intl.NumberFormat(defaultLocale, { ...options, style: 'currency', currency }).format(
+        value,
+      ),
+    formatDate: (value, options) => new Intl.DateTimeFormat(defaultLocale, options).format(value),
+    formatRelativeTime: (value, unit, options) =>
+      new Intl.RelativeTimeFormat(defaultLocale, options).format(value, unit),
+    formatList: (values, options) => new Intl.ListFormat(defaultLocale, options).format(values),
   }
 }
 
@@ -225,6 +304,7 @@ export function I18nProvider<
 >({ config, site, children }: I18nProviderProps<TDefaultLocale, TLocale, TMessages, TParams, TRichTags>) {
   const deviceLocales = useLocales()
   const [hydrated, setHydrated] = useState(One.platform !== 'web')
+  const [retryCount, setRetryCount] = useState(0)
   const [setting, setSettingState] = useState<LocaleSetting<TLocale>>(() => {
     if (One.platform === 'web') return 'system'
     const stored = readStorage(SETTING_STORAGE_KEY)
@@ -261,7 +341,6 @@ export function I18nProvider<
   }, [config.defaultLocale, config.locales, deviceLocales, hydrated, setting])
 
   const manifestEntry = config.manifest[resolvedLocale]
-  const dir: TextDirection = manifestEntry?.dir ?? getLocaleDirection(resolvedLocale)
 
   const [loaded, setLoaded] = useState<{
     locale: string
@@ -287,9 +366,16 @@ export function I18nProvider<
     }
   })
 
+  const ready = resolvedLocale === config.defaultLocale || loaded.locale === resolvedLocale
+  // Keep rendered locale, plural rules, and document `dir`/`lang` synchronized with the
+  // catalog actually displayed so English fallback never mirrors in RTL while a locale loads.
+  const effectiveLocale = (ready ? resolvedLocale : config.defaultLocale) as TLocale
+  const effectiveEntry = config.manifest[effectiveLocale]
+  const dir: TextDirection = effectiveEntry?.dir ?? getLocaleDirection(effectiveLocale)
+
   useEffect(() => {
-    applyDocumentDirection(resolvedLocale, dir)
-  }, [resolvedLocale, dir])
+    applyDocumentDirection(effectiveLocale, dir)
+  }, [effectiveLocale, dir])
 
   useEffect(() => {
     if (resolvedLocale === config.defaultLocale) {
@@ -332,40 +418,89 @@ export function I18nProvider<
         setLoaded({ locale: resolvedLocale, hash: entry.hash, messages })
       })
       .catch(() => {
-        // Offline on first launch: stay gracefully on bundled defaultMessages.
+        // Offline on first launch: stay gracefully on bundled defaultMessages until reconnect/retry.
       })
 
     return () => {
       cancelled = true
       controller?.abort()
     }
-  }, [config.defaultLocale, config.defaultMessages, config.manifest, resolvedLocale, site])
+  }, [config.defaultLocale, config.defaultMessages, config.manifest, resolvedLocale, retryCount, site])
+
+  const retry = useCallback(() => {
+    setRetryCount((n) => n + 1)
+  }, [])
+
+  // Automatically retry a failed/offline catalog download on reconnect or foreground resume.
+  useEffect(() => {
+    if (ready) return
+    const cleanups: Array<() => void> = []
+
+    if (One.platform === 'web') {
+      if (typeof window !== 'undefined') {
+        const onOnline = () => setRetryCount((n) => n + 1)
+        window.addEventListener('online', onOnline)
+        cleanups.push(() => window.removeEventListener('online', onOnline))
+      }
+      if (typeof document !== 'undefined') {
+        const onVisible = () => {
+          if (document.visibilityState === 'visible') setRetryCount((n) => n + 1)
+        }
+        document.addEventListener('visibilitychange', onVisible)
+        cleanups.push(() => document.removeEventListener('visibilitychange', onVisible))
+      }
+    } else {
+      try {
+        const unsubApp = One.AppState?.subscribe((state) => {
+          if (state === 'active') setRetryCount((n) => n + 1)
+        })
+        if (typeof unsubApp === 'function') cleanups.push(unsubApp)
+      } catch {
+        // Ignore hosts without AppState subscription support.
+      }
+      try {
+        const subNet = One.Network?.addStateListener((state) => {
+          if (state?.isConnected) setRetryCount((n) => n + 1)
+        })
+        if (subNet && typeof subNet.remove === 'function') {
+          cleanups.push(() => subNet.remove())
+        }
+      } catch {
+        // Ignore hosts without Network listener support.
+      }
+    }
+
+    return () => {
+      for (const fn of cleanups) fn()
+    }
+  }, [ready])
 
   const setLocale = useCallback(
     (next: LocaleSetting<TLocale>) => {
       if (next === 'system') {
         removeStorage(SETTING_STORAGE_KEY)
         setSettingState('system')
+        if (!ready) setRetryCount((n) => n + 1)
         return
       }
       if (!config.locales.includes(next)) return
       writeStorage(SETTING_STORAGE_KEY, next)
       setSettingState(next)
+      if (!ready) setRetryCount((n) => n + 1)
     },
-    [config.locales],
+    [config.locales, ready],
   )
 
-  const activeMessages =
-    loaded.locale === resolvedLocale ? loaded.messages : config.defaultMessages
-  const ready = resolvedLocale === config.defaultLocale || loaded.locale === resolvedLocale
+  const activeMessages = ready && loaded.locale === resolvedLocale ? loaded.messages : config.defaultMessages
 
   const t = useCallback(
     (key: string, params?: Record<string, string | number>): string => {
-      const entry = activeMessages[key] ?? config.defaultMessages[key]
+      const hasActive = Object.prototype.hasOwnProperty.call(activeMessages, key)
+      const entry = hasActive ? activeMessages[key] : config.defaultMessages[key]
       if (!entry) return key
-      return formatMessage(resolvedLocale, entry, params)
+      return formatMessage(hasActive ? effectiveLocale : config.defaultLocale, entry, params)
     },
-    [activeMessages, config.defaultMessages, resolvedLocale],
+    [activeMessages, config.defaultLocale, config.defaultMessages, effectiveLocale],
   )
 
   const tRich = useCallback(
@@ -374,23 +509,23 @@ export function I18nProvider<
       tags: Record<string, RichTagRenderer>,
       params?: Record<string, string | number>,
     ): ReactNode => {
-      const formatted = t(key, params)
-      const { segments } = parseRichSegments(formatted)
-      return segments.map((segment, index) => {
-        if (segment.type === 'text') {
-          return <Fragment key={index}>{segment.text}</Fragment>
-        }
-        const render = tags[segment.name]
-        return <Fragment key={index}>{render ? render(segment.text) : segment.text}</Fragment>
-      })
+      const hasActive = Object.prototype.hasOwnProperty.call(activeMessages, key)
+      const entry = hasActive ? activeMessages[key] : config.defaultMessages[key]
+      if (!entry) return key
+      return renderRichMessage(
+        hasActive ? effectiveLocale : config.defaultLocale,
+        entry,
+        tags,
+        params,
+      )
     },
-    [t],
+    [activeMessages, config.defaultLocale, config.defaultMessages, effectiveLocale],
   )
 
   const formatNumber = useCallback(
     (value: number, options?: Intl.NumberFormatOptions) =>
-      new Intl.NumberFormat(resolvedLocale, options).format(value),
-    [resolvedLocale],
+      new Intl.NumberFormat(effectiveLocale, options).format(value),
+    [effectiveLocale],
   )
 
   const formatCurrency = useCallback(
@@ -399,35 +534,35 @@ export function I18nProvider<
       currency: string,
       options?: Omit<Intl.NumberFormatOptions, 'style' | 'currency'>,
     ) =>
-      new Intl.NumberFormat(resolvedLocale, {
+      new Intl.NumberFormat(effectiveLocale, {
         ...options,
         style: 'currency',
         currency,
       }).format(value),
-    [resolvedLocale],
+    [effectiveLocale],
   )
 
   const formatDate = useCallback(
     (value: Date | number, options?: Intl.DateTimeFormatOptions) =>
-      new Intl.DateTimeFormat(resolvedLocale, options).format(value),
-    [resolvedLocale],
+      new Intl.DateTimeFormat(effectiveLocale, options).format(value),
+    [effectiveLocale],
   )
 
   const formatRelativeTime = useCallback(
     (value: number, unit: Intl.RelativeTimeFormatUnit, options?: Intl.RelativeTimeFormatOptions) =>
-      new Intl.RelativeTimeFormat(resolvedLocale, options).format(value, unit),
-    [resolvedLocale],
+      new Intl.RelativeTimeFormat(effectiveLocale, options).format(value, unit),
+    [effectiveLocale],
   )
 
   const formatList = useCallback(
     (values: readonly string[], options?: Intl.ListFormatOptions) =>
-      new Intl.ListFormat(resolvedLocale, options).format(values),
-    [resolvedLocale],
+      new Intl.ListFormat(effectiveLocale, options).format(values),
+    [effectiveLocale],
   )
 
   const value = useMemo<I18nContextValue>(
     () => ({
-      locale: resolvedLocale,
+      locale: effectiveLocale,
       setting,
       dir,
       isRtl: dir === 'rtl',
@@ -435,6 +570,7 @@ export function I18nProvider<
       manifest: config.manifest,
       ready,
       setLocale: setLocale as (next: LocaleSetting) => void,
+      retry,
       t: t as I18nContextValue['t'],
       tRich: tRich as I18nContextValue['tRich'],
       formatNumber,
@@ -447,13 +583,14 @@ export function I18nProvider<
       config.locales,
       config.manifest,
       dir,
+      effectiveLocale,
       formatCurrency,
       formatDate,
       formatList,
       formatNumber,
       formatRelativeTime,
       ready,
-      resolvedLocale,
+      retry,
       setLocale,
       setting,
       t,
@@ -485,10 +622,14 @@ export function createTypedI18n<
   TDefaultLocale extends string,
   TLocale extends string,
   TMessages extends MessageCatalog,
-  TParams extends Record<Extract<keyof TMessages, string>, Record<string, string | number> | undefined>,
+  TParams extends Record<
+    Extract<keyof TMessages, string>,
+    Record<string, string | number> | undefined
+  >,
   TRichTags extends Partial<Record<Extract<keyof TMessages, string>, string>>,
 >(config: I18nConfig<TDefaultLocale, TLocale, TMessages, TParams, TRichTags>) {
   type TKey = Extract<keyof TMessages, string>
+  const staticFallback = createStaticFallbackContext(config)
 
   function TypedI18nProvider({ site, children }: { site?: string; children: ReactNode }) {
     return (
@@ -499,17 +640,24 @@ export function createTypedI18n<
   }
 
   function useTypedI18n(): I18nContextValue<TLocale, TKey, TParams, TRichTags> {
-    return useI18n() as unknown as I18nContextValue<TLocale, TKey, TParams, TRichTags>
+    const ctx = useContext(I18nContext)
+    if (!ctx) return staticFallback
+    return ctx as unknown as I18nContextValue<TLocale, TKey, TParams, TRichTags>
   }
 
   function useTypedT(): I18nContextValue<TLocale, TKey, TParams, TRichTags>['t'] {
     return useTypedI18n().t
   }
 
+  function useTypedDirection(): { dir: TextDirection; isRtl: boolean } {
+    const { dir, isRtl } = useTypedI18n()
+    return { dir, isRtl }
+  }
+
   return {
     I18nProvider: TypedI18nProvider,
     useI18n: useTypedI18n,
     useT: useTypedT,
-    useDirection,
+    useDirection: useTypedDirection,
   }
 }

@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -35,6 +36,15 @@ export type SyncI18nResult = {
   generatedFile: string
 }
 
+export class I18nValidationError extends Error {
+  readonly validation: I18nValidationResult
+  constructor(validation: I18nValidationResult) {
+    super(formatValidationError(validation))
+    this.name = 'I18nValidationError'
+    this.validation = validation
+  }
+}
+
 function sha256Short(content: string): string {
   return createHash('sha256').update(content).digest('hex').slice(0, 8)
 }
@@ -42,7 +52,14 @@ function sha256Short(content: string): string {
 function writeIfChanged(filePath: string, content: string): void {
   mkdirSync(dirname(filePath), { recursive: true })
   if (existsSync(filePath) && readFileSync(filePath, 'utf8') === content) return
-  writeFileSync(filePath, content, 'utf8')
+  const tmpPath = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`
+  try {
+    writeFileSync(tmpPath, content, 'utf8')
+    renameSync(tmpPath, filePath)
+  } catch (error) {
+    rmSync(tmpPath, { force: true })
+    throw error
+  }
 }
 
 function canonicalizeCatalog(catalog: MessageCatalog): string {
@@ -207,7 +224,7 @@ export function syncI18n(
   const { locales, defaultLocale, catalogs, validation } = inspectI18n(project, appDir)
 
   if (!validation.ok) {
-    throw new Error(formatValidationError(validation))
+    throw new I18nValidationError(validation)
   }
 
   const publicLocalesDir = join(appDir, 'public/locales')
@@ -236,7 +253,7 @@ export function syncI18n(
 
   if (emitPublic && existsSync(publicLocalesDir)) {
     for (const existing of readdirSync(publicLocalesDir)) {
-      if (!expectedPublicFiles.has(existing)) {
+      if (existing.endsWith('.json') && !expectedPublicFiles.has(existing)) {
         rmSync(join(publicLocalesDir, existing), { force: true })
       }
     }
@@ -305,17 +322,16 @@ if (import.meta.main) {
   const projectPath = args.projectPath ?? join(repoRoot, 'disposabl.json')
   const appDir = args.appDir ?? join(repoRoot, 'apps/app')
 
-  let project: I18nProjectInput = {}
   try {
-    project = JSON.parse(readFileSync(projectPath, 'utf8')) as I18nProjectInput
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    console.error(`Could not read ${projectPath}: ${message}`)
-    process.exit(1)
-  }
-
-  if (args.subcommand === 'build') {
+    let project: I18nProjectInput
     try {
+      project = JSON.parse(readFileSync(projectPath, 'utf8')) as I18nProjectInput
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`Could not read ${projectPath}: ${message}`)
+    }
+
+    if (args.subcommand === 'build') {
       const result = syncI18n(project, appDir)
       if (args.json) {
         console.log(JSON.stringify({ ...result.validation, manifest: result.manifest }, null, 2))
@@ -325,27 +341,35 @@ if (import.meta.main) {
         )
       }
       process.exit(0)
-    } catch (error) {
+    } else {
+      const inspected = inspectI18n(project, appDir)
+      if (args.json) {
+        console.log(JSON.stringify(inspected.validation, null, 2))
+      } else if (inspected.validation.ok) {
+        console.log(
+          `i18n check: OK (${inspected.validation.locales.join(', ')} · ${inspected.validation.baseKeyCount} keys).`,
+        )
+      } else {
+        console.error(formatValidationError(inspected.validation))
+      }
+      process.exit(inspected.validation.ok ? 0 : 1)
+    }
+  } catch (error) {
+    process.exitCode = 1
+    if (error instanceof I18nValidationError) {
+      if (args.json) {
+        console.log(JSON.stringify(error.validation, null, 2))
+      } else {
+        console.error(error.message)
+      }
+    } else {
       const message = error instanceof Error ? error.message : String(error)
       if (args.json) {
-        const inspected = inspectI18n(project, appDir)
-        console.log(JSON.stringify(inspected.validation, null, 2))
+        console.log(JSON.stringify({ ok: false, error: message }, null, 2))
       } else {
         console.error(message)
       }
-      process.exit(1)
     }
-  } else {
-    const inspected = inspectI18n(project, appDir)
-    if (args.json) {
-      console.log(JSON.stringify(inspected.validation, null, 2))
-    } else if (inspected.validation.ok) {
-      console.log(
-        `i18n check: OK (${inspected.validation.locales.join(', ')} · ${inspected.validation.baseKeyCount} keys).`,
-      )
-    } else {
-      console.error(formatValidationError(inspected.validation))
-    }
-    process.exit(inspected.validation.ok ? 0 : 1)
+    process.exit(1)
   }
 }

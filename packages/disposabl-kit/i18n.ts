@@ -400,19 +400,19 @@ export function interpolateText(
   })
 }
 
-export function formatMessage(
+export function selectMessageTemplate(
   locale: string,
   entry: MessageValue,
   params?: Record<string, string | number>,
 ): string {
   if (typeof entry === 'string') {
-    return interpolateText(entry, params)
+    return entry
   }
   const rawCount = params?.count
   const count = typeof rawCount === 'number' ? rawCount : Number(rawCount ?? 0)
   const exactKey = `=${count}` as ExactPluralKey
   if (Number.isFinite(count) && typeof entry[exactKey] === 'string') {
-    return interpolateText(entry[exactKey], params)
+    return entry[exactKey]
   }
   let category: PluralCategory = 'other'
   try {
@@ -421,8 +421,15 @@ export function formatMessage(
   } catch {
     category = count === 1 ? 'one' : 'other'
   }
-  const template = entry[category] ?? entry.other
-  return interpolateText(template, params)
+  return entry[category] ?? entry.other
+}
+
+export function formatMessage(
+  locale: string,
+  entry: MessageValue,
+  params?: Record<string, string | number>,
+): string {
+  return interpolateText(selectMessageTemplate(locale, entry, params), params)
 }
 
 export type I18nIssueCode =
@@ -474,7 +481,9 @@ export type I18nValidationResult = {
 type KeyMeta = {
   isPlural: boolean
   placeholders: string[]
+  requiredPerFormPlaceholders: string[]
   tags: string[]
+  requiredPerFormTags: string[]
   source: MessageValue
 }
 
@@ -596,13 +605,22 @@ export function validateCatalogs(options: {
           message: `Malformed rich text tag in ${defaultLocale} key "${key}". Use balanced flat <tag>...</tag> pairs.`,
         })
       }
-      baseMeta.set(key, { isPlural: false, placeholders, tags, source: value })
+      baseMeta.set(key, {
+        isPlural: false,
+        placeholders,
+        requiredPerFormPlaceholders: placeholders,
+        tags,
+        requiredPerFormTags: tags,
+        source: value,
+      })
       continue
     }
 
     if (isPlainObject(value)) {
       const placeholderUnion = new Set<string>(['count'])
       const tagUnion = new Set<string>()
+      const perFormPlaceholders: Array<Set<string>> = []
+      const perFormTags: Array<Set<string>> = []
       let validObject = true
 
       for (const [formKey, formValue] of Object.entries(value)) {
@@ -651,6 +669,11 @@ export function validateCatalogs(options: {
           })
         }
         for (const t of tags) tagUnion.add(t)
+
+        if (baseRequiredPlurals.includes(formKey as PluralCategory)) {
+          perFormPlaceholders.push(new Set(placeholders))
+          perFormTags.push(new Set(tags))
+        }
       }
 
       for (const required of baseRequiredPlurals) {
@@ -668,10 +691,23 @@ export function validateCatalogs(options: {
       }
 
       if (validObject && isPluralMessage(value)) {
+        const requiredPerFormPlaceholders = [...placeholderUnion]
+          .filter(
+            (p) =>
+              p !== 'count' &&
+              perFormPlaceholders.length > 0 &&
+              perFormPlaceholders.every((set) => set.has(p)),
+          )
+          .sort()
+        const requiredPerFormTags = [...tagUnion]
+          .filter((t) => perFormTags.length > 0 && perFormTags.every((set) => set.has(t)))
+          .sort()
         baseMeta.set(key, {
           isPlural: true,
           placeholders: [...placeholderUnion].sort(),
+          requiredPerFormPlaceholders,
           tags: [...tagUnion].sort(),
+          requiredPerFormTags,
           source: value,
         })
       }
@@ -908,6 +944,18 @@ export function validateCatalogs(options: {
               message: `Unknown placeholder(s) [${unknown.join(', ')}] in ${file} key "${key}.${formKey}".`,
             })
           }
+          const missingInForm = meta.requiredPerFormPlaceholders.filter(
+            (p) => !placeholders.includes(p),
+          )
+          if (missingInForm.length) {
+            issues.push({
+              code: 'placeholder_mismatch',
+              locale,
+              key,
+              file,
+              message: `Plural form "${key}.${formKey}" in ${file} is missing required placeholder(s): [${missingInForm.join(', ')}].`,
+            })
+          }
           for (const p of placeholders) {
             if (p !== 'count') seenNonCountPlaceholders.add(p)
           }
@@ -931,6 +979,16 @@ export function validateCatalogs(options: {
               key,
               file,
               message: `Unknown rich tag(s) [${unknownTags.join(', ')}] in ${file} key "${key}.${formKey}".`,
+            })
+          }
+          const missingTagsInForm = meta.requiredPerFormTags.filter((t) => !tags.includes(t))
+          if (missingTagsInForm.length) {
+            issues.push({
+              code: 'tag_mismatch',
+              locale,
+              key,
+              file,
+              message: `Plural form "${key}.${formKey}" in ${file} is missing required rich tag(s): [${missingTagsInForm.join(', ')}].`,
             })
           }
           for (const t of tags) seenTags.add(t)

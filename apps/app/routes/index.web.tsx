@@ -4,6 +4,7 @@ import { Head, Link } from 'one'
 import { lazy, Suspense, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import Home from '../components/Home'
+import { LanguagePicker } from '../components/LanguagePicker'
 import { Button, buttonVariants } from '../components/ui/button'
 import { hasBlog, hasDocs } from '../content.generated'
 import { apiEnabled, authenticationEnabled, project } from '../lib/features'
@@ -72,6 +73,7 @@ export default function Index() {
                 {t('nav.feedback')}
               </Button>
             )}
+            <LanguagePicker variant="ghost" />
             {client && feedbackOpen !== undefined ? (
               <Suspense fallback={null}>
                 <LazyFeedbackDialog
