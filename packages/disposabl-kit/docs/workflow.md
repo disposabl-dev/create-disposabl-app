@@ -44,7 +44,7 @@ Opening the PR triggers CI checks, optional preview deployment (same-repo PRs wi
 3. **Wait for both CI checks and PR reviews:** `gh pr checks <pr> --watch` only watches check runs, not PR reviews from humans or review bots.
    - **In an agent harness with a reactive PR watch tool (preferred):** Watch the PR reactively so check completions, bot reviews, and human comments wake you without polling.
    - **In plain CLI sessions:** Wait for checks with `gh pr checks <pr> --watch`, then inspect review state with `gh pr view <pr> --json headRefOid,reviews,reviewDecision,comments` (and `gh api repos/{owner}/{repo}/pulls/<pr>/reviews`) to confirm expected reviewers covered the current `headSha`. If an installed bot has not posted yet, wait briefly and re-check once rather than tight-looping.
-   - **No bot or stalled bot:** If no external review bot is configured on the repo, rely on Disposabl's fresh-context review. If an installed review bot stalls past ~5 minutes without posting on the current `headSha`, retrigger it once; if it still does not respond, a **low-risk** PR may proceed when CI and Disposabl's fresh-context review are green (otherwise hold for human review).
+   - **No bot or stalled bot:** If no external review bot is configured on the repo, rely on Disposabl's fresh-context review. If an installed review bot stalls past ~5 minutes without posting on the current `headSha`, retrigger it once; if it still does not respond, exclude **only that timed-out bot** on a **low-risk** PR when CI and Disposabl's fresh-context review are green (all other expected reviewers — including any requested human reviewers — must still review `headSha`; otherwise hold for human review).
 
 ## 4. Address comments and fix CI issues
 
@@ -54,11 +54,11 @@ Resolve feedback in strict priority order:
 2. **CI failures and `P0`/`P1` findings:** Fix failing checks, type/lint/test errors, and real bugs raised by Disposabl code review or review bots.
 3. **Lightweight `P2` findings:** Fix clean, low-effort edge cases; if a bot comment is factually wrong against the live spec or code, reply concisely with evidence and move on.
 
-Push updates to the same `disposabl/<slug>` branch and re-verify until CI is green and expected reviews cover the latest `headSha` (or the low-risk stalled-bot exception from Step 3 applies). Cap autonomous repair loops at 2–3 focused pushes before escalating to a human.
+Push updates to the same `disposabl/<slug>` branch and re-verify until CI is green and every expected reviewer (excluding only a timed-out bot under the Step 3 low-risk exception) has covered the latest `headSha`. Cap autonomous repair loops at 2–3 focused pushes before escalating to a human.
 
 ## 5. Auto-merge or hold, then delete the worktree
 
-- **Auto-merge** when CI is green, all human comments are resolved, zero unresolved `P0`/`P1` findings remain, every expected reviewer has responded on the current `headSha` (or the low-risk stalled-bot exception from Step 3 applies), **and** either:
+- **Auto-merge** when CI is green, all human comments are resolved, zero unresolved `P0`/`P1` findings remain, every expected reviewer (excluding only a timed-out bot under the Step 3 low-risk exception — never a requested human reviewer) has responded on the current `headSha`, **and** either:
   - the PR is **low-risk** (docs, copy, isolated UI polish, tests, or small contained fixes with Confidence `>= 4/5`), **or**
   - the PR / code review is **approved** (human approval, or bot + Disposabl review approval at `>= 4/5` for non-sensitive changes).
 - **Hold for human merge** when the PR changes sensitive areas without **explicit human approval** (DB schema cutovers, auth, payments, secrets, release CI) or leaves an open product question.
