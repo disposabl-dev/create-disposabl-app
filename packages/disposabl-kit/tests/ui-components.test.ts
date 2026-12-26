@@ -369,6 +369,8 @@ describe('app-owned Tailwind + one/ui components', () => {
     expect(fourPointHits[3]!.x + fourPointHits[3]!.width).toBeCloseTo(472, 5)
 
     expect(computeAxisLabelIndices(12, 5)).toEqual([0, 3, 6, 8, 11])
+    expect(computeAxisLabelIndices(6, 5)).toEqual([0, 3, 5])
+    expect(computeAxisLabelIndices(8, 5)).toEqual([0, 2, 4, 7])
     expect(computeAxisLabelIndices(1, 5)).toEqual([0])
 
     const zeroArcs = buildDonutArcs([{ value: 0 }, { value: -5 }], 50)

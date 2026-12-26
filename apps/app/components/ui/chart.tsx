@@ -181,18 +181,22 @@ export function computeLineHitRegions(count: number, padX: number, plotW: number
   return regions
 }
 
-/** Selects non-colliding X-axis label indices for dense charts. */
+/** Selects non-colliding X-axis label indices (minimum gap >= 2 in sparse mode) for dense charts. */
 export function computeAxisLabelIndices(count: number, maxLabels = 5): number[] {
   if (count <= 0) return []
   if (count <= maxLabels) return Array.from({ length: count }, (_, i) => i)
   const safeMax = Math.max(2, maxLabels)
-  const indices = new Set<number>([0, count - 1])
+  const chosen: number[] = [0]
   const interiorSlots = safeMax - 2
   for (let k = 1; k <= interiorSlots; k++) {
     const idx = Math.round((k * (count - 1)) / (safeMax - 1))
-    if (idx > 0 && idx < count - 1) indices.add(idx)
+    const prev = chosen[chosen.length - 1]!
+    if (idx - prev >= 2 && count - 1 - idx >= 2) {
+      chosen.push(idx)
+    }
   }
-  return [...indices].sort((a, b) => a - b)
+  if (count > 1) chosen.push(count - 1)
+  return chosen
 }
 
 export type DonutArc = {
@@ -730,7 +734,10 @@ export function LineChart({
   const guideBottomY = padY + plotH
   const shouldFillArea = showArea ?? series.length === 1
   const descendingTicks = [...scale.ticks].reverse()
-  const axisLabelIndices = computeAxisLabelIndices(count, 5)
+  const compactLabels = count <= 5
+  const visibleLabelSet = new Set(
+    compactLabels ? labels.map((_, i) => i) : computeAxisLabelIndices(count, 5),
+  )
   const hitRegions = computeLineHitRegions(count, padX, plotW)
 
   const primarySeries = series[0]!
@@ -892,21 +899,51 @@ export function LineChart({
 
         <div className="flex items-center gap-2.5">
           <span aria-hidden="true" className="w-12 shrink-0" />
-          <div
-            className={cn(
-              'flex min-w-0 flex-1 items-center gap-2 text-xs leading-tight text-muted-foreground',
-              count === 1 ? 'justify-center' : 'justify-between',
-            )}
-          >
-            {axisLabelIndices.map((idx) => (
+          {count === 1 ? (
+            <div className="flex min-w-0 flex-1 items-center justify-center">
               <span
-                key={`${labels[idx]}-${idx}`}
-                className={cn(activeIndex === idx && 'font-medium text-foreground')}
+                className={cn(
+                  'text-center text-xs leading-tight wrap-anywhere',
+                  activeIndex === 0 ? 'font-medium text-foreground' : 'text-muted-foreground',
+                )}
               >
-                {labels[idx]}
+                {labels[0]}
               </span>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-start">
+              {labels.map((label, idx) => {
+                const showLabel = visibleLabelSet.has(idx)
+                const isFirst = idx === 0
+                const isLast = idx === count - 1
+                return (
+                  <div
+                    key={`${label}-${idx}`}
+                    className={cn(
+                      'flex min-w-0 overflow-visible',
+                      isFirst || isLast ? 'flex-[0.5]' : 'flex-1',
+                      isFirst ? 'justify-start' : isLast ? 'justify-end' : 'justify-center',
+                    )}
+                  >
+                    {showLabel ? (
+                      <span
+                        className={cn(
+                          'text-xs leading-tight',
+                          compactLabels ? 'wrap-anywhere' : 'whitespace-nowrap',
+                          isFirst ? 'text-start' : isLast ? 'text-end' : 'text-center',
+                          activeIndex === idx
+                            ? 'font-medium text-foreground'
+                            : 'text-muted-foreground',
+                        )}
+                      >
+                        {label}
+                      </span>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
       </div>
     </ChartFrame>
