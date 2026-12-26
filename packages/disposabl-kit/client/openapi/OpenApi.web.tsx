@@ -91,7 +91,7 @@ function SchemaTree({ schema, depth = 0 }: { schema?: OpenApiJsonSchema; depth?:
             prop.type === 'object' &&
             prop.properties &&
             Object.keys(prop.properties).length > 0 ? (
-              <div className="mt-1.5 border-l-2 border-border pl-3">
+              <div className="mt-1.5 border-s-2 border-border ps-3">
                 <SchemaTree schema={prop} depth={depth + 1} />
               </div>
             ) : null}
@@ -100,7 +100,7 @@ function SchemaTree({ schema, depth = 0 }: { schema?: OpenApiJsonSchema; depth?:
             prop.items?.type === 'object' &&
             prop.items.properties &&
             Object.keys(prop.items.properties).length > 0 ? (
-              <div className="mt-1.5 border-l-2 border-border pl-3">
+              <div className="mt-1.5 border-s-2 border-border ps-3">
                 <SchemaTree schema={prop.items} depth={depth + 1} />
               </div>
             ) : null}

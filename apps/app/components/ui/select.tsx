@@ -46,7 +46,7 @@ export function SelectValue({ className, ...props }: ComponentProps<typeof OneSe
   return (
     <OneSelect.Value
       className={partClassName(
-        'truncate text-left data-[placeholder]:text-muted-foreground',
+        'truncate text-start data-[placeholder]:text-muted-foreground',
         className,
       )}
       {...props}

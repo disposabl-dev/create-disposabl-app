@@ -1,3 +1,5 @@
+import { getLocaleDirection, resolveLocales } from './i18n'
+
 export type DisposablProject = {
   name: string
   id: string
@@ -5,6 +7,7 @@ export type DisposablProject = {
   macosId?: string
   version?: string
   scheme: string
+  locales?: readonly string[]
   platforms?: readonly string[]
   features?: readonly string[]
   developerName?: string
@@ -14,6 +17,9 @@ export type DisposablProject = {
 
 export type DisposablFeatures = {
   project: DisposablProject
+  locales: string[]
+  defaultLocale: string
+  hasRtlLocale: boolean
   apiEnabled: boolean
   paymentsEnabled: boolean
   authenticationEnabled: boolean
@@ -30,9 +36,13 @@ export type DisposablFeatures = {
 export function resolveFeatures(project: DisposablProject): DisposablFeatures {
   const features = Array.isArray(project.features) ? project.features : []
   const platforms = Array.isArray(project.platforms) ? project.platforms : []
+  const locales = resolveLocales(project.locales)
   const paymentsEnabled = features.includes('payments')
   return {
     project,
+    locales,
+    defaultLocale: locales[0],
+    hasRtlLocale: locales.some((locale) => getLocaleDirection(locale) === 'rtl'),
     apiEnabled: platforms.includes('api'),
     paymentsEnabled,
     authenticationEnabled: paymentsEnabled || features.includes('authentication'),

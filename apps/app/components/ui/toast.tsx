@@ -11,7 +11,7 @@ export function ToastViewport({ className, ...props }: ComponentProps<typeof One
     <OneToast.Viewport
       data-toast-deck=""
       className={partClassName(
-        'fixed right-4 bottom-4 z-50 flex w-[min(360px,calc(100vw-2rem))] flex-col-reverse gap-2 outline-none transition-[gap] duration-200 ease-out motion-reduce:transition-none',
+        'fixed end-4 bottom-4 z-50 flex w-[min(360px,calc(100vw-2rem))] flex-col-reverse gap-2 outline-none transition-[gap] duration-200 ease-out motion-reduce:transition-none',
         className,
       )}
       {...props}

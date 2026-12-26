@@ -2,6 +2,18 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-27
+
+### Built-in localization and right-to-left (RTL) layouts
+Platforms: iOS, Android, Mac, Web, CLI
+
+Every new Disposabl app now ships with internationalization and RTL layout support enabled by default, driven from a single locale list with compile-time translation completeness checks and lightweight per-user locale caching.
+
+- Added standard BCP-47 locale configuration (defaulting to English) that automatically configures iOS bundle localizations, syncs document language and RTL layout direction across Web, iOS, Android, and macOS, and surfaces a Language picker in Settings whenever multiple locales are enabled.
+- Added fail-closed translation validation inside `one check` and the kit CLI covering missing locale files, missing or orphaned keys, placeholder and rich-text tag parity, and locale-specific plural forms (such as Arabic's six plural categories) so incomplete translations cannot go live.
+- Added on-demand content-hashed locale loading with single-locale device caching so scaling to 50+ languages keeps native app binaries and initial loads small, and converted starter UI and kit web views to logical RTL styles.
+- Added an internationalization and agent-native translation workflow guide so adding a language is as simple as listing it in the app manifest and running `one check`.
+
 ## 2026-12-26
 
 ### Cleaner zero-compat payments and sharper code review guide

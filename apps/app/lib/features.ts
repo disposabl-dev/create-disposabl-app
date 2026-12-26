@@ -6,7 +6,10 @@ export const {
   apiEnabled,
   authenticationEnabled,
   billingEnabled,
+  defaultLocale,
   developerName,
+  hasRtlLocale,
+  locales,
   mobileCallback,
   supportEmail,
 } = features

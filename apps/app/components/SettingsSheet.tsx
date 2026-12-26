@@ -9,8 +9,9 @@ import {
 import type { FeedbackApi } from '@disposabl/kit/client/feedback'
 import { One } from 'one'
 import { useState } from 'react'
-import { AccountActions } from './auth/AccountActions'
 import { features } from '../lib/features'
+import { useI18n, useT, type AppLocale } from '../lib/i18n'
+import { AccountActions } from './auth/AccountActions'
 import { FeedbackForm } from './FeedbackDialog'
 import { Avatar, AvatarFallback } from './ui/avatar'
 import { Badge } from './ui/badge'
@@ -26,10 +27,13 @@ import {
 import { Separator } from './ui/separator'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from './ui/sheet'
 
-const APPEARANCE_LABELS: Record<SchemeSetting, string> = {
-  system: 'System',
-  light: 'Light',
-  dark: 'Dark',
+const APPEARANCE_KEYS: Record<
+  SchemeSetting,
+  'settings.appearance.system' | 'settings.appearance.light' | 'settings.appearance.dark'
+> = {
+  system: 'settings.appearance.system',
+  light: 'settings.appearance.light',
+  dark: 'settings.appearance.dark',
 }
 
 function ProfileCard({
@@ -41,14 +45,15 @@ function ProfileCard({
   signedIn?: boolean
   onOpen: () => void
 }) {
-  const label = signedIn ? (accountLabel ?? 'Account') : 'Sign in or create account'
+  const t = useT()
+  const label = signedIn ? (accountLabel ?? t('nav.account')) : t('settings.signInPrompt')
   const initials = accountLabel ? accountLabel.slice(0, 2).toUpperCase() : '?'
 
   return (
     <Card className="p-0">
       <Button
         variant="ghost"
-        className="flex min-h-[72px] w-full items-center justify-between gap-3.5 rounded-xl px-4 py-3 text-left"
+        className="flex min-h-[72px] w-full items-center justify-between gap-3.5 rounded-xl px-4 py-3 text-start"
         onClick={onOpen}
       >
         <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -60,11 +65,14 @@ function ProfileCard({
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="truncate text-sm font-semibold text-foreground">{label}</span>
             <span className="text-xs text-muted-foreground">
-              {signedIn ? 'Manage your account' : 'Sync your data across devices'}
+              {signedIn ? t('settings.manageAccount') : t('settings.syncData')}
             </span>
           </div>
         </div>
-        <span aria-hidden="true" className="text-base text-muted-foreground">
+        <span
+          aria-hidden="true"
+          className="inline-block text-base text-muted-foreground rtl:scale-x-[-1]"
+        >
           ›
         </span>
       </Button>
@@ -73,6 +81,7 @@ function ProfileCard({
 }
 
 function PurchasesSection() {
+  const t = useT()
   const purchases = usePurchases()
   if (!purchases.enabled) return null
 
@@ -80,14 +89,14 @@ function PurchasesSection() {
     <Card className="gap-0 overflow-hidden p-0">
       <Button
         variant="ghost"
-        className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+        className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-start"
         disabled={purchases.pending}
         onClick={() => void purchases.manageSubscriptions()}
       >
-        <span className="text-sm font-medium text-foreground">Subscription</span>
+        <span className="text-sm font-medium text-foreground">{t('settings.subscription')}</span>
         <div className="flex items-center gap-2">
           <Badge variant="secondary">{purchases.plan}</Badge>
-          <span aria-hidden="true" className="text-muted-foreground">
+          <span aria-hidden="true" className="inline-block text-muted-foreground rtl:scale-x-[-1]">
             ›
           </span>
         </div>
@@ -95,11 +104,13 @@ function PurchasesSection() {
       <Separator />
       <Button
         variant="ghost"
-        className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+        className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-start"
         disabled={purchases.pending}
         onClick={() => void purchases.restore()}
       >
-        <span className="text-sm font-medium text-foreground">Restore purchases</span>
+        <span className="text-sm font-medium text-foreground">
+          {t('settings.restorePurchases')}
+        </span>
       </Button>
       {purchases.notice && (
         <>
@@ -134,11 +145,19 @@ export function SettingsSheet({
   signedIn,
   onOpenLogin,
 }: SettingsSheetProps) {
+  const i18n = useI18n()
+  const { t } = i18n
   const scheme = useAppScheme()
   const versionText = useAppVersion()
   const legal = useExternalLegal(site)
   const [reporting, setReporting] = useState(false)
   const [copiedVersion, setCopiedVersion] = useState(false)
+
+  const appearanceLabel = t(APPEARANCE_KEYS[scheme.setting])
+  const languageLabel =
+    i18n.setting === 'system'
+      ? t('settings.language.system')
+      : (i18n.manifest[i18n.setting]?.nativeName ?? i18n.setting)
 
   function handleOpenChange(next: boolean) {
     if (!next) {
@@ -154,7 +173,7 @@ export function SettingsSheet({
         className={`h-[88dvh] bg-muted px-4 pt-3 ${scheme.value === 'dark' ? 'scheme-dark' : 'scheme-light'}`}
       >
         <SheetHeader className="px-1">
-          <SheetTitle>{reporting ? 'Report a bug or feedback' : 'Settings'}</SheetTitle>
+          <SheetTitle>{reporting ? t('settings.reportTitle') : t('settings.title')}</SheetTitle>
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pb-6">
@@ -189,13 +208,11 @@ export function SettingsSheet({
               <Card className="gap-0 overflow-hidden p-0">
                 <DropdownMenu>
                   <DropdownMenuTrigger
-                    className="flex min-h-12 w-full cursor-pointer items-center justify-between border-0 bg-transparent px-4 text-left text-sm font-medium text-foreground hover:bg-accent"
-                    aria-label={`Appearance, ${APPEARANCE_LABELS[scheme.setting]}`}
+                    className="flex min-h-12 w-full cursor-pointer items-center justify-between border-0 bg-transparent px-4 text-start text-sm font-medium text-foreground hover:bg-accent"
+                    aria-label={`${t('settings.appearance')}, ${appearanceLabel}`}
                   >
-                    <span>Appearance</span>
-                    <span className="text-sm text-muted-foreground">
-                      {APPEARANCE_LABELS[scheme.setting]} ⌵
-                    </span>
+                    <span>{t('settings.appearance')}</span>
+                    <span className="text-sm text-muted-foreground">{appearanceLabel} ⌵</span>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuRadioGroup
@@ -206,25 +223,70 @@ export function SettingsSheet({
                         }
                       }}
                     >
-                      <DropdownMenuRadioItem value="system">System</DropdownMenuRadioItem>
-                      <DropdownMenuRadioItem value="light">Light</DropdownMenuRadioItem>
-                      <DropdownMenuRadioItem value="dark">Dark</DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value="system">
+                        {t('settings.appearance.system')}
+                      </DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value="light">
+                        {t('settings.appearance.light')}
+                      </DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value="dark">
+                        {t('settings.appearance.dark')}
+                      </DropdownMenuRadioItem>
                     </DropdownMenuRadioGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
+
+                {i18n.locales.length > 1 && (
+                  <>
+                    <Separator />
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        className="flex min-h-12 w-full cursor-pointer items-center justify-between border-0 bg-transparent px-4 text-start text-sm font-medium text-foreground hover:bg-accent"
+                        aria-label={`${t('settings.language')}, ${languageLabel}`}
+                      >
+                        <span>{t('settings.language')}</span>
+                        <span className="text-sm text-muted-foreground">{languageLabel} ⌵</span>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuRadioGroup
+                          value={i18n.setting}
+                          onValueChange={(value) => {
+                            if (value === 'system') {
+                              i18n.setLocale('system')
+                            } else if (i18n.locales.includes(value as AppLocale)) {
+                              i18n.setLocale(value as AppLocale)
+                            }
+                          }}
+                        >
+                          <DropdownMenuRadioItem value="system">
+                            {t('settings.language.system')}
+                          </DropdownMenuRadioItem>
+                          {i18n.locales.map((code) => (
+                            <DropdownMenuRadioItem key={code} value={code}>
+                              {i18n.manifest[code]?.nativeName ?? code}
+                            </DropdownMenuRadioItem>
+                          ))}
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </>
+                )}
 
                 {feedback && (
                   <>
                     <Separator />
                     <Button
                       variant="ghost"
-                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-start"
                       onClick={() => setReporting(true)}
                     >
                       <span className="text-sm font-medium text-foreground">
-                        Report bug or feedback
+                        {t('settings.reportFeedback')}
                       </span>
-                      <span aria-hidden="true" className="text-muted-foreground">
+                      <span
+                        aria-hidden="true"
+                        className="inline-block text-muted-foreground rtl:scale-x-[-1]"
+                      >
                         ›
                       </span>
                     </Button>
@@ -237,10 +299,12 @@ export function SettingsSheet({
                   <>
                     <Button
                       variant="ghost"
-                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-start"
                       onClick={legal.openPrivacy}
                     >
-                      <span className="text-sm font-medium text-foreground">Privacy Policy</span>
+                      <span className="text-sm font-medium text-foreground">
+                        {t('settings.privacyPolicy')}
+                      </span>
                       <span aria-hidden="true" className="text-muted-foreground">
                         ↗
                       </span>
@@ -248,10 +312,12 @@ export function SettingsSheet({
                     <Separator />
                     <Button
                       variant="ghost"
-                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-start"
                       onClick={legal.openTerms}
                     >
-                      <span className="text-sm font-medium text-foreground">Terms of Use</span>
+                      <span className="text-sm font-medium text-foreground">
+                        {t('settings.termsOfUse')}
+                      </span>
                       <span aria-hidden="true" className="text-muted-foreground">
                         ↗
                       </span>
@@ -261,7 +327,7 @@ export function SettingsSheet({
                 )}
                 <Button
                   variant="ghost"
-                  className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+                  className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-start"
                   onClick={() => {
                     void One.Clipboard.setString(versionText)
                       .then((ok) => {
@@ -270,9 +336,11 @@ export function SettingsSheet({
                       .catch(() => {})
                   }}
                 >
-                  <span className="text-sm font-medium text-foreground">Version</span>
+                  <span className="text-sm font-medium text-foreground">
+                    {t('settings.version')}
+                  </span>
                   <span className="font-mono text-xs text-muted-foreground">
-                    {copiedVersion ? 'Copied' : versionText}
+                    {copiedVersion ? t('settings.copied') : versionText}
                   </span>
                 </Button>
               </Card>

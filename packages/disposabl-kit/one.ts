@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolveLocales } from "./i18n";
+import { syncI18n } from "./scripts/i18n";
 
 const nativeTargets = ["web", "android", "ios", "macos"] as const;
 const orientations = ["default", "portrait", "landscape"] as const;
@@ -29,6 +31,7 @@ type Project = {
   icon?: string;
   iconBackgroundColor?: string;
   orientation?: string;
+  locales?: string[];
   platforms?: string[];
   features?: string[];
   updates?: { runtimeVersion: string };
@@ -40,6 +43,7 @@ export type ResolveAppExtras = {
     dependencies?: readonly string[];
   };
   bunPlugins?: readonly unknown[];
+  nativePublic?: boolean | readonly string[];
 };
 
 export function resolveApp(
@@ -53,6 +57,7 @@ export function resolveApp(
     icon = "./public/app-icon.png",
     iconBackgroundColor = "#F8F5EF",
     orientation = "default",
+    locales,
     platforms = [],
     updates,
   }: Project,
@@ -72,6 +77,13 @@ export function resolveApp(
     );
   }
   const resolvedOrientation: Orientation = orientation;
+  const resolvedLocales = locales !== undefined ? resolveLocales(locales) : undefined;
+  const iosInfoPlist = resolvedLocales
+    ? {
+        CFBundleLocalizations: resolvedLocales,
+        ...(resolvedLocales[0] !== "en" ? { CFBundleDevelopmentRegion: resolvedLocales[0] } : {}),
+      }
+    : undefined;
 
   const targets = nativeTargets.filter((p) => p === "web" || platforms.includes(p));
   const apple = targets.includes("ios") || targets.includes("macos");
@@ -108,17 +120,36 @@ export function resolveApp(
         apple || android
           ? {
               reactNative: false,
+              ...(extras?.nativePublic !== undefined ? { public: extras.nativePublic as never } : {}),
               ...(android && extras?.androidModules ? { androidModules: extras.androidModules } : {}),
               app: {
                 orientation: resolvedOrientation,
                 ...(ota && { updates: ota }),
-                ...(apple && { ios: { bundleId: desktop ? macosId : id } }),
+                ...(apple && {
+                  ios: {
+                    bundleId: desktop ? macosId : id,
+                    ...(iosInfoPlist ? { infoPlist: iosInfoPlist } : {}),
+                  },
+                }),
                 ...(android && { android: { applicationId: androidId } }),
               },
             }
           : false,
     },
   } as const;
+}
+
+/**
+ * Validate `disposabl.json` locales against `apps/app/locales/*.json`, emit typed
+ * `apps/app/generated/i18n.ts` (bundling only the default locale inline), write
+ * content-hashed `apps/app/public/locales/<locale>.<hash>.json` for lazy per-user caching,
+ * and exclude `public/locales/` from native binaries so 50+ locales never bloat app size.
+ */
+export function configureI18n(project: Project, config: ImportMeta): ResolveAppExtras {
+  const result = syncI18n(project, config.dir);
+  return {
+    nativePublic: result.nativePublic,
+  };
 }
 
 // One compiles Kotlin from the app source tree. Keep Play Billing and its Gradle

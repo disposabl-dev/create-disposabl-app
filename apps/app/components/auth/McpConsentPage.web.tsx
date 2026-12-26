@@ -112,7 +112,7 @@ function ConsentCardBody({
             </CollapsibleTrigger>
             <CollapsibleContent className="pt-2.5">
               <Separator className="mb-2.5" />
-              <ul className="m-0 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+              <ul className="m-0 list-disc space-y-1 ps-4 text-xs text-muted-foreground">
                 {consent.scopes.map((scope, index) => (
                   <li key={index}>{scope}</li>
                 ))}

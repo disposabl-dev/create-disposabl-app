@@ -11,4 +11,4 @@
   cd apps/app && one verify --json
   ```
 - **Native runtime:** Verify live iOS & Android with `disposabl canvas`, and test native macOS with `one build --target macos` on Apple Silicon.
-- **Kit CLI (`disposabl-kit`):** Run `disposabl-kit --help` for built-in generators (`changelog`, `static-docs`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `eslint-config`).
+- **Kit CLI (`disposabl-kit`):** Run `disposabl-kit --help` for built-in generators (`changelog`, `static-docs`, `build-mcp-apps`, `i18n`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `eslint-config`).

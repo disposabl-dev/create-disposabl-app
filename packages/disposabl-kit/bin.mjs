@@ -11,6 +11,7 @@ const BUN_SCRIPTS = {
   changelog: 'scripts/changelog.ts',
   'check-changelog': 'scripts/check-changelog.ts',
   diagrams: 'scripts/diagrams.ts',
+  i18n: 'scripts/i18n.ts',
   'plan-release': 'scripts/plan-release.ts',
   platforms: 'scripts/platforms.ts',
   'proof-contract': 'scripts/proof-contract.ts',

@@ -18,7 +18,7 @@ export function ButtonGroupItem({ className, ...props }: ComponentProps<typeof O
   return (
     <OneGroup.Item
       className={partClassName(
-        'rounded-none first:rounded-l-lg last:rounded-r-lg not-first:-ml-px data-[orientation=vertical]:first:rounded-t-lg data-[orientation=vertical]:first:rounded-bl-none data-[orientation=vertical]:last:rounded-tr-none data-[orientation=vertical]:last:rounded-b-lg data-[orientation=vertical]:not-first:ml-0 data-[orientation=vertical]:not-first:-mt-px',
+        'rounded-none first:rounded-s-lg last:rounded-e-lg not-first:-ms-px data-[orientation=vertical]:first:rounded-t-lg data-[orientation=vertical]:first:rounded-b-none data-[orientation=vertical]:last:rounded-t-none data-[orientation=vertical]:last:rounded-b-lg data-[orientation=vertical]:not-first:ms-0 data-[orientation=vertical]:not-first:-mt-px',
         className,
       )}
       {...props}

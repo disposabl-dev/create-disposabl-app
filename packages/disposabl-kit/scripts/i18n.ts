@@ -1,0 +1,375 @@
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import {
+  extractPlaceholders,
+  extractRichTags,
+  formatValidationError,
+  getLocaleDirection,
+  getLocaleNativeName,
+  isPluralMessage,
+  resolveLocales,
+  validateCatalogs,
+  type I18nValidationResult,
+  type LocaleManifestEntry,
+  type MessageCatalog,
+  type MessageValue,
+} from '../i18n'
+import { findRepoRoot } from './markdown-utils'
+
+export type I18nProjectInput = {
+  locales?: readonly string[]
+}
+
+export type SyncI18nResult = {
+  validation: I18nValidationResult
+  manifest: Record<string, LocaleManifestEntry>
+  nativePublic: string[]
+  generatedFile: string
+}
+
+export class I18nValidationError extends Error {
+  readonly validation: I18nValidationResult
+  constructor(validation: I18nValidationResult) {
+    super(formatValidationError(validation))
+    this.name = 'I18nValidationError'
+    this.validation = validation
+  }
+}
+
+function sha256Short(content: string): string {
+  return createHash('sha256').update(content).digest('hex').slice(0, 8)
+}
+
+function writeIfChanged(filePath: string, content: string): void {
+  mkdirSync(dirname(filePath), { recursive: true })
+  if (existsSync(filePath) && readFileSync(filePath, 'utf8') === content) return
+  const tmpPath = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`
+  try {
+    writeFileSync(tmpPath, content, 'utf8')
+    renameSync(tmpPath, filePath)
+  } catch (error) {
+    rmSync(tmpPath, { force: true })
+    throw error
+  }
+}
+
+function canonicalizeCatalog(catalog: MessageCatalog): string {
+  const sorted: Record<string, MessageValue> = {}
+  for (const key of Object.keys(catalog).sort()) {
+    const val = catalog[key]
+    if (typeof val === 'string') {
+      sorted[key] = val
+    } else {
+      const sortedForms: Record<string, string> = {}
+      for (const formKey of Object.keys(val).sort()) {
+        const formVal = val[formKey as keyof typeof val]
+        if (typeof formVal === 'string') sortedForms[formKey] = formVal
+      }
+      sorted[key] = sortedForms as MessageValue
+    }
+  }
+  return JSON.stringify(sorted)
+}
+
+/**
+ * Compute positive `native.public` globs covering everything in `apps/app/public/`
+ * EXCEPT `locales/` so 50+ content-hashed locale JSON files stay on CDN and never
+ * bloat iOS/Android/macOS binaries (the default locale is already bundled inline).
+ */
+export function computeNativePublicExcludingLocales(appDir: string): string[] {
+  const publicDir = join(appDir, 'public')
+  if (!existsSync(publicDir)) return []
+  const globs: string[] = []
+  for (const entry of readdirSync(publicDir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )) {
+    if (entry.name === 'locales' || entry.name.startsWith('.')) continue
+    globs.push(entry.isDirectory() ? `${entry.name}/**` : entry.name)
+  }
+  return globs
+}
+
+function buildGeneratedModule(options: {
+  defaultLocale: string
+  locales: readonly string[]
+  defaultMessages: MessageCatalog
+  manifest: Record<string, LocaleManifestEntry>
+}): string {
+  const { defaultLocale, locales, defaultMessages, manifest } = options
+  const sortedKeys = Object.keys(defaultMessages).sort()
+
+  const localeUnion = locales.map((l) => JSON.stringify(l)).join(' | ')
+  const keyUnion = sortedKeys.length ? sortedKeys.map((k) => JSON.stringify(k)).join(' | ') : 'never'
+
+  const paramEntries: string[] = []
+  const richTagEntries: string[] = []
+
+  for (const key of sortedKeys) {
+    const val = defaultMessages[key]
+    const placeholderSet = new Set<string>()
+    const tagSet = new Set<string>()
+    let plural = false
+
+    if (typeof val === 'string') {
+      for (const p of extractPlaceholders(val).placeholders) placeholderSet.add(p)
+      for (const t of extractRichTags(val).tags) tagSet.add(t)
+    } else if (isPluralMessage(val)) {
+      plural = true
+      placeholderSet.add('count')
+      for (const formVal of Object.values(val)) {
+        if (typeof formVal !== 'string') continue
+        for (const p of extractPlaceholders(formVal).placeholders) placeholderSet.add(p)
+        for (const t of extractRichTags(formVal).tags) tagSet.add(t)
+      }
+    }
+
+    if (placeholderSet.size === 0) {
+      paramEntries.push(`  ${JSON.stringify(key)}: undefined`)
+    } else {
+      const fields = [...placeholderSet]
+        .sort()
+        .map((p) => `${JSON.stringify(p)}: ${plural && p === 'count' ? 'number' : 'string | number'}`)
+        .join('; ')
+      paramEntries.push(`  ${JSON.stringify(key)}: { ${fields} }`)
+    }
+
+    if (tagSet.size > 0) {
+      const tags = [...tagSet]
+        .sort()
+        .map((t) => JSON.stringify(t))
+        .join(' | ')
+      richTagEntries.push(`  ${JSON.stringify(key)}: ${tags}`)
+    }
+  }
+
+  return `// Auto-generated by @disposabl/kit i18n from disposabl.json + apps/app/locales/*.json.
+// Do not edit directly — update apps/app/locales/<locale>.json and run \`one check\`.
+import type { I18nConfig, LocaleManifestEntry, MessageCatalog } from '@disposabl/kit/i18n'
+
+export type AppLocale = ${localeUnion}
+
+export type AppMessageKey = ${keyUnion}
+
+export type AppMessageParams = {
+${paramEntries.join('\n')}
+}
+
+export type AppRichTags = {
+${richTagEntries.join('\n')}
+}
+
+const defaultMessages = ${JSON.stringify(defaultMessages, null, 2)} as const satisfies MessageCatalog
+
+const manifest: Readonly<Record<AppLocale, LocaleManifestEntry>> = ${JSON.stringify(manifest, null, 2)}
+
+export const appI18nConfig: I18nConfig<
+  ${JSON.stringify(defaultLocale)},
+  AppLocale,
+  typeof defaultMessages,
+  AppMessageParams,
+  AppRichTags
+> = {
+  defaultLocale: ${JSON.stringify(defaultLocale)},
+  locales: ${JSON.stringify(locales)} as readonly AppLocale[],
+  defaultMessages,
+  manifest,
+}
+`
+}
+
+export function inspectI18n(project: I18nProjectInput, appDir: string): {
+  locales: string[]
+  defaultLocale: string
+  catalogs: Record<string, unknown>
+  validation: I18nValidationResult
+} {
+  const locales = resolveLocales(project.locales)
+  const defaultLocale = locales[0]
+  const localesDir = join(appDir, 'locales')
+  const catalogs: Record<string, unknown> = {}
+  const localeFiles: Record<string, string> = {}
+
+  const repoRoot = findRepoRoot(appDir)
+  for (const locale of locales) {
+    const absPath = join(localesDir, `${locale}.json`)
+    const rel = relative(repoRoot, absPath).replaceAll('\\', '/')
+    localeFiles[locale] = rel && !rel.startsWith('..') ? rel : `locales/${locale}.json`
+    if (!existsSync(absPath)) continue
+    try {
+      catalogs[locale] = JSON.parse(readFileSync(absPath, 'utf8'))
+    } catch {
+      catalogs[locale] = '__INVALID_JSON__'
+    }
+  }
+
+  const validation = validateCatalogs({ locales, catalogs, localeFiles })
+  return { locales, defaultLocale, catalogs, validation }
+}
+
+export function syncI18n(
+  project: I18nProjectInput,
+  appDir: string,
+  options?: { emitPublic?: boolean },
+): SyncI18nResult {
+  const emitPublic = options?.emitPublic !== false
+  const { locales, defaultLocale, catalogs, validation } = inspectI18n(project, appDir)
+
+  if (!validation.ok) {
+    throw new I18nValidationError(validation)
+  }
+
+  const publicLocalesDir = join(appDir, 'public/locales')
+  const manifest: Record<string, LocaleManifestEntry> = {}
+  const expectedPublicFiles = new Set<string>()
+
+  for (const locale of locales) {
+    const catalog = catalogs[locale] as MessageCatalog
+    const canonicalJson = canonicalizeCatalog(catalog)
+    const hash = sha256Short(canonicalJson)
+    const fileName = `${locale}.${hash}.json`
+    expectedPublicFiles.add(fileName)
+
+    manifest[locale] = {
+      locale,
+      hash,
+      dir: getLocaleDirection(locale),
+      path: `/locales/${fileName}`,
+      nativeName: getLocaleNativeName(locale),
+    }
+
+    if (emitPublic) {
+      writeIfChanged(join(publicLocalesDir, fileName), canonicalJson)
+    }
+  }
+
+  if (emitPublic && existsSync(publicLocalesDir)) {
+    for (const existing of readdirSync(publicLocalesDir)) {
+      if (existing.endsWith('.json') && !expectedPublicFiles.has(existing)) {
+        rmSync(join(publicLocalesDir, existing), { force: true })
+      }
+    }
+  }
+
+  const generatedFile = join(appDir, 'generated/i18n.ts')
+  const defaultMessages = catalogs[defaultLocale] as MessageCatalog
+  const moduleSource = buildGeneratedModule({
+    defaultLocale,
+    locales,
+    defaultMessages,
+    manifest,
+  })
+  writeIfChanged(generatedFile, moduleSource)
+
+  return {
+    validation,
+    manifest,
+    nativePublic: computeNativePublicExcludingLocales(appDir),
+    generatedFile,
+  }
+}
+
+function parseCliArgs(argv: string[]): {
+  subcommand: 'check' | 'build'
+  json: boolean
+  appDir?: string
+  projectPath?: string
+} {
+  let subcommand: 'check' | 'build' = 'check'
+  let json = false
+  let appDir: string | undefined
+  let projectPath: string | undefined
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === 'check' || arg === 'build') {
+      subcommand = arg
+    } else if (arg === '--json') {
+      json = true
+    } else if (arg === '--app' && argv[i + 1]) {
+      appDir = resolve(argv[++i])
+    } else if (arg === '--project' && argv[i + 1]) {
+      projectPath = resolve(argv[++i])
+    } else if (arg === '--help' || arg === '-h') {
+      console.log(
+        `Usage: disposabl-kit i18n [check|build] [--json] [--app <apps/app>] [--project <disposabl.json>]
+
+Commands:
+  check   Validate all locales in disposabl.json against apps/app/locales/<default>.json
+  build   Validate and emit apps/app/generated/i18n.ts + hashed apps/app/public/locales/*.json
+
+Flags:
+  --json  Print machine-readable validation & missing-translation payload for agent workflows`,
+      )
+      process.exit(0)
+    }
+  }
+
+  return { subcommand, json, appDir, projectPath }
+}
+
+if (import.meta.main) {
+  const args = parseCliArgs(process.argv.slice(2))
+  const repoRoot = findRepoRoot()
+  const projectPath = args.projectPath ?? join(repoRoot, 'disposabl.json')
+  const appDir = args.appDir ?? join(repoRoot, 'apps/app')
+
+  try {
+    let project: I18nProjectInput
+    try {
+      project = JSON.parse(readFileSync(projectPath, 'utf8')) as I18nProjectInput
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`Could not read ${projectPath}: ${message}`)
+    }
+
+    if (args.subcommand === 'build') {
+      const result = syncI18n(project, appDir)
+      if (args.json) {
+        console.log(JSON.stringify({ ...result.validation, manifest: result.manifest }, null, 2))
+      } else {
+        console.log(
+          `i18n: synced ${result.validation.locales.length} locale(s) [${result.validation.locales.join(', ')}] (${result.validation.baseKeyCount} keys).`,
+        )
+      }
+      process.exit(0)
+    } else {
+      const inspected = inspectI18n(project, appDir)
+      if (args.json) {
+        console.log(JSON.stringify(inspected.validation, null, 2))
+      } else if (inspected.validation.ok) {
+        console.log(
+          `i18n check: OK (${inspected.validation.locales.join(', ')} · ${inspected.validation.baseKeyCount} keys).`,
+        )
+      } else {
+        console.error(formatValidationError(inspected.validation))
+      }
+      process.exit(inspected.validation.ok ? 0 : 1)
+    }
+  } catch (error) {
+    process.exitCode = 1
+    if (error instanceof I18nValidationError) {
+      if (args.json) {
+        console.log(JSON.stringify(error.validation, null, 2))
+      } else {
+        console.error(error.message)
+      }
+    } else {
+      const message = error instanceof Error ? error.message : String(error)
+      if (args.json) {
+        console.log(JSON.stringify({ ok: false, error: message }, null, 2))
+      } else {
+        console.error(message)
+      }
+    }
+    process.exit(1)
+  }
+}

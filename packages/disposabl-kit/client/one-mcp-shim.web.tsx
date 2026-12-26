@@ -73,9 +73,72 @@ export function useKeyboardValues() {
   return { height: 0, progress: 0, visible: 0 };
 }
 
+export function getURL(): string {
+  return typeof window !== "undefined" ? window.location.origin : "http://localhost";
+}
+
+function readBrowserLocales(): Array<{ languageTag: string; textDirection: "ltr" | "rtl" }> {
+  const tags =
+    typeof navigator !== "undefined" && Array.isArray(navigator.languages) && navigator.languages.length
+      ? navigator.languages
+      : typeof navigator !== "undefined" && navigator.language
+        ? [navigator.language]
+        : ["en-US"];
+  return tags.map((tag) => ({
+    languageTag: tag,
+    textDirection: /^(ar|he|iw|fa|ur|ps|sd|ug|yi|dv|ckb)\b/i.test(tag) ? "rtl" : "ltr",
+  }));
+}
+
+export function useLocales() {
+  const [locales, setLocales] = useState(readBrowserLocales);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onChange = () => setLocales(readBrowserLocales());
+    window.addEventListener("languagechange", onChange);
+    return () => window.removeEventListener("languagechange", onChange);
+  }, []);
+
+  return locales;
+}
+
 export const One = {
   platform,
   Platform: { OS: platform },
+  Storage: {
+    getItem(key: string): string | null {
+      try {
+        return typeof window !== "undefined" ? window.localStorage.getItem(key) : null;
+      } catch {
+        return null;
+      }
+    },
+    setItem(key: string, value: string): void {
+      try {
+        if (typeof window !== "undefined") window.localStorage.setItem(key, value);
+      } catch {
+        /* iframe/storage permissions */
+      }
+    },
+    removeItem(key: string): void {
+      try {
+        if (typeof window !== "undefined") window.localStorage.removeItem(key);
+      } catch {
+        /* iframe/storage permissions */
+      }
+    },
+  },
+  AppState: {
+    subscribe(_listener: (state: string) => void) {
+      return () => {};
+    },
+  },
+  Network: {
+    addStateListener(_listener: (state: { isConnected?: boolean }) => void) {
+      return { remove: () => {} };
+    },
+  },
   Linking: {
     async open(url: string) {
       if (openLinkDelegate) {
