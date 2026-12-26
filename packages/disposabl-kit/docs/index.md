@@ -12,7 +12,9 @@ Start with [what-to-use-when.md](./what-to-use-when.md) to pick the right guide 
 - [setup-and-theme.md](./setup-and-theme.md) — `disposabl.json`, 1024×1024 opaque PNG icon (`< 1 MB`), Tailwind v4 `globals.css`, and app-owned `components/ui/*`.
 - [design-craft.md](./design-craft.md) — Upstream theme material recipes, 15 anti-slop UI craft rules, and a 5-point pre-verify self-critique pass.
 - [native-and-games.md](./native-and-games.md) — Cross-platform native navigation (`<Tabs>`, `<Stack>`), `useAppScheme()`, platform files, and `one/game` 3D/physics rules.
-- [verify-and-ship.md](./verify-and-ship.md) — `disposabl.json`-driven `one check`, `one verify --json`, `disposabl-kit` scripts, `disposabl devices`, and `CHANGELOG.md`.
+- [workflow.md](./workflow.md) — End-to-end delivery flow: isolated `disposabl/<branch>` worktrees, preview verification, parallel CI + review, and auto-merge cleanup.
+- [code-review.md](./code-review.md) — Lightweight PR & inline code review checklist tailored to our One, Convex, Tailwind v4, and `@disposabl/kit` stack.
+- [verify-and-ship.md](./verify-and-ship.md) — `disposabl.json`-driven `one check`, `one verify --json`, `disposabl-kit` scripts, `disposabl canvas`, and `CHANGELOG.md`.
 - [publishing.md](./publishing.md) — npm Trusted Publishing setup for CLI & SDK packages (plus placeholders for app distribution flows).
 
 ## Paired Framework Docs

@@ -4,6 +4,15 @@
 
 ## 2026-12-26
 
+### Isolated worktree workflow and lightweight code review guides
+Platforms: iOS, Android, Mac, Web
+
+`@disposabl/kit` now ships built-in workflow and code review guides so agents and developers consistently ship from clean `disposabl/<branch>` worktrees, verify previews and CI in parallel with lightweight stack-grounded reviews, and continuously improve review accuracy alongside human reviewers and review bots.
+
+- Added `packages/disposabl-kit/docs/workflow.md` covering pulling latest `main`, creating `disposabl/<slug>` worktrees, verifying previews and CI in parallel with code reviews, prioritizing human feedback, auto-merging approved/low-risk PRs, and cleaning up worktrees.
+- Added `packages/disposabl-kit/docs/code-review.md` with a concise PR summary (`Confidence Score: X/5`) and inline `P0`/`P1`/`P2` review format tailored to One, React 19, Tailwind v4, Convex, state machines, and `@disposabl/kit`.
+- Wired both guides into `index.md`, `what-to-use-when.md`, `get-started.md`, and `verify-and-ship.md`, and updated `disposabl devices` references to `disposabl canvas`.
+
 ### Polished UI micro-interactions, new interactive controls, and design craft guide
 Platforms: iOS, Android, Mac, Web
 
