@@ -202,6 +202,14 @@ describe('app-owned Tailwind + one/ui components', () => {
     const rolling = readFileSync(resolve(UI_DIR, 'rolling-number.tsx'), 'utf8')
     expect(rolling).toContain('clearTimeout(timer)')
     expect(rolling).toContain('Object.is')
+    expect(rolling).toContain('whitespace-pre')
+
+    const button = readFileSync(resolve(UI_DIR, 'button.tsx'), 'utf8')
+    expect(button).toContain("variant !== 'link'")
+    expect(button).toContain('active:scale-[0.98]')
+    expect(button).toContain('disabled:active:scale-100')
+    expect(button).toContain('motion-reduce:active:scale-100')
+    expect(button).toContain('motion-reduce:transition-none')
   })
 
   test('nextRollState derives up/down ticks deterministically and handles NaN cleanly', () => {

@@ -4,6 +4,14 @@
 
 ## 2026-12-27
 
+### Tactile button press, cleaner rolling counters, and sharper design guides
+Platforms: iOS, Android, Mac, Web
+
+Buttons now respond with subtle tactile press feedback, rolling number counters preserve spacing on prefixes and suffixes, and the built-in design, motion, and mobile simulator guides include stricter quality and anti-slop rules.
+
+- Added gentle press feedback to starter buttons while respecting reduced-motion settings, and fixed prefix and suffix spacing in animated rolling numbers so adjacent units never run together.
+- Expanded the design, motion, native mobile, and verification guides with stricter copy and chart clarity standards, tuned spring presets, interruptible transition rules, native safe-area and glass tips, and live 3D simulator testing on Mac.
+
 ### Richer design standards, native simulator checks, and animated counters
 Platforms: iOS, Android, Mac, Web
 
