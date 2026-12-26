@@ -18,13 +18,17 @@ export function CheckmarkDraw({
   size = 'md',
   className,
   'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   ...props
 }: CheckmarkDrawProps) {
+  const isLabeled = Boolean(ariaLabel || ariaLabelledBy)
+
   return (
     <span
-      role={ariaLabel ? 'img' : undefined}
+      role={isLabeled ? 'img' : undefined}
       aria-label={ariaLabel}
-      aria-hidden={ariaLabel ? undefined : true}
+      aria-labelledby={ariaLabelledBy}
+      aria-hidden={isLabeled ? undefined : true}
       className={cn(
         'inline-flex shrink-0 items-center justify-center text-success',
         SIZE_CLASSES[size],
@@ -32,7 +36,7 @@ export function CheckmarkDraw({
       )}
       {...props}
     >
-      <svg className="h-full w-full" viewBox="0 0 18 18" fill="none">
+      <svg className="h-full w-full" viewBox="0 0 18 18" fill="none" aria-hidden="true">
         <path
           d="M3.5 9.5 7.25 13.25 14.5 5.25"
           stroke="currentColor"

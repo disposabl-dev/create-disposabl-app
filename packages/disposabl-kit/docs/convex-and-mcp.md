@@ -4,7 +4,7 @@ _Backend lifecycle and AI-host UI patterns pre-installed in every Disposabl app.
 
 ## 1. Convex State Machines (`@convex-dev/state-machines`)
 
-Use a state machine for any table row that moves through stages over time where allowed actions, valid fields, or deadlines depend on the stage (orders, bookings, jobs, subscriptions, approvals, previews, deployments, lobbies). Keep non-lifecycle tables (profiles, settings, logs) as plain Convex tables; if a non-machine table has a `kind`-tagged `state` field, list `"table.field"` in `notMachines` in both `convex/machines.ts` and `eslint.config.mjs`.
+Use a state machine for any table row that moves through stages over time where allowed actions, valid fields, or deadlines depend on the stage (orders, bookings, jobs, subscriptions, approvals, previews, deployments, lobbies). Keep non-lifecycle tables (profiles, settings, logs) as plain Convex tables; if a non-machine table has a `kind`-tagged `state` field, list `"table.field"` in `notMachines` in `convex/machines.ts` (and pass it to a local `packages/backend/eslint.config.mjs` extending `@disposabl/kit/eslint.config` if you customize ESLint beyond `disposabl-kit eslint-config`).
 
 1. **Tagged union schema (`packages/backend/convex/schema.ts`):**
    - Put stage-specific fields inside a required `state: v.union(v.object({ kind: v.literal("..."), ... }), ...)`.
@@ -43,10 +43,13 @@ Inside the shared `*View.tsx`, read tool data with `useMcpApp()` from `@disposab
 ```tsx
 import { useMcpApp } from '@disposabl/kit/client/mcp'
 
-export function ItemsListView({ items: itemsProp, onSelect }: Props) {
+export function ItemsListView({ items: itemsProp, onToggle }: Props) {
   const mcp = useMcpApp<Item[]>()
-  const items = itemsProp ?? mcp?.data ?? []
-  const handleSelect = onSelect ?? (mcp ? (item) => void mcp.callTool('items_get', { itemId: item._id }) : undefined)
+  const items = itemsProp ?? (Array.isArray(mcp?.data) ? mcp.data : [])
+  // Note: each `callTool` replaces `mcp.data` with its return payload — either return the
+  // refreshed `Item[]` list or narrow `mcp.data` when mixing list and detail payloads.
+  const handleToggle =
+    onToggle ?? (mcp ? (item) => void mcp.callTool('items_toggle', { itemId: item._id }) : undefined)
   return (...)
 }
 ```

@@ -25,9 +25,9 @@
   --accent-foreground: light-dark(#101a32, #faf9f6);
   --destructive: light-dark(#b42318, #f97066);
   --destructive-foreground: light-dark(#ffffff, #1a0605);
-  --success: light-dark(#15803d, #4ade80);
+  --success: light-dark(#166534, #4ade80);
   --success-foreground: light-dark(#ffffff, #052e16);
-  --warning: light-dark(#b45309, #fbbf24);
+  --warning: light-dark(#92400e, #fbbf24);
   --warning-foreground: light-dark(#ffffff, #271202);
   --info: light-dark(#1d4ed8, #60a5fa);
   --info-foreground: light-dark(#ffffff, #0b1938);
