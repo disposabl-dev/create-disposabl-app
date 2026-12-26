@@ -202,6 +202,25 @@ describe('app-owned Tailwind + one/ui components', () => {
     const rolling = readFileSync(resolve(UI_DIR, 'rolling-number.tsx'), 'utf8')
     expect(rolling).toContain('clearTimeout(timer)')
     expect(rolling).toContain('Object.is')
+    expect(rolling).toContain('<span className="whitespace-pre">{prefix}</span>')
+    expect(rolling).toContain('<span className="whitespace-pre">{suffix}</span>')
+
+    const button = readFileSync(resolve(UI_DIR, 'button.tsx'), 'utf8')
+    expect(button).toContain("variant !== 'link'")
+    expect(button).toContain('active:opacity-80')
+    expect(button).toContain('disabled:opacity-50 data-[disabled]:opacity-50')
+    expect(button).toContain('disabled:active:opacity-50')
+    expect(button).toContain('data-[disabled]:active:opacity-50')
+    expect(button).toContain('motion-reduce:transition-none')
+    expect(button).not.toContain('active:scale-')
+
+    const copyButton = readFileSync(resolve(UI_DIR, 'copy-button.tsx'), 'utf8')
+    expect(copyButton).not.toContain('transition-colors')
+    expect(copyButton).toContain('group-active/copy:scale-[0.96]')
+    expect(copyButton).toContain('motion-reduce:group-active/copy:scale-100')
+
+    expect(holdButton).toContain('group-data-[holding]/hold:scale-[0.97]')
+    expect(holdButton).toContain('motion-reduce:group-data-[holding]/hold:scale-100')
   })
 
   test('nextRollState derives up/down ticks deterministically and handles NaN cleanly', () => {
