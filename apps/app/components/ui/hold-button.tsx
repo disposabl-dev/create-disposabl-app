@@ -1,12 +1,6 @@
 import { One } from 'one'
 import { Button as OneButton } from 'one/ui'
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ComponentProps,
-} from 'react'
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
 import { cn, partClassName } from '../../lib/utils'
 import { buttonVariants, type ButtonSize, type ButtonVariant } from './button'
 
@@ -122,10 +116,7 @@ export function HoldButton({
     startHold()
   }
 
-  function handlePointerEnd(
-    handler: OneButtonProps['onPointerUp'],
-    event: ButtonPointerEvent,
-  ) {
+  function handlePointerEnd(handler: OneButtonProps['onPointerUp'], event: ButtonPointerEvent) {
     handler?.(event)
     cancelHold()
   }
@@ -152,11 +143,7 @@ export function HoldButton({
   }
 
   const label =
-    confirmed && confirmedLabel
-      ? confirmedLabel
-      : holding && holdingLabel
-        ? holdingLabel
-        : children
+    confirmed && confirmedLabel ? confirmedLabel : holding && holdingLabel ? holdingLabel : children
 
   return (
     <OneButton
