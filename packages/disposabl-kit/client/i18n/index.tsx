@@ -305,6 +305,7 @@ export function I18nProvider<
   const deviceLocales = useLocales()
   const [hydrated, setHydrated] = useState(One.platform !== 'web')
   const [retryCount, setRetryCount] = useState(0)
+  const [failedKey, setFailedKey] = useState<string | null>(null)
   const [setting, setSettingState] = useState<LocaleSetting<TLocale>>(() => {
     if (One.platform === 'web') return 'system'
     const stored = readStorage(SETTING_STORAGE_KEY)
@@ -377,8 +378,11 @@ export function I18nProvider<
     applyDocumentDirection(effectiveLocale, dir)
   }, [effectiveLocale, dir])
 
+  const targetCacheKey = manifestEntry ? `${resolvedLocale}:${manifestEntry.hash}` : null
+
   useEffect(() => {
     if (resolvedLocale === config.defaultLocale) {
+      setFailedKey(null)
       setLoaded({
         locale: config.defaultLocale,
         hash: config.manifest[config.defaultLocale as unknown as TLocale]?.hash ?? '',
@@ -389,18 +393,24 @@ export function I18nProvider<
 
     const entry = config.manifest[resolvedLocale]
     if (!entry) return
+    const key = `${resolvedLocale}:${entry.hash}`
 
     // 1. Check single-slot local cache first (instant offline hit).
     const cached = readCachedLocale(resolvedLocale, entry.hash)
     if (cached) {
+      setFailedKey(null)
       setLoaded({ locale: resolvedLocale, hash: entry.hash, messages: cached })
       return
     }
 
     // 2. Cache miss: fetch ONLY this user's 1 content-hashed locale JSON from CDN/origin.
     const origin = resolveLocaleAssetOrigin(site)
-    if (One.platform !== 'web' && !origin) return
+    if (One.platform !== 'web' && !origin) {
+      setFailedKey(key)
+      return
+    }
 
+    setFailedKey(null)
     let cancelled = false
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined
     const url = `${origin}${entry.path}`
@@ -415,10 +425,13 @@ export function I18nProvider<
         if (cancelled) return
         const messages = data as MessageCatalog
         writeCachedLocale({ locale: resolvedLocale, hash: entry.hash, messages })
+        setFailedKey(null)
         setLoaded({ locale: resolvedLocale, hash: entry.hash, messages })
       })
       .catch(() => {
+        if (cancelled) return
         // Offline on first launch: stay gracefully on bundled defaultMessages until reconnect/retry.
+        setFailedKey(key)
       })
 
     return () => {
@@ -428,23 +441,29 @@ export function I18nProvider<
   }, [config.defaultLocale, config.defaultMessages, config.manifest, resolvedLocale, retryCount, site])
 
   const retry = useCallback(() => {
+    setFailedKey(null)
     setRetryCount((n) => n + 1)
   }, [])
 
-  // Automatically retry a failed/offline catalog download on reconnect or foreground resume.
+  // Only attach reconnect/foreground retry listeners AFTER a fetch actually fails so
+  // initial One.Network.addStateListener() emissions never abort an in-flight download.
   useEffect(() => {
-    if (ready) return
+    if (ready || !targetCacheKey || failedKey !== targetCacheKey) return
     const cleanups: Array<() => void> = []
+
+    const triggerRetry = () => {
+      setFailedKey(null)
+      setRetryCount((n) => n + 1)
+    }
 
     if (One.platform === 'web') {
       if (typeof window !== 'undefined') {
-        const onOnline = () => setRetryCount((n) => n + 1)
-        window.addEventListener('online', onOnline)
-        cleanups.push(() => window.removeEventListener('online', onOnline))
+        window.addEventListener('online', triggerRetry)
+        cleanups.push(() => window.removeEventListener('online', triggerRetry))
       }
       if (typeof document !== 'undefined') {
         const onVisible = () => {
-          if (document.visibilityState === 'visible') setRetryCount((n) => n + 1)
+          if (document.visibilityState === 'visible') triggerRetry()
         }
         document.addEventListener('visibilitychange', onVisible)
         cleanups.push(() => document.removeEventListener('visibilitychange', onVisible))
@@ -452,7 +471,7 @@ export function I18nProvider<
     } else {
       try {
         const unsubApp = One.AppState?.subscribe((state) => {
-          if (state === 'active') setRetryCount((n) => n + 1)
+          if (state === 'active') triggerRetry()
         })
         if (typeof unsubApp === 'function') cleanups.push(unsubApp)
       } catch {
@@ -460,7 +479,7 @@ export function I18nProvider<
       }
       try {
         const subNet = One.Network?.addStateListener((state) => {
-          if (state?.isConnected) setRetryCount((n) => n + 1)
+          if (state?.isConnected) triggerRetry()
         })
         if (subNet && typeof subNet.remove === 'function') {
           cleanups.push(() => subNet.remove())
@@ -473,20 +492,26 @@ export function I18nProvider<
     return () => {
       for (const fn of cleanups) fn()
     }
-  }, [ready])
+  }, [failedKey, ready, targetCacheKey])
 
   const setLocale = useCallback(
     (next: LocaleSetting<TLocale>) => {
       if (next === 'system') {
         removeStorage(SETTING_STORAGE_KEY)
         setSettingState('system')
-        if (!ready) setRetryCount((n) => n + 1)
+        if (!ready) {
+          setFailedKey(null)
+          setRetryCount((n) => n + 1)
+        }
         return
       }
       if (!config.locales.includes(next)) return
       writeStorage(SETTING_STORAGE_KEY, next)
       setSettingState(next)
-      if (!ready) setRetryCount((n) => n + 1)
+      if (!ready) {
+        setFailedKey(null)
+        setRetryCount((n) => n + 1)
+      }
     },
     [config.locales, ready],
   )

@@ -484,6 +484,7 @@ type KeyMeta = {
   requiredPerFormPlaceholders: string[]
   tags: string[]
   requiredPerFormTags: string[]
+  exactOverrides: Record<string, { placeholders: string[]; tags: string[] }>
   source: MessageValue
 }
 
@@ -611,6 +612,7 @@ export function validateCatalogs(options: {
         requiredPerFormPlaceholders: placeholders,
         tags,
         requiredPerFormTags: tags,
+        exactOverrides: {},
         source: value,
       })
       continue
@@ -621,6 +623,7 @@ export function validateCatalogs(options: {
       const tagUnion = new Set<string>()
       const perFormPlaceholders: Array<Set<string>> = []
       const perFormTags: Array<Set<string>> = []
+      const exactOverrides: Record<string, { placeholders: string[]; tags: string[] }> = {}
       let validObject = true
 
       for (const [formKey, formValue] of Object.entries(value)) {
@@ -673,6 +676,11 @@ export function validateCatalogs(options: {
         if (baseRequiredPlurals.includes(formKey as PluralCategory)) {
           perFormPlaceholders.push(new Set(placeholders))
           perFormTags.push(new Set(tags))
+        } else if (EXACT_PLURAL_KEY_RE.test(formKey)) {
+          exactOverrides[formKey] = {
+            placeholders: placeholders.filter((p) => p !== 'count'),
+            tags,
+          }
         }
       }
 
@@ -708,6 +716,7 @@ export function validateCatalogs(options: {
           requiredPerFormPlaceholders,
           tags: [...tagUnion].sort(),
           requiredPerFormTags,
+          exactOverrides,
           source: value,
         })
       }
@@ -924,6 +933,9 @@ export function validateCatalogs(options: {
           continue
         }
 
+        const isExactOverride = EXACT_PLURAL_KEY_RE.test(formKey)
+        const baseExact = isExactOverride ? meta.exactOverrides[formKey] : undefined
+
         const { placeholders, malformed: badBraces } = extractPlaceholders(formVal)
         if (badBraces) {
           issues.push({
@@ -944,9 +956,10 @@ export function validateCatalogs(options: {
               message: `Unknown placeholder(s) [${unknown.join(', ')}] in ${file} key "${key}.${formKey}".`,
             })
           }
-          const missingInForm = meta.requiredPerFormPlaceholders.filter(
-            (p) => !placeholders.includes(p),
-          )
+          const requiredForThisForm = isExactOverride
+            ? (baseExact?.placeholders ?? [])
+            : meta.requiredPerFormPlaceholders
+          const missingInForm = requiredForThisForm.filter((p) => !placeholders.includes(p))
           if (missingInForm.length) {
             issues.push({
               code: 'placeholder_mismatch',
@@ -981,7 +994,10 @@ export function validateCatalogs(options: {
               message: `Unknown rich tag(s) [${unknownTags.join(', ')}] in ${file} key "${key}.${formKey}".`,
             })
           }
-          const missingTagsInForm = meta.requiredPerFormTags.filter((t) => !tags.includes(t))
+          const requiredTagsForThisForm = isExactOverride
+            ? (baseExact?.tags ?? [])
+            : meta.requiredPerFormTags
+          const missingTagsInForm = requiredTagsForThisForm.filter((t) => !tags.includes(t))
           if (missingTagsInForm.length) {
             issues.push({
               code: 'tag_mismatch',

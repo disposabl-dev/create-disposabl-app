@@ -18,18 +18,19 @@ export function LanguagePicker({
   const i18n = useI18n()
   if (i18n.locales.length <= 1) return null
 
-  const currentLabel =
+  const activeLabel = i18n.manifest[i18n.locale]?.nativeName ?? i18n.locale
+  const ariaCurrentLabel =
     i18n.setting === 'system'
-      ? i18n.t('settings.language.system')
-      : (i18n.manifest[i18n.setting]?.nativeName ?? i18n.setting)
+      ? `${i18n.t('settings.language.system')} (${activeLabel})`
+      : activeLabel
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         className={buttonVariants({ variant, size })}
-        aria-label={`${i18n.t('settings.language')}, ${currentLabel}`}
+        aria-label={`${i18n.t('settings.language')}, ${ariaCurrentLabel}`}
       >
-        <span>{currentLabel}</span>
+        <span>{activeLabel}</span>
         <span aria-hidden="true" className="text-xs text-muted-foreground">
           ⌵
         </span>

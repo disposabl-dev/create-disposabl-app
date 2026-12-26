@@ -177,22 +177,25 @@ describe('fail-closed catalog validation', () => {
     expect(res.missingByLocale).toEqual({})
   })
 
-  test('enforces per-form placeholder and rich-tag parity on plural keys while keeping {{count}} optional per form', () => {
+  test('enforces per-form placeholder and rich-tag parity on regular plural forms while comparing =n overrides against source =n', () => {
     const pluralBase = {
       'folder.files': {
+        '=0': 'No files',
         one: 'One file in <bdi>{{folder}}</bdi>',
         other: '{{count}} files in <bdi>{{folder}}</bdi>',
       },
     }
 
-    // Dropping {{folder}} or <bdi> from only one plural form must fail even if present in `other`.
+    // Dropping {{folder}} or <bdi> from only one regular plural form must fail even if present in `other`.
     const droppedInOne = validateCatalogs({
       locales: ['en', 'es'],
       catalogs: {
         en: pluralBase,
         es: {
           'folder.files': {
+            '=0': 'Sin archivos',
             one: 'Un archivo',
+            many: '{{count}} de archivos en <bdi>{{folder}}</bdi>',
             other: '{{count}} archivos en <bdi>{{folder}}</bdi>',
           },
         },
@@ -202,7 +205,7 @@ describe('fail-closed catalog validation', () => {
     expect(droppedInOne.issues.some((i) => i.code === 'placeholder_mismatch')).toBe(true)
     expect(droppedInOne.issues.some((i) => i.code === 'tag_mismatch')).toBe(true)
 
-    // Keeping {{folder}} and <bdi> in every form while omitting {{count}} from `one` passes.
+    // Faithful `=0` override omitting {{folder}}/<bdi> (matching source `=0`) passes while regular forms keep them.
     // Note: CLDR Spanish (`es`) requires `one`, `many`, and `other`.
     const validEs = validateCatalogs({
       locales: ['en', 'es'],
@@ -210,6 +213,7 @@ describe('fail-closed catalog validation', () => {
         en: pluralBase,
         es: {
           'folder.files': {
+            '=0': 'Sin archivos',
             one: 'Un archivo en <bdi>{{folder}}</bdi>',
             many: '{{count}} de archivos en <bdi>{{folder}}</bdi>',
             other: '{{count}} archivos en <bdi>{{folder}}</bdi>',
