@@ -34,10 +34,8 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      - run: bun install --frozen-lockfile
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run --cwd packages/disposabl-kit lint
       - run: bun test packages/disposabl-kit/tests
       - name: Bump version from changes since last npm release

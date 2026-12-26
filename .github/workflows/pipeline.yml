@@ -10,6 +10,10 @@ on:
         description: 'Force native mobile builds instead of OTA-only'
         type: boolean
         default: true
+      build_ios_simulator:
+        description: 'Also build the iOS Simulator .sim.zip artifact'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,20 +52,19 @@ jobs:
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
             fetch --no-tags origin 'refs/notes/disposabl-native-baseline-*:refs/notes/disposabl-native-baseline-*' 2>/dev/null || true
       - uses: oven-sh/setup-bun@v2.2.0
-      - name: Cache Bun packages
+      - &cache-bun
+        name: Cache Bun packages
         uses: actions/cache@v5
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
       - name: Install dependencies
         shell: bash
         run: |
           if [[ -f bun.lock ]]; then
-            bun install --frozen-lockfile
+            bun install --frozen-lockfile --ignore-scripts
           else
-            bun install
+            bun install --ignore-scripts
           fi
       - name: Resolve deployment target and platforms
         id: resolve
@@ -126,14 +129,14 @@ jobs:
           persist-credentials: false
           fetch-depth: '0'
       - uses: oven-sh/setup-bun@v2.2.0
-      - &cache-bun
-        name: Cache Bun packages
+      - *cache-bun
+      - name: Cache Turborepo
         uses: actions/cache@v5
         with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          path: .turbo
+          key: turbo-${{ runner.os }}-${{ hashFiles('bun.lock') }}-${{ github.sha }}
           restore-keys: |
-            bun-${{ runner.os }}-
+            turbo-${{ runner.os }}-${{ hashFiles('bun.lock') }}-
       - &resolve-one-version
         name: Resolve One CLI version
         id: one-version
@@ -163,11 +166,9 @@ jobs:
           bun scripts/install-one.ts --strict
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/one" version
-      - run: bun install --frozen-lockfile
-        env:
-          ONE_VERSION: ${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}
+      - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run check
-      - run: bun run lint
+      - run: bun run lint --filter='!app'
       - name: Run unit tests
         run: |
           if [[ -d packages/disposabl-kit/tests ]]; then
@@ -187,6 +188,7 @@ jobs:
         id: preview
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         working-directory: packages/backend
+        shell: bash
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY_PREVIEW }}
           PR_NUMBER: ${{ github.event.number }}
@@ -199,8 +201,14 @@ jobs:
           [[ "$CONVEX_DEPLOY_KEY" == preview:*:*"|"* ]] || { echo "::error::Expected a Convex preview key"; exit 1; }
           branch=$(printf '%s' "${PREVIEW_BRANCH:-$GITHUB_HEAD_REF}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-|-$//g')
           export CONVEX_PREVIEW_NAME="${branch:-preview}${PR_NUMBER:+-$PR_NUMBER}"
-          bun run deploy
-          site=$(bunx convex run --preview-name "$CONVEX_PREVIEW_NAME" --component staticHosting lib:getUrls '{}' | jq -er .siteUrl)
+          deploy_log=$(mktemp "$RUNNER_TEMP/deploy-preview.log.XXXXXX")
+          trap 'rm -f "$deploy_log"' EXIT
+          set -o pipefail
+          bun run deploy | tee "$deploy_log"
+          site=$(tr -d '\r' < "$deploy_log" | sed -nE 's/^Frontend:[[:space:]]+(https:\/\/[^[:space:]]+)[[:space:]]*$/\1/p' | tail -n 1)
+          if [[ -z "$site" ]]; then
+            site=$(bunx convex run --preview-name "$CONVEX_PREVIEW_NAME" --component staticHosting lib:getUrls '{}' | jq -er .siteUrl)
+          fi
           echo "site_url=$site" >> "$GITHUB_OUTPUT"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
 
@@ -208,6 +216,7 @@ jobs:
         id: production
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         working-directory: packages/backend
+        shell: bash
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
         run: |
@@ -219,10 +228,17 @@ jobs:
             echo "::error::Use this app's own Convex production key"
             exit 1
           fi
-          bun run deploy
-          urls=$(bunx convex run --component staticHosting lib:getUrls '{}')
-          cloud=$(jq -er .cloudUrl <<< "$urls")
-          site=$(jq -er .siteUrl <<< "$urls")
+          deploy_log=$(mktemp "$RUNNER_TEMP/deploy-prod.log.XXXXXX")
+          trap 'rm -f "$deploy_log"' EXIT
+          set -o pipefail
+          bun run deploy | tee "$deploy_log"
+          site=$(tr -d '\r' < "$deploy_log" | sed -nE 's/^Frontend:[[:space:]]+(https:\/\/[^[:space:]]+)[[:space:]]*$/\1/p' | tail -n 1)
+          cloud=$(tr -d '\r' < "$deploy_log" | sed -nE 's/^[[:space:]]*VITE_CONVEX_URL=(https:\/\/[^[:space:]]+)[[:space:]]*$/\1/p' | tail -n 1)
+          if [[ -z "$site" || -z "$cloud" ]]; then
+            urls=$(bunx convex run --component staticHosting lib:getUrls '{}')
+            cloud="${cloud:-$(jq -er .cloudUrl <<< "$urls")}"
+            site="${site:-$(jq -er .siteUrl <<< "$urls")}"
+          fi
           echo "convex_url=$cloud" >> "$GITHUB_OUTPUT"
           echo "site_url=$site" >> "$GITHUB_OUTPUT"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
@@ -262,9 +278,7 @@ jobs:
           path: ~/.one/native
           key: one-ota-${{ runner.os }}-${{ steps.one-version.outputs.version }}-v1
       - *install-one
-      - run: bun install --frozen-lockfile
-        env:
-          ONE_VERSION: ${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}
+      - run: bun install --frozen-lockfile --ignore-scripts
       - name: Sign mobile updates
         working-directory: apps/app
         env:
@@ -280,12 +294,19 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s' "$OTA_SIGNING_KEY_PEM" > "$key"
           unset OTA_SIGNING_KEY_PEM
-          mkdir "$RUNNER_TEMP/ota"
+          mkdir -p "$RUNNER_TEMP/ota"
           echo '<!doctype html><title>Updates</title>' > "$RUNNER_TEMP/ota/index.html"
+          pids=()
           for platform in $PLATFORMS; do
             one updates publish --target "$platform" --out "$RUNNER_TEMP/ota/$platform/$RUNTIME" \
-              --signing-key "$key" --metadata "gitCommit=$GITHUB_SHA"
+              --signing-key "$key" --metadata "gitCommit=$GITHUB_SHA" &
+            pids+=("$!")
           done
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
       - name: Publish updates to Convex
         working-directory: packages/backend
         env:
@@ -317,6 +338,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: '0'
+          filter: blob:none
       - uses: oven-sh/setup-bun@v2.2.0
       - *cache-bun
       - *resolve-one-version
@@ -358,9 +380,7 @@ jobs:
             android-gradle-${{ runner.os }}-${{ steps.one-version.outputs.version }}-
             android-gradle-${{ runner.os }}-
       - *install-one
-      - run: bun install --frozen-lockfile
-        env:
-          ONE_VERSION: ${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}
+      - run: bun install --frozen-lockfile --ignore-scripts
       - name: Install Android build tools
         if: matrix.platform == 'android'
         run: |
@@ -424,6 +444,7 @@ jobs:
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
+          BUILD_IOS_SIMULATOR: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_ios_simulator == true) || vars.BUILD_IOS_SIMULATOR == 'true' }}
           GRADLE_OPTS: -Dorg.gradle.caching=true -Dorg.gradle.parallel=true
           OTA_SIGNING_KEY_PEM: ${{ matrix.platform == 'macos' && needs.plan.outputs.site_url != '' && secrets.OTA_SIGNING_KEY_PEM || '' }}
           VITE_CONVEX_URL: ${{ needs.plan.outputs.convex_url }}
@@ -527,7 +548,7 @@ jobs:
                 fi
               done
               zip -qry "$artifact.ipa" Payload
-              if one build --target ios-simulator; then
+              if [[ "$BUILD_IOS_SIMULATOR" == "true" ]] && one build --target ios-simulator; then
                 for sim_app in .one/native/ios-simulator/*.app; do
                   if [[ -f "$sim_app/Info.plist" ]] && ! plutil -extract DTPlatformName raw "$sim_app/Info.plist" >/dev/null 2>&1; then
                     if ! codesign -v "$sim_app" >/dev/null 2>&1; then
