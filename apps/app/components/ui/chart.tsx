@@ -498,9 +498,8 @@ export function BarChart({
   const barW = Math.min(40, Math.min(slotW * 0.85, Math.max(1.5, slotW * 0.62)))
   const barRx = Math.min(4, barW / 2)
   const descendingTicks = [...scale.ticks].reverse()
-  const visibleLabelSet = new Set(
-    data.length <= 7 ? data.map((_, i) => i) : computeAxisLabelIndices(data.length, 5),
-  )
+  const compactLabels = data.length <= 7
+  const sparseLabelSet = compactLabels ? null : new Set(computeAxisLabelIndices(data.length, 5))
 
   const total = values.reduce((sum, v) => sum + v, 0)
   const activeDatum = activeIndex !== null ? data[activeIndex] : null
@@ -612,38 +611,52 @@ export function BarChart({
 
         <div className="flex items-center gap-2.5">
           <span aria-hidden="true" className="w-12 shrink-0" />
-          <div className="flex min-w-0 flex-1 items-center">
-            {data.map((datum, idx) => {
-              const showLabel = visibleLabelSet.has(idx)
-              const edgeAlign =
-                data.length === 1
-                  ? 'justify-center'
-                  : idx === 0
+          {compactLabels ? (
+            <div className="flex min-w-0 flex-1 items-start gap-1">
+              {data.map((datum, idx) => (
+                <span
+                  key={`${datum.label}-${idx}`}
+                  className={cn(
+                    'min-w-0 flex-1 text-center text-xs leading-tight wrap-anywhere',
+                    activeIndex === idx ? 'font-medium text-foreground' : 'text-muted-foreground',
+                  )}
+                >
+                  {datum.label}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center">
+              {data.map((datum, idx) => {
+                const showLabel = sparseLabelSet!.has(idx)
+                const edgeAlign =
+                  idx === 0
                     ? 'justify-start'
                     : idx === data.length - 1
                       ? 'justify-end'
                       : 'justify-center'
-              return (
-                <div
-                  key={`${datum.label}-${idx}`}
-                  className={cn('flex min-w-0 flex-1 overflow-visible', edgeAlign)}
-                >
-                  {showLabel ? (
-                    <span
-                      className={cn(
-                        'whitespace-nowrap text-xs leading-tight',
-                        activeIndex === idx
-                          ? 'font-medium text-foreground'
-                          : 'text-muted-foreground',
-                      )}
-                    >
-                      {datum.label}
-                    </span>
-                  ) : null}
-                </div>
-              )
-            })}
-          </div>
+                return (
+                  <div
+                    key={`${datum.label}-${idx}`}
+                    className={cn('flex min-w-0 flex-1 overflow-visible', edgeAlign)}
+                  >
+                    {showLabel ? (
+                      <span
+                        className={cn(
+                          'text-xs leading-tight whitespace-nowrap',
+                          activeIndex === idx
+                            ? 'font-medium text-foreground'
+                            : 'text-muted-foreground',
+                        )}
+                      >
+                        {datum.label}
+                      </span>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
       </div>
     </ChartFrame>
