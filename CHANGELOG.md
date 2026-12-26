@@ -4,6 +4,14 @@
 
 ## 2026-12-27
 
+### Built-in charts, smooth expanding sections, and cleaner component styling rules
+Platforms: iOS, Android, Mac, Web
+
+New apps now start with built-in bar, line, donut, and activity heatmap charts that work across every platform, smoother expanding sections and status text swaps, and clearer styling guidance for right-to-left languages.
+
+- Added portable interactive bar, line, donut, and heatmap charts with clean numeric scales and tap-to-inspect readouts that adapt automatically to light and dark themes.
+- Upgraded accordion and collapsible sections with smooth height reveal transitions, added a subtle reduced-motion-safe text transition for status changes, and documented variant-first component customization and logical spacing for right-to-left layouts.
+
 ### Tactile button press, cleaner rolling counters, and sharper design guides
 Platforms: iOS, Android, Mac, Web
 

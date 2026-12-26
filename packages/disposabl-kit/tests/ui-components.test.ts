@@ -2,6 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { cn, partClassName } from '../../../apps/app/lib/utils'
+import {
+  buildAreaPath,
+  buildDonutArcs,
+  buildLinePath,
+  computeHeatmapLevels,
+  computeScale,
+} from '../../../apps/app/components/ui/chart'
 import { nextRollState } from '../../../apps/app/components/ui/rolling-number'
 
 const ROOT = resolve(import.meta.dir, '../../..')
@@ -44,6 +51,7 @@ const DISPLAY_COMPONENTS = [
   'avatar.tsx',
   'badge.tsx',
   'card.tsx',
+  'chart.tsx',
   'checkmark-draw.tsx',
   'rolling-number.tsx',
   'separator.tsx',
@@ -67,7 +75,7 @@ describe('app-owned Tailwind + one/ui components', () => {
     }
   })
 
-  test('ships all 37 expected UI primitives with zero inline styles or non-One UI libraries', () => {
+  test('ships all 38 expected UI primitives with zero inline styles or non-One UI libraries', () => {
     const expected = [...ONE_UI_COMPONENTS, ...DISPLAY_COMPONENTS].sort()
     const actual = readdirSync(UI_DIR).sort()
     expect(actual).toEqual(expected)
@@ -221,6 +229,72 @@ describe('app-owned Tailwind + one/ui components', () => {
 
     expect(holdButton).toContain('group-data-[holding]/hold:scale-[0.97]')
     expect(holdButton).toContain('motion-reduce:group-data-[holding]/hold:scale-100')
+
+    for (const disclosureFile of ['accordion.tsx', 'collapsible.tsx']) {
+      const src = readFileSync(resolve(UI_DIR, disclosureFile), 'utf8')
+      expect(src).toContain('grid-rows-[1fr]')
+      expect(src).toContain('starting:grid-rows-[0fr]')
+      expect(src).toContain('data-[closed]:grid-rows-[0fr]')
+      expect(src).toContain('data-[closed]:invisible')
+      expect(src).toContain('motion-reduce:transition-none')
+    }
+  })
+
+  test('chart geometry helpers produce clean scales, paths, donut arcs, and heatmap tiers', () => {
+    expect(computeScale([])).toEqual({ min: 0, max: 1, ticks: [0, 1] })
+    expect(computeScale([0, 0, Number.NaN])).toEqual({ min: 0, max: 1, ticks: [0, 1] })
+
+    const posScale = computeScale([12, 47, 83], { ticks: 4 })
+    expect(posScale.min).toBe(0)
+    expect(posScale.max).toBeGreaterThanOrEqual(83)
+    expect(posScale.ticks.length).toBeGreaterThanOrEqual(2)
+    expect(posScale.ticks[0]).toBe(0)
+
+    const negScale = computeScale([-18, 22], { ticks: 4 })
+    expect(negScale.min).toBeLessThanOrEqual(-18)
+    expect(negScale.max).toBeGreaterThanOrEqual(22)
+
+    expect(buildLinePath([])).toBe('')
+    expect(
+      buildLinePath([
+        { x: 10, y: 20 },
+        { x: 30, y: 5 },
+      ]),
+    ).toBe('M 10.00 20.00 L 30.00 5.00')
+    expect(
+      buildAreaPath(
+        [
+          { x: 10, y: 20 },
+          { x: 30, y: 5 },
+        ],
+        100,
+      ),
+    ).toBe('M 10.00 20.00 L 30.00 5.00 L 30.00 100.00 L 10.00 100.00 Z')
+
+    const zeroArcs = buildDonutArcs([{ value: 0 }, { value: -5 }], 50)
+    expect(zeroArcs.every((a) => a.empty && a.share === 0)).toBe(true)
+
+    const singleArc = buildDonutArcs([{ value: 42 }], 50, 6)
+    expect(singleArc[0]?.share).toBe(1)
+    expect(singleArc[0]?.length).toBeCloseTo(2 * Math.PI * 50, 2)
+
+    const multiArcs = buildDonutArcs([{ value: 75 }, { value: 25 }], 50, 4)
+    expect(multiArcs[0]?.share).toBeCloseTo(0.75, 5)
+    expect(multiArcs[1]?.share).toBeCloseTo(0.25, 5)
+    expect(multiArcs[0]!.length).toBeGreaterThan(multiArcs[1]!.length)
+
+    expect(computeHeatmapLevels([{ value: 0 }, { value: 0 }])).toEqual([0, 0])
+    expect(
+      computeHeatmapLevels([
+        { value: 0 },
+        { value: -2 },
+        { value: 1 },
+        { value: 2 },
+        { value: 3 },
+        { value: 4 },
+        { value: Number.NaN },
+      ]),
+    ).toEqual([0, 0, 1, 2, 3, 4, 0])
   })
 
   test('nextRollState derives up/down ticks deterministically and handles NaN cleanly', () => {
