@@ -4,14 +4,16 @@ _How agents and developers ship changes safely in an isolated worktree without t
 
 ## 1. Pull `main` and create an isolated worktree
 
-Never edit files directly in the main checkout. Always fetch the latest `origin/main` and branch onto a clean `disposabl/<branch-name>` worktree:
+- **Repos with a remote `main` (default):** Never edit files directly in the main checkout. Fetch the latest `origin/main`, branch into a clean `disposabl/<slug>` worktree, and install dependencies (use `--frozen-lockfile` when `bun.lock` is committed):
 
 ```sh
 git fetch origin main
 git worktree add ../<repo>-<slug> -b disposabl/<slug> origin/main
 cd ../<repo>-<slug>
-bun install --frozen-lockfile
+[ -f bun.lock ] && bun install --frozen-lockfile || bun install
 ```
+
+- **Brand-new local-only projects (`bun create disposabl-app` before provisioning a remote):** Keep working locally with `bun install` and local verification until a Git remote `main` and lockfile exist.
 
 Keep each branch focused on one clear change. When fixing a tracked GitHub issue, include `Fixes #<number>` in the PR body.
 
@@ -35,11 +37,11 @@ git push -u origin HEAD
 gh pr create --base main --title "<type>: <concise title>" --body "<summary>"
 ```
 
-Opening the PR triggers CI checks, the automatic preview deployment, and any configured review bots (such as Greptile). **While CI runs, do not sit idle — work in parallel:**
+Opening the PR triggers CI checks, optional preview deployment (same-repo PRs with `CONVEX_DEPLOY_KEY_PREVIEW` configured), and any configured review bots (such as Greptile). **While CI runs, do not sit idle — work in parallel:**
 
-1. **Verify the preview** once the preview URL is ready (confirm the changed route/flow works cleanly without touching the main checkout).
+1. **Verify the preview (with local fallback):** When CI publishes a preview URL, verify the changed route/flow against it without touching the main checkout. For forks or repos without `CONVEX_DEPLOY_KEY_PREVIEW` configured (where the deploy step succeeds without publishing a URL), rely on local `one dev` / `one verify --json` + `disposabl canvas` verification instead of waiting for a preview URL.
 2. **Run a Disposabl code review** in parallel with Greptile and other review bots using [code-review.md](./code-review.md) — post concise inline code comments and a PR summary comment.
-3. **Wait for CI and reviews** using reactive watches (`gh pr checks <pr> --watch` or your agent harness's PR watch tool; never busy-poll or sleep).
+3. **Wait for both CI checks and PR reviews:** `gh pr checks <pr> --watch` only watches check runs, not PR reviews from humans or bots like Greptile. Use your agent harness's PR watch tool (or `gh event listen` / `gh pr view <pr> --json reviews,reviewDecision,comments`) to confirm every configured reviewer has reviewed the current head SHA (never busy-poll or sleep). If no external review bot is installed on the repo, rely on Disposabl's fresh-context review; if an installed bot (e.g. Greptile) stalls past ~5 minutes without posting on `headSha`, retrigger or proceed only if the PR is low-risk and Disposabl's fresh-context review + CI are green (otherwise hold for human review).
 
 ## 4. Address comments and fix CI issues
 
@@ -49,20 +51,23 @@ Resolve feedback in strict priority order:
 2. **CI failures and `P0`/`P1` findings:** Fix failing checks, type/lint/test errors, and real bugs raised by Disposabl code review, Greptile, or other bots.
 3. **Lightweight `P2` findings:** Fix clean, low-effort edge cases; if a bot comment is factually wrong against the live spec or code, reply concisely with evidence and move on.
 
-Push updates to the same `disposabl/<branch-name>` branch and re-verify until CI is green (cap autonomous repair loops at 2–3 focused pushes before escalating to a human).
+Push updates to the same `disposabl/<slug>` branch and re-verify until CI is green and reviews cover the latest `headSha` (cap autonomous repair loops at 2–3 focused pushes before escalating to a human).
 
 ## 5. Auto-merge or hold, then delete the worktree
 
-- **Auto-merge** (`gh pr merge <pr> --squash --delete-branch`) when CI is green, all human comments are resolved, zero unresolved `P0`/`P1` findings remain, **and** either:
+- **Auto-merge** when CI is green, all human comments are resolved, zero unresolved `P0`/`P1` findings remain, every expected reviewer has responded on the current `headSha`, **and** either:
   - the PR is **low-risk** (docs, copy, isolated UI polish, tests, or small contained fixes with Confidence `>= 4/5`), **or**
-  - the PR / code review is **approved** (human approval, or bot + Disposabl review approval at `>= 4/5`).
-- **Hold for human merge** when the PR changes sensitive areas without approval (DB schema cutovers, auth, payments, secrets, release CI) or leaves an open product question.
+  - the PR / code review is **approved** (human approval, or bot + Disposabl review approval at `>= 4/5` for non-sensitive changes).
+- **Hold for human merge** when the PR changes sensitive areas without **explicit human approval** (DB schema cutovers, auth, payments, secrets, release CI) or leaves an open product question.
 
-Immediately after merging, remove the worktree and fast-forward the main checkout:
+Merge without `--delete-branch` while the linked worktree is still attached (Git refuses to delete a branch checked out in an active worktree), then remove the worktree, delete the branch, and fast-forward the main checkout:
 
 ```sh
+gh pr merge <pr> --squash
 cd <main-checkout>
 git worktree remove ../<repo>-<slug>
+git branch -D disposabl/<slug>
+git push origin --delete disposabl/<slug> 2>/dev/null || true
 git pull --ff-only origin main
 ```
 
