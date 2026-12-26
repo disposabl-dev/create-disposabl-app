@@ -4,7 +4,7 @@ _A lightweight code review guide tailored to the Disposabl stack (`One`, `React 
 
 ## Principles & review priority
 
-- **Always use a fresh subagent:** Never let the author agent review or update its own code review. Always spawn a **fresh subagent** with no prior author context (give it only the PR diff and this guide) for both the initial review and any re-review after fixes.
+- **Always use a fresh subagent:** Never let the author agent review or update its own code review. Always spawn a **fresh subagent** with no prior author conversation or reasoning — give it read-only access to the repository at the PR head, the PR diff, current PR review threads, and this guide — for both the initial review and any re-review after fixes.
 - **Keep it light and bug-focused:** Flag real bugs, regressions, security holes, and broken contracts. Skip style nitpicks, speculative refactors, and formatting bikeshedding already handled by lint/check.
 - **Human comments always come first:** Comments from humans carry higher importance than Disposabl code review or any automated review bot. Never override or ignore a human reviewer's direction.
 - **Work cleanly alongside review bots:** Run Disposabl code review in parallel with other review bots. Avoid posting duplicate comments if a bot already flagged the exact same line unless adding concrete evidence or a better fix. If new context or a live spec proves a finding wrong, retract it plainly.
