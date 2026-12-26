@@ -80,7 +80,8 @@ function PaymentsPanelContent({
 
   const activePlan = status?.plan ? catalog.productFor(status.plan) : undefined
   const storeUnavailable = isNativeStore && !!status && !storeEnabled
-  const pricesLoading = isNativeStore && storeEnabled && offersLoading && !offers
+  const pricesLoading =
+    isNativeStore && storeEnabled && (offersLoading || offers === undefined) && !offersFailed
 
   const defaultFeaturedId =
     featuredPlanId ??
@@ -195,7 +196,7 @@ function PaymentsPanelContent({
 
                   <Button
                     variant={isFeatured ? 'default' : 'outline'}
-                    className="min-h-11 w-full"
+                    className="min-h-11 w-full sm:min-h-11"
                     disabled={disabled}
                     onClick={() => void buy(plan)}
                   >
@@ -233,7 +234,7 @@ function PaymentsPanelContent({
 
                   <Button
                     variant="outline"
-                    className="min-h-11 shrink-0 tabular-nums"
+                    className="min-h-11 shrink-0 tabular-nums sm:min-h-11"
                     disabled={disabled}
                     onClick={() => void buy(pack)}
                   >

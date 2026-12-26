@@ -12,6 +12,14 @@ New apps now start with built-in bar, line, donut, and activity heatmap charts t
 - Added portable interactive bar, line, donut, and heatmap charts with clean numeric scales and tap-to-inspect readouts that adapt automatically to light and dark themes.
 - Upgraded accordion and collapsible sections with smooth height reveal transitions, added a subtle reduced-motion-safe text transition for status changes, and documented variant-first component customization and logical spacing for right-to-left layouts.
 
+### Larger mobile touch targets and cleaner sign-in screens
+Platforms: iOS, Android, Mac, Web
+
+Buttons, mobile legal links, password visibility toggles, and feedback attachment removal buttons now meet comfortable mobile touch sizes, and web sign-in headings stay in sync when switching modes or viewing your account.
+
+- Enlarged default, large, and icon button targets on mobile screens along with legal links, password visibility controls, and feedback attachment removal chips.
+- Kept web sign-in page titles synced when switching between sign-in, account creation, and signed-in account views, softened verification code styling, and prevented a brief missing-price flash on mobile billing screens.
+
 ### Tactile button press, cleaner rolling counters, and sharper design guides
 Platforms: iOS, Android, Mac, Web
 

@@ -48,7 +48,7 @@ function ProfileCard({
     <Card className="p-0">
       <Button
         variant="ghost"
-        className="flex min-h-[72px] w-full items-center justify-between gap-3.5 rounded-xl px-4 py-3 text-left"
+        className="flex min-h-[72px] w-full items-center justify-between gap-3.5 rounded-xl px-4 py-3 text-left sm:min-h-[72px]"
         onClick={onOpen}
       >
         <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -80,7 +80,7 @@ function PurchasesSection() {
     <Card className="gap-0 overflow-hidden p-0">
       <Button
         variant="ghost"
-        className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+        className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left sm:min-h-12"
         disabled={purchases.pending}
         onClick={() => void purchases.manageSubscriptions()}
       >
@@ -95,7 +95,7 @@ function PurchasesSection() {
       <Separator />
       <Button
         variant="ghost"
-        className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+        className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left sm:min-h-12"
         disabled={purchases.pending}
         onClick={() => void purchases.restore()}
       >
@@ -218,7 +218,7 @@ export function SettingsSheet({
                     <Separator />
                     <Button
                       variant="ghost"
-                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left sm:min-h-12"
                       onClick={() => setReporting(true)}
                     >
                       <span className="text-sm font-medium text-foreground">
@@ -237,7 +237,7 @@ export function SettingsSheet({
                   <>
                     <Button
                       variant="ghost"
-                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left sm:min-h-12"
                       onClick={legal.openPrivacy}
                     >
                       <span className="text-sm font-medium text-foreground">Privacy Policy</span>
@@ -248,7 +248,7 @@ export function SettingsSheet({
                     <Separator />
                     <Button
                       variant="ghost"
-                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+                      className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left sm:min-h-12"
                       onClick={legal.openTerms}
                     >
                       <span className="text-sm font-medium text-foreground">Terms of Use</span>
@@ -261,7 +261,7 @@ export function SettingsSheet({
                 )}
                 <Button
                   variant="ghost"
-                  className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left"
+                  className="flex min-h-12 w-full items-center justify-between rounded-none px-4 text-left sm:min-h-12"
                   onClick={() => {
                     void One.Clipboard.setString(versionText)
                       .then((ok) => {

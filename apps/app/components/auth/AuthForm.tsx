@@ -104,7 +104,7 @@ function PasswordInputField({
         <Button
           variant="ghost"
           size="icon"
-          className="absolute right-0.5 h-10 w-10 text-muted-foreground hover:bg-transparent hover:text-foreground"
+          className="absolute right-0 text-muted-foreground hover:bg-transparent hover:text-foreground sm:right-0.5"
           aria-label={`${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`}
           disabled={disabled}
           onClick={() => setVisible((prev) => !prev)}
@@ -312,7 +312,7 @@ export function AccountPanel({
   return (
     <div className="flex flex-col gap-4">
       {state.account && (
-        <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/40 p-3.5">
+        <div className="flex items-center gap-3 rounded-xl bg-muted/40 p-3.5">
           <Avatar>
             <AvatarFallback className="bg-primary font-semibold text-primary-foreground">
               {initials}
@@ -421,10 +421,10 @@ export function DesktopSignInPanel({
     <div className="flex flex-col gap-4">
       {desktop.request ? (
         <>
-          <p className="m-0 text-sm leading-relaxed text-muted-foreground">
+          <p className="m-0 text-center text-sm leading-relaxed text-muted-foreground">
             Enter this code in your browser within five minutes. Only approve a computer you trust.
           </p>
-          <div className="rounded-xl border border-border bg-muted/60 px-4 py-3.5 text-center font-mono text-2xl font-bold tracking-[0.26em] text-foreground tabular-nums">
+          <div className="rounded-xl bg-muted/60 px-4 py-3.5 text-center font-mono text-2xl font-semibold tracking-[0.26em] text-foreground tabular-nums">
             {desktop.request.code}
           </div>
           <div className="flex flex-col gap-2">
@@ -450,7 +450,7 @@ export function DesktopSignInPanel({
         </>
       ) : (
         <>
-          <p className="m-0 text-sm leading-relaxed text-muted-foreground">
+          <p className="m-0 text-center text-sm leading-relaxed text-muted-foreground">
             Continue in your browser here or on another device to sign in securely.
           </p>
           <Button

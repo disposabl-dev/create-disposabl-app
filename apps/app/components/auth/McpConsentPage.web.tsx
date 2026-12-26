@@ -58,7 +58,7 @@ function ConsentCardBody({
 
   if (consent.status === 'complete') {
     return (
-      <p role="status" className="text-center">
+      <p role="status" className="m-0 text-center text-sm text-muted-foreground">
         Return to your agent to continue.
       </p>
     )
@@ -67,7 +67,9 @@ function ConsentCardBody({
   if (consent.status === 'expired') {
     return (
       <div className="flex flex-col items-center gap-2 text-center">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">Link expired</h1>
+        <h1 className="m-0 text-xl font-semibold tracking-tight text-card-foreground">
+          Link expired
+        </h1>
         <p className="m-0 text-sm text-muted-foreground">
           Start a new connection from your client and try again.
         </p>
@@ -97,10 +99,14 @@ function ConsentCardBody({
       <SignedInBadge api={authApi} />
 
       {consent.userCode && (
-        <p className="text-center text-sm">
-          Only approve if your agent shows this code.
-          <strong className="block font-mono text-xl">{consent.userCode}</strong>
-        </p>
+        <div className="rounded-xl bg-muted/60 px-4 py-3 text-center">
+          <p className="m-0 mb-1 text-xs text-muted-foreground">
+            Only approve if your agent shows this code.
+          </p>
+          <strong className="block font-mono text-xl font-semibold tracking-[0.18em] text-foreground tabular-nums">
+            {consent.userCode}
+          </strong>
+        </div>
       )}
 
       {consent.scopes.length > 0 && (
@@ -169,7 +175,9 @@ export function McpConsentPage({ api }: { api: McpConsentApi }) {
             </div>
           ) : !requestId ? (
             <div className="flex flex-col items-center gap-2 text-center">
-              <h1 className="m-0 text-xl font-semibold tracking-tight">No request found</h1>
+              <h1 className="m-0 text-xl font-semibold tracking-tight text-card-foreground">
+                No request found
+              </h1>
               <p className="m-0 text-sm text-muted-foreground">
                 Start a connection from your app or agent to continue.
               </p>
