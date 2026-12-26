@@ -4,6 +4,16 @@
 
 ## 2026-12-26
 
+### Polished UI micro-interactions, new interactive controls, and design craft guide
+Platforms: iOS, Android, Mac, Web
+
+Every new app now starts with crisper motion, concentric corners, cleaner starter auth and consent screens, and ready-to-use copy and hold-to-confirm controls across Web, iPhone, Android, and Mac.
+
+- Added automatic gliding tab indicators, origin-aware menu/popover/select transitions, focus-staged dialog and sheet transitions, hover-expanding stacked toasts, and warmup-enabled `TooltipProvider` defaults in `apps/app/components/ui/*`.
+- Added cross-platform `CopyButton` and keyboard-accessible `HoldButton` primitives plus `prefers-reduced-motion`-safe `animate-error-shake` and `animate-pulse-confirm` helpers in `apps/app/styles/globals.css`.
+- Removed decorative non-exception badges from built-in account and MCP consent screens and shipped `packages/disposabl-kit/docs/design-craft.md` with theme material recipes, anti-slop rules, and a pre-verify self-critique checklist.
+
+
 ### Faster CI builds, static-hosting deploys, and release publishing
 Platforms: iOS, Android, Mac, Web
 
@@ -13,6 +23,7 @@ Starter and release workflows now deploy static sites with higher upload concurr
 - Parsed deployed frontend and Convex URLs directly from `bun run deploy` output in `pipeline.yml`, keeping `lib:getUrls` as a fallback.
 - Removed the blocking `@disposabl/kit@latest` CDN wait from the `create-disposabl-app` smoke test and moved exact-version npm verification into `publish` so smoke testing runs in parallel with `publish-kit`.
 - Fixed Bun cache key bloat (`bun-v2-...` without loose prefix fallback), added Turborepo caching and `--ignore-scripts` where One CLI is already installed, parallelized Android/iOS OTA signing, gated extra iOS Simulator builds behind opt-in `build_ios_simulator`, avoided duplicate `one check` lint runs, and enabled blobless native checkouts.
+
 
 ## 2026-12-25
 

@@ -30,7 +30,7 @@ export function ToolbarButton({ className, ...props }: ComponentProps<typeof One
   return (
     <OneToolbar.Button
       className={partClassName(
-        'inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-sm font-medium text-foreground transition-colors outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
+        'inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-sm border-0 bg-transparent px-2.5 py-1.5 text-sm font-medium text-foreground transition-colors outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
         className,
       )}
       {...props}
@@ -42,7 +42,7 @@ export function ToolbarLink({ className, ...props }: ComponentProps<typeof OneTo
   return (
     <OneToolbar.Link
       className={partClassName(
-        'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-medium text-muted-foreground no-underline transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+        'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-sm px-2.5 py-1.5 text-sm font-medium text-muted-foreground no-underline transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
         className,
       )}
       {...props}
@@ -54,7 +54,7 @@ export function ToolbarInput({ className, ...props }: ComponentProps<typeof OneT
   return (
     <OneToolbar.Input
       className={partClassName(
-        'min-h-9 rounded-md border border-input bg-background px-2.5 py-1 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
+        'min-h-9 rounded-sm border border-input bg-background px-2.5 py-1 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
         className,
       )}
       {...props}

@@ -64,7 +64,7 @@ export function SelectContent({
     <OneSelect.Popup
       sideOffset={sideOffset}
       className={partClassName(
-        'z-50 max-h-72 min-w-44 overflow-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg outline-none',
+        'z-50 max-h-72 min-w-44 origin-top overflow-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg outline-none transition-[opacity,scale,transform] duration-150 ease-out starting:scale-[0.96] starting:opacity-0 data-[closed]:scale-[0.96] data-[closed]:opacity-0 data-[closed]:duration-[120ms] data-[side=bottom]:origin-top data-[side=bottom]:data-[align=end]:origin-top-right data-[side=bottom]:data-[align=start]:origin-top-left data-[side=inline-end]:origin-left data-[side=inline-start]:origin-right data-[side=top]:origin-bottom data-[side=top]:data-[align=end]:origin-bottom-right data-[side=top]:data-[align=start]:origin-bottom-left motion-reduce:transition-none',
         className,
       )}
       {...props}
@@ -103,7 +103,7 @@ export function SelectItem({
   return (
     <OneSelect.Item
       className={partClassName(
-        'flex min-h-9 cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm text-popover-foreground outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[selected]:font-medium',
+        'flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-sm px-2.5 py-1.5 text-sm text-popover-foreground outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[selected]:font-medium sm:min-h-9',
         className,
       )}
       {...props}

@@ -17,7 +17,6 @@ import { SessionActions } from './AccountActions'
 import { features } from '../../lib/features'
 import { lazy, Suspense, useId, useState, type ReactNode } from 'react'
 import { Avatar, AvatarFallback } from '../ui/avatar'
-import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Field, FieldLabel, Form, FormSubmit } from '../ui/field'
 import { Input } from '../ui/input'
@@ -325,7 +324,6 @@ export function AccountPanel({
             </span>
             <span className="text-xs text-muted-foreground">Signed in</span>
           </div>
-          <Badge variant="secondary">Active</Badge>
         </div>
       )}
 
