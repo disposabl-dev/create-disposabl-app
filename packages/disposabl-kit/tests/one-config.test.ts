@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { resolveFeatures } from '../features'
 import { configurePayments, resolveApp } from '../one'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { emailFlowPaths, getAccountPaths, getWebPaths } from '../routes'
@@ -70,10 +70,11 @@ describe('resolveApp', () => {
     ).toThrow('disposabl.json: unsupported orientation')
   })
 
-  test('supports per-platform IDs, version, and custom native module/plugin extras', () => {
+  test('supports per-platform IDs, version, and custom plugin extras', () => {
     const prevMac = process.env.DISPOSABL_MACOS_BUILD
     try {
       process.env.DISPOSABL_MACOS_BUILD = '1'
+      const plugin = { name: 'custom' }
       const resolved = resolveApp(
         {
           ...baseProject,
@@ -83,21 +84,16 @@ describe('resolveApp', () => {
           platforms: ['web', 'android', 'ios', 'macos'],
         },
         {
-          androidModules: {
-            sources: ['native/PlayBilling.kt'],
-            dependencies: ['com.android.billingclient:billing:9.1.0'],
-          },
+          bunPlugins: [plugin],
         },
       )
       expect(resolved.options.app.version).toBe('2.3.0')
+      expect(resolved.options.bun?.plugins).toEqual([plugin])
       expect(resolved.options.native).not.toBe(false)
       if (resolved.options.native) {
         expect(resolved.options.native.app.ios).toEqual({ bundleId: 'com.acme.focus.mac' })
         expect(resolved.options.native.app.android).toEqual({ applicationId: 'com.acme.focus.android' })
-        expect(resolved.options.native.androidModules).toEqual({
-          sources: ['native/PlayBilling.kt'],
-          dependencies: ['com.android.billingclient:billing:9.1.0'],
-        })
+        expect('androidModules' in resolved.options.native).toBe(false)
       }
     } finally {
       if (prevMac === undefined) delete process.env.DISPOSABL_MACOS_BUILD
@@ -130,19 +126,47 @@ describe('resolveFeatures & routes parity', () => {
   })
 })
 
-test('Play Billing is opt-in and can be disabled again in an existing app', () => {
+test('Play Billing uses colocated one.android.json, avoids trailing commas, and cleans up on toggle', () => {
   const dir = mkdtempSync(join(tmpdir(), 'one-billing-'))
   const config = { ...import.meta, dir }
   const project = { ...baseProject, platforms: ['web', 'android'], features: ['payments'] }
   const adapter = () => readFileSync(join(dir, 'generated/store.android.ts'), 'utf8')
+  const billingKt = join(dir, 'generated/play-billing/PlayBilling.kt')
+  const billingManifest = join(dir, 'generated/play-billing/one.android.json')
+  const billingDts = join(dir, 'generated/play-billing/PlayBilling.d.kt.ts')
   try {
-    expect(configurePayments(project, config).androidModules?.sources).toEqual(['generated/PlayBilling.kt'])
+    expect(configurePayments(project, config)).toEqual({})
     expect(adapter()).toContain('createGoogleStore')
-    expect(readFileSync(join(dir, 'generated/PlayBilling.kt'), 'utf8')).toContain('object PlayBilling')
+    expect(adapter()).toContain('./play-billing/PlayBilling.kt')
+    const kt = readFileSync(billingKt, 'utf8')
+    expect(kt).toContain('object PlayBilling')
+    // One <= 3.26.3 rejects trailing commas in Kotlin OneModule method parameter lists (onejs/one#1664).
+    expect(kt).not.toMatch(/,\s*\n\s*\)/)
+    expect(JSON.parse(readFileSync(billingManifest, 'utf8'))).toEqual({
+      dependencies: ['com.android.billingclient:billing:9.1.0'],
+    })
+    expect(existsSync(billingDts)).toBe(true)
+
+    // Legacy root-level PlayBilling files are removed when regenerated or toggled off.
+    writeFileSync(join(dir, 'generated/PlayBilling.kt'), 'legacy')
     expect(configurePayments({ ...project, features: ['authentication'] }, config)).toEqual({})
     expect(adapter()).not.toContain('PlayBilling')
+    expect(existsSync(join(dir, 'generated/play-billing'))).toBe(false)
+    expect(existsSync(join(dir, 'generated/PlayBilling.kt'))).toBe(false)
+
     expect(configurePayments({ ...project, platforms: ['web'] }, config)).toEqual({})
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('macOS build script resolves both scoped and local AppMenu Swift package dylib names', () => {
+  const buildScript = readFileSync(join(import.meta.dir, '../macos/build.mjs'), 'utf8')
+  const patternMatch = buildScript.match(/\/(\^OneSwiftPackage_[^/]+AppMenu\\\.dylib\$)\//)
+  expect(patternMatch).not.toBeNull()
+  const matcher = new RegExp(patternMatch![1]!)
+  expect(matcher.test('OneSwiftPackage_AppMenu.dylib')).toBe(true)
+  expect(matcher.test('OneSwiftPackage__disposabl_kit_AppMenu.dylib')).toBe(true)
+  expect(matcher.test('OneSwiftPackage_NearbyInstaller.dylib')).toBe(false)
+  expect(matcher.test('OneSwiftPackage_CustomAppMenu.dylib')).toBe(false)
 })

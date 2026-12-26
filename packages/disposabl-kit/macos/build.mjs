@@ -2,7 +2,7 @@
 // notarization. Link Sparkle into the Swift package for ad hoc builds instead.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, hkdfSync } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
 const SPARKLE_VERSION = "2.10.1";
@@ -141,7 +141,15 @@ for (const [keyName, value] of Object.entries({
 }
 if (key) {
   const frameworks = resolve(app, "Contents/Frameworks");
-  const links = execFileSync("otool", ["-L", resolve(frameworks, "OneSwiftPackage_AppMenu.dylib")]);
+  // One namespaces Swift packages inside npm packages (e.g. OneSwiftPackage__disposabl_kit_AppMenu.dylib)
+  // while keeping local packages unprefixed (OneSwiftPackage_AppMenu.dylib).
+  const appMenuDylib = readdirSync(frameworks)
+    .sort()
+    .find((entry) => /^OneSwiftPackage_(?:.+_)?AppMenu\.dylib$/.test(entry));
+  if (!appMenuDylib) {
+    throw new Error(`Missing AppMenu Swift package dylib in ${frameworks}`);
+  }
+  const links = execFileSync("otool", ["-L", resolve(frameworks, appMenuDylib)]);
   if (!links.includes("@rpath/Sparkle.framework/")) throw new Error("AppMenu did not link Sparkle");
   run("ditto", [resolve(framework, "Sparkle.framework"), resolve(frameworks, "Sparkle.framework")]);
   copyFileSync(resolve(tools, "LICENSE"), resolve(app, "Contents/Resources/Sparkle-LICENSE.txt"));
