@@ -35,6 +35,7 @@ describe('single-source globals.css native theming', () => {
     expect(globals).toContain('.animate-checkmark-draw')
     expect(globals).toContain('.animate-digit-roll-up')
     expect(globals).toContain('.animate-row-collapse')
+    expect(globals).toContain('.animate-text-swap')
     expect(globals).toContain('prefers-reduced-motion: reduce')
     expect(globals).not.toContain('backdrop-filter')
     expect(globals).not.toContain('-webkit-')
