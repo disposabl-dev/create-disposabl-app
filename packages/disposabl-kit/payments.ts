@@ -40,8 +40,6 @@ export type Receipt = {
   store: Store
   token: string
   subscription: boolean
-  restore?: boolean
-  signedTransaction?: string
 }
 
 export type PaymentsCatalog<

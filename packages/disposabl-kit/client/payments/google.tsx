@@ -12,7 +12,7 @@ export function createGoogleStore(
   // records it. The listener and foreground refresh may see the same token.
   const pending = new Map<string, Promise<void>>()
 
-  async function deliver(item: PlayReceipt, events: StoreEvents, restoring = false) {
+  async function deliver(item: PlayReceipt, events: StoreEvents) {
     const product = catalog.storeProductFor(item.productId)
     if (!product) return
     if (item.pending) return events.pending()
@@ -23,7 +23,6 @@ export function createGoogleStore(
       store: 'google',
       token: item.token,
       subscription: isSubscription(product),
-      ...(restoring && { restore: true }),
     })
     pending.set(item.token, result)
     try {
@@ -37,7 +36,7 @@ export function createGoogleStore(
     for (const item of await bridge.restore()) {
       if (active && !active()) return
       try {
-        await deliver(item, events, !active)
+        await deliver(item, events)
       } catch (error) {
         if (!active || active()) events.fail(error)
       }

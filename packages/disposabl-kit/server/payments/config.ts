@@ -17,8 +17,6 @@ export const receipt = v.object({
   store: mobileStore,
   token: v.string(),
   subscription: v.boolean(),
-  restore: v.optional(v.boolean()),
-  signedTransaction: v.optional(v.string()),
 });
 
 export const status = v.object({

@@ -4,6 +4,14 @@
 
 ## 2026-12-26
 
+### Cleaner zero-compat payments and sharper code review guide
+Platforms: iOS, Android, Mac, Web, CLI
+
+Removed legacy payment compatibility shims for a clean zero-table setup and expanded the built-in code review guide with recurring bug patterns and compact Mermaid PR diagrams.
+
+- Removed legacy `storeAccounts` compatibility shims, migration helpers, `?key=` webhook alias, and unused receipt fields so mobile payments stay minimal on `users.storeToken`.
+- Updated the code review guide with an inline collapsible Mermaid diagram format for flow/architecture PRs, a dedicated Payments/StoreKit/Play Billing checklist, native `updates.runtimeVersion` bridge checks, and concurrency/testing patterns distilled from recent reviews.
+
 ### Zero-table payments, CLI Stripe links, and payments design guide
 Platforms: iOS, Android, Mac, Web, CLI
 

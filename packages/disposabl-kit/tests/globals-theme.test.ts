@@ -148,6 +148,8 @@ describe('single-source globals.css native theming', () => {
     expect(reviewDoc).toContain('Confidence Score:')
     expect(reviewDoc).toContain('Human comments always come first')
     expect(reviewDoc).toContain('fresh subagent')
+    expect(reviewDoc).toContain('<summary>Diagram</summary>')
+    expect(reviewDoc).toContain('updates.runtimeVersion')
     expect(paymentsDoc).toContain('AUTUMN_SECRET_KEY')
     expect(paymentsDoc).toContain('users.storeToken')
     expect(paymentsDoc).toContain('payments checkout')

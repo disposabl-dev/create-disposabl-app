@@ -7,7 +7,7 @@ type Transaction = Awaited<ReturnType<typeof One.Purchases.getCurrentEntitlement
 export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
   const inFlight = new Map<string, Promise<void>>()
 
-  async function deliver(item: Transaction, events: StoreEvents, finish = true, restore = false) {
+  async function deliver(item: Transaction, events: StoreEvents, finish = true) {
     const product = catalog.storeProductFor(item.productId)
     if (!product) return
     // The purchase sheet, listener, and unfinished queue can report the same sale.
@@ -17,8 +17,6 @@ export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
       store: 'apple',
       token: item.id,
       subscription: isSubscription(product),
-      ...(item.jws ? { signedTransaction: item.jws } : {}),
-      ...(restore ? { restore: true } : {}),
     })
     if (!finish) {
       inFlight.set(item.id, verified)
@@ -86,7 +84,7 @@ export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
       // can already be finished, or it can also appear in the unfinished queue.
       for (const item of owned) {
         try {
-          await deliver(item, events, pending.delete(item.id), true)
+          await deliver(item, events, pending.delete(item.id))
         } catch (error) {
           events.fail(error)
         }
@@ -94,7 +92,7 @@ export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
       for (const item of unfinished) {
         if (!pending.has(item.id)) continue
         try {
-          await deliver(item, events, true, true)
+          await deliver(item, events, true)
         } catch (error) {
           events.fail(error)
         }
