@@ -181,8 +181,8 @@ html.t_dark {
   }
   100% {
     opacity: 1;
-    filter: blur(0px);
-    transform: translateY(0);
+    filter: none;
+    transform: none;
   }
 }
 
@@ -215,7 +215,7 @@ html.t_dark {
   }
 
   .animate-text-swap {
-    animation: text-swap 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: text-swap 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 }
 

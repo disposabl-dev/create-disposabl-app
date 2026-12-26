@@ -4,10 +4,15 @@ import { resolve } from 'node:path'
 import { cn, partClassName } from '../../../apps/app/lib/utils'
 import {
   buildAreaPath,
+  buildAreaSubpaths,
   buildDonutArcs,
   buildLinePath,
+  buildLineSubpaths,
+  computeAxisLabelIndices,
   computeHeatmapLevels,
+  computeLineHitRegions,
   computeScale,
+  formatChartNumber,
 } from '../../../apps/app/components/ui/chart'
 import { nextRollState } from '../../../apps/app/components/ui/rolling-number'
 
@@ -236,19 +241,35 @@ describe('app-owned Tailwind + one/ui components', () => {
       expect(src).toContain('starting:grid-rows-[0fr]')
       expect(src).toContain('data-[closed]:grid-rows-[0fr]')
       expect(src).toContain('data-[closed]:invisible')
+      expect(src).toContain('transition-[grid-template-rows,opacity,visibility,display]')
+      expect(src).toContain('transition-discrete')
       expect(src).toContain('motion-reduce:transition-none')
     }
+
+    const chartSrc = readFileSync(resolve(UI_DIR, 'chart.tsx'), 'utf8')
+    expect(chartSrc).toContain('strokeLinecap="butt"')
+    expect(chartSrc).toContain('dir="ltr"')
+    expect(chartSrc).toContain('stroke-background')
+    expect(chartSrc).toContain('stroke-foreground')
+    expect(chartSrc).not.toContain('stroke="var(--')
+    expect(chartSrc).not.toContain('<text')
   })
 
-  test('chart geometry helpers produce clean scales, paths, donut arcs, and heatmap tiers', () => {
-    expect(computeScale([])).toEqual({ min: 0, max: 1, ticks: [0, 1] })
-    expect(computeScale([0, 0, Number.NaN])).toEqual({ min: 0, max: 1, ticks: [0, 1] })
+  test('chart geometry helpers produce clean scales, paths, hit regions, donut arcs, and heatmap tiers', () => {
+    expect(computeScale([])).toEqual({ min: 0, max: 1, step: 1, ticks: [0, 1] })
+    expect(computeScale([0, 0, Number.NaN])).toEqual({ min: 0, max: 1, step: 1, ticks: [0, 1] })
 
     const posScale = computeScale([12, 47, 83], { ticks: 4 })
     expect(posScale.min).toBe(0)
     expect(posScale.max).toBeGreaterThanOrEqual(83)
     expect(posScale.ticks.length).toBeGreaterThanOrEqual(2)
     expect(posScale.ticks[0]).toBe(0)
+
+    const smallScale = computeScale([0.01, 0.04], { ticks: 3 })
+    expect(smallScale.step).toBeLessThanOrEqual(0.02)
+    expect(formatChartNumber(0.02, smallScale.step)).toBe('0.02')
+    expect(formatChartNumber(0.04, smallScale.step)).toBe('0.04')
+    expect(formatChartNumber(0.005)).toBe('0.005')
 
     const negScale = computeScale([-18, 22], { ticks: 4 })
     expect(negScale.min).toBeLessThanOrEqual(-18)
@@ -271,6 +292,39 @@ describe('app-owned Tailwind + one/ui components', () => {
       ),
     ).toBe('M 10.00 20.00 L 30.00 5.00 L 30.00 100.00 L 10.00 100.00 Z')
 
+    expect(
+      buildLineSubpaths([
+        { x: 0, y: 10 },
+        { x: 10, y: 5 },
+        null,
+        { x: 30, y: 8 },
+      ]),
+    ).toEqual(['M 0.00 10.00 L 10.00 5.00', 'M 30.00 8.00'])
+    expect(
+      buildAreaSubpaths(
+        [
+          { x: 0, y: 10 },
+          { x: 10, y: 5 },
+          null,
+          { x: 30, y: 8 },
+        ],
+        50,
+      ),
+    ).toEqual(['M 0.00 10.00 L 10.00 5.00 L 10.00 50.00 L 0.00 50.00 Z'])
+
+    const twoPointHits = computeLineHitRegions(2, 8, 464)
+    expect(twoPointHits).toEqual([
+      { index: 0, x: 8, width: 232 },
+      { index: 1, x: 240, width: 232 },
+    ])
+    const fourPointHits = computeLineHitRegions(4, 8, 464)
+    expect(fourPointHits.reduce((sum, r) => sum + r.width, 0)).toBeCloseTo(464, 5)
+    expect(fourPointHits[0]!.x).toBe(8)
+    expect(fourPointHits[3]!.x + fourPointHits[3]!.width).toBeCloseTo(472, 5)
+
+    expect(computeAxisLabelIndices(12, 5)).toEqual([0, 3, 6, 8, 11])
+    expect(computeAxisLabelIndices(1, 5)).toEqual([0])
+
     const zeroArcs = buildDonutArcs([{ value: 0 }, { value: -5 }], 50)
     expect(zeroArcs.every((a) => a.empty && a.share === 0)).toBe(true)
 
@@ -282,6 +336,12 @@ describe('app-owned Tailwind + one/ui components', () => {
     expect(multiArcs[0]?.share).toBeCloseTo(0.75, 5)
     expect(multiArcs[1]?.share).toBeCloseTo(0.25, 5)
     expect(multiArcs[0]!.length).toBeGreaterThan(multiArcs[1]!.length)
+
+    // Verify tiny slices stay strictly inside their own angular allocation (zero overlap)
+    const circum = 2 * Math.PI * 66
+    const skewedArcs = buildDonutArcs([{ value: 99 }, { value: 1 }], 66, 3)
+    expect(skewedArcs[1]!.length).toBeLessThanOrEqual(0.01 * circum)
+    expect(skewedArcs[0]!.length).toBeLessThanOrEqual(0.99 * circum)
 
     expect(computeHeatmapLevels([{ value: 0 }, { value: 0 }])).toEqual([0, 0])
     expect(
