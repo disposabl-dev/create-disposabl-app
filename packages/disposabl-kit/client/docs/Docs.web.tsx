@@ -24,9 +24,9 @@ const SIDEBAR_LINK_CLASS =
   'flex items-center justify-between gap-2 rounded-lg px-2.5 py-[7px] text-[13.5px] leading-[1.35] text-muted-foreground no-underline hover:bg-muted hover:text-foreground'
 
 function tocDepthClass(depth: number) {
-  if (depth >= 4) return 'pl-[30px] text-xs'
-  if (depth === 3) return 'pl-[22px] text-[12.5px]'
-  return 'pl-3 text-[13px]'
+  if (depth >= 4) return 'ps-[30px] text-xs'
+  if (depth === 3) return 'ps-[22px] text-[12.5px]'
+  return 'ps-3 text-[13px]'
 }
 
 export interface DocsPageProps {
@@ -142,7 +142,7 @@ export function DocsPage({ site, page, logo, initialSearchIndex = [] }: DocsPage
         center={
           <button
             type="button"
-            className="inline-flex h-9 w-[min(320px,34vw)] cursor-pointer items-center justify-between gap-3 rounded-[10px] border border-border bg-card pr-2.5 pl-3 font-sans text-[13.5px] text-muted-foreground hover:border-input hover:text-foreground max-[860px]:w-auto max-[860px]:px-2.5"
+            className="inline-flex h-9 w-[min(320px,34vw)] cursor-pointer items-center justify-between gap-3 rounded-[10px] border border-border bg-card pe-2.5 ps-3 font-sans text-[13.5px] text-muted-foreground hover:border-input hover:text-foreground max-[860px]:w-auto max-[860px]:px-2.5"
             onClick={() => setSearchOpen(true)}
             aria-label="Search documentation"
             data-testid="docs-search-trigger"
@@ -373,7 +373,7 @@ export function DocsPage({ site, page, logo, initialSearchIndex = [] }: DocsPage
         </main>
 
         <aside
-          className="sticky top-[58px] h-[calc(100dvh-58px)] overflow-y-auto pt-9 pr-[18px] pb-8 pl-2.5 max-[1180px]:hidden"
+          className="sticky top-[58px] h-[calc(100dvh-58px)] overflow-y-auto pt-9 pe-[18px] pb-8 ps-2.5 max-[1180px]:hidden"
           aria-label="On this page"
         >
           {page.headings.length > 0 ? (

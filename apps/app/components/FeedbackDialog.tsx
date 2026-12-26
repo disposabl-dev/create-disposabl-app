@@ -1,4 +1,5 @@
 import { useFeedbackForm, type FeedbackApi } from '@disposabl/kit/client/feedback'
+import { useT } from '../lib/i18n'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog'
@@ -6,6 +7,7 @@ import { Textarea } from './ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group'
 
 export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () => void }) {
+  const t = useT()
   const feedback = useFeedbackForm(api)
 
   if (feedback.reportId) {
@@ -13,20 +15,20 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <h3 className="m-0 text-lg font-semibold tracking-tight text-foreground">
-            Thanks for reporting
+            {t('feedback.thanksTitle')}
           </h3>
           <p className="m-0 text-sm leading-relaxed text-muted-foreground" role="status">
-            Your report has been queued and will be reviewed shortly.
+            {t('feedback.thanksBody')}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">Reference</span>
+          <span className="text-xs text-muted-foreground">{t('feedback.reference')}</span>
           <Badge variant="secondary" className="font-mono">
             {feedback.reportId}
           </Badge>
         </div>
         <div className="flex justify-end">
-          <Button onClick={onClose}>Done</Button>
+          <Button onClick={onClose}>{t('feedback.done')}</Button>
         </div>
       </div>
     )
@@ -41,21 +43,21 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
           if (picked === 'bug' || picked === 'feedback') feedback.setKind(picked)
         }}
         className="w-full"
-        aria-label="Report type"
+        aria-label={t('feedback.reportType')}
       >
         <ToggleGroupItem
           value="bug"
           size="sm"
           className="flex-1 data-[pressed]:bg-card data-[pressed]:text-foreground data-[pressed]:shadow-xs"
         >
-          Bug
+          {t('feedback.kind.bug')}
         </ToggleGroupItem>
         <ToggleGroupItem
           value="feedback"
           size="sm"
           className="flex-1 data-[pressed]:bg-card data-[pressed]:text-foreground data-[pressed]:shadow-xs"
         >
-          Feedback
+          {t('feedback.kind.feedback')}
         </ToggleGroupItem>
       </ToggleGroup>
 
@@ -67,10 +69,10 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
         onValueChange={feedback.setMessage}
         placeholder={
           feedback.kind === 'bug'
-            ? 'What happened and how can we reproduce it?'
-            : 'Share your idea or feedback…'
+            ? t('feedback.placeholder.bug')
+            : t('feedback.placeholder.feedback')
         }
-        aria-label="Description"
+        aria-label={t('feedback.descriptionLabel')}
       />
 
       <div className="flex flex-wrap items-center gap-2">
@@ -80,14 +82,14 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
           disabled={feedback.busy || feedback.files.length >= feedback.maxFiles}
           onClick={() => void feedback.attach()}
         >
-          Attach files ({feedback.files.length}/{feedback.maxFiles})
+          {t('feedback.attachFiles', { count: feedback.files.length, max: feedback.maxFiles })}
         </Button>
         {feedback.files.map((file) => (
-          <Badge key={file.id} variant="secondary" className="gap-1.5 py-1 pr-1.5 pl-2.5">
+          <Badge key={file.id} variant="secondary" className="gap-1.5 py-1 pe-1.5 ps-2.5">
             <span className="max-w-40 truncate">{file.name}</span>
             <button
               type="button"
-              aria-label={`Remove ${file.name}`}
+              aria-label={t('feedback.removeFile', { name: file.name })}
               disabled={feedback.busy}
               onClick={() => feedback.removeFile(file.id)}
               className="grid h-4 w-4 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-xs text-muted-foreground hover:text-foreground"
@@ -99,7 +101,7 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
       </div>
 
       <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-        Current route and platform are included automatically; secrets are scrubbed.
+        {t('feedback.privacyNote')}
       </p>
 
       {feedback.error && (
@@ -113,10 +115,10 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
 
       <div className="flex items-center justify-end gap-2">
         <Button variant="outline" disabled={feedback.busy} onClick={onClose}>
-          Cancel
+          {t('feedback.cancel')}
         </Button>
         <Button disabled={!feedback.canSubmit} onClick={() => void feedback.submit()}>
-          {feedback.busy ? 'Sending…' : 'Send'}
+          {feedback.busy ? t('feedback.sending') : t('feedback.send')}
         </Button>
       </div>
     </div>
@@ -132,14 +134,13 @@ export function FeedbackDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const t = useT()
   return (
     <Dialog open={open} onOpenChange={onOpenChange} presentation="adaptive">
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Report a bug or feedback</DialogTitle>
-          <DialogDescription>
-            Help improve the app by sharing issues, screenshots, or ideas.
-          </DialogDescription>
+          <DialogTitle>{t('feedback.title')}</DialogTitle>
+          <DialogDescription>{t('feedback.description')}</DialogDescription>
         </DialogHeader>
         {open ? <FeedbackForm api={api} onClose={() => onOpenChange(false)} /> : null}
       </DialogContent>

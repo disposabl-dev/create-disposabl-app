@@ -8,7 +8,8 @@ All kit code comes from `@disposabl/kit` (installed in `node_modules/@disposabl/
 
 ## Identity, icons, and theming
 
-- **App name, bundle ID, scheme, platforms, orientation, features** → edit root `disposabl.json` (source of truth for platforms and orientation) and read via `apps/app/lib/features.ts` / `packages/backend/convex/features.ts` (`resolveFeatures` from `@disposabl/kit/features`). See [setup-and-theme.md](./setup-and-theme.md).
+- **App name, bundle ID, scheme, locales, platforms, orientation, features** → edit root `disposabl.json` (source of truth for platforms, locales, and orientation) and read via `apps/app/lib/features.ts` / `packages/backend/convex/features.ts` (`resolveFeatures` from `@disposabl/kit/features`). See [setup-and-theme.md](./setup-and-theme.md).
+- **Localization, translations & RTL layouts** → edit `locales` in root `disposabl.json` (default `["en"]`), run `one check` / `disposabl-kit i18n check --json`, translate `apps/app/locales/<locale>.json`, and use `useT()` / `useI18n()` from `apps/app/lib/i18n.ts` with logical RTL Tailwind utilities (`ps-`, `pe-`, `ms-`, `me-`, `start-`, `end-`, `text-start`). See [i18n.md](./i18n.md).
 - **App icon & favicon** → replace `apps/app/public/app-icon.png` with a **1024×1024 px opaque square PNG** (**hard cap: 1 MB**, ~18% padding, no transparent corners). `apps/app/components/AppLogo.tsx` renders it directly.
 - **Colors, radii, typography** → edit `:root` `light-dark()` tokens in `apps/app/styles/globals.css` (single stylesheet imported once in `apps/app/layout.tsx`). Pick a distinct theme material and follow the anti-slop rules in [design-craft.md](./design-craft.md).
 - **In-page controls (buttons, cards, dialogs, sheets, inputs, segmented tabs, menus, `CopyButton`, `HoldButton`)** → use app-owned `apps/app/components/ui/*` (built on `one/ui` + Tailwind v4). Restyle them freely inside `apps/app/`.

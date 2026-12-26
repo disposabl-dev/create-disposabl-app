@@ -13,8 +13,10 @@ import Home from '../components/Home'
 import { SettingsSheet } from '../components/SettingsSheet'
 import { NativeAuthDialog } from '../components/auth/NativeAuthDialog'
 import { Button } from '../components/ui/button'
+import { useT } from '../lib/i18n'
 
 function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & { api: AuthApi } }) {
+  const t = useT()
   const scheme = useAppScheme()
   const feedback = useConvex() ? api.feedback : undefined
   const [panel, setPanel] = useState<'account' | 'settings' | 'feedback' | null>(null)
@@ -44,12 +46,12 @@ function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & {
           <div className="flex flex-wrap items-center justify-center gap-2">
             {auth && (
               <Button size="lg" onClick={openAccount}>
-                {auth.isAuthenticated ? 'Account' : 'Sign in'}
+                {auth.isAuthenticated ? t('nav.account') : t('nav.signIn')}
               </Button>
             )}
             {(isMobilePlatform || feedback) && (
               <Button variant="outline" size="lg" onClick={openSettings}>
-                {isMobilePlatform ? 'Settings' : 'Feedback'}
+                {isMobilePlatform ? t('nav.settings') : t('nav.feedback')}
               </Button>
             )}
           </div>

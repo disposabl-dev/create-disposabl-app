@@ -14,6 +14,7 @@
     "bin.mjs",
     "docs",
     "features.ts",
+    "i18n.ts",
     "one.ts",
     "payments.ts",
     "routes.ts",
@@ -26,11 +27,12 @@
     "macos"
   ],
   "scripts": {
-    "lint": "bun check --no-script -p server && bun check --no-script --types bun --skipLibCheck scripts/*.ts one.ts features.ts payments.ts routes.ts && bun lint --no-script server --report-unused-disable-directives --max-warnings 0"
+    "lint": "bun check --no-script -p server && bun check --no-script --types bun --skipLibCheck scripts/*.ts one.ts features.ts i18n.ts payments.ts routes.ts && bun lint --no-script server --report-unused-disable-directives --max-warnings 0"
   },
   "exports": {
     "./one": "./one.ts",
     "./features": "./features.ts",
+    "./i18n": "./i18n.ts",
     "./payments": "./payments.ts",
     "./routes": "./routes.ts",
     "./eslint.config": "./eslint.config.mjs",
@@ -54,6 +56,7 @@
     "./client/blog/types": "./client/blog/types.ts",
     "./client/feedback": "./client/feedback/index.ts",
     "./client/feedback/errors": "./client/feedback/errorReporter.ts",
+    "./client/i18n": "./client/i18n/index.tsx",
     "./client/legal": "./client/legal/Legal.web.tsx",
     "./client/mcp": "./client/mcp-context.tsx",
     "./client/mcp-app": "./client/mcp-app-host.web.tsx",

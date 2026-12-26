@@ -1,1 +1,1 @@
-export { RootShell } from './ShellRoot'
+export { RootShell, type RootShellProps } from './ShellRoot'

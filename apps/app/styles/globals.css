@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @source '../node_modules/@disposabl/kit/client';
+@custom-variant rtl (&:where([dir='rtl'], [dir='rtl'] *));
 
 /*
  * Single-source-of-truth theme tokens for Web, iOS, Android, and macOS.

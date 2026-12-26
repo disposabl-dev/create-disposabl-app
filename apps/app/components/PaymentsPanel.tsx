@@ -266,7 +266,7 @@ function PaymentsPanelContent({
             {headline}
           </h2>
           {proof && proof.length > 0 && (
-            <ul className="m-0 flex flex-col gap-1.5 pl-4 text-sm leading-snug text-muted-foreground">
+            <ul className="m-0 flex flex-col gap-1.5 ps-4 text-sm leading-snug text-muted-foreground">
               {proof.map((item) => (
                 <li key={item}>{item}</li>
               ))}

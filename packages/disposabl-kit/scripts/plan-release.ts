@@ -15,6 +15,7 @@ export type ProjectConfig = {
   icon?: string;
   iconBackgroundColor?: string;
   orientation?: string;
+  locales?: string[];
   features?: string[];
   platforms?: string[];
   updates?: { runtimeVersion?: string; retire?: string[] };
@@ -132,6 +133,7 @@ function getFilePlatformScope(file: string): "ios" | "android" | "macos" | "web"
   if (
     file.startsWith("apps/app/public/docs/") ||
     file.startsWith("apps/app/public/blog/") ||
+    file.startsWith("apps/app/public/locales/") ||
     file.startsWith("apps/app/public/changelog") ||
     file.startsWith("apps/app/public/openapi") ||
     file.startsWith("apps/app/public/llms") ||
@@ -262,6 +264,13 @@ export function detectNativeChanges(options: {
         if ((base.icon ?? null) !== (headProject.icon ?? null)) add("disposabl.json (icon)");
         if ((base.iconBackgroundColor ?? null) !== (headProject.iconBackgroundColor ?? null)) {
           add("disposabl.json (iconBackgroundColor)");
+        }
+        if (platform !== "android") {
+          const baseLocales = JSON.stringify(base.locales ?? ["en"]);
+          const headLocales = JSON.stringify(headProject.locales ?? ["en"]);
+          if (baseLocales !== headLocales) {
+            add("disposabl.json (locales)");
+          }
         }
         if (platform !== "macos") {
           if ((base.orientation ?? "default") !== (headProject.orientation ?? "default")) {

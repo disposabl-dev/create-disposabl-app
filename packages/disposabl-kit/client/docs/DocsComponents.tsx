@@ -117,7 +117,7 @@ export function Card({
 
 export function Steps({ children }: { children?: ReactNode }) {
   return (
-    <div className="my-5 flex flex-col gap-[18px] border-l border-border pl-5 [counter-reset:doc-step]">
+    <div className="my-5 flex flex-col gap-[18px] border-s border-border ps-5 [counter-reset:doc-step]">
       {children}
     </div>
   )

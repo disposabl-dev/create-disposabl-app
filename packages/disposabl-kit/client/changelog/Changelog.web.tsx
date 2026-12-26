@@ -5,7 +5,7 @@ import { PlatformIcon } from './PlatformIcon.web'
 import type { ChangelogDocument, ChangelogEntry, FullChangelogDocument } from './types'
 
 const ENTRY_MD_CLASS =
-  'text-[15.5px] leading-[1.65] text-muted-foreground [&_p]:mt-0 [&_p]:mb-2 [&_p:last-child]:mb-0 [&_ul]:m-0 [&_ul]:flex [&_ul]:list-disc [&_ul]:flex-col [&_ul]:gap-[7px] [&_ul]:pl-[18px] [&_li]:leading-[1.6] [&_li>p]:m-0 [&_strong]:font-semibold [&_strong]:text-foreground [&_code]:rounded-[5px] [&_code]:bg-muted [&_code]:px-[5px] [&_code]:py-px [&_code]:font-mono [&_code]:text-[0.88em] [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-2'
+  'text-[15.5px] leading-[1.65] text-muted-foreground [&_p]:mt-0 [&_p]:mb-2 [&_p:last-child]:mb-0 [&_ul]:m-0 [&_ul]:flex [&_ul]:list-disc [&_ul]:flex-col [&_ul]:gap-[7px] [&_ul]:ps-[18px] [&_li]:leading-[1.6] [&_li>p]:m-0 [&_strong]:font-semibold [&_strong]:text-foreground [&_code]:rounded-[5px] [&_code]:bg-muted [&_code]:px-[5px] [&_code]:py-px [&_code]:font-mono [&_code]:text-[0.88em] [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-2'
 
 const PILL_BASE_CLASS =
   'box-border inline-flex h-[33px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-[13px] font-sans text-[13px] no-underline transition-colors'
@@ -212,9 +212,9 @@ export function ChangelogPage({
             data-testid="changelog-controls"
           >
             <div className="flex items-center gap-3">
-              <div className="relative box-border flex h-[42px] min-w-0 flex-1 items-center rounded-xl border border-border bg-card pr-3 pl-3.5 focus-within:border-foreground">
+              <div className="relative box-border flex h-[42px] min-w-0 flex-1 items-center rounded-xl border border-border bg-card pe-3 ps-3.5 focus-within:border-foreground">
                 <svg
-                  className="mr-2.5 shrink-0 text-muted-foreground"
+                  className="me-2.5 shrink-0 text-muted-foreground"
                   width={15}
                   height={15}
                   viewBox="0 0 24 24"
@@ -240,7 +240,7 @@ export function ChangelogPage({
                 {query ? (
                   <button
                     type="button"
-                    className="ml-1.5 inline-flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-lg leading-none text-muted-foreground hover:bg-muted hover:text-foreground"
+                    className="ms-1.5 inline-flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-lg leading-none text-muted-foreground hover:bg-muted hover:text-foreground"
                     onClick={() => setQuery('')}
                     aria-label="Clear search"
                   >
@@ -254,7 +254,7 @@ export function ChangelogPage({
                   type="button"
                   role="switch"
                   aria-checked={showTechnical}
-                  className={`box-border inline-flex h-[42px] shrink-0 cursor-pointer items-center gap-[9px] whitespace-nowrap rounded-xl border bg-card pr-3 pl-3.5 font-sans text-[13.5px] font-medium hover:border-foreground hover:text-foreground ${
+                  className={`box-border inline-flex h-[42px] shrink-0 cursor-pointer items-center gap-[9px] whitespace-nowrap rounded-xl border bg-card pe-3 ps-3.5 font-sans text-[13.5px] font-medium hover:border-foreground hover:text-foreground ${
                     showTechnical
                       ? 'border-foreground text-foreground'
                       : 'border-border text-muted-foreground'
@@ -440,7 +440,7 @@ export function ChangelogPage({
                             <span className="text-[14.5px] text-foreground">{commit.subject}</span>
                           </div>
                           {commit.body?.length ? (
-                            <p className="m-0 pl-1 text-[13.5px] leading-[1.55] text-muted-foreground">
+                            <p className="m-0 ps-1 text-[13.5px] leading-[1.55] text-muted-foreground">
                               {commit.body.join(' ')}
                             </p>
                           ) : null}

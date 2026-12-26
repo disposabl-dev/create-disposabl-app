@@ -90,7 +90,7 @@ function PasswordInputField({
       <div className="relative flex items-center">
         <Input
           type={visible ? 'text' : 'password'}
-          className="min-h-11 pr-11"
+          className="min-h-11 pe-11"
           aria-describedby={isNew ? hintId : undefined}
           autoComplete={isNew ? 'new-password' : 'current-password'}
           autoCapitalize="none"
@@ -104,7 +104,7 @@ function PasswordInputField({
         <Button
           variant="ghost"
           size="icon"
-          className="absolute right-0.5 h-10 w-10 text-muted-foreground hover:bg-transparent hover:text-foreground"
+          className="absolute end-0.5 h-10 w-10 text-muted-foreground hover:bg-transparent hover:text-foreground"
           aria-label={`${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`}
           disabled={disabled}
           onClick={() => setVisible((prev) => !prev)}
@@ -237,7 +237,7 @@ export function CredentialsForm({
         >
           <span>{form.isSignUp ? 'Create account' : 'Continue'}</span>
           {form.pending && !reduced && (
-            <span className="absolute right-3.5">
+            <span className="absolute end-3.5">
               <Spinner aria-label={form.isSignUp ? 'Creating account' : 'Signing in'} />
             </span>
           )}

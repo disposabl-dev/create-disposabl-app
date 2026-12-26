@@ -132,7 +132,7 @@ export function NativeAuthDialog({
         <SheetContent
           className={scheme === 'dark' ? 'scheme-dark' : scheme === 'light' ? 'scheme-light' : ''}
         >
-          <SheetHeader className="items-center pr-0 text-center">
+          <SheetHeader className="items-center pe-0 text-center">
             <SheetTitle>{title}</SheetTitle>
           </SheetHeader>
           {body}
@@ -151,7 +151,7 @@ export function NativeAuthDialog({
       presentation="adaptive"
     >
       <DialogContent>
-        <DialogHeader className="items-center pr-0 text-center">
+        <DialogHeader className="items-center pe-0 text-center">
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
         {body}

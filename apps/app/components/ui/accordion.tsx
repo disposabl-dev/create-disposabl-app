@@ -26,7 +26,7 @@ export function AccordionTrigger({
     <OneAccordion.Header className="m-0 flex">
       <OneAccordion.Trigger
         className={partClassName(
-          'group flex min-h-11 flex-1 cursor-pointer items-center justify-between gap-4 border-0 bg-transparent py-3 text-left text-sm font-medium text-foreground transition-colors outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
+          'group flex min-h-11 flex-1 cursor-pointer items-center justify-between gap-4 border-0 bg-transparent py-3 text-start text-sm font-medium text-foreground transition-colors outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
           className,
         )}
         {...props}

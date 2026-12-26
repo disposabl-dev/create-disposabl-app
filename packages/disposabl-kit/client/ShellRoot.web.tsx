@@ -1,8 +1,13 @@
 import { MetaTheme, SchemeProvider, Slot } from 'one'
 
-export function RootShell() {
+export type RootShellProps = {
+  lang?: string
+  dir?: 'ltr' | 'rtl'
+}
+
+export function RootShell({ lang = 'en', dir = 'ltr' }: RootShellProps) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang={lang} dir={dir} suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <link rel="icon" href="/app-icon.png" />

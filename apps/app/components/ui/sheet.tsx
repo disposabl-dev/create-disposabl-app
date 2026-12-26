@@ -42,7 +42,7 @@ export function SheetContent({
         {showCloseButton && (
           <OneSheet.Close
             aria-label="Close"
-            className="absolute top-2 right-2 grid h-11 w-11 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="absolute top-2 end-2 grid h-11 w-11 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path
@@ -61,7 +61,7 @@ export function SheetContent({
 }
 
 export function SheetHeader({ className, ...props }: HostProps<'div'>) {
-  return <div className={cn('flex flex-col gap-1.5 pr-8 text-left', className)} {...props} />
+  return <div className={cn('flex flex-col gap-1.5 pe-8 text-start', className)} {...props} />
 }
 
 export function SheetFooter({ className, ...props }: HostProps<'div'>) {
