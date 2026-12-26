@@ -51,6 +51,7 @@ export function ToggleGroupItem({ variant, size, className, ...props }: ToggleGr
         toggleVariants({
           variant: variant ?? ctx.variant,
           size: size ?? ctx.size,
+          className: 'rounded-sm',
         }),
         className,
       )}

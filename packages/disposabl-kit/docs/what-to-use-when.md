@@ -10,8 +10,8 @@ All kit code comes from `@disposabl/kit` (installed in `node_modules/@disposabl/
 
 - **App name, bundle ID, scheme, platforms, orientation, features** → edit root `disposabl.json` (source of truth for platforms and orientation) and read via `apps/app/lib/features.ts` / `packages/backend/convex/features.ts` (`resolveFeatures` from `@disposabl/kit/features`). See [setup-and-theme.md](./setup-and-theme.md).
 - **App icon & favicon** → replace `apps/app/public/app-icon.png` with a **1024×1024 px opaque square PNG** (**hard cap: 1 MB**, ~18% padding, no transparent corners). `apps/app/components/AppLogo.tsx` renders it directly.
-- **Colors, radii, typography** → edit `:root` `light-dark()` tokens in `apps/app/styles/globals.css` (single stylesheet imported once in `apps/app/layout.tsx`).
-- **In-page controls (buttons, cards, dialogs, sheets, inputs, segmented tabs, menus)** → use app-owned `apps/app/components/ui/*` (built on `one/ui` + Tailwind v4). Restyle them freely inside `apps/app/`.
+- **Colors, radii, typography** → edit `:root` `light-dark()` tokens in `apps/app/styles/globals.css` (single stylesheet imported once in `apps/app/layout.tsx`). Pick a distinct theme material and follow the anti-slop rules in [design-craft.md](./design-craft.md).
+- **In-page controls (buttons, cards, dialogs, sheets, inputs, segmented tabs, menus, `CopyButton`, `HoldButton`)** → use app-owned `apps/app/components/ui/*` (built on `one/ui` + Tailwind v4). Restyle them freely inside `apps/app/`.
 
 ## Auth, settings, feedback, and MCP consent
 

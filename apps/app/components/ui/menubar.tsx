@@ -39,7 +39,7 @@ export function MenubarTrigger({
   return (
     <DropdownMenuTrigger
       className={partClassName(
-        'inline-flex min-h-8 cursor-pointer items-center rounded-md border-0 bg-transparent px-3 py-1 text-sm font-medium text-foreground outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[open]:bg-accent data-[open]:text-accent-foreground',
+        'inline-flex min-h-8 cursor-pointer items-center rounded-sm border-0 bg-transparent px-3 py-1 text-sm font-medium text-foreground outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[open]:bg-accent data-[open]:text-accent-foreground',
         className,
       )}
       {...props}

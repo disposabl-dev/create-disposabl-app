@@ -25,10 +25,10 @@ export function SheetContent({
       keepMounted={keepMounted}
       className="fixed inset-0 z-50 flex items-end justify-center"
     >
-      <OneSheet.Backdrop className="fixed inset-0 bg-[light-dark(rgba(16,26,50,0.4),rgba(1,7,22,0.68))]" />
+      <OneSheet.Backdrop className="fixed inset-0 bg-[light-dark(rgba(16,26,50,0.4),rgba(1,7,22,0.68))] opacity-100 transition-opacity duration-150 ease-out starting:opacity-0 data-[closed]:opacity-0 motion-reduce:transition-none" />
       <OneSheet.Popup
         className={partClassName(
-          'relative z-10 flex max-h-[92dvh] w-full max-w-2xl flex-col gap-4 overflow-auto overscroll-contain rounded-t-2xl border-t border-x border-border bg-card px-6 pt-3 pb-[calc(24px+env(safe-area-inset-bottom,0px))] text-card-foreground shadow-2xl outline-none',
+          'relative z-10 flex max-h-[92dvh] w-full max-w-2xl flex-col gap-4 overflow-auto overscroll-contain rounded-t-xl border-t border-x border-border bg-card px-6 pt-3 pb-[calc(24px+env(safe-area-inset-bottom,0px))] text-card-foreground shadow-2xl outline-none transition-[opacity,transform] duration-200 ease-out starting:translate-y-6 starting:opacity-0 data-[closed]:translate-y-6 data-[closed]:opacity-0 motion-reduce:transition-none',
           className,
         )}
         {...props}

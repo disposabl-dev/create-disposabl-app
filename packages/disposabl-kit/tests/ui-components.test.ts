@@ -14,10 +14,12 @@ const ONE_UI_COMPONENTS = [
   'checkbox.tsx',
   'collapsible.tsx',
   'context-menu.tsx',
+  'copy-button.tsx',
   'date-field.tsx',
   'dialog.tsx',
   'dropdown-menu.tsx',
   'field.tsx',
+  'hold-button.tsx',
   'input.tsx',
   'menubar.tsx',
   'popover.tsx',
@@ -62,7 +64,7 @@ describe('app-owned Tailwind + one/ui components', () => {
     }
   })
 
-  test('ships all 33 expected UI primitives with zero inline styles or non-One UI libraries', () => {
+  test('ships all 35 expected UI primitives with zero inline styles or non-One UI libraries', () => {
     const expected = [...ONE_UI_COMPONENTS, ...DISPLAY_COMPONENTS].sort()
     const actual = readdirSync(UI_DIR).sort()
     expect(actual).toEqual(expected)
@@ -131,5 +133,43 @@ describe('app-owned Tailwind + one/ui components', () => {
     for (const rel of headlessKitFiles) {
       expect(existsSync(resolve(ROOT, rel))).toBe(true)
     }
+  })
+
+  test('wires micro-interactions, reduced-motion safety, and removes decorative starter badges', () => {
+    const tabs = readFileSync(resolve(UI_DIR, 'tabs.tsx'), 'utf8')
+    expect(tabs).toContain('<TabsIndicator />')
+    expect(tabs).not.toContain('data-[active]:bg-card')
+
+    const tooltip = readFileSync(resolve(UI_DIR, 'tooltip.tsx'), 'utf8')
+    expect(tooltip).toContain('export function TooltipProvider')
+    expect(tooltip).toContain('data-[instant]:duration-0')
+
+    const toast = readFileSync(resolve(UI_DIR, 'toast.tsx'), 'utf8')
+    expect(toast).toContain('data-toast-deck')
+    expect(toast).toContain('data-toast-index')
+
+    for (const popFile of ['dropdown-menu.tsx', 'popover.tsx', 'select.tsx', 'context-menu.tsx']) {
+      const src = readFileSync(resolve(UI_DIR, popFile), 'utf8')
+      expect(src).toContain('starting:scale-[0.96]')
+      expect(src).toContain('data-[side=bottom]:origin-top')
+      expect(src).toContain('motion-reduce:transition-none')
+    }
+
+    for (const modalFile of ['dialog.tsx', 'alert-dialog.tsx', 'sheet.tsx']) {
+      const src = readFileSync(resolve(UI_DIR, modalFile), 'utf8')
+      expect(src).toContain('starting:opacity-0')
+      expect(src).toContain('motion-reduce:transition-none')
+      expect(src).not.toContain('backdrop-filter')
+      expect(src).not.toContain('backdrop-blur')
+    }
+
+    const authForm = readFileSync(resolve(ROOT, 'apps/app/components/auth/AuthForm.tsx'), 'utf8')
+    expect(authForm).not.toContain('>Active<')
+
+    const mcpConsent = readFileSync(
+      resolve(ROOT, 'apps/app/components/auth/McpConsentPage.web.tsx'),
+      'utf8',
+    )
+    expect(mcpConsent).not.toContain('MCP Connection')
   })
 })

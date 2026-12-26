@@ -2,6 +2,17 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-26
+
+### Polished UI micro-interactions, new interactive controls, and design craft guide
+Platforms: iOS, Android, Mac, Web
+
+Every new app now starts with crisper motion, concentric corners, cleaner starter auth and consent screens, and ready-to-use copy and hold-to-confirm controls across Web, iPhone, Android, and Mac.
+
+- Added automatic gliding tab indicators, origin-aware menu/popover/select transitions, focus-staged dialog and sheet transitions, hover-expanding stacked toasts, and warmup-enabled `TooltipProvider` defaults in `apps/app/components/ui/*`.
+- Added cross-platform `CopyButton` and keyboard-accessible `HoldButton` primitives plus `prefers-reduced-motion`-safe `animate-error-shake` and `animate-pulse-confirm` helpers in `apps/app/styles/globals.css`.
+- Removed decorative non-exception badges from built-in account and MCP consent screens and shipped `packages/disposabl-kit/docs/design-craft.md` with theme material recipes, anti-slop rules, and a pre-verify self-critique checklist.
+
 ## 2026-12-25
 
 ### Single generated platform spec across CLI, OpenAPI, and MCP Apps

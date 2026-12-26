@@ -6,7 +6,6 @@ import { Link, useRouter } from 'one'
 import { useEffect, useState } from 'react'
 import { project } from '../../lib/features'
 import { AppLogo } from '../AppLogo'
-import { Badge } from '../ui/badge'
 import { Button, buttonVariants } from '../ui/button'
 import { Card } from '../ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
@@ -19,7 +18,7 @@ function SignedInBadge({ api }: { api: AuthApi }) {
   return (
     <div className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
       <span>Signed in as</span>
-      <Badge variant="secondary">{account.label}</Badge>
+      <span className="font-medium text-foreground">{account.label}</span>
     </div>
   )
 }
@@ -83,7 +82,6 @@ function ConsentCardBody({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col items-center gap-2 text-center">
-        <Badge variant="outline">MCP Connection</Badge>
         <h1 className="m-0 text-xl font-semibold tracking-tight text-card-foreground">
           Connect to {project.name}
         </h1>

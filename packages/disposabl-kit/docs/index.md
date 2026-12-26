@@ -10,6 +10,7 @@ Start with [what-to-use-when.md](./what-to-use-when.md) to pick the right guide 
 - [get-started.md](./get-started.md) — Prerequisite checklist: `disposabl.json` platforms, app vs. game, orientation, native `<Tabs>`, app icon, and verification.
 - [what-to-use-when.md](./what-to-use-when.md) — Quick decision table for every Disposabl starter task.
 - [setup-and-theme.md](./setup-and-theme.md) — `disposabl.json`, 1024×1024 opaque PNG icon (`< 1 MB`), Tailwind v4 `globals.css`, and app-owned `components/ui/*`.
+- [design-craft.md](./design-craft.md) — Upstream theme material recipes, 15 anti-slop UI craft rules, and a 5-point pre-verify self-critique pass.
 - [native-and-games.md](./native-and-games.md) — Cross-platform native navigation (`<Tabs>`, `<Stack>`), `useAppScheme()`, platform files, and `one/game` 3D/physics rules.
 - [verify-and-ship.md](./verify-and-ship.md) — `disposabl.json`-driven `one check`, `one verify --json`, `disposabl-kit` scripts, `disposabl devices`, and `CHANGELOG.md`.
 - [publishing.md](./publishing.md) — npm Trusted Publishing setup for CLI & SDK packages (plus placeholders for app distribution flows).
