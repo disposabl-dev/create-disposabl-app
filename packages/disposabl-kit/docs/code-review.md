@@ -4,28 +4,46 @@ _A lightweight code, design, and verification review guide tailored to the Dispo
 
 ## Principles & review priority
 
-- **Always use a fresh subagent:** Never let the author agent review or update its own code review. Always spawn a **fresh subagent** with no prior author conversation or reasoning — give it read-only access to the repository at the PR head, the PR diff, current PR review threads, any E2E/visual proof artifacts, and this guide — for both the initial review and any re-review after fixes.
-- **Keep it light and bug-focused:** Flag real bugs, regressions, security holes, broken contracts, and clear UX/visual defects. Skip style nitpicks, speculative refactors, and formatting bikeshedding already handled by lint/check.
+- **Always use a fresh subagent and post its review directly:** Never let the author agent review its own code, update its own review, or paraphrase an offline review inside an author summary. Always spawn a **fresh subagent** with no prior author conversation or reasoning — give it read-only access to the repository at the PR head (no code edits), the PR diff, current PR review threads, any E2E/visual proof artifacts, and this guide — and post its review directly on the PR for both the initial review and every re-review after fixes.
+- **Read repo context and trace callers outside the diff:** Read the PR description's stated scope/cutover notes, root and workspace `AGENTS.md`, and relevant architecture specs (`docs/diagrams.md`, `platforms.generated.json`) before commenting. For every renamed, removed, or modified symbol, table, route, tool name, or `disposabl.json` field, search callers, tests, CI workflows, and docs outside the diff so indirect breakages are caught.
+- **Keep it light, factual, and bug-focused:** Flag real bugs, regressions, security holes, broken contracts, and clear UX/visual defects. Verify external APIs, CLI flags, and framework hooks against live docs (`node_modules/`, `.one/docs/`, or live specs) before filing a finding. Skip style nitpicks, speculative refactors, and formatting bikeshedding already handled by lint/check.
 - **Human comments always come first:** Comments from humans carry higher importance than Disposabl code review or any automated review bot. Never override or ignore a human reviewer's direction.
-- **Work cleanly alongside review bots:** Run Disposabl code review in parallel with other review bots. Avoid posting duplicate comments if a bot already flagged the exact same line unless adding concrete evidence or a better fix. If new context or a live spec proves a finding wrong, retract it plainly.
+- **Work cleanly alongside review bots (dedup right before posting):** Run Disposabl code review in parallel with other review bots. Re-fetch open PR review threads **immediately before posting** (not only when starting the review) and skip duplicating any finding another reviewer already posted on the same line unless adding concrete new evidence or a better fix. If new context or a live spec proves one of our findings wrong, retract it plainly on the thread and resolve it.
 
-## Tone & presentation
+## Tone, presentation & single-summary upsert
 
-Keep both the **PR summary comment** and **inline code comments** calm, concise, and direct:
+Keep both the **PR summary comment** and **inline code comments** calm, crisp, and scannable:
+
+- **Upsert one PR summary comment:** Tag the summary with `<!-- disposabl_code_review -->`. On re-reviews, **edit that single summary comment in place** (updating `Reviews (N)` and the reviewed commit SHA) instead of posting a new top-level summary on every push. When attaching inline review threads via a PR review, keep the review's own body to one short pointer line (e.g., `Reviewed <sha> — inline findings attached; see updated Disposabl Code Review summary.`) and update the single marked summary comment. (Fall back to a compact delta comment only if the host tool cannot edit comments.)
+- **Keep summaries short (`<= 120` words of prose):** Lead with behavior and outcomes rather than file-by-file changelogs. Include a clickable `### Findings` list whenever any finding is open, summarize resolved threads in 1–3 brief bullets under `### Previous-thread outcomes` on re-reviews, and disclose what was actually checked vs. not rerun in the footer.
 
 ### PR summary comment
 
 ````markdown
+<!-- disposabl_code_review -->
+
 ## Confidence Score: 4/5
 
 **[Low | Medium | High impact]** One-sentence verdict on merge readiness and any open blocker.
 
+### Findings
+
+1. **P2** · Short symptom headline — [`path/to/file.ts:42`](<thread-or-blob-url>)
+
 ### Summary
 
-One plain sentence describing the change.
+One plain sentence describing the user or system outcome.
 
-- Concrete change 1
-- Concrete change 2
+- Concrete behavior change 1
+- Concrete behavior change 2
+
+### Previous-thread outcomes
+
+- Resolved: short note on fixed or retracted finding (re-reviews only; omit on first pass).
+
+### Comments Outside Diff
+
+- **P1** · Short symptom headline (`path/outside/diff.ts:18`) — 1–2 sentences for bugs on unchanged lines/files or CI/merge blockers only; never dump in-diff findings here.
 
 <details open>
 <summary>Diagram</summary>
@@ -38,25 +56,37 @@ flowchart LR
 ```
 
 </details>
+
+<sub>Disposabl Code Review · Reviews (1) · Reviewed `abc1234` · Checked: diff, callers, CI (tests/visuals not rerun)</sub>
 ````
 
-- **Confidence scale:** `5/5` safe to merge cleanly; `4/5` safe after a minor `P2` or quick verification; `3/5` real `P1` should be fixed before merge; `1–2/5` blocking `P0`, broken flow, or data-loss risk.
-- **Simple diagram (when flow or architecture changed):** Include a compact `mermaid` diagram inside `<details open><summary>Diagram</summary>...</details>` whenever architecture, data flow, state transitions, or multi-actor request/webhook lifecycles changed meaningfully — omit it on docs, copy, dependency bumps, or tiny single-file fixes.
+- **Consistent header & PR-scoped impact:** Always use `## Confidence Score: X/5` (no mixed verdict suffixes). Keep `[Low | Medium | High impact]` scoped to the **entire PR's blast radius**, not just the latest fixup commit.
+- **Confidence scale (use the full `1–5` range):**
+  - `5/5` — 0 open `P0`/`P1`/`P2` (or only explicitly acknowledged non-blocking tradeoffs); safe to merge cleanly.
+  - `4/5` — 0 open `P0`/`P1`, minor `P2` polish only; safe after quick cleanup.
+  - `3/5` — 1–2 open `P1`s, failing CI check, or merge conflict blocking CI; fix before merge.
+  - `2/5` — 3+ open `P1`s or broad contract/data breakage; needs a full pass before merge.
+  - `1/5` — Open `P0` (security flaw, cross-user data leak/deletion, data loss, or guaranteed crash).
+- **Simple diagram (when flow or architecture changed):** Include a compact `mermaid` diagram inside `<details open><summary>Diagram</summary>...</details>` on the initial pass (or when architecture changed since the prior round) whenever architecture, data flow, state transitions, or multi-actor request/webhook lifecycles changed meaningfully — omit it on docs, copy, dependency bumps, tiny single-file fixes, and unchanged re-reviews.
   - Use `flowchart LR` or `flowchart TD` (5–9 nodes) for architecture, pipelines, or data flows; use `sequenceDiagram` (3–5 participants, with `alt`/`Note` only to highlight a key branch or failure path) for cross-service or webhook interactions.
   - Keep syntax plain and GitHub-safe: quote labels with punctuation (`API["paymentsApi (V8)"]`, `-->|"sync receipt"|`), avoid raw HTML tags, and omit custom themes/CSS so GitHub adapts automatically to light and dark mode.
 
 ### Inline code comments (`path:line`)
 
-```markdown
-**P1 · Short symptom headline**
+Always submit in-diff findings as inline PR review threads on the exact `path:line` — never dump in-diff findings into the summary comment. Resolve verified-fixed independent threads on re-review so merged PRs do not retain dangling unresolved threads.
 
-Explain the exact trigger in this line/path and its concrete consequence in 1–2 sentences. Give the minimal fix directly (add a `suggestion` block when the patch is small and exact).
+```markdown
+**P1 · Short 4–6 word symptom headline**
+
+Explain the exact trigger in this line/path and its concrete user or system consequence in 1–2 sentences. Give the minimal fix directly (add a `suggestion` block when the patch is exact and <= 6 lines).
+
+_Verified by:_ Optional 1-line pointer to the caller, test, or live spec confirming this bug.
 ```
 
-- **`P0`** — Security flaw, cross-user data leak, data loss, or guaranteed crash.
+- **`P0`** — Security flaw, cross-user data leak/deletion, data loss, or guaranteed crash.
 - **`P1`** — Real functional bug, broken contract, race/retry duplication, half-baked/broken core user flow, or CI/build break.
 - **`P2`** — Concrete UX/visual defect, edge-case regression, or missing test/changelog coverage for a visible change.
-- Keep every comment to **2–4 plain sentences**. No lecturing, no praise padding, no hypothetical edge cases.
+- Target **`<= 70` words** (2–4 plain sentences) with a symptom-first headline (e.g., `Button edge presses fail`, `Old sandbox keys escape cleanup`). No lecturing, no praise padding, no hypothetical edge cases.
 
 ## Stack checklist (lightweight)
 
@@ -64,10 +94,11 @@ Scan the diff against the checks that apply to the changed files — not every P
 
 ### 1. Convex backend, auth & state machines
 
-- **Auth, ownership & error boundaries:** Derive callers via `requireUserId()` server-side; never trust client- or workflow-supplied `userId`, URLs, or optional metadata — verify target ownership (such as `projectId` and deployment type) and validate uploaded artifacts server-side. Keep operator, debug, and migration functions `internal*`, and log unexpected exceptions server-side instead of leaking raw `Error.message` in public `ConvexError`.
-- **Retries, concurrency & fencing:** Actions, Workpool workers, and webhooks retry and can time out. Claim state and merge unchanged fields atomically inside mutations rather than overwriting pre-async snapshots (superseding active OAuth/in-flight flows on disconnect), and re-check `opSeq`/state *after* external calls before writing. Tie resource recovery to an explicit ownership marker or persisted attempt ID, treat rate-limited `403`s (`x-ratelimit-remaining: 0` / `retry-after`) as transient instead of permanent auth errors (never swallow retryable errors with `.catch(() => null)`), never treat an installation-scoped `404` as proof a remote resource is absent, and checkpoint multi-step remote deletes so overlapping retries cannot roll back an in-flight delete.
+- **Auth, ownership, privacy & error boundaries:** Derive callers via `requireUserId()` server-side; never trust client- or workflow-supplied `userId`, URLs, or optional metadata — verify target ownership (such as `projectId` and deployment type), validate uploaded artifacts server-side, and never delete a caller-supplied `_storage` ID on validation failure or overwrite without proving ownership (clone validated bytes into an owned blob). Keep operator, debug, and migration functions `internal*`, log unexpected exceptions server-side instead of leaking raw `Error.message` in public `ConvexError`, keep ZDR-generated bytes out of non-ZDR follow-up model turns, and redact secrets *before* truncating or chunking command output so tokens are never split across cutoffs.
+- **Retries, concurrency, webhooks & timeouts:** Actions, Workpool workers, and webhooks retry, arrive out of order, and can time out (Convex 600s action cap). Claim state and merge unchanged fields atomically inside mutations rather than overwriting pre-async snapshots (superseding active OAuth/in-flight flows on disconnect), and re-check `opSeq`/state *after* external calls before writing. Tie resource recovery to an explicit ownership marker or persisted attempt ID, treat rate-limited `403`s (`x-ratelimit-remaining: 0` / `retry-after`) as transient instead of permanent auth errors (never swallow retryable errors with `.catch(() => null)`), never treat an installation-scoped `404` as proof a remote resource is absent, and checkpoint multi-step remote deletes so overlapping retries cannot roll back an in-flight delete. For webhooks (PR close, branch delete, etc.), handle events arriving while `pending` or before row creation, use monotonic watermarks with inclusive 1-second tie cutoffs (`<` rather than `<=` with `-1` hacks), durably enqueue retries on transient upstream errors instead of returning `502`, and ensure multi-stage action waits/watchdogs respect the 10-minute action limit without killing active work.
+- **Reactivity, queries & system tables:** Convex queries cache on DB dependencies only — never rely on `Date.now()` inside a query for expiry or readiness (return timestamps for client checks or drive expiry via scheduled transitions). Use `.paginate({ numItems, cursor })` (never cursor-less `.take()` loops) for batch scans, and never scan `_scheduled_functions` or large tables with unindexed `.filter()` (use per-entity lock rows or indexed queries).
 - **Destructive ops & platform spec:** Mark permanent deletes `destructive: true` (so CLI requires `--yes` and HTTP maps to `DELETE`), and regenerate `packages/backend/platforms.generated.json` when exposed operations or `ui` bindings change.
-- **Partial failures, cutovers & pagination:** Validate and sync/attach replacements *before* deleting old credentials or plans; when a local key/secret is removed, clear its remote targets too. If a DB mutation commits before a remote sync can fail, reload updated rows before syncing and keep retries able to re-sync instead of returning a no-op success. Apply identical input normalization on write and lookup/revoke paths, use `.paginate({ numItems, cursor })` (never cursor-less `.take()` loops) for batch scans, check slug/hostname uniqueness across active tables before returning live URLs, and avoid dropping in-flight jobs or clobbering existing user-owned metadata.
+- **Partial failures, cutovers & override semantics:** Validate and sync/attach replacements *before* deleting old credentials or plans; when a local key/secret is removed, clear its remote targets too. Persist paid billing settlements or external purchases *before* downstream writes that can throw, and disable automatic SDK retries (`maxRetries: 0`) on non-idempotent billable POSTs. Never conflate clearing a per-app override (`null`) with disabling a feature — store an explicit `*Disabled` flag, honor it across *every* sync path (`setApp` and `syncApp`), and preserve saved credentials on disable or blank re-save. If a DB mutation commits before a remote sync can fail, reload updated rows before syncing and keep retries able to re-sync instead of returning a no-op success. Apply identical input normalization on write and lookup/revoke paths, check slug/hostname uniqueness across active tables before returning live URLs, and avoid dropping in-flight jobs or clobbering existing user-owned metadata. When renaming tables, component mounts, scheduled function paths, MCP tool names, or managed key names, verify in-flight `_scheduled_functions`, MCP `.callTool()` widgets, and legacy cleanup paths (checking PR notes first for explicitly documented pre-launch clean breaks).
 
 ### 2. Payments, StoreKit & Play Billing
 
@@ -78,16 +109,17 @@ Scan the diff against the checks that apply to the changed files — not every P
 ### 3. One, React 19 & Tailwind v4 UI (`apps/app`)
 
 - **Native scrolling & sheets:** Wrap scrollable mobile forms and sheets in One's `<UI.Scroll>` or `<UI.VirtualList>` rather than relying on bare `overflow-auto`. Dismiss iOS sheets cleanly before swapping root navigators.
-- **Tailwind v4 & single CSS:** Keep styles in `apps/app/styles/globals.css`. Remember Tailwind v4's `scale-*` and `translate-*` utilities animate standalone `scale`/`translate` CSS properties — include them in `transition-[...]` and gate transitions/fills with `motion-reduce:`. Avoid main-thread `background-color` transitions on scrolled rows/cards.
+- **Tailwind v4, hit-test geometry & single CSS:** Keep styles in `apps/app/styles/globals.css`. Remember Tailwind v4's `scale-*` and `translate-*` utilities animate standalone `scale`/`translate` CSS properties — include them in `transition-[...]` and gate transitions/fills with `motion-reduce:`. Never put `active:scale-*` directly on an interactive `<button>` hit target (shrinking the hit box drops edge clicks and cancels `HoldButton` on `pointerleave` — scale an inner visual layer instead). Avoid main-thread `background-color` transitions on scrolled rows/cards.
 - **Async & React state safety:** Cancel active timers or hold actions if `disabled` turns `true` mid-interaction, catch async handler rejections so buttons never stay stuck confirmed, derive headings/UI from live state rather than initial props, prevent background async tasks from clearing a shared `busy` lock, and ensure failed initial loads provide recovery rather than trapping actions disabled.
-- **Mobile & craft floor:** Keep mobile tap targets `>= 44px` (`h-11` / `min-h-11`, `48dp` on Android), including icon remove chips and legal links. Catch nested bordered cards, eyebrow+subtitle coaching sandwiches, colored left borders, decorative non-exception badges, `font-bold` (`700`) outside display/hero text, missing `tabular-nums` on numbers, low-contrast spinners inside primary buttons (`text-current`), and menus that lose Escape/keyboard focus return.
+- **Mobile, desktop parity & craft floor:** Keep mobile tap targets `>= 44px` (`h-11` / `min-h-11`, `48dp` on Android) on every new button (including icon remove/reveal/share/copy/resume controls and legal links), align spacing to the 4px grid, verify WCAG AA contrast (`>= 4.5:1`) on tinted badges/pills in both light and dark modes, and ensure new user settings/pickers are reachable on Web and macOS rather than hidden inside mobile-only sheets. Catch nested bordered cards, eyebrow+subtitle coaching sandwiches, colored left borders, decorative non-exception badges, `font-bold` (`700`) outside display/hero text, missing `tabular-nums` on numbers, low-contrast spinners inside primary buttons (`text-current`), and menus that lose Escape/keyboard focus return.
 
-### 4. `@disposabl/kit`, native releases & CI hygiene
+### 4. `@disposabl/kit`, i18n, CLI, native releases & CI hygiene
 
-- **Shims, kit upgrades & native releases:** Keep web/MCP shims faithful to runtime contracts (async methods return promises, `disabled`/layout props are forwarded, hooks subscribe to resize/theme changes). Whenever native bridge signatures change — including via a `@disposabl/kit` bump that updates gitignored generated files such as `PlayBilling.kt` — verify `updates.runtimeVersion` in `disposabl.json` is bumped so CI builds a new binary instead of pushing an incompatible OTA JS bundle. Don't let staged pack files shadow live workspace specs, and refresh `platforms.generated.json` *before* its first build consumer (`one export`, `static-docs`, `build:mcp-apps`).
-- **Fail-closed scripts, CLI & cleanup:** Never fall back silently on failed CLI/git commands (`--frozen-lockfile`, `git diff`, or branch/worktree deletion before GitHub confirms `MERGED`). Set non-zero exit codes before formatting `--json` output, and tear down heartbeats, tunnels, and timers on error paths so failed commands do not keep billing.
+- **Shims, kit upgrades, release planning & native releases:** Keep web/MCP shims faithful to runtime contracts (async methods return promises, `disabled`/layout props are forwarded, hooks subscribe to resize/theme changes, and newly imported `one` helpers are exported). Whenever adding a `disposabl.json` field (`orientation`, `locales`, etc.) or shared kit runtime module (`i18n.ts`), verify `plan-release.ts` (`detectNativeChanges` / `detectFrontendChanges`) covers **every affected platform (including Android)** and `resolveApp()` widens JSON inputs (`string`) before runtime narrowing. Whenever native bridge signatures change — including via a `@disposabl/kit` bump that updates gitignored generated files such as `PlayBilling.kt` — verify `updates.runtimeVersion` in `disposabl.json` is bumped so CI builds a new binary instead of pushing an incompatible OTA JS bundle. Don't let staged pack files shadow live workspace specs, and refresh `platforms.generated.json` *before* its first build consumer (`one export`, `static-docs`, `build:mcp-apps`).
+- **i18n & localization:** Check placeholder and rich-tag parity **per plural form** (including `=n` exact overrides), parse rich tags *before* interpolating params so untrusted values cannot inject tags, format fallback text with `defaultLocale` plural rules (not the target locale's), keep `document.documentElement` `dir`/`lang` matched to rendered text while a locale loads, and retry failed offline fetches on reconnect/foreground without re-subscribing native `One.Network` / `One.AppState` listeners in a loop.
+- **Fail-closed scripts, CLI & cleanup:** Never fall back silently on failed CLI/git commands (`--frozen-lockfile`, `git diff`, or branch/worktree deletion before GitHub confirms `MERGED`). Set non-zero exit codes before formatting `--json` output (and ensure error paths still emit valid JSON), rotate revoked managed CLI keys on `401` via the active signed-in session without falling back when an explicit API key was supplied, and tear down heartbeats, tunnels, and timers on error paths so failed commands do not keep billing.
 - **CI, Turbo & concurrency:** Include backend sources and external CLI versions (`ONE_VERSION`) in Turbo/cache inputs when build steps read them, bound worker concurrency in batch scripts instead of unbounded `Promise.all`, verify moved test directories still run in CI, and avoid racing version checks across concurrent release workflows.
-- **Test reality & docs/changelog hygiene:** Verify integration tests exercise real entrypoints and producer → consumer round-trips (not only isolated helpers or uncoupled mocks), and pass explicit `./tests/` paths to `bun test` (bare `tests` acts as a substring filter). Keep customer-facing `CHANGELOG.md` entries free of internal package versions or file paths, and verify new `docs/` files don't hijack `/docs` landing sort order.
+- **Test reality, docs & changelog hygiene:** Verify integration tests exercise real entrypoints and producer → consumer round-trips (not only isolated helpers or uncoupled mocks), and pass explicit `./tests/` paths to `bun test` (bare `tests` acts as a substring filter). Verify documented CLI commands, shell subshells (`(cd apps/app && ...)`), relative paths (`~/workspace/app/...` vs `$HOME`), component names, variants, and config overrides (`eslint.config.mjs` vs `-c`) against the live repo, and confirm new defaults don't silently drop existing project targets (such as `macos`). Keep customer-facing `CHANGELOG.md` entries free of internal package versions or file paths, and verify new `docs/` files don't hijack `/docs` landing sort order.
 
 ### 5. Visual proof, E2E & completeness (UI & new-feature PRs)
 
