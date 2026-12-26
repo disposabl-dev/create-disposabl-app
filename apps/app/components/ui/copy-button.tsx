@@ -76,17 +76,18 @@ export function CopyButton({
       className={partClassName(
         cn(
           buttonVariants({ variant, size: resolvedSize }),
-          'transition-colors duration-150 motion-reduce:transition-none',
+          'group/copy',
           copied && 'animate-pulse-confirm',
         ),
         className,
       )}
       {...props}
     >
-      <span
-        className="relative flex h-4 w-4 shrink-0 items-center justify-center"
-        aria-hidden="true"
-      >
+      <span className="inline-flex items-center justify-center gap-2 transition-transform duration-150 ease-out group-active/copy:scale-[0.96] group-disabled/copy:scale-100 group-data-[disabled]/copy:scale-100 motion-reduce:transition-none motion-reduce:group-active/copy:scale-100">
+        <span
+          className="relative flex h-4 w-4 shrink-0 items-center justify-center"
+          aria-hidden="true"
+        >
         {copied ? (
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
             <path
@@ -118,7 +119,8 @@ export function CopyButton({
           </svg>
         )}
       </span>
-      {label ? <span>{copied ? copiedLabel : label}</span> : null}
+        {label ? <span>{copied ? copiedLabel : label}</span> : null}
+      </span>
     </OneButton>
   )
 }

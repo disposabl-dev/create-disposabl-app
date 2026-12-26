@@ -70,7 +70,7 @@ Keep `--muted-foreground` at `>= 4.5:1` contrast, customize `--font-display` / `
 ## 4. Built-in Micro-Physics & One-Native Motion (One 3.26+)
 
 - **Use starter micro-physics primitives first (already built into `apps/app/components/ui/` & `globals.css`):**
-  - **`Button`** (`components/ui/button.tsx`) — built-in tactile `active:scale-[0.98]` press shrink (motion-reduce and disabled safe).
+  - **`Button`** (`components/ui/button.tsx`) — built-in hit-test-safe `active:opacity-80` press feedback (disabled and reduced-motion safe). When adding press-shrink scale (`group-active:scale-[0.96–0.98]`), always scale an **inner visual layer** (as in `CopyButton` and `HoldButton`) rather than the outer interactive button so hit-test bounds never shrink or drop edge clicks / `pointerleave`.
   - **`RollingNumber`** (`components/ui/rolling-number.tsx`) — directional odometer roll for **live value updates** (totals, balances, timers, scores — never count up from `0` on initial page load).
   - **`CheckmarkDraw`** (`components/ui/checkmark-draw.tsx`) — SVG stroke-drawn confirmation after payments, checkoffs, or inline button saves.
   - **`CopyButton`** (stroke-drawn copy→check feedback), **`HoldButton`** (hold-to-delete replacing confirm dialogs), gliding **`TabsIndicator`**, origin-aware **`DropdownMenu`/`Popover`/`Select`**, focus-staged **`Dialog`**, hover-expanding **`Toaster`**, warmup **`TooltipProvider`**, and **`animate-error-shake` / `animate-pulse-confirm` / `animate-row-collapse`**.
