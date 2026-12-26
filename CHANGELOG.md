@@ -4,6 +4,14 @@
 
 ## 2026-12-27
 
+### Richer design standards, native simulator checks, and animated counters
+Platforms: iOS, Android, Mac, Web
+
+New apps now start with richer status colors, rolling numeric counters, animated confirmation checkmarks, improved mobile dropdowns, and upgraded design, 3D game, and mobile simulator guides.
+
+- Added accessible success, warning, and info badge styles, smooth rolling numbers for live totals, stroke-drawn confirmation checkmarks, and larger mobile-friendly select triggers that wrap cleanly at enlarged text sizes.
+- Upgraded the built-in design, 3D game, workflow, and verification guides with distinct visual surface styles, sculpted 3D art direction, and native simulator checks across iPhone, iPad, Android, and foldable devices.
+
 ### Reliable Android, OTA, and macOS builds on One 3.26+
 Platforms: Android, iOS, Mac
 

@@ -1,24 +1,25 @@
 # Disposabl Kit Documentation
 
-_Version-locked docs shipped inside `@disposabl/kit` (`node_modules/@disposabl/kit/docs/`). They always match the installed package version._
+_Version-locked docs shipped inside `@disposabl/kit` (`node_modules/@disposabl/kit/docs/`). Single source of truth for all local and hosted coding agents._
 
-Start with [what-to-use-when.md](./what-to-use-when.md) to pick the right guide for your task (new apps should read [get-started.md](./get-started.md) first).
+Start with [what-to-use-when.md](./what-to-use-when.md) to pick the exact guide for your task (new apps should read [get-started.md](./get-started.md) first).
 
 ## Guides
 
-- [Starter services](./starter-services.md) covers deployment URLs, feedback delivery, and account deletion.
-- [payments.md](./payments.md) — Minimum-setup Apple IAP, Google Play Billing, Web/CLI Stripe checkout via Autumn (zero payment tables), and paywall design + store-review craft.
-- [get-started.md](./get-started.md) — Prerequisite checklist: `disposabl.json` platforms, app vs. game, orientation, native `<Tabs>`, app icon, and verification.
-- [what-to-use-when.md](./what-to-use-when.md) — Quick decision table for every Disposabl starter task.
+- [what-to-use-when.md](./what-to-use-when.md) — Turn-1 task router and ownership map.
+- [get-started.md](./get-started.md) — Prerequisite checklist and End-to-End Product Completeness Contract.
 - [setup-and-theme.md](./setup-and-theme.md) — `disposabl.json`, 1024×1024 opaque PNG icon (`< 1 MB`), Tailwind v4 `globals.css`, and app-owned `components/ui/*`.
-- [design-craft.md](./design-craft.md) — Upstream theme material recipes, 15 anti-slop UI craft rules, and a 5-point pre-verify self-critique pass.
-- [native-and-games.md](./native-and-games.md) — Cross-platform native navigation (`<Tabs>`, `<Stack>`), `useAppScheme()`, platform files, and `one/game` 3D/physics rules.
-- [workflow.md](./workflow.md) — End-to-end delivery flow: isolated `disposabl/<branch>` worktrees, preview verification, parallel CI + review, and auto-merge cleanup.
-- [code-review.md](./code-review.md) — Lightweight PR & inline code review checklist tailored to our One, Convex, Tailwind v4, and `@disposabl/kit` stack.
-- [verify-and-ship.md](./verify-and-ship.md) — `disposabl.json`-driven `one check`, `one verify --json`, `disposabl-kit` scripts, `disposabl canvas`, and `CHANGELOG.md`.
-- [publishing.md](./publishing.md) — npm Trusted Publishing setup for CLI & SDK packages (plus placeholders for app distribution flows).
+- [design-craft.md](./design-craft.md) — Surface Modes, creative visual worlds, unified HIG/M3/Fluent/Atlassian/Carbon floor, anti-slop rules, native motion/shaders, and `PASS / REVISE` review.
+- [native-and-games.md](./native-and-games.md) — Native iOS Liquid Glass, Android Material 3, Foldables, macOS Desktop (`_desktop.ts`, `_commands.ts`), and `one/game` 3D/2D game craft.
+- [convex-and-mcp.md](./convex-and-mcp.md) — `@convex-dev/state-machines` lifecycles, optimistic Convex updates, and single-line `ui:` MCP Apps.
+- [starter-services.md](./starter-services.md) — Deployment URLs, DB-first feedback relay, and GDPR account deletion.
+- [payments.md](./payments.md) — Zero-table Apple IAP, Google Play Billing, Autumn Stripe Web/CLI checkout, and paywall craft.
+- [verify-and-ship.md](./verify-and-ship.md) — Affected-surface verification matrix, `one check`/`one verify --fps`, local zero-key `e2e`, Disposabl Canvas (Peach), Proof v2, and clean `CHANGELOG.md`.
+- [workflow.md](./workflow.md) — Isolated `disposabl/<slug>` worktrees, patched-kit testing, preview verification, parallel CI + fresh-subagent review, and auto-merge cleanup.
+- [code-review.md](./code-review.md) — Fresh-subagent code, visual proof, and completeness review guide.
+- [publishing.md](./publishing.md) — npm Trusted Publishing (OIDC) for CLI & SDK packages and planned app store flows.
 
 ## Paired Framework Docs
 
-- **One** — `apps/app/.one/docs/README.md` (and `one mcp` for live search/checks).
+- **One** — `apps/app/.one/docs/README.md` (bootstrap via `one check` if missing; or use `one mcp`).
 - **Convex** — `packages/backend/node_modules/convex/docs/what-to-use-when.md` and `index.md`.

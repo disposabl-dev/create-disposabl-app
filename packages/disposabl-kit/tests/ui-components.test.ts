@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { cn, partClassName } from '../../../apps/app/lib/utils'
+import { nextRollState } from '../../../apps/app/components/ui/rolling-number'
 
 const ROOT = resolve(import.meta.dir, '../../..')
 const UI_DIR = resolve(ROOT, 'apps/app/components/ui')
@@ -43,6 +44,8 @@ const DISPLAY_COMPONENTS = [
   'avatar.tsx',
   'badge.tsx',
   'card.tsx',
+  'checkmark-draw.tsx',
+  'rolling-number.tsx',
   'separator.tsx',
   'skeleton.tsx',
 ] as const
@@ -64,7 +67,7 @@ describe('app-owned Tailwind + one/ui components', () => {
     }
   })
 
-  test('ships all 35 expected UI primitives with zero inline styles or non-One UI libraries', () => {
+  test('ships all 37 expected UI primitives with zero inline styles or non-One UI libraries', () => {
     const expected = [...ONE_UI_COMPONENTS, ...DISPLAY_COMPONENTS].sort()
     const actual = readdirSync(UI_DIR).sort()
     expect(actual).toEqual(expected)
@@ -191,5 +194,31 @@ describe('app-owned Tailwind + one/ui components', () => {
       'utf8',
     )
     expect(mcpConsent).not.toContain('MCP Connection')
+
+    const checkmark = readFileSync(resolve(UI_DIR, 'checkmark-draw.tsx'), 'utf8')
+    expect(checkmark).toContain('aria-labelledby')
+    expect(checkmark).toContain('aria-hidden="true"')
+
+    const rolling = readFileSync(resolve(UI_DIR, 'rolling-number.tsx'), 'utf8')
+    expect(rolling).toContain('clearTimeout(timer)')
+    expect(rolling).toContain('Object.is')
+  })
+
+  test('nextRollState derives up/down ticks deterministically and handles NaN cleanly', () => {
+    const start = { prev: 100, direction: null, tick: 0 } as const
+    expect(nextRollState(start, 100)).toBe(start)
+
+    const up = nextRollState(start, 125)
+    expect(up).toEqual({ prev: 125, direction: 'up', tick: 1 })
+
+    const upAgain = nextRollState(up, 150)
+    expect(upAgain).toEqual({ prev: 150, direction: 'up', tick: 2 })
+
+    const down = nextRollState(upAgain, 90)
+    expect(down).toEqual({ prev: 90, direction: 'down', tick: 3 })
+
+    const nanInit = { prev: Number.NaN, direction: null, tick: 0 } as const
+    expect(nextRollState(nanInit, Number.NaN)).toBe(nanInit)
+    expect(nextRollState(up, Number.NaN)).toEqual({ prev: Number.NaN, direction: null, tick: 1 })
   })
 })
