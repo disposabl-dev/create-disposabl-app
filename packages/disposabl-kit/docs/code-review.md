@@ -1,16 +1,16 @@
 # Disposabl Code Review
 
-_A lightweight, Greptile-style code review guide tailored to the Disposabl stack (`One`, `React 19`, `Tailwind v4`, `Convex`, `@convex-dev/state-machines`, `@disposabl/kit`, and `create-disposabl-app`)._
+_A lightweight code review guide tailored to the Disposabl stack (`One`, `React 19`, `Tailwind v4`, `Convex`, `@convex-dev/state-machines`, `@disposabl/kit`, and `create-disposabl-app`)._
 
 ## Principles & review priority
 
 - **Keep it light and bug-focused:** Flag real bugs, regressions, security holes, and broken contracts. Skip style nitpicks, speculative refactors, and formatting bikeshedding already handled by lint/check.
-- **Human comments always come first:** Comments from humans carry higher importance than Disposabl code review, Greptile, or any other review bot. Never override or ignore a human reviewer's direction.
-- **Work cleanly alongside review bots:** Run Disposabl code review in parallel with Greptile (or other bots). Avoid posting duplicate comments if a bot already flagged the exact same line unless adding concrete evidence or a better fix. If new context or a live spec proves a finding wrong, retract it plainly.
+- **Human comments always come first:** Comments from humans carry higher importance than Disposabl code review or any automated review bot. Never override or ignore a human reviewer's direction.
+- **Work cleanly alongside review bots:** Run Disposabl code review in parallel with other review bots. Avoid posting duplicate comments if a bot already flagged the exact same line unless adding concrete evidence or a better fix. If new context or a live spec proves a finding wrong, retract it plainly.
 
 ## Tone & presentation
 
-Match Greptile's calm, surgical presentation across both the **PR summary comment** and **inline code comments**:
+Keep both the **PR summary comment** and **inline code comments** calm, concise, and direct:
 
 ### PR summary comment
 
@@ -66,10 +66,10 @@ Scan the diff against the checks that apply to the changed files — not every P
 - **Shims & contracts:** Keep web/MCP shims (like `one-mcp-shim.web.tsx`) faithful to their runtime contracts (async methods return promises; `disabled` is forwarded).
 - **CI, Turbo & concurrency:** When build steps read backend sources or external CLI versions (`ONE_VERSION`), include them in Turbo/cache inputs so stale artifacts aren't reused. Bound worker concurrency in batch scripts instead of unbounded `Promise.all`. Verify moved test directories still run in CI, and check that user-facing changes include a short `CHANGELOG.md` entry.
 
-## Growing this guide (50–100 review loop)
+## Growing this guide
 
-Run this review in parallel with Greptile and human reviewers on every PR:
+Run this review in parallel with human reviewers and any configured review bots on every PR:
 
-1. Compare Disposabl's comments against Greptile's and human reviewers' comments after each PR.
-2. When a human or Greptile catches a real recurring bug class that this guide missed, add **one concise bullet** to the matching section above in the next `@disposabl/kit` update.
+1. Compare Disposabl's comments against human and bot feedback after each PR.
+2. When a reviewer catches a real recurring bug class that this guide missed, add **one concise bullet** to the matching section above in the next `@disposabl/kit` update.
 3. Remove or tighten any bullet that produces false positives or noise so the guide stays brief, sharp, and trustworthy on its own.

@@ -37,21 +37,21 @@ git push -u origin HEAD
 gh pr create --base main --title "<type>: <concise title>" --body "<summary>"
 ```
 
-Opening the PR triggers CI checks, optional preview deployment (same-repo PRs with `CONVEX_DEPLOY_KEY_PREVIEW` configured), and any configured review bots (such as Greptile). **While CI runs, do not sit idle — work in parallel:**
+Opening the PR triggers CI checks, optional preview deployment (same-repo PRs with `CONVEX_DEPLOY_KEY_PREVIEW` configured), and any configured review bots. **While CI runs, do not sit idle — work in parallel:**
 
 1. **Verify the preview (with local fallback):** When CI publishes a preview URL, verify the changed route/flow against it without touching the main checkout. For forks or repos without `CONVEX_DEPLOY_KEY_PREVIEW` configured (where the deploy step succeeds without publishing a URL), rely on local `one dev` / `one verify --json` + `disposabl canvas` verification instead of waiting for a preview URL.
-2. **Run a Disposabl code review** in parallel with Greptile and other review bots using [code-review.md](./code-review.md) — post concise inline code comments and a PR summary comment.
-3. **Wait for both CI checks and PR reviews:** `gh pr checks <pr> --watch` only watches check runs, not PR reviews from humans or bots like Greptile.
+2. **Run a Disposabl code review** in parallel with other review bots using [code-review.md](./code-review.md) — post concise inline code comments and a PR summary comment.
+3. **Wait for both CI checks and PR reviews:** `gh pr checks <pr> --watch` only watches check runs, not PR reviews from humans or review bots.
    - **In an agent harness with a reactive PR watch tool (preferred):** Watch the PR reactively so check completions, bot reviews, and human comments wake you without polling.
    - **In plain CLI sessions:** Wait for checks with `gh pr checks <pr> --watch`, then inspect review state with `gh pr view <pr> --json headRefOid,reviews,reviewDecision,comments` (and `gh api repos/{owner}/{repo}/pulls/<pr>/reviews`) to confirm expected reviewers covered the current `headSha`. If an installed bot has not posted yet, wait briefly and re-check once rather than tight-looping.
-   - **No bot or stalled bot:** If no external review bot is configured on the repo, rely on Disposabl's fresh-context review. If an installed bot (e.g. Greptile) stalls past ~5 minutes without posting on the current `headSha`, retrigger it once; if it still does not respond, a **low-risk** PR may proceed when CI and Disposabl's fresh-context review are green (otherwise hold for human review).
+   - **No bot or stalled bot:** If no external review bot is configured on the repo, rely on Disposabl's fresh-context review. If an installed review bot stalls past ~5 minutes without posting on the current `headSha`, retrigger it once; if it still does not respond, a **low-risk** PR may proceed when CI and Disposabl's fresh-context review are green (otherwise hold for human review).
 
 ## 4. Address comments and fix CI issues
 
 Resolve feedback in strict priority order:
 
 1. **Human review comments (highest priority):** Always treat comments from humans as authoritative. Address every human request first, or reply clearly if a trade-off needs a decision.
-2. **CI failures and `P0`/`P1` findings:** Fix failing checks, type/lint/test errors, and real bugs raised by Disposabl code review, Greptile, or other bots.
+2. **CI failures and `P0`/`P1` findings:** Fix failing checks, type/lint/test errors, and real bugs raised by Disposabl code review or review bots.
 3. **Lightweight `P2` findings:** Fix clean, low-effort edge cases; if a bot comment is factually wrong against the live spec or code, reply concisely with evidence and move on.
 
 Push updates to the same `disposabl/<slug>` branch and re-verify until CI is green and expected reviews cover the latest `headSha` (or the low-risk stalled-bot exception from Step 3 applies). Cap autonomous repair loops at 2–3 focused pushes before escalating to a human.
@@ -77,4 +77,4 @@ gh pr merge <pr> --squash && \
 
 ## 6. Improve reviews continuously
 
-When running Disposabl code review alongside Greptile and human reviewers, watch for recurring stack-specific catches that our review missed (or noisy rules that cause false positives) and fold one-line refinements back into [code-review.md](./code-review.md). Over 50–100 reviews, the shared guide stays light while catching the issues that actually matter in this codebase.
+When running Disposabl code review alongside human reviewers and review bots, watch for recurring stack-specific catches that our review missed (or noisy rules that cause false positives) and fold one-line refinements back into [code-review.md](./code-review.md). Over time, the shared guide stays light while catching the issues that actually matter in this codebase.
