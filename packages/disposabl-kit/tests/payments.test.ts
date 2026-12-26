@@ -1,10 +1,11 @@
 import { paymentsApi, storeWebhook } from "../server/payments/api";
 import { describe, expect, it } from "bun:test";
 import { creditsFromUsage, definePaymentsCatalog, isSubscription } from "../payments";
+import { exposed } from "../server/lib/functions";
+import { migrateStoreAccounts, owner as resolveStoreOwner, paymentTables, storeAccount } from "../server/payments/accounts";
 import { autumnPlanId, billing } from "../server/payments/autumn";
-import { autumnConfigured, autumnKey, storeReady, testStoreEnabled } from "../server/payments/config";
+import { autumnConfigured, autumnKey, storeReady } from "../server/payments/config";
 import { applePurchase, googlePurchase, notification, verify, type StoreConfig } from "../server/payments/stores";
-import { verifyLegacyRestore } from "../server/payments/legacy";
 
 const catalog = definePaymentsCatalog({
   creditFeature: "app_credits",
@@ -26,6 +27,15 @@ const catalog = definePaymentsCatalog({
       tagline: "10,000 credits every month",
       dollars: 49,
       credits: 10_000,
+    },
+    {
+      id: "app_factory_yearly",
+      kind: "subscription",
+      name: "Factory Annual",
+      tagline: "10,000 credits every month · billed yearly",
+      dollars: 468,
+      credits: 10_000,
+      interval: "year",
     },
   ],
   topups: [
@@ -70,6 +80,14 @@ const liveCatalog: Record<string, Record<string, unknown>> = {
     archived: false,
     add_on: false,
     price: { amount: 49, interval: "month" },
+    items: [{ feature_id: "app_credits", included: 10_000, reset: { interval: "month" } }],
+  },
+  app_factory_yearly: {
+    id: "app_factory_yearly",
+    active: true,
+    archived: false,
+    add_on: false,
+    price: { amount: 468, interval: "year" },
     items: [{ feature_id: "app_credits", included: 10_000, reset: { interval: "month" } }],
   },
   app_topup: {
@@ -267,10 +285,10 @@ function mockAutumn(state: {
 }
 
 describe("Configurable billing catalog and Autumn billing client", () => {
-  it("resolves plans, topups, sandbox overrides, and usage credits cleanly", () => {
-    expect(catalog.plans).toHaveLength(2);
+  it("resolves plans, topups, annual intervals, sandbox overrides, and usage credits cleanly", () => {
+    expect(catalog.plans).toHaveLength(3);
     expect(catalog.topups).toHaveLength(1);
-    expect(catalog.products).toHaveLength(3);
+    expect(catalog.products).toHaveLength(4);
 
     const lite = catalog.productFor("credits_500_monthly")!;
     expect(isSubscription(lite)).toBe(true);
@@ -298,6 +316,9 @@ describe("Configurable billing catalog and Autumn billing client", () => {
       const customer = billing("am_sk_live_testkey", "user_1", { catalog });
       const topupUrl = await customer.checkout("credits_500_topup", "https://example.com");
       expect(topupUrl).toStartWith("https://");
+
+      const yearlyUrl = await customer.checkout("app_factory_yearly", "https://example.com");
+      expect(yearlyUrl).toStartWith("https://");
 
       await customer.sync({
         store: "apple",
@@ -461,24 +482,23 @@ describe("Configurable billing catalog and Autumn billing client", () => {
     }
   });
 
-  it("gates autumn keys and never enables test store mode on live keys or configured real stores", () => {
+  it("gates autumn keys and store readiness cleanly", () => {
     expect(() => autumnKey({ AUTUMN_SECRET_KEY: "am_sk_live_123" }, false)).toThrow("disabled");
     expect(autumnConfigured({ AUTUMN_SECRET_KEY: "am_sk_live_123" }, false)).toBeNull();
     expect(autumnConfigured({ AUTUMN_SECRET_KEY: "am_sk_live_123" }, true)).toBe("am_sk_live_123");
-    expect(testStoreEnabled({ AUTUMN_SECRET_KEY: "am_sk_live_123", STORE_TEST_MODE: "simulate" }, "apple")).toBe(false);
-    expect(testStoreEnabled({ AUTUMN_SECRET_KEY: "am_sk_test_123", STORE_TEST_MODE: "simulate" }, "apple")).toBe(true);
+    expect(storeReady({}, "apple")).toBe(false);
     expect(
-      testStoreEnabled(
-        { AUTUMN_SECRET_KEY: "am_sk_test_123", STORE_TEST_MODE: "simulate", APP_STORE_KEY_ID: "K1" },
+      storeReady(
+        { APP_STORE_ISSUER_ID: "iss", APP_STORE_KEY_ID: "K1", APP_STORE_PRIVATE_KEY: "pem" },
         "apple",
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(storeReady({ GOOGLE_PLAY_SERVICE_ACCOUNT: "{}" }, "google")).toBe(true);
   });
 });
 
 describe("Native store receipt verification (Apple & Google Play)", () => {
-  it("verifies Apple UUID-bound new purchases and pre-UUID legacy restores", () => {
+  it("verifies Apple UUID-bound purchases and rejects unbound transactions", () => {
     const expires = Date.now() + 86_400_000;
 
     const modern = applePurchase(
@@ -497,27 +517,26 @@ describe("Native store receipt verification (Apple & Google Play)", () => {
       false,
       storeConfig,
     );
-    expect(modern.legacyOwnership).toBe(false);
     expect(modern.account).toBe("550e8400-e29b-41d4-a716-446655440000");
 
-    const legacy = applePurchase(
-      {
-        productId: "credits_500_monthly",
-        transactionId: "100002",
-        originalTransactionId: "99999",
-        bundleId: "dev.example.mobile",
-        environment: "Production",
-        quantity: 1,
-        inAppOwnershipType: "PURCHASED",
-        type: "Auto-Renewable Subscription",
-        expiresDate: expires,
-      },
-      "100002",
-      false,
-      storeConfig,
-    );
-    expect(legacy.legacyOwnership).toBe(true);
-    expect(legacy.account).toBe("99999");
+    expect(() =>
+      applePurchase(
+        {
+          productId: "credits_500_monthly",
+          transactionId: "100002",
+          originalTransactionId: "99999",
+          bundleId: "dev.example.mobile",
+          environment: "Production",
+          quantity: 1,
+          inAppOwnershipType: "PURCHASED",
+          type: "Auto-Renewable Subscription",
+          expiresDate: expires,
+        },
+        "100002",
+        false,
+        storeConfig,
+      ),
+    ).toThrow();
 
     expect(() =>
       applePurchase(
@@ -558,6 +577,27 @@ describe("Native store receipt verification (Apple & Google Play)", () => {
     );
     expect(sub.product.dollars).toBe(49);
     expect(sub.product.credits).toBe(10_000);
+
+    const yearlySub = googlePurchase(
+      {
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: "ACCT-UUID" },
+        subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+        lineItems: [
+          {
+            productId: "app_factory_yearly",
+            expiryTime: new Date(Date.now() + 365 * 86_400_000).toISOString(),
+            latestSuccessfulOrderId: "GPA.YEARLY.1",
+            offerDetails: { basePlanId: "yearly" },
+          },
+        ],
+      },
+      true,
+      false,
+      "hash-yearly",
+      storeConfig,
+    );
+    expect(yearlySub.account).toBe("acct-uuid");
+    expect(yearlySub.product.id).toBe("app_factory_yearly");
 
     const topup = googlePurchase(
       {
@@ -611,7 +651,7 @@ describe("Native store receipt verification (Apple & Google Play)", () => {
         bundleId: "dev.example.mobile",
         environment: "Sandbox",
         quantity: 1,
-        inAppOwnershipType: "PURCHASED",
+        appAccountToken: "550e8400-e29b-41d4-a716-446655440000",
         type: "Auto-Renewable Subscription",
         expiresDate: expires,
       }),
@@ -648,7 +688,7 @@ describe("Native store receipt verification (Apple & Google Play)", () => {
         "https://api.storekit-sandbox.apple.com/inApps/v1/transactions/2000000999",
       ]);
       expect(purchase.sandbox).toBe(true);
-      expect(purchase.legacyOwnership).toBe(true);
+      expect(purchase.account).toBe("550e8400-e29b-41d4-a716-446655440000");
 
       const calls: Array<{ endpoint: string; body: Record<string, unknown> }> = [];
       const state = { subscriptions: [], credits: 0, calls };
@@ -712,54 +752,168 @@ describe("Native store receipt verification (Apple & Google Play)", () => {
     ).toThrow();
   });
 
-  it("enforces legacy restore prerequisites for Google and Apple production receipts", async () => {
-    const expires = Date.now() + 86_400_000;
-    const googleLegacyPurchase = {
-      store: "google" as const,
-      account: "token-hash",
-      legacyOwnership: true,
-      sandbox: false,
-      product: catalog.productFor("credits_500_monthly")!,
-      order: "GPA.LEGACY.1",
-      expires,
-      revoked: false,
+  it("stores opaque UUID bindings directly on users and falls back to legacy storeAccounts during upgrade", async () => {
+    expect(paymentTables).toHaveProperty("storeAccounts");
+    const users = new Map<string, { _id: string; storeToken?: string }>([
+      ["u1", { _id: "u1" }],
+      ["u_legacy", { _id: "u_legacy" }],
+    ]);
+    const legacyRows = new Map<string, { _id: string; userId: string; token: string }>([
+      ["sa_legacy", { _id: "sa_legacy", userId: "u_legacy", token: "550e8400-e29b-41d4-a716-446655440001" }],
+    ]);
+    const dbCtx = {
+      db: {
+        normalizeId: (_table: string, id: string) => id,
+        get: async (_table: string, id: string) => users.get(id) ?? null,
+        patch: async (_table: string, id: string, patch: { storeToken: string }) => {
+          const row = users.get(id);
+          if (row) users.set(id, { ...row, ...patch });
+        },
+        delete: async (_table: string, id: string) => {
+          legacyRows.delete(id);
+        },
+        query: (table: string) => ({
+          withIndex: (idx: string, fn: (q: { eq: (f: string, val: string) => string }) => string) => {
+            const val = fn({ eq: (_f, v) => v });
+            return {
+              unique: async () => {
+                if (table === "users") return [...users.values()].find((u) => u.storeToken === val) ?? null;
+                if (idx === "by_user") return [...legacyRows.values()].find((r) => r.userId === val) ?? null;
+                return [...legacyRows.values()].find((r) => r.token === val) ?? null;
+              },
+            };
+          },
+        }),
+      },
     };
-    await expect(
-      verifyLegacyRestore(
-        { store: "google", token: "tok_legacy_1234567890", subscription: true, restore: true },
-        googleLegacyPurchase,
-        false,
-        { iosBundleId: "dev.example.mobile" },
-      ),
-    ).resolves.toBeUndefined();
+    const callStoreAccount = (userId: string) =>
+      (storeAccount as unknown as { _handler: (c: unknown, a: { userId: string }) => Promise<string> })._handler(
+        dbCtx,
+        { userId },
+      );
+    const callOwner = (token: string) =>
+      (resolveStoreOwner as unknown as { _handler: (c: unknown, a: { token: string }) => Promise<string | null> })._handler(
+        dbCtx,
+        { token },
+      );
 
-    const appleLegacyPurchase = {
-      store: "apple" as const,
-      account: "99999",
-      legacyOwnership: true,
-      sandbox: false,
-      product: catalog.productFor("credits_500_monthly")!,
-      order: "100002",
-      expires,
-      revoked: false,
+    // Existing subscriber in legacy storeAccounts still resolves via owner before migration,
+    // and storeAccount preserves their original UUID onto users.storeToken rather than minting a new one.
+    expect(await callOwner("550E8400-E29B-41D4-A716-446655440001")).toBe("u_legacy");
+    expect(await callStoreAccount("u_legacy")).toBe("550e8400-e29b-41d4-a716-446655440001");
+    expect(users.get("u_legacy")?.storeToken).toBe("550e8400-e29b-41d4-a716-446655440001");
+    expect(legacyRows.size).toBe(0);
+
+    // New user gets a fresh UUID on users.storeToken directly.
+    const token = await callStoreAccount("u1");
+    expect(token).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await callStoreAccount("u1")).toBe(token);
+    expect(await callOwner(token.toUpperCase())).toBe("u1");
+    expect(await callOwner("   ")).toBeNull();
+    users.delete("u1");
+    expect(await callOwner(token)).toBeNull();
+  });
+
+  it("migrates legacy storeAccounts rows with cursor pagination even when deleteMigrated is false", async () => {
+    const users = new Map<string, { _id: string; storeToken?: string }>([
+      ["u1", { _id: "u1" }],
+      ["u2", { _id: "u2", storeToken: "existing-uuid" }],
+      ["u3", { _id: "u3" }],
+    ]);
+    const legacyRows = [
+      { _id: "sa1", userId: "u1", token: "550E8400-E29B-41D4-A716-446655440000" },
+      { _id: "sa2", userId: "u2", token: "ignored-uuid" },
+      { _id: "sa3", userId: "u3", token: "550e8400-e29b-41d4-a716-446655440003" },
+    ];
+    const deletedIds: string[] = [];
+    const dbCtx = {
+      db: {
+        normalizeId: (_table: string, id: string) => id,
+        get: async (_table: string, id: string) => users.get(id) ?? null,
+        patch: async (_table: string, id: string, patch: { storeToken: string }) => {
+          const row = users.get(id);
+          if (row) users.set(id, { ...row, ...patch });
+        },
+        delete: async (_table: string, id: string) => {
+          deletedIds.push(id);
+        },
+        query: () => ({
+          paginate: async ({ numItems, cursor }: { numItems: number; cursor: string | null }) => {
+            const offset = cursor ? Number(cursor) : 0;
+            const page = legacyRows.slice(offset, offset + numItems);
+            const nextOffset = offset + page.length;
+            return {
+              page,
+              isDone: nextOffset >= legacyRows.length,
+              continueCursor: String(nextOffset),
+            };
+          },
+        }),
+      },
     };
-    await expect(
-      verifyLegacyRestore(
-        { store: "apple", token: "100002", subscription: true, signedTransaction: "a.b.c" },
-        appleLegacyPurchase,
-        false,
-        { iosBundleId: "dev.example.mobile" },
-      ),
-    ).rejects.toThrow("appleAppId");
+    const runMigrate = (args: Record<string, unknown>) =>
+      (
+        migrateStoreAccounts as unknown as {
+          _handler: (
+            c: unknown,
+            a: Record<string, unknown>,
+          ) => Promise<{
+            migrated: number;
+            skipped: number;
+            deleted: number;
+            hasMore: boolean;
+            continueCursor: string;
+          }>;
+        }
+      )._handler(dbCtx, args);
 
-    await expect(
-      verifyLegacyRestore(
-        { store: "apple", token: "100002", subscription: true },
-        appleLegacyPurchase,
-        false,
-        { iosBundleId: "dev.example.mobile", appleAppId: 123456 },
-      ),
-    ).rejects.toThrow("Restore an active subscription");
+    const page1 = await runMigrate({ batchSize: 2, deleteMigrated: false });
+    expect(page1).toEqual({ migrated: 1, skipped: 1, deleted: 0, hasMore: true, continueCursor: "2" });
+    const page2 = await runMigrate({
+      batchSize: 2,
+      cursor: page1.continueCursor,
+      deleteMigrated: false,
+    });
+    expect(page2).toEqual({ migrated: 1, skipped: 0, deleted: 0, hasMore: false, continueCursor: "3" });
+    expect(users.get("u1")?.storeToken).toBe("550e8400-e29b-41d4-a716-446655440000");
+    expect(users.get("u2")?.storeToken).toBe("existing-uuid");
+    expect(users.get("u3")?.storeToken).toBe("550e8400-e29b-41d4-a716-446655440003");
+    expect(deletedIds).toEqual([]);
+  });
+
+  it("prevents a sandbox subscription from replacing an active paid live subscription", async () => {
+    const expires = Date.now() + 30 * 86_400_000;
+    const state = {
+      subscriptions: [
+        {
+          id: "apple_live_tx_1",
+          plan_id: "app_monthly",
+          status: "active",
+          past_due: false,
+          expires_at: expires,
+        },
+      ],
+      credits: 750,
+    };
+    const restore = mockAutumn(state);
+    try {
+      const customer = billing("am_sk_live_testkey", "user_live", { catalog });
+      await expect(
+        customer.sync({
+          store: "apple",
+          account: "acct-uuid",
+          sandbox: true,
+          product: catalog.productFor("app_factory")!,
+          order: "sbx_tx_9",
+          expires: expires + 86_400_000,
+          revoked: false,
+        }),
+      ).rejects.toThrow("sandbox purchase cannot replace an active live subscription");
+      expect(state.subscriptions).toHaveLength(1);
+      expect(state.subscriptions[0]?.id).toBe("apple_live_tx_1");
+    } finally {
+      restore();
+    }
   });
 });
 
@@ -797,8 +951,100 @@ describe("starter payment actions", () => {
         customer_id: "customer", return_url: "https://orbit.disposabl.xyz",
       });
       await expect(handler(api.open)(ctx, { productId: "unknown" })).rejects.toThrow("Unknown product");
+
+      // Exposed CLI / HTTP API / MCP operations are auto-registered and functional
+      expect(exposed.get(api.balance as object)?.platforms).toBe(true);
+      expect(exposed.get(api.checkout as object)?.platforms).toBe(true);
+      expect(exposed.get(api.portal as object)?.platforms).toBe(true);
+
+      const bal = await handler(api.balance)(ctx, { userId: "customer" });
+      expect(bal).toMatchObject({ credits: 42, plan: "app_factory", sandbox: true });
+      expect((bal as { products: unknown[] }).products).toHaveLength(4);
+
+      const defaultCheckout = await handler(api.checkout)(ctx, { userId: "customer" });
+      expect(defaultCheckout).toEqual({
+        url: "https://checkout.stripe.com/pay/cs_test_123",
+        productId: "credits_500_monthly",
+      });
+      const portalRes = await handler(api.portal)(ctx, { userId: "customer" });
+      expect(portalRes).toEqual({ url: "https://billing.stripe.com/p/session/test" });
+
+      // V8 checkCredits and deductCredits helpers
+      expect(await handler(api.checkCredits)(ctx, { userId: "customer", required: 10 })).toEqual({
+        enabled: true,
+        allowed: true,
+        balance: 42,
+        plan: null,
+      });
+      expect(
+        await handler(api.deductCredits)(ctx, {
+          userId: "customer",
+          credits: 12,
+          idempotencyKey: "k1",
+        }),
+      ).toEqual({ enabled: true, balance: 30, duplicate: false });
     } finally {
       restore();
+    }
+  });
+
+  it("allows Apple TestFlight/App Review sandbox receipts on production deployments during reconcile", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const expires = Date.now() + 600_000;
+    const payloadB64 = Buffer.from(
+      JSON.stringify({
+        productId: "app_factory",
+        transactionId: "3000000111",
+        originalTransactionId: "3000000111",
+        bundleId: "dev.example",
+        environment: "Sandbox",
+        quantity: 1,
+        appAccountToken: "550e8400-e29b-41d4-a716-446655440000",
+        type: "Auto-Renewable Subscription",
+        expiresDate: expires,
+      }),
+    ).toString("base64url");
+    const fakeJws = `${Buffer.from('{"alg":"ES256"}').toString("base64url")}.${payloadB64}.sig`;
+
+    const api = paymentsApi({
+      env: {
+        AUTUMN_SECRET_KEY: "am_sk_live_prod",
+        CONVEX_SITE_URL: "https://example.convex.site",
+        APP_STORE_ISSUER_ID: "issuer-uuid",
+        APP_STORE_KEY_ID: "KEY1234567",
+        APP_STORE_PRIVATE_KEY: pem,
+      },
+      features,
+      catalog,
+    });
+    const state = { subscriptions: [] as Array<{ id: string; plan_id: string; status: string; past_due: boolean; expires_at: number | null }>, credits: 0 };
+    const restoreAutumn = mockAutumn(state);
+    const autumnFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (reqUrl.startsWith("https://api.storekit.apple.com/")) {
+        return new Response(JSON.stringify({ errorCode: 4040010 }), { status: 404 });
+      }
+      if (reqUrl.startsWith("https://api.storekit-sandbox.apple.com/")) {
+        return Response.json({ signedTransactionInfo: fakeJws });
+      }
+      return autumnFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      await handler(api.reconcile)(
+        { runQuery: async () => "user_tf" },
+        {
+          receipt: { store: "apple", token: "3000000111", subscription: true },
+          userId: "user_tf",
+        },
+      );
+      expect(state.credits).toBe(10_000);
+      expect(state.subscriptions[0]?.id).toBe("apple_sandbox_3000000111");
+    } finally {
+      restoreAutumn();
     }
   });
 
@@ -838,4 +1084,19 @@ it("only reconciles authenticated store notifications for this app", async () =>
   expect(actions).toHaveLength(0);
   expect((await send("secret", "dev.example")).status).toBe(204);
   expect(actions).toEqual([{ receipt: { store: "google", token: "order", subscription: true } }]);
+
+  // Also accepts legacy `?key=` query param for existing store webhook URLs
+  const keyRes = await webhook._handler(
+    ctx,
+    new Request("https://example.convex.site/payments/store?key=secret", {
+      method: "POST",
+      body: JSON.stringify({
+        message: {
+          data: btoa(JSON.stringify({ packageName: "dev.example", oneTimeProductNotification: { purchaseToken: "topup_tok" } })),
+        },
+      }),
+    }),
+  );
+  expect(keyRes.status).toBe(204);
+  expect(actions).toHaveLength(2);
 });

@@ -23,7 +23,8 @@ export const authTables = {
   users: defineTable({
     provider: v.optional(v.union(v.literal("google"), v.literal("apple"))),
     verifiedEmail: v.optional(v.string()),
-  }),
+    storeToken: v.optional(v.string()),
+  }).index("by_storeToken", ["storeToken"]),
   desktopRequests: defineTable({
     publicKey: v.bytes(),
     proofHash: v.string(),

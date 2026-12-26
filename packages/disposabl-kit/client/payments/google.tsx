@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { isSubscription, type PaymentsCatalog } from '../../payments'
+import { googleBasePlanId, isSubscription, type PaymentsCatalog } from '../../payments'
 import { openExternalUrl, subscribeActive } from './native'
 import type { NativeStore, PlayBillingBridge, PlayReceipt, StoreEvents } from './types'
 
@@ -70,12 +70,20 @@ export function createGoogleStore(
     async load() {
       const prices = await bridge.prices(
         catalog.plans.map((p) => p.id),
+        catalog.plans.map((p) => googleBasePlanId(p)),
         catalog.topups.map((p) => p.id),
       )
       return Object.fromEntries(Object.entries(prices).map(([id, price]) => [id, { price }]))
     },
     async buy(product, offer, account) {
-      await bridge.buy(product.id, isSubscription(product), offer.price, account)
+      const sub = isSubscription(product)
+      await bridge.buy(
+        product.id,
+        sub,
+        sub ? googleBasePlanId(product) : '',
+        offer.price,
+        account,
+      )
     },
     restore,
     async manage() {

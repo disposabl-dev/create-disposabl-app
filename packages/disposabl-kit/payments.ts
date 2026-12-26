@@ -7,6 +7,8 @@ export type PlanProduct = {
   readonly tagline: string
   readonly dollars: number
   readonly credits: number
+  /** Billing interval for this subscription (defaults to "month"). */
+  readonly interval?: 'month' | 'year'
   /** Autumn plan ID when it differs from the store product ID. */
   readonly autumnPlanId?: string
   /** Optional sandbox-only Autumn plan ID override. */
@@ -83,6 +85,10 @@ export function definePaymentsCatalog<
 
 export function isSubscription(product: Product): product is PlanProduct {
   return product.kind === 'subscription'
+}
+
+export function googleBasePlanId(product: PlanProduct, fallback?: string): string {
+  return product.basePlanId ?? fallback ?? (product.interval === 'year' ? 'yearly' : 'monthly')
 }
 
 export function productFor<P extends PlanProduct, T extends TopupProduct>(

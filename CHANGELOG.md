@@ -4,6 +4,15 @@
 
 ## 2026-12-26
 
+### Zero-table payments, CLI Stripe links, and payments design guide
+Platforms: iOS, Android, Mac, Web, CLI
+
+Payments in `@disposabl/kit` now require zero separate database tables, auto-expose Stripe checkout and billing portal links to every app's CLI, fix TestFlight and Play License Tester verification on production deployments, and include a full payments & paywall design guide.
+
+- Moved the opaque store account UUID onto `authTables.users` (`storeToken` + `by_storeToken`) so apps need zero separate payment tables and account deletion erases store bindings atomically; removed `legacy.ts`, `@apple/app-store-server-library`, and simulated test-store scaffolding.
+- Extended `paymentsApi` with V8 `checkCredits`, `deductCredits`, and auto-exposed CLI/API/MCP `payments balance`, `payments checkout`, and `payments portal` commands powered by Autumn Stripe links, plus annual subscription (`interval: 'year'`) support and TestFlight / App Store Review / Google Play License Tester reconciliation on production deployments.
+- Added `packages/disposabl-kit/docs/payments.md` covering env-var-only setup, native Apple/Play + Stripe/CLI architecture, paywall conversion craft, and App Store 3.1.2 / Google Play review compliance, and upgraded the starter `apps/app/components/PaymentsPanel.tsx` into a customizable paywall with localized price loading, per-button pending state, and store disclosures.
+
 ### Isolated worktree workflow and lightweight code review guides
 Platforms: iOS, Android, Mac, Web
 

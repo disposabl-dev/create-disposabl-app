@@ -5,11 +5,10 @@ import type { Product, Receipt, Store } from '../../payments'
 export type PaymentStatus = {
   credits: number
   plan: string | null
-  source: Store | 'test' | 'web' | null
+  source: Store | 'web' | null
   sandbox: boolean
   apple: boolean
   google: boolean
-  testStores: Store[]
 }
 
 export type Offer = { price: string }
@@ -41,17 +40,19 @@ export type PlayReceipt = {
 export type PlayBillingBridge = {
   onUpdate: (listener: (status: string, items: PlayReceipt[]) => void) => () => void
   restore: () => Promise<PlayReceipt[]>
-  prices: (subscriptions: string[], topups: string[]) => Promise<Record<string, string>>
-  buy: (productId: string, subscription: boolean, price: string, account: string) => Promise<void>
+  prices: (
+    subscriptions: string[],
+    basePlanIds: string[],
+    topups: string[],
+  ) => Promise<Record<string, string>>
+  buy: (
+    productId: string,
+    subscription: boolean,
+    basePlanId: string,
+    price: string,
+    account: string,
+  ) => Promise<void>
   disconnect: () => Promise<void>
-}
-
-export type TestOrder = { product: Product; id: string } | { product: Product; end: true }
-
-export type PaymentsTestStoreApi = {
-  begin: FunctionReference<'mutation', 'public', { store: Store; productId: string }, string>
-  confirm: FunctionReference<'action', 'public', { id: string }, unknown>
-  endSubscription: FunctionReference<'action', 'public', Record<string, never>, unknown>
 }
 
 export type PaymentsApi = {
@@ -59,5 +60,4 @@ export type PaymentsApi = {
   open: FunctionReference<'action', 'public', { productId?: string }, { url: string }>
   prepare: FunctionReference<'action', 'public', { productId: string; store: Store }, string>
   sync: FunctionReference<'action', 'public', { receipt: Receipt }, null>
-  testStore?: PaymentsTestStoreApi
 }

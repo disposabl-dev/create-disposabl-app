@@ -1,4 +1,4 @@
-import { useAction, useConvex } from 'convex/react'
+import { useAction } from 'convex/react'
 import {
   createContext,
   useCallback,
@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { PaymentsCatalog, Product } from '../../payments'
+import type { PaymentsCatalog, Product, Store } from '../../payments'
 import { openExternalUrl, subscribeActive } from './native'
 import { openCheckout } from './open'
 import type {
@@ -18,7 +18,6 @@ import type {
   PaymentsApi,
   PaymentStatus,
   StoreEvents,
-  TestOrder,
 } from './types'
 
 export { createStore } from './store'
@@ -31,7 +30,6 @@ export type {
   PlayBillingBridge,
   PlayReceipt,
   StoreEvents,
-  TestOrder,
 } from './types'
 
 export function paymentErrorMessage(error: unknown, fallback: string): string {
@@ -47,18 +45,19 @@ export function paymentErrorMessage(error: unknown, fallback: string): string {
 export type PaymentsSession = {
   status: PaymentStatus | undefined
   offers: Record<string, Offer> | undefined
+  offersLoading: boolean
+  offersFailed: boolean
   busy: boolean
+  pendingProductId: string | null
+  platformMode: Store | 'web'
   notice: string
   failed: boolean
   storeEnabled: boolean
-  testing: boolean
-  testOrder: TestOrder | undefined
   refresh: () => Promise<PaymentStatus | undefined>
+  reloadOffers: () => Promise<Record<string, Offer>>
   buy: (product: Product) => Promise<void>
   restore: () => Promise<void>
   manage: () => Promise<void>
-  confirmTestOrder: () => Promise<void>
-  cancelTestOrder: (declined?: boolean) => void
   clearNotice: () => void
 }
 
@@ -66,7 +65,7 @@ const PaymentsSessionContext = createContext<PaymentsSession | null>(null)
 
 export function usePayments({
   api,
-  catalog,
+  catalog: _catalog,
   store,
   enabled = true,
 }: {
@@ -75,19 +74,18 @@ export function usePayments({
   store?: NativeStore
   enabled?: boolean
 }): PaymentsSession {
-  const convex = useConvex()
   const current = useAction(api.current)
   const open = useAction(api.open)
   const prepare = useAction(api.prepare)
   const sync = useAction(api.sync)
-  const testStoreApi = api.testStore
-  const hasTestStore = Boolean(testStoreApi)
 
-  const [testOrder, setTestOrder] = useState<TestOrder>()
   const [status, setStatus] = useState<PaymentStatus>()
   const [offers, setOffers] = useState<Record<string, Offer>>()
+  const [offersLoading, setOffersLoading] = useState(false)
+  const [offersFailed, setOffersFailed] = useState(false)
   const [opBusy, setOpBusy] = useState(false)
   const [awaitingStore, setAwaitingStore] = useState(false)
+  const [pendingProductId, setPendingProductId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [failed, setFailed] = useState(false)
 
@@ -95,19 +93,23 @@ export function usePayments({
   // so background receipt deliveries cannot unlock an in-flight buy/prepare call.
   const opActiveRef = useRef(false)
   const awaitingStoreRef = useRef(false)
+  const offersLoadIdRef = useRef(0)
 
   const busy = opBusy || awaitingStore
+  const platformMode: Store | 'web' = store ? store.id : 'web'
 
-  const startOp = useCallback(() => {
+  const startOp = useCallback((productId: string | null = null) => {
     if (opActiveRef.current || awaitingStoreRef.current) return false
     opActiveRef.current = true
     setOpBusy(true)
+    setPendingProductId(productId)
     return true
   }, [])
 
   const finishOp = useCallback(() => {
     opActiveRef.current = false
     setOpBusy(false)
+    if (!awaitingStoreRef.current) setPendingProductId(null)
   }, [])
 
   const clearAwaitingStore = useCallback(() => {
@@ -115,12 +117,33 @@ export function usePayments({
       awaitingStoreRef.current = false
       setAwaitingStore(false)
     }
+    if (!opActiveRef.current) setPendingProductId(null)
   }, [])
 
   const storeEnabled = Boolean(enabled && store && status?.[store.id])
-  const testing = Boolean(
-    enabled && store && hasTestStore && !storeEnabled && status?.testStores?.includes(store.id),
-  )
+
+  const reloadOffers = useCallback(async (): Promise<Record<string, Offer>> => {
+    if (!enabled || !store) return {}
+    const loadId = ++offersLoadIdRef.current
+    setOffersLoading(true)
+    setOffersFailed(false)
+    try {
+      const items = await store.load()
+      if (offersLoadIdRef.current !== loadId) return items
+      if (Object.keys(items).length > 0) {
+        setOffers(items)
+        setOffersFailed(false)
+      } else {
+        setOffersFailed(true)
+      }
+      return items
+    } catch {
+      if (offersLoadIdRef.current === loadId) setOffersFailed(true)
+      return {}
+    } finally {
+      if (offersLoadIdRef.current === loadId) setOffersLoading(false)
+    }
+  }, [enabled, store])
 
   const refresh = useCallback(async () => {
     if (!enabled) return undefined
@@ -179,49 +202,27 @@ export function usePayments({
   useEffect(() => {
     if (!storeEnabled || !store) return undefined
     if (offers && Object.keys(offers).length > 0) return undefined
-    let closed = false
-    void store.load().then(
-      (items) => {
-        if (!closed && Object.keys(items).length > 0) setOffers(items)
-      },
-      () => {
-        // Leave offers undefined so an explicit buy() tap retries cleanly.
-      },
-    )
+    void reloadOffers()
     return () => {
-      closed = true
+      offersLoadIdRef.current += 1
     }
-  }, [store, storeEnabled, offers])
+  }, [store, storeEnabled, offers, reloadOffers])
 
   const buy = useCallback(
     async (product: Product) => {
-      if (!enabled || testOrder || !startOp()) return
+      if (!enabled || !startOp(product.id)) return
       setNotice('')
       try {
         if (store) {
           const latestStatus = status ?? (await refresh())
           const activeStore = Boolean(latestStatus?.[store.id])
-          const activeTesting = Boolean(
-            hasTestStore && !activeStore && latestStatus?.testStores?.includes(store.id),
-          )
-          if (activeTesting && testStoreApi) {
-            const id = await convex.mutation(testStoreApi.begin, {
-              store: store.id,
-              productId: product.id,
-            })
-            setTestOrder({ product, id })
-            return
-          }
           if (!activeStore) {
             setNotice('In-app purchases are unavailable in this build.')
             return
           }
           let offer = offers?.[product.id]
           if (!offer) {
-            const loaded = await store.load().catch(() => ({}) as Record<string, Offer>)
-            if (Object.keys(loaded).length > 0) {
-              setOffers((prev) => ({ ...(prev ?? {}), ...loaded }))
-            }
+            const loaded = await reloadOffers()
             offer = loaded[product.id]
           }
           if (!offer) {
@@ -269,22 +270,7 @@ export function usePayments({
         finishOp()
       }
     },
-    [
-      enabled,
-      testOrder,
-      startOp,
-      finishOp,
-      store,
-      status,
-      refresh,
-      hasTestStore,
-      testStoreApi,
-      convex,
-      offers,
-      prepare,
-      events,
-      open,
-    ],
+    [enabled, startOp, finishOp, store, status, refresh, offers, reloadOffers, prepare, events, open],
   )
 
   const restore = useCallback(async () => {
@@ -302,13 +288,10 @@ export function usePayments({
   }, [enabled, store, startOp, finishOp, events, refresh])
 
   const manage = useCallback(async () => {
-    if (!enabled || testOrder || !status?.plan || !startOp()) return
+    if (!enabled || !status?.plan || !startOp()) return
     setNotice('')
     try {
-      if (store && status.source === 'test' && hasTestStore) {
-        const currentPlan = catalog.plans.find((p) => p.id === status.plan) ?? catalog.plans[0]
-        if (currentPlan) setTestOrder({ product: currentPlan, end: true })
-      } else if (store && status.source === store.id) {
+      if (store && status.source === store.id) {
         await store.manage()
         await refresh()
       } else if (!store && status.source === 'web') {
@@ -322,31 +305,7 @@ export function usePayments({
     } finally {
       finishOp()
     }
-  }, [enabled, testOrder, status, startOp, finishOp, store, hasTestStore, catalog.plans, refresh, open])
-
-  const confirmTestOrder = useCallback(async () => {
-    if (!testOrder || !testStoreApi || !startOp()) return
-    setNotice('')
-    try {
-      if ('end' in testOrder) {
-        await convex.action(testStoreApi.endSubscription, {})
-      } else {
-        await convex.action(testStoreApi.confirm, { id: testOrder.id })
-      }
-      await refresh()
-      setTestOrder(undefined)
-      setNotice('Balance updated.')
-    } catch (error) {
-      setNotice(paymentErrorMessage(error, 'Couldn’t complete the test purchase.'))
-    } finally {
-      finishOp()
-    }
-  }, [testOrder, testStoreApi, startOp, finishOp, convex, refresh])
-
-  const cancelTestOrder = useCallback((declined = false) => {
-    setTestOrder(undefined)
-    if (declined) setNotice('Test purchase declined.')
-  }, [])
+  }, [enabled, status, startOp, finishOp, store, refresh, open])
 
   const clearNotice = useCallback(() => setNotice(''), [])
 
@@ -354,35 +313,37 @@ export function usePayments({
     () => ({
       status,
       offers,
+      offersLoading,
+      offersFailed,
       busy,
+      pendingProductId,
+      platformMode,
       notice,
       failed,
       storeEnabled,
-      testing,
-      testOrder,
       refresh,
+      reloadOffers,
       buy,
       restore,
       manage,
-      confirmTestOrder,
-      cancelTestOrder,
       clearNotice,
     }),
     [
       status,
       offers,
+      offersLoading,
+      offersFailed,
       busy,
+      pendingProductId,
+      platformMode,
       notice,
       failed,
       storeEnabled,
-      testing,
-      testOrder,
       refresh,
+      reloadOffers,
       buy,
       restore,
       manage,
-      confirmTestOrder,
-      cancelTestOrder,
       clearNotice,
     ],
   )
