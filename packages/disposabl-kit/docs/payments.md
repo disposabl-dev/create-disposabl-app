@@ -117,7 +117,7 @@ flowchart LR
 2. When a signed-in mobile user taps Buy, `prepare` validates the offer in Autumn and returns a server-generated UUID stored on `users.storeToken` (created once via `crypto.randomUUID()`).
 3. iOS passes that UUID as `appAccountToken` (Apple persists it automatically across renewals, upgrades, and Server Notifications V2). Android passes the same opaque UUID as `obfuscatedAccountId` (Play requires non-PII obfuscated IDs and returns it on `SubscriptionPurchaseV2` and RTDN).
 4. On unauthenticated store webhooks (`POST /payments/store`), `owner` looks up `users` via `.withIndex("by_storeToken")` in one read. When a user deletes their account (Apple 5.1.1(v) / Google Play / GDPR), deleting the `users` document erases `storeToken` atomically so late webhooks fail closed.
-5. **Upgrading an existing app from `storeAccounts`:** Before removing `storeAccounts` / `paymentTables` from `schema.ts`, export and run `migrateStoreAccounts` from `@disposabl/kit/server/payments/accounts` (repeating while `hasMore` is `true`) to copy every existing UUID onto `users.storeToken` so active mobile subscribers keep renewing cleanly. New apps start with zero payment tables.
+5. **Upgrading an existing app from `storeAccounts`:** Keep `...paymentTables` in `schema.ts` during rollout — `storeAccount` and `owner` preserve and read legacy `storeAccounts` rows automatically while copying tokens onto `users.storeToken`. Run `migrateStoreAccounts` repeatedly with `continueCursor` while `hasMore` is `true`, then remove `...paymentTables` / `storeAccounts` from `schema.ts`. New apps start with zero payment tables.
 
 ### Server verification, sandboxes & metering
 

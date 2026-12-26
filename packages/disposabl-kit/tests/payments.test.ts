@@ -752,67 +752,14 @@ describe("Native store receipt verification (Apple & Google Play)", () => {
     ).toThrow();
   });
 
-  it("stores opaque UUID bindings directly on users with zero separate payment tables", async () => {
-    expect(paymentTables).toEqual({});
-    const users = new Map<string, { _id: string; storeToken?: string }>([["u1", { _id: "u1" }]]);
-    const dbCtx = {
-      db: {
-        get: async (_table: string, id: string) => users.get(id) ?? null,
-        patch: async (_table: string, id: string, patch: { storeToken: string }) => {
-          const row = users.get(id);
-          if (row) users.set(id, { ...row, ...patch });
-        },
-        query: () => ({
-          withIndex: (_idx: string, fn: (q: { eq: (f: string, val: string) => string }) => string) => {
-            const val = fn({ eq: (_f, v) => v });
-            return {
-              unique: async () => [...users.values()].find((u) => u.storeToken === val) ?? null,
-            };
-          },
-        }),
-      },
-    };
-    const token = await (storeAccount as unknown as { _handler: (c: unknown, a: { userId: string }) => Promise<string> })._handler(
-      dbCtx,
-      { userId: "u1" },
-    );
-    expect(token).toMatch(/^[0-9a-f-]{36}$/);
-    expect(
-      await (storeAccount as unknown as { _handler: (c: unknown, a: { userId: string }) => Promise<string> })._handler(
-        dbCtx,
-        { userId: "u1" },
-      ),
-    ).toBe(token);
-    expect(
-      await (resolveStoreOwner as unknown as { _handler: (c: unknown, a: { token: string }) => Promise<string | null> })._handler(
-        dbCtx,
-        { token: token.toUpperCase() },
-      ),
-    ).toBe("u1");
-    expect(
-      await (resolveStoreOwner as unknown as { _handler: (c: unknown, a: { token: string }) => Promise<string | null> })._handler(
-        dbCtx,
-        { token: "   " },
-      ),
-    ).toBeNull();
-    users.delete("u1");
-    expect(
-      await (resolveStoreOwner as unknown as { _handler: (c: unknown, a: { token: string }) => Promise<string | null> })._handler(
-        dbCtx,
-        { token },
-      ),
-    ).toBeNull();
-  });
-
-  it("migrates legacy storeAccounts rows onto users.storeToken idempotently", async () => {
+  it("stores opaque UUID bindings directly on users and falls back to legacy storeAccounts during upgrade", async () => {
+    expect(paymentTables).toHaveProperty("storeAccounts");
     const users = new Map<string, { _id: string; storeToken?: string }>([
       ["u1", { _id: "u1" }],
-      ["u2", { _id: "u2", storeToken: "existing-uuid" }],
+      ["u_legacy", { _id: "u_legacy" }],
     ]);
     const legacyRows = new Map<string, { _id: string; userId: string; token: string }>([
-      ["sa1", { _id: "sa1", userId: "u1", token: "550E8400-E29B-41D4-A716-446655440000" }],
-      ["sa2", { _id: "sa2", userId: "u2", token: "ignored-uuid" }],
-      ["sa3", { _id: "sa3", userId: "u_deleted", token: "orphan-uuid" }],
+      ["sa_legacy", { _id: "sa_legacy", userId: "u_legacy", token: "550e8400-e29b-41d4-a716-446655440001" }],
     ]);
     const dbCtx = {
       db: {
@@ -825,20 +772,113 @@ describe("Native store receipt verification (Apple & Google Play)", () => {
         delete: async (_table: string, id: string) => {
           legacyRows.delete(id);
         },
-        query: () => ({
-          take: async (n: number) => [...legacyRows.values()].slice(0, n),
+        query: (table: string) => ({
+          withIndex: (idx: string, fn: (q: { eq: (f: string, val: string) => string }) => string) => {
+            const val = fn({ eq: (_f, v) => v });
+            return {
+              unique: async () => {
+                if (table === "users") return [...users.values()].find((u) => u.storeToken === val) ?? null;
+                if (idx === "by_user") return [...legacyRows.values()].find((r) => r.userId === val) ?? null;
+                return [...legacyRows.values()].find((r) => r.token === val) ?? null;
+              },
+            };
+          },
         }),
       },
     };
-    const res = await (
-      migrateStoreAccounts as unknown as {
-        _handler: (c: unknown, a: Record<string, unknown>) => Promise<{ migrated: number; skipped: number; deleted: number; hasMore: boolean }>;
-      }
-    )._handler(dbCtx, {});
-    expect(res).toEqual({ migrated: 1, skipped: 2, deleted: 3, hasMore: false });
+    const callStoreAccount = (userId: string) =>
+      (storeAccount as unknown as { _handler: (c: unknown, a: { userId: string }) => Promise<string> })._handler(
+        dbCtx,
+        { userId },
+      );
+    const callOwner = (token: string) =>
+      (resolveStoreOwner as unknown as { _handler: (c: unknown, a: { token: string }) => Promise<string | null> })._handler(
+        dbCtx,
+        { token },
+      );
+
+    // Existing subscriber in legacy storeAccounts still resolves via owner before migration,
+    // and storeAccount preserves their original UUID onto users.storeToken rather than minting a new one.
+    expect(await callOwner("550E8400-E29B-41D4-A716-446655440001")).toBe("u_legacy");
+    expect(await callStoreAccount("u_legacy")).toBe("550e8400-e29b-41d4-a716-446655440001");
+    expect(users.get("u_legacy")?.storeToken).toBe("550e8400-e29b-41d4-a716-446655440001");
+    expect(legacyRows.size).toBe(0);
+
+    // New user gets a fresh UUID on users.storeToken directly.
+    const token = await callStoreAccount("u1");
+    expect(token).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await callStoreAccount("u1")).toBe(token);
+    expect(await callOwner(token.toUpperCase())).toBe("u1");
+    expect(await callOwner("   ")).toBeNull();
+    users.delete("u1");
+    expect(await callOwner(token)).toBeNull();
+  });
+
+  it("migrates legacy storeAccounts rows with cursor pagination even when deleteMigrated is false", async () => {
+    const users = new Map<string, { _id: string; storeToken?: string }>([
+      ["u1", { _id: "u1" }],
+      ["u2", { _id: "u2", storeToken: "existing-uuid" }],
+      ["u3", { _id: "u3" }],
+    ]);
+    const legacyRows = [
+      { _id: "sa1", userId: "u1", token: "550E8400-E29B-41D4-A716-446655440000" },
+      { _id: "sa2", userId: "u2", token: "ignored-uuid" },
+      { _id: "sa3", userId: "u3", token: "550e8400-e29b-41d4-a716-446655440003" },
+    ];
+    const deletedIds: string[] = [];
+    const dbCtx = {
+      db: {
+        normalizeId: (_table: string, id: string) => id,
+        get: async (_table: string, id: string) => users.get(id) ?? null,
+        patch: async (_table: string, id: string, patch: { storeToken: string }) => {
+          const row = users.get(id);
+          if (row) users.set(id, { ...row, ...patch });
+        },
+        delete: async (_table: string, id: string) => {
+          deletedIds.push(id);
+        },
+        query: () => ({
+          paginate: async ({ numItems, cursor }: { numItems: number; cursor: string | null }) => {
+            const offset = cursor ? Number(cursor) : 0;
+            const page = legacyRows.slice(offset, offset + numItems);
+            const nextOffset = offset + page.length;
+            return {
+              page,
+              isDone: nextOffset >= legacyRows.length,
+              continueCursor: String(nextOffset),
+            };
+          },
+        }),
+      },
+    };
+    const runMigrate = (args: Record<string, unknown>) =>
+      (
+        migrateStoreAccounts as unknown as {
+          _handler: (
+            c: unknown,
+            a: Record<string, unknown>,
+          ) => Promise<{
+            migrated: number;
+            skipped: number;
+            deleted: number;
+            hasMore: boolean;
+            continueCursor: string;
+          }>;
+        }
+      )._handler(dbCtx, args);
+
+    const page1 = await runMigrate({ batchSize: 2, deleteMigrated: false });
+    expect(page1).toEqual({ migrated: 1, skipped: 1, deleted: 0, hasMore: true, continueCursor: "2" });
+    const page2 = await runMigrate({
+      batchSize: 2,
+      cursor: page1.continueCursor,
+      deleteMigrated: false,
+    });
+    expect(page2).toEqual({ migrated: 1, skipped: 0, deleted: 0, hasMore: false, continueCursor: "3" });
     expect(users.get("u1")?.storeToken).toBe("550e8400-e29b-41d4-a716-446655440000");
     expect(users.get("u2")?.storeToken).toBe("existing-uuid");
-    expect(legacyRows.size).toBe(0);
+    expect(users.get("u3")?.storeToken).toBe("550e8400-e29b-41d4-a716-446655440003");
+    expect(deletedIds).toEqual([]);
   });
 
   it("prevents a sandbox subscription from replacing an active paid live subscription", async () => {
