@@ -15,7 +15,7 @@ Keep both the **PR summary comment** and **inline code comments** calm, concise,
 
 ### PR summary comment
 
-```markdown
+````markdown
 ## Confidence Score: 4/5
 
 **[Low | Medium | High impact]** One-sentence verdict on merge readiness and any open blocker.
@@ -38,7 +38,7 @@ flowchart LR
 ```
 
 </details>
-```
+````
 
 - **Confidence scale:** `5/5` safe to merge cleanly; `4/5` safe after a minor `P2` or quick verification; `3/5` real `P1` should be fixed before merge; `1–2/5` blocking `P0`, broken flow, or data-loss risk.
 - **Simple diagram (when flow or architecture changed):** Include a compact `mermaid` diagram inside `<details open><summary>Diagram</summary>...</details>` whenever architecture, data flow, state transitions, or multi-actor request/webhook lifecycles changed meaningfully — omit it on docs, copy, dependency bumps, or tiny single-file fixes.
