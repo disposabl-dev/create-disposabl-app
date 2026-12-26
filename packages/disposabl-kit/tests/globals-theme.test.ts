@@ -32,6 +32,9 @@ describe('single-source globals.css native theming', () => {
     expect(globals).toContain('[popover]:not(:popover-open):not([data-open])')
     expect(globals).toContain('.animate-error-shake')
     expect(globals).toContain('.animate-pulse-confirm')
+    expect(globals).toContain('.animate-checkmark-draw')
+    expect(globals).toContain('.animate-digit-roll-up')
+    expect(globals).toContain('.animate-row-collapse')
     expect(globals).toContain('prefers-reduced-motion: reduce')
     expect(globals).not.toContain('backdrop-filter')
     expect(globals).not.toContain('-webkit-')
@@ -50,6 +53,9 @@ describe('single-source globals.css native theming', () => {
       '--muted-foreground',
       '--accent',
       '--destructive',
+      '--success',
+      '--warning',
+      '--info',
       '--border',
       '--input',
       '--ring',

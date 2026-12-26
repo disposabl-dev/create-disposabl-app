@@ -1,17 +1,30 @@
-# Get Started (Prerequisite Checklist)
+# Get Started (Prerequisite & Completeness Checklist)
 
-Complete these checks before building features so every app ships polished across every target.
+Complete this checklist **before writing UI** so every generated app ships end-to-end functional, visually distinct, and native across every target.
 
-1. **Disposabl CLI & provisioning (non-blocking):** Check `disposabl whoami` first.
-   - **If signed in:** Provision the hosted app (GitHub repo, Convex project, CI/CD, previews) with `disposabl apps actions create --name "<Name>" --platforms web,android,ios,macos --package-name <id>` (see `disposabl apps actions create --help` and `disposabl apps update-branding`).
-   - **If `disposabl` is not installed or not signed in:** Never block waiting for `disposabl login` — build and verify the local app first (`bun create disposabl-app <dir>`), then let the user sign in afterward (`disposabl login`), create the Disposabl app (`disposabl apps actions create ...`), and push this repo to link and deploy it.
-2. **Treat `disposabl.json` as the source of truth:** Check `platforms` (`web`, `android`, `ios`, `macos`) before designing or scaffolding — keep all default platforms unless the user explicitly asks for specific ones, and set a real `name`, unique reverse-DNS `id`, `scheme`, `iconBackgroundColor`, and `orientation`.
-3. **Assess app vs. game:**
-   - **App:** Build with `apps/app/components/ui/*` (`one/ui` + Tailwind v4) and theme tokens in `apps/app/styles/globals.css`.
-   - **Game / 3D:** Use `one/game` (WebGPU/Metal/Vulkan 3D ECS + Jolt `Physics`) instead of flat 2D canvas fallbacks, and install `typegpu` in `apps/app/package.json`.
-4. **Orientation (`"default"` by default):** `disposabl.json` defaults to `"orientation": "default"` so apps and games adapt cleanly across phones, foldables, and tablets in both portrait and landscape. Only lock `"portrait"` or `"landscape"` when the user asks for it or the app/game genuinely requires a fixed aspect ratio.
-5. **Use native `<Tabs>` by default on iOS & Android:** When `disposabl.json` includes `ios` or `android` and the user did not ask for another navigation layout (and it is not a full-screen game), organize top-level sections with route-level `<Tabs>` from `'one'` (`apps/app/routes/(tabs)/_layout.tsx` with `<Tabs.Screen>` + `tabBarIcon`) so iOS gets native Liquid Glass tabs and Android gets Material 3 bottom navigation. Don't confuse in-page `components/ui/tabs` with native bottom tabs.
-6. **Replace the starter app icon:** Always replace `apps/app/public/app-icon.png` with a custom **1024×1024 px opaque square PNG** (**hard cap: 1 MB**, ~18% padding, no transparent corners) matching your app's palette and `iconBackgroundColor`.
-7. **Payments & paywalls (when `"payments"` is enabled):** Follow [payments.md](./payments.md) to configure your catalog in `payments.ts`, set only the required env vars on Convex (Autumn Stripe for Web/CLI + App Store/Play Store IAP), and customize `apps/app/components/PaymentsPanel.tsx` with concrete proof, localized store prices, and store-review disclosures.
-8. **Polish & verify every platform in `disposabl.json`:** Keep mobile tap targets `>= 44px`, hide desktop keyboard hints on touch screens, use `useAppScheme()` from `@disposabl/kit/client/auth/hooks` for appearance, then run `one check` for every platform in `disposabl.json`, `bun run check && bun run lint && bun run build`, and `cd apps/app && one verify --json`.
-9. **Ship via isolated worktree, preview & parallel code review:** Follow [workflow.md](./workflow.md) to pull latest `main`, work in a clean `disposabl/<branch>` worktree without touching the main checkout, verify the PR preview and CI in parallel with [code-review.md](./code-review.md) (plus human and bot review comments), auto-merge when ready, and remove the worktree.
+## 1. Bootstrap & Identity (Run First)
+
+1. **Bootstrap `.one/docs/` immediately:** On a freshly scaffolded repo, run `cd apps/app && one check` once right after `bun install` so `apps/app/.one/docs/` is generated before you design or code. Never guess One APIs from React Native or Next.js.
+2. **Disposabl CLI provisioning (non-blocking):** Check `disposabl whoami --no-update`.
+   - If signed in and creating a new hosted app, provision via `disposabl apps create` (and upload bespoke `apps/app/public/app-icon.png` via `disposabl apps update --icon-data-url ...`) keeping all default platforms unless the user asked for a subset.
+   - If `disposabl` is absent or signed out, build and verify locally first (`bun create disposabl-app <dir>`) and let the user sign in later.
+3. **Treat `disposabl.json` as the source of truth:** Keep all default platforms (`web`, `android`, `ios`, `macos`) unless explicitly told otherwise. Set a real `name` (starts with a letter), unique lowercase reverse-DNS `id` (never `dev.disposabl.starter`), `scheme`, `iconBackgroundColor`, and `orientation` (`"default"` unless gameplay genuinely requires `"landscape"` or `"portrait"`).
+4. **Replace the starter app icon:** Always replace `apps/app/public/app-icon.png` with a bespoke **1024×1024 px opaque square PNG** (**hard cap: 1 MB**, ~18% centered padding, no transparent corners) matching your app's palette and `iconBackgroundColor`. Use an image-generation tool (`generate_image`) if available or rasterize a bespoke SVG; visually inspect it before shipping.
+
+## 2. End-to-End Product Completeness Contract (Zero 1-Screen Prototypes)
+
+Before writing your first screen, lock these four decisions — do not stop at a single-screen demo or hardcoded array:
+
+1. **Multi-screen route architecture:** Map every core user job to real routes.
+   - **Mobile & cross-platform apps (`ios`/`android` in `disposabl.json`):** Organize top-level sections with route-level `<Tabs>` from `'one'` (`apps/app/routes/(tabs)/_layout.tsx`, removing root `routes/index.tsx` / `routes/index.web.tsx`) and push detail/create/edit screens onto `<Stack>` (see [native-and-games.md](./native-and-games.md) and `apps/app/.one/docs/components-Tabs.md`). Never cram an entire app into one `Home.tsx` + bottom sheets. *(Keep or rebrand `apps/app/components/Home.tsx` — or update `packages/backend/tests/mcpApps.test.ts` if you remove it.)*
+   - **SSG default & dynamic routes:** `@disposabl/kit/one.ts` sets `web.defaultRenderMode: "ssg"`. Name dynamic routes with the `+spa` suffix (e.g., `routes/items/[id]/index+spa.tsx`) or export `generateStaticParams` so `one export` succeeds.
+   - **Websites (`Persuade`/`Read`):** Real semantic routes (`/`, detail/pricing/docs/legal) with consistent layout shell and URL-reflected filter/tab state.
+   - **macOS Desktop:** Multi-window/menu bar declarations in `routes/_desktop.ts` + `routes/_commands.ts` when desktop workflows benefit.
+   - **3D / 2D Games (`Experience`):** Full-screen `one/game` (`Scene.View` + `World` ECS + `typegpu`) with complete loop (Title → Play → Pause → Game Over / Restart → Progression/Score), never a bare unplayable tech demo.
+2. **Real backend & persistence:** Whenever the app stores user data, define real Convex tables, queries, mutations, and `withOptimisticUpdate` (plus `@convex-dev/state-machines` for multi-stage lifecycles — see [convex-and-mcp.md](./convex-and-mcp.md)). Do not ship `localStorage`-only mock arrays when Convex is configured. *(In strictly offline repos without `CONVEX_DEPLOYMENT`, `bunx convex codegen` cannot run; register new backend modules in `packages/backend/convex/_generated/api.d.ts` until provisioned.)*
+3. **All 6 UI states per primary screen:** Design and wire `loading` (one shape-matched skeleton), actionable `empty` (1-tap starter action or helpful initial seed so first launch is immediately usable), recoverable inline `error`, `success`, `disabled`, and `permission` states.
+4. **Unique visual world + payments (if enabled):** Lock your Surface Mode, `globals.css` material palette, typography pairing, and 1 signature motion/visual detail in [design-craft.md](./design-craft.md). If `"payments"` is enabled, wire `payments.ts` and customize `apps/app/components/PaymentsPanel.tsx` per [payments.md](./payments.md).
+
+## 3. Verify & Ship
+
+Run the affected-surface checks in [verify-and-ship.md](./verify-and-ship.md) (`one check` for every platform in `disposabl.json`, `bun run check && bun run lint && bun run build`, `one verify --fps --json`, visual inspection of rendered screenshots, **Disposabl Canvas** simulator/emulator checks across iOS/Android/iPad/Foldable whenever mobile targets are enabled, and local `e2e` where configured), then deliver via [workflow.md](./workflow.md).

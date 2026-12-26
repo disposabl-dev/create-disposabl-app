@@ -1,11 +1,11 @@
 # Disposabl Code Review
 
-_A lightweight code review guide tailored to the Disposabl stack (`One`, `React 19`, `Tailwind v4`, `Convex`, `@convex-dev/state-machines`, `@disposabl/kit`, and `create-disposabl-app`)._
+_A lightweight code, design, and verification review guide tailored to the Disposabl stack (`One`, `React 19`, `Tailwind v4`, `Convex`, `@convex-dev/state-machines`, `@disposabl/kit`, and `create-disposabl-app`)._
 
 ## Principles & review priority
 
-- **Always use a fresh subagent:** Never let the author agent review or update its own code review. Always spawn a **fresh subagent** with no prior author conversation or reasoning — give it read-only access to the repository at the PR head, the PR diff, current PR review threads, and this guide — for both the initial review and any re-review after fixes.
-- **Keep it light and bug-focused:** Flag real bugs, regressions, security holes, and broken contracts. Skip style nitpicks, speculative refactors, and formatting bikeshedding already handled by lint/check.
+- **Always use a fresh subagent:** Never let the author agent review or update its own code review. Always spawn a **fresh subagent** with no prior author conversation or reasoning — give it read-only access to the repository at the PR head, the PR diff, current PR review threads, any E2E/visual proof artifacts, and this guide — for both the initial review and any re-review after fixes.
+- **Keep it light and bug-focused:** Flag real bugs, regressions, security holes, broken contracts, and clear UX/visual defects. Skip style nitpicks, speculative refactors, and formatting bikeshedding already handled by lint/check.
 - **Human comments always come first:** Comments from humans carry higher importance than Disposabl code review or any automated review bot. Never override or ignore a human reviewer's direction.
 - **Work cleanly alongside review bots:** Run Disposabl code review in parallel with other review bots. Avoid posting duplicate comments if a bot already flagged the exact same line unless adding concrete evidence or a better fix. If new context or a live spec proves a finding wrong, retract it plainly.
 
@@ -54,8 +54,8 @@ Explain the exact trigger in this line/path and its concrete consequence in 1–
 ```
 
 - **`P0`** — Security flaw, cross-user data leak, data loss, or guaranteed crash.
-- **`P1`** — Real functional bug, broken contract, race/retry duplication, or CI/build break.
-- **`P2`** — Concrete UX defect, edge-case regression, or missing test/changelog coverage for a visible change.
+- **`P1`** — Real functional bug, broken contract, race/retry duplication, half-baked/broken core user flow, or CI/build break.
+- **`P2`** — Concrete UX/visual defect, edge-case regression, or missing test/changelog coverage for a visible change.
 - Keep every comment to **2–4 plain sentences**. No lecturing, no praise padding, no hypothetical edge cases.
 
 ## Stack checklist (lightweight)
@@ -77,10 +77,10 @@ Scan the diff against the checks that apply to the changed files — not every P
 
 ### 3. One, React 19 & Tailwind v4 UI (`apps/app`)
 
-- **Native scrolling & sheets:** Wrap scrollable mobile forms and sheets in One's `<Screen>`, `<Scroll>`, or `<VirtualList>` rather than relying on bare `overflow-auto`. Dismiss iOS sheets cleanly before swapping root navigators.
-- **Tailwind v4 & single CSS:** Keep styles in `apps/app/styles/globals.css`. Remember Tailwind v4's `scale-*` and `translate-*` utilities animate standalone `scale`/`translate` CSS properties — include them in `transition-[...]` and gate transitions/fills with `motion-reduce:`.
+- **Native scrolling & sheets:** Wrap scrollable mobile forms and sheets in One's `<UI.Scroll>` or `<UI.VirtualList>` rather than relying on bare `overflow-auto`. Dismiss iOS sheets cleanly before swapping root navigators.
+- **Tailwind v4 & single CSS:** Keep styles in `apps/app/styles/globals.css`. Remember Tailwind v4's `scale-*` and `translate-*` utilities animate standalone `scale`/`translate` CSS properties — include them in `transition-[...]` and gate transitions/fills with `motion-reduce:`. Avoid main-thread `background-color` transitions on scrolled rows/cards.
 - **Async & React state safety:** Cancel active timers or hold actions if `disabled` turns `true` mid-interaction, catch async handler rejections so buttons never stay stuck confirmed, derive headings/UI from live state rather than initial props, prevent background async tasks from clearing a shared `busy` lock, and ensure failed initial loads provide recovery rather than trapping actions disabled.
-- **Mobile & craft floor:** Keep mobile tap targets `>= 44px` (`h-11` / `min-h-11`), including icon remove chips and legal links. Catch nested bordered cards, decorative non-exception badges, `font-bold` (`700`) outside display/hero text, missing `tabular-nums` on numbers, low-contrast spinners inside primary buttons (`text-current`), and menus that lose Escape/keyboard focus return.
+- **Mobile & craft floor:** Keep mobile tap targets `>= 44px` (`h-11` / `min-h-11`, `48dp` on Android), including icon remove chips and legal links. Catch nested bordered cards, eyebrow+subtitle coaching sandwiches, colored left borders, decorative non-exception badges, `font-bold` (`700`) outside display/hero text, missing `tabular-nums` on numbers, low-contrast spinners inside primary buttons (`text-current`), and menus that lose Escape/keyboard focus return.
 
 ### 4. `@disposabl/kit`, native releases & CI hygiene
 
@@ -88,6 +88,11 @@ Scan the diff against the checks that apply to the changed files — not every P
 - **Fail-closed scripts, CLI & cleanup:** Never fall back silently on failed CLI/git commands (`--frozen-lockfile`, `git diff`, or branch/worktree deletion before GitHub confirms `MERGED`). Set non-zero exit codes before formatting `--json` output, and tear down heartbeats, tunnels, and timers on error paths so failed commands do not keep billing.
 - **CI, Turbo & concurrency:** Include backend sources and external CLI versions (`ONE_VERSION`) in Turbo/cache inputs when build steps read them, bound worker concurrency in batch scripts instead of unbounded `Promise.all`, verify moved test directories still run in CI, and avoid racing version checks across concurrent release workflows.
 - **Test reality & docs/changelog hygiene:** Verify integration tests exercise real entrypoints and producer → consumer round-trips (not only isolated helpers or uncoupled mocks), and pass explicit `./tests/` paths to `bun test` (bare `tests` acts as a substring filter). Keep customer-facing `CHANGELOG.md` entries free of internal package versions or file paths, and verify new `docs/` files don't hijack `/docs` landing sort order.
+
+### 5. Visual proof, E2E & completeness (UI & new-feature PRs)
+
+- **Inspect real evidence for affected surfaces:** When UI or interactive flows changed, verify the matching evidence from [verify-and-ship.md](./verify-and-ship.md) exists and is clean (Before/After or After-only screenshots/video, `one verify --fps --json`, local `e2e` report/trace when configured, and **Disposabl Canvas** captures across `ios-17-pro`, `and-pixel-10`, `ios-ipad-11`, and `ios-duo-book` whenever `ios` or `android` UI changed — checking for iPad top-tab collisions, missing native toolbar actions, detached icons, or clipped `Select` rows). Do not demand UI videos for docs/backend-only PRs.
+- **Completeness, authenticity & "what looks fake?" check:** Inspect rendered screenshots/contact sheets with fresh eyes and list anything that looks fake, generic, or misaligned — flagging half-baked 1-screen prototypes, `localStorage`-only mocks where Convex persistence belongs, missing loading/empty/error states, default starter icons on newly generated apps, blocky primitive 3D geometry without sculpted silhouettes/trails, or obvious visual clipping/overflow/contrast regressions.
 
 ## Growing this guide
 

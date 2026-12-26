@@ -43,6 +43,8 @@ const DISPLAY_COMPONENTS = [
   'avatar.tsx',
   'badge.tsx',
   'card.tsx',
+  'checkmark-draw.tsx',
+  'rolling-number.tsx',
   'separator.tsx',
   'skeleton.tsx',
 ] as const
@@ -64,7 +66,7 @@ describe('app-owned Tailwind + one/ui components', () => {
     }
   })
 
-  test('ships all 35 expected UI primitives with zero inline styles or non-One UI libraries', () => {
+  test('ships all 37 expected UI primitives with zero inline styles or non-One UI libraries', () => {
     const expected = [...ONE_UI_COMPONENTS, ...DISPLAY_COMPONENTS].sort()
     const actual = readdirSync(UI_DIR).sort()
     expect(actual).toEqual(expected)
