@@ -40,7 +40,7 @@ gh pr create --base main --title "<type>: <concise title>" --body "<summary>"
 Opening the PR triggers CI checks, optional preview deployment (same-repo PRs with `CONVEX_DEPLOY_KEY_PREVIEW` configured), and any configured review bots. **While CI runs, do not sit idle — work in parallel:**
 
 1. **Verify the preview (with local fallback):** When CI publishes a preview URL, verify the changed route/flow against it without touching the main checkout. For forks or repos without `CONVEX_DEPLOY_KEY_PREVIEW` configured (where the deploy step succeeds without publishing a URL), rely on local `one dev` / `one verify --json` + `disposabl canvas` verification instead of waiting for a preview URL.
-2. **Run a Disposabl code review** in parallel with other review bots using [code-review.md](./code-review.md) — post concise inline code comments and a PR summary comment.
+2. **Run a Disposabl code review with a fresh subagent** in parallel with other review bots using [code-review.md](./code-review.md) — spawn a new subagent with no author history (passing only the PR diff and `code-review.md`) to post concise inline code comments and a PR summary comment. Never let the author agent review or update its own review.
 3. **Wait for both CI checks and PR reviews:** `gh pr checks <pr> --watch` only watches check runs, not PR reviews from humans or review bots.
    - **In an agent harness with a reactive PR watch tool (preferred):** Watch the PR reactively so check completions, bot reviews, and human comments wake you without polling.
    - **In plain CLI sessions:** Wait for checks with `gh pr checks <pr> --watch`, then inspect review state with `gh pr view <pr> --json headRefOid,reviews,reviewDecision,comments` (and `gh api repos/{owner}/{repo}/pulls/<pr>/reviews`) to confirm expected reviewers covered the current `headSha`. If an installed bot has not posted yet, wait briefly and re-check once rather than tight-looping.
@@ -54,7 +54,7 @@ Resolve feedback in strict priority order:
 2. **CI failures and `P0`/`P1` findings:** Fix failing checks, type/lint/test errors, and real bugs raised by Disposabl code review or review bots.
 3. **Lightweight `P2` findings:** Fix clean, low-effort edge cases; if a bot comment is factually wrong against the live spec or code, reply concisely with evidence and move on.
 
-Push updates to the same `disposabl/<slug>` branch and re-verify until CI is green and every expected reviewer (excluding only a timed-out bot under the Step 3 low-risk exception) has covered the latest `headSha`. Cap autonomous repair loops at 2–3 focused pushes before escalating to a human.
+Push updates to the same `disposabl/<slug>` branch, spawn a fresh subagent for any Disposabl re-review rather than reusing the author agent, and re-verify until CI is green and every expected reviewer (excluding only a timed-out bot under the Step 3 low-risk exception) has covered the latest `headSha`. Cap autonomous repair loops at 2–3 focused pushes before escalating to a human.
 
 ## 5. Auto-merge or hold, then delete the worktree
 

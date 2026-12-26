@@ -142,6 +142,7 @@ describe('single-source globals.css native theming', () => {
     expect(workflowDoc).toContain('code-review.md')
     expect(reviewDoc).toContain('Confidence Score:')
     expect(reviewDoc).toContain('Human comments always come first')
+    expect(reviewDoc).toContain('fresh subagent')
     expect(verifyDoc).toContain('disposabl canvas')
     expect(verifyDoc).not.toContain('disposabl devices')
   })
