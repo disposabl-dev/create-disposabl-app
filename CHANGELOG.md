@@ -4,6 +4,14 @@
 
 ## 2026-12-27
 
+### Larger mobile touch targets and cleaner sign-in screens
+Platforms: iOS, Android, Mac, Web
+
+Buttons, mobile legal links, password visibility toggles, and feedback attachment removal buttons now meet comfortable mobile touch sizes, and web sign-in headings stay in sync when switching modes or viewing your account.
+
+- Enlarged default, large, and icon button targets on mobile screens along with legal links, password visibility controls, and feedback attachment removal chips.
+- Kept web sign-in page titles synced when switching between sign-in, account creation, and signed-in account views, softened verification code styling, and prevented a brief missing-price flash on mobile billing screens.
+
 ### Tactile button press, cleaner rolling counters, and sharper design guides
 Platforms: iOS, Android, Mac, Web
 

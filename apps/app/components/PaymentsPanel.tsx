@@ -80,7 +80,8 @@ function PaymentsPanelContent({
 
   const activePlan = status?.plan ? catalog.productFor(status.plan) : undefined
   const storeUnavailable = isNativeStore && !!status && !storeEnabled
-  const pricesLoading = isNativeStore && storeEnabled && offersLoading && !offers
+  const pricesLoading =
+    isNativeStore && storeEnabled && (offersLoading || offers === undefined) && !offersFailed
 
   const defaultFeaturedId =
     featuredPlanId ??
