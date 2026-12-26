@@ -203,7 +203,16 @@ describe('app-owned Tailwind + one/ui components', () => {
       resolve(ROOT, 'apps/app/components/auth/NativeAuthDialog.tsx'),
       'utf8',
     )
-    expect(nativeAuthDialog).toContain('min-h-11 px-1.5 text-xs sm:h-auto sm:min-h-0')
+    expect(nativeAuthDialog).toContain('flex flex-wrap items-center justify-center gap-1.5')
+    expect(nativeAuthDialog).toContain('min-h-11 px-1.5 text-xs')
+    expect(nativeAuthDialog).not.toContain('sm:min-h-0')
+
+    const settingsSheet = readFileSync(
+      resolve(ROOT, 'apps/app/components/SettingsSheet.tsx'),
+      'utf8',
+    )
+    expect(settingsSheet).toContain('min-h-[72px] w-full items-center justify-between gap-3.5 rounded-xl px-4 py-3 text-left sm:min-h-[72px]')
+    expect(settingsSheet).toContain('min-h-12 w-full items-center justify-between rounded-none px-4 text-left sm:min-h-12')
 
     const feedbackDialog = readFileSync(
       resolve(ROOT, 'apps/app/components/FeedbackDialog.tsx'),
@@ -217,6 +226,8 @@ describe('app-owned Tailwind + one/ui components', () => {
       'utf8',
     )
     expect(paymentsPanel).toContain('(offersLoading || offers === undefined) && !offersFailed')
+    expect(paymentsPanel).toContain('min-h-11 w-full sm:min-h-11')
+    expect(paymentsPanel).toContain('min-h-11 shrink-0 tabular-nums sm:min-h-11')
 
     const mcpConsent = readFileSync(
       resolve(ROOT, 'apps/app/components/auth/McpConsentPage.web.tsx'),

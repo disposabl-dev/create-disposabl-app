@@ -196,7 +196,7 @@ function PaymentsPanelContent({
 
                   <Button
                     variant={isFeatured ? 'default' : 'outline'}
-                    className="min-h-11 w-full"
+                    className="min-h-11 w-full sm:min-h-11"
                     disabled={disabled}
                     onClick={() => void buy(plan)}
                   >
@@ -234,7 +234,7 @@ function PaymentsPanelContent({
 
                   <Button
                     variant="outline"
-                    className="min-h-11 shrink-0 tabular-nums"
+                    className="min-h-11 shrink-0 tabular-nums sm:min-h-11"
                     disabled={disabled}
                     onClick={() => void buy(pack)}
                   >

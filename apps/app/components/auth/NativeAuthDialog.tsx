@@ -22,11 +22,11 @@ function MobileLegalAgreement({ site }: { site?: string }) {
         </span>
       )}
       <span>By continuing, you agree to our</span>
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-center gap-1.5">
         <Button
           variant="link"
           size="sm"
-          className="min-h-11 px-1.5 text-xs sm:h-auto sm:min-h-0 sm:px-0 sm:py-0"
+          className="min-h-11 px-1.5 text-xs"
           disabled={!legal.canOpen}
           onClick={legal.openPrivacy}
         >
@@ -36,7 +36,7 @@ function MobileLegalAgreement({ site }: { site?: string }) {
         <Button
           variant="link"
           size="sm"
-          className="min-h-11 px-1.5 text-xs sm:h-auto sm:min-h-0 sm:px-0 sm:py-0"
+          className="min-h-11 px-1.5 text-xs"
           disabled={!legal.canOpen}
           onClick={legal.openTerms}
         >
