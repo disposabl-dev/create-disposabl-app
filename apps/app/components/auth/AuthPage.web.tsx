@@ -156,7 +156,9 @@ function DesktopApprovalSection({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col items-center gap-1.5 text-center">
-        <Badge variant="secondary">{approval.account?.label}</Badge>
+        {approval.account?.label ? (
+          <Badge variant="secondary">{approval.account.label}</Badge>
+        ) : null}
         <p className="m-0 text-sm leading-relaxed text-muted-foreground">
           Only approve a computer you trust.
         </p>
@@ -197,22 +199,31 @@ function DesktopApprovalSection({
 
 function ActiveAccountSection({
   api,
-  initialMode,
+  mode,
+  onMode,
+  onSignedInChange,
   returnTo,
 }: {
   api: AuthApi
-  initialMode: Mode
+  mode: Mode
+  onMode: (mode: Mode) => void
+  onSignedInChange: (signedIn: boolean) => void
   returnTo?: string
 }) {
   const { isLoading, isAuthenticated } = useConvexAuth()
   const router = useRouter()
-  const [mode, setMode] = useState<Mode>(initialMode)
+  const showingAccount = !isLoading && isAuthenticated && !returnTo
+
+  useEffect(() => {
+    onSignedInChange(showingAccount)
+    return () => onSignedInChange(false)
+  }, [showingAccount, onSignedInChange])
 
   useEffect(() => {
     if (!isLoading && isAuthenticated && returnTo) router.replace(returnTo)
   }, [isLoading, isAuthenticated, returnTo, router])
 
-  if (!isLoading && isAuthenticated && !returnTo) {
+  if (showingAccount) {
     return <AccountPanel api={api} />
   }
 
@@ -220,7 +231,7 @@ function ActiveAccountSection({
     <WebSignInSection
       api={api}
       mode={mode}
-      onMode={setMode}
+      onMode={onMode}
       waiting={isLoading || isAuthenticated}
     />
   )
@@ -235,15 +246,22 @@ export function AuthPage({ returnTo }: { returnTo?: string }) {
   const isSignupPath = signupPaths.includes(path)
   const initialMode: Mode =
     isSignupPath && !returnTo && params?.get('mode') !== 'sign-in' ? 'sign-up' : 'sign-in'
-  const [offlineMode, setOfflineMode] = useState<Mode>(initialMode)
+  const [mode, setMode] = useState<Mode>(initialMode)
+  const [showingAccount, setShowingAccount] = useState(false)
+
+  useEffect(() => {
+    setMode(initialMode)
+  }, [initialMode])
 
   if (!authenticationEnabled) return null
 
   const title = isDevice
     ? 'Authorize desktop'
-    : initialMode === 'sign-up'
-      ? `Create your ${project.name} account`
-      : `Sign in to ${project.name}`
+    : showingAccount
+      ? 'Your account'
+      : mode === 'sign-up'
+        ? `Create your ${project.name} account`
+        : `Sign in to ${project.name}`
 
   return (
     <AuthShell title={title} onBack={isDevice ? () => window.location.replace('/') : undefined}>
@@ -259,8 +277,8 @@ export function AuthPage({ returnTo }: { returnTo?: string }) {
         </p>
       ) : !connection ? (
         <CredentialsForm
-          mode={offlineMode}
-          onMode={setOfflineMode}
+          mode={mode}
+          onMode={setMode}
           unavailable="Sign-in is unavailable. Check the app configuration."
         />
       ) : isDevice && request && connection.storage ? (
@@ -271,9 +289,10 @@ export function AuthPage({ returnTo }: { returnTo?: string }) {
         />
       ) : (
         <ActiveAccountSection
-          key={initialMode}
           api={connection.api}
-          initialMode={initialMode}
+          mode={mode}
+          onMode={setMode}
+          onSignedInChange={setShowingAccount}
           returnTo={returnTo}
         />
       )}

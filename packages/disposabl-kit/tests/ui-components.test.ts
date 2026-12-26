@@ -188,12 +188,53 @@ describe('app-owned Tailwind + one/ui components', () => {
 
     const authForm = readFileSync(resolve(ROOT, 'apps/app/components/auth/AuthForm.tsx'), 'utf8')
     expect(authForm).not.toContain('>Active<')
+    expect(authForm).not.toContain('h-10 w-10')
+    expect(authForm).not.toContain('font-bold')
+    expect(authForm).not.toContain('rounded-xl border border-border bg-muted/')
+
+    const authPage = readFileSync(
+      resolve(ROOT, 'apps/app/components/auth/AuthPage.web.tsx'),
+      'utf8',
+    )
+    expect(authPage).toContain("'Your account'")
+    expect(authPage).toContain('onSignedInChange')
+
+    const nativeAuthDialog = readFileSync(
+      resolve(ROOT, 'apps/app/components/auth/NativeAuthDialog.tsx'),
+      'utf8',
+    )
+    expect(nativeAuthDialog).toContain('flex flex-wrap items-center justify-center gap-1.5')
+    expect(nativeAuthDialog).toContain('min-h-11 px-1.5 text-xs')
+    expect(nativeAuthDialog).not.toContain('sm:min-h-0')
+
+    const settingsSheet = readFileSync(
+      resolve(ROOT, 'apps/app/components/SettingsSheet.tsx'),
+      'utf8',
+    )
+    expect(settingsSheet).toContain('min-h-[72px] w-full items-center justify-between gap-3.5 rounded-xl px-4 py-3 text-left sm:min-h-[72px]')
+    expect(settingsSheet).toContain('min-h-12 w-full items-center justify-between rounded-none px-4 text-left sm:min-h-12')
+
+    const feedbackDialog = readFileSync(
+      resolve(ROOT, 'apps/app/components/FeedbackDialog.tsx'),
+      'utf8',
+    )
+    expect(feedbackDialog).toContain('h-11 w-11')
+    expect(feedbackDialog).not.toContain('h-4 w-4')
+
+    const paymentsPanel = readFileSync(
+      resolve(ROOT, 'apps/app/components/PaymentsPanel.tsx'),
+      'utf8',
+    )
+    expect(paymentsPanel).toContain('(offersLoading || offers === undefined) && !offersFailed')
+    expect(paymentsPanel).toContain('min-h-11 w-full sm:min-h-11')
+    expect(paymentsPanel).toContain('min-h-11 shrink-0 tabular-nums sm:min-h-11')
 
     const mcpConsent = readFileSync(
       resolve(ROOT, 'apps/app/components/auth/McpConsentPage.web.tsx'),
       'utf8',
     )
     expect(mcpConsent).not.toContain('MCP Connection')
+    expect(mcpConsent).toContain('tracking-[0.18em] text-foreground tabular-nums')
 
     const checkmark = readFileSync(resolve(UI_DIR, 'checkmark-draw.tsx'), 'utf8')
     expect(checkmark).toContain('aria-labelledby')
@@ -206,6 +247,9 @@ describe('app-owned Tailwind + one/ui components', () => {
     expect(rolling).toContain('<span className="whitespace-pre">{suffix}</span>')
 
     const button = readFileSync(resolve(UI_DIR, 'button.tsx'), 'utf8')
+    expect(button).toContain("default: 'min-h-11 px-4 py-2 text-sm sm:min-h-10'")
+    expect(button).toContain("lg: 'min-h-12 rounded-lg px-6 text-base sm:min-h-11'")
+    expect(button).toContain("icon: 'h-11 w-11 p-0 sm:h-10 sm:w-10'")
     expect(button).toContain("variant !== 'link'")
     expect(button).toContain('active:opacity-80')
     expect(button).toContain('disabled:opacity-50 data-[disabled]:opacity-50')
