@@ -138,19 +138,29 @@ describe('app-owned Tailwind + one/ui components', () => {
   test('wires micro-interactions, reduced-motion safety, and removes decorative starter badges', () => {
     const tabs = readFileSync(resolve(UI_DIR, 'tabs.tsx'), 'utf8')
     expect(tabs).toContain('<TabsIndicator />')
+    expect(tabs).toContain('child.type === Fragment')
     expect(tabs).not.toContain('data-[active]:bg-card')
+
+    const holdButton = readFileSync(resolve(UI_DIR, 'hold-button.tsx'), 'utf8')
+    expect(holdButton).toContain('if (disabled) cancelHold()')
+    expect(holdButton).toContain('HOLD_DURATION_CLASSES')
+    expect(holdButton).toContain('motion-reduce:transition-none')
+    expect(holdButton).toContain('motion-reduce:data-[holding]:opacity-100')
 
     const tooltip = readFileSync(resolve(UI_DIR, 'tooltip.tsx'), 'utf8')
     expect(tooltip).toContain('export function TooltipProvider')
     expect(tooltip).toContain('data-[instant]:duration-0')
+    expect(tooltip).toContain('transition-[opacity,scale,transform]')
 
     const toast = readFileSync(resolve(UI_DIR, 'toast.tsx'), 'utf8')
     expect(toast).toContain('data-toast-deck')
     expect(toast).toContain('data-toast-index')
+    expect(toast).toContain('transition-[transform,translate,scale,opacity,margin]')
 
     for (const popFile of ['dropdown-menu.tsx', 'popover.tsx', 'select.tsx', 'context-menu.tsx']) {
       const src = readFileSync(resolve(UI_DIR, popFile), 'utf8')
       expect(src).toContain('starting:scale-[0.96]')
+      expect(src).toContain('transition-[opacity,scale,transform]')
       expect(src).toContain('data-[side=bottom]:origin-top')
       expect(src).toContain('motion-reduce:transition-none')
     }
@@ -162,6 +172,16 @@ describe('app-owned Tailwind + one/ui components', () => {
       expect(src).not.toContain('backdrop-filter')
       expect(src).not.toContain('backdrop-blur')
     }
+
+    expect(readFileSync(resolve(UI_DIR, 'alert-dialog.tsx'), 'utf8')).toContain(
+      'transition-[opacity,scale,transform]',
+    )
+    expect(readFileSync(resolve(UI_DIR, 'dialog.tsx'), 'utf8')).toContain(
+      'transition-[opacity,scale,translate,transform]',
+    )
+    expect(readFileSync(resolve(UI_DIR, 'sheet.tsx'), 'utf8')).toContain(
+      'transition-[opacity,translate,transform]',
+    )
 
     const authForm = readFileSync(resolve(ROOT, 'apps/app/components/auth/AuthForm.tsx'), 'utf8')
     expect(authForm).not.toContain('>Active<')
