@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const nativeTargets = ["web", "android", "ios", "macos"] as const;
@@ -125,7 +125,10 @@ export function configurePayments(project: Project, config: ImportMeta): Resolve
   const billingDir = join(dir, "play-billing");
   mkdirSync(dir, { recursive: true });
   const sync = (path: string, content: string) => {
-    if (!existsSync(path) || readFileSync(path, "utf8") !== content) writeFileSync(path, content);
+    if (existsSync(path) && readFileSync(path, "utf8") === content) return;
+    const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    writeFileSync(tmp, content);
+    renameSync(tmp, path);
   };
   const base = 'export { createStore } from "@disposabl/kit/client/payments"\n';
   sync(join(dir, "store.ts"), base);

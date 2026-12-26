@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { resolveFeatures } from '../features'
 import { configurePayments, resolveApp } from '../one'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { findAppMenuDylibs } from '../macos/app-menu.mjs'
 import { emailFlowPaths, getAccountPaths, getWebPaths } from '../routes'
 
 const baseProject = {
@@ -134,8 +135,18 @@ test('Play Billing uses colocated one.android.json, avoids trailing commas, and 
   const billingKt = join(dir, 'generated/play-billing/PlayBilling.kt')
   const billingManifest = join(dir, 'generated/play-billing/one.android.json')
   const billingDts = join(dir, 'generated/play-billing/PlayBilling.d.kt.ts')
+  const oneRoutesKt = join(dir, 'generated/OneRoutes.kt')
   try {
+    // Seed legacy root-level PlayBilling files and sibling OneRoutes.kt to verify in-place upgrade cleanup and isolation.
+    mkdirSync(join(dir, 'generated'), { recursive: true })
+    writeFileSync(join(dir, 'generated/PlayBilling.kt'), 'legacy')
+    writeFileSync(join(dir, 'generated/PlayBilling.d.kt.ts'), 'legacy')
+    writeFileSync(oneRoutesKt, 'package one.routes\n')
+
     expect(configurePayments(project, config)).toEqual({})
+    expect(existsSync(join(dir, 'generated/PlayBilling.kt'))).toBe(false)
+    expect(existsSync(join(dir, 'generated/PlayBilling.d.kt.ts'))).toBe(false)
+    expect(readFileSync(oneRoutesKt, 'utf8')).toBe('package one.routes\n')
     expect(adapter()).toContain('createGoogleStore')
     expect(adapter()).toContain('./play-billing/PlayBilling.kt')
     const kt = readFileSync(billingKt, 'utf8')
@@ -147,12 +158,10 @@ test('Play Billing uses colocated one.android.json, avoids trailing commas, and 
     })
     expect(existsSync(billingDts)).toBe(true)
 
-    // Legacy root-level PlayBilling files are removed when regenerated or toggled off.
-    writeFileSync(join(dir, 'generated/PlayBilling.kt'), 'legacy')
     expect(configurePayments({ ...project, features: ['authentication'] }, config)).toEqual({})
     expect(adapter()).not.toContain('PlayBilling')
     expect(existsSync(join(dir, 'generated/play-billing'))).toBe(false)
-    expect(existsSync(join(dir, 'generated/PlayBilling.kt'))).toBe(false)
+    expect(readFileSync(oneRoutesKt, 'utf8')).toBe('package one.routes\n')
 
     expect(configurePayments({ ...project, platforms: ['web'] }, config)).toEqual({})
   } finally {
@@ -160,13 +169,25 @@ test('Play Billing uses colocated one.android.json, avoids trailing commas, and 
   }
 })
 
-test('macOS build script resolves both scoped and local AppMenu Swift package dylib names', () => {
-  const buildScript = readFileSync(join(import.meta.dir, '../macos/build.mjs'), 'utf8')
-  const patternMatch = buildScript.match(/\/(\^OneSwiftPackage_[^/]+AppMenu\\\.dylib\$)\//)
-  expect(patternMatch).not.toBeNull()
-  const matcher = new RegExp(patternMatch![1]!)
-  expect(matcher.test('OneSwiftPackage_AppMenu.dylib')).toBe(true)
-  expect(matcher.test('OneSwiftPackage__disposabl_kit_AppMenu.dylib')).toBe(true)
-  expect(matcher.test('OneSwiftPackage_NearbyInstaller.dylib')).toBe(false)
-  expect(matcher.test('OneSwiftPackage_CustomAppMenu.dylib')).toBe(false)
+test('macOS AppMenu dylib discovery handles missing dirs, scoped npm names, local names, and multiple matches', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'one-macos-frameworks-'))
+  try {
+    expect(findAppMenuDylibs(join(dir, 'missing'))).toEqual([])
+
+    writeFileSync(join(dir, 'OneSwiftPackages.dylib'), '')
+    writeFileSync(join(dir, 'OneSwiftPackage_NearbyInstaller.dylib'), '')
+    writeFileSync(join(dir, 'OneSwiftPackage_CustomAppMenu.dylib'), '')
+    expect(findAppMenuDylibs(dir)).toEqual([])
+
+    writeFileSync(join(dir, 'OneSwiftPackage__disposabl_kit_AppMenu.dylib'), '')
+    writeFileSync(join(dir, 'OneSwiftPackage_AppMenu.dylib'), '')
+    writeFileSync(join(dir, 'OneSwiftPackage_Other_AppMenu.dylib'), '')
+    expect(findAppMenuDylibs(dir)).toEqual([
+      'OneSwiftPackage_AppMenu.dylib',
+      'OneSwiftPackage_Other_AppMenu.dylib',
+      'OneSwiftPackage__disposabl_kit_AppMenu.dylib',
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
