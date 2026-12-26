@@ -1,5 +1,4 @@
 import {
-  defineTable,
   internalMutationGeneric,
   internalQueryGeneric,
   type GenericDataModel,
@@ -7,41 +6,34 @@ import {
 } from "convex/server";
 import { ConvexError, v, type GenericId } from "convex/values";
 
-export const paymentTables = {
-  storeAccounts: defineTable({ userId: v.id("users"), token: v.string() })
-    .index("by_user", ["userId"])
-    .index("by_token", ["token"]),
-};
+/**
+ * Deprecated: store tokens now live directly on `authTables.users` (`storeToken` + `by_storeToken`),
+ * so apps need zero separate payment tables. Kept as an empty object for backwards compatibility.
+ */
+export const paymentTables = {};
 
 type AccountCtx = Pick<GenericMutationCtx<GenericDataModel>, "db">;
 type UserId = GenericId<"users">;
 
-async function accountFor(ctx: AccountCtx, userId: UserId) {
-  const row = await ctx.db
-    .query("storeAccounts")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .unique();
-  if (!row) return null;
-  const id = typeof row._id === "string" && ctx.db.normalizeId("storeAccounts", row._id);
-  if (!id || typeof row.token !== "string") throw new ConvexError("Invalid store account.");
-  return { id, token: row.token };
-}
+/**
+ * Deprecated no-op: `storeToken` lives on the `users` document and is removed atomically
+ * when the `users` document is deleted.
+ */
+export async function deleteStoreAccount(_ctx: AccountCtx, _userId: UserId) {}
 
-export async function deleteStoreAccount(ctx: AccountCtx, userId: UserId) {
-  const row = await accountFor(ctx, userId);
-  if (row) await ctx.db.delete("storeAccounts", row.id);
-}
-
-// Use an opaque, stable store token. Never accept an account binding from a client.
+// Use an opaque, stable RFC 4122 UUID stored on the user document (required by
+// Apple StoreKit 2 `appAccountToken` and reused for Google Play `obfuscatedAccountId`).
+// Never accept an account binding from a client.
 export const storeAccount = internalMutationGeneric({
   args: { userId: v.id("users") },
   returns: v.string(),
   handler: async (ctx, { userId }) => {
-    if (!(await ctx.db.get("users", userId))) throw new ConvexError("Account unavailable.");
-    const existing = await accountFor(ctx, userId);
-    if (existing) return existing.token;
+    const user = await ctx.db.get("users", userId);
+    if (!user) throw new ConvexError("Account unavailable.");
+    const existing = (user as { storeToken?: unknown }).storeToken;
+    if (typeof existing === "string" && existing.length > 0) return existing;
     const token = crypto.randomUUID();
-    await ctx.db.insert("storeAccounts", { userId, token });
+    await ctx.db.patch("users", userId, { storeToken: token } as never);
     return token;
   },
 });
@@ -50,10 +42,12 @@ export const owner = internalQueryGeneric({
   args: { token: v.string() },
   returns: v.union(v.id("users"), v.null()),
   handler: async (ctx, { token }) => {
-    const row = await ctx.db
-      .query("storeAccounts")
-      .withIndex("by_token", (q) => q.eq("token", token))
+    const normalized = token.trim().toLowerCase();
+    if (!normalized) return null;
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_storeToken", (q) => q.eq("storeToken", normalized))
       .unique();
-    return row && (await ctx.db.get("users", row.userId)) ? row.userId : null;
+    return user ? (user._id as UserId) : null;
   },
 });

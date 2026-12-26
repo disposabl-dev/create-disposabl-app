@@ -10,11 +10,10 @@ import { ConvexError } from "convex/values";
 import {
   isSubscription,
   type PaymentsCatalog,
-  type Product,
   type Store,
   type StoreProduct,
 } from "../../payments";
-import { storeReady, testStoreEnabled, type PaymentEnv, type Status } from "./config";
+import { storeReady, type PaymentEnv, type Status } from "./config";
 
 const API_VERSION = "2.6.0";
 
@@ -48,17 +47,8 @@ type AutumnCustomer = {
 export type VerifiedPurchase = {
   store: Store;
   account: string;
-  legacyOwnership?: boolean;
   sandbox?: boolean;
   product: StoreProduct;
-  order: string;
-  expires?: number;
-  revoked: boolean;
-};
-
-export type TestPurchase = {
-  store: "test";
-  product: Product;
   order: string;
   expires?: number;
   revoked: boolean;
@@ -121,7 +111,6 @@ function candidatePlanIds(
 function source(sub: AutumnSubscription): Status["source"] {
   if (sub.id.startsWith("apple_")) return "apple";
   if (sub.id.startsWith("google_")) return "google";
-  if (sub.id.startsWith("test_")) return "test";
   return "web";
 }
 
@@ -174,14 +163,18 @@ function planMatchesProduct(
 ): boolean {
   const credits = plan.items[0];
   const price = credits?.price;
+  const interval = isSubscription(product) ? (product.interval ?? "month") : "one_off";
+  const resetMatches =
+    credits?.reset?.interval === interval ||
+    (interval === "year" && credits?.reset?.interval === "month");
   const matches = isSubscription(product)
     ? !plan.addOn &&
       plan.price?.amount === product.dollars &&
-      plan.price?.interval === "month" &&
+      plan.price?.interval === interval &&
       plan.items.length === 1 &&
       credits?.featureId === creditFeature &&
       credits.included === product.credits &&
-      credits.reset?.interval === "month" &&
+      resetMatches &&
       !price
     : plan.addOn &&
       !plan.price &&
@@ -280,7 +273,6 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
         sandbox,
         apple: storeReady(env, "apple"),
         google: storeReady(env, "google"),
-        testStores: (["apple", "google"] as const).filter((store) => sandbox && testStoreEnabled(env, store)),
       };
     },
     async checkCredits(requiredBalance = 1): Promise<{ allowed: boolean; balance: number }> {
@@ -349,25 +341,9 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
       );
       return url(result.url);
     },
-    async endTestSubscription() {
-      if (!sandbox) throw new ConvexError("Test purchases are unavailable.");
-      const sub = active(await customer());
-      if (!sub || source(sub) !== "test") throw new ConvexError("No test subscription.");
-      unwrap(
-        await billingUpdate(client, {
-          customerId,
-          planId: sub.planId,
-          subscriptionId: sub.id,
-          noBillingChanges: true,
-          cancelAction: "cancel_immediately",
-        }),
-      );
-    },
-    async sync(purchase: VerifiedPurchase | TestPurchase) {
+    async sync(purchase: VerifiedPurchase) {
       const { store, product, order, expires, revoked } = purchase;
-      if (store === "test" && !sandbox) throw new ConvexError("Test purchases are unavailable.");
-      const subscriptionId =
-        store !== "test" && purchase.sandbox ? `${store}_sandbox_${order}` : `${store}_${order}`;
+      const subscriptionId = purchase.sandbox ? `${store}_sandbox_${order}` : `${store}_${order}`;
       const state = await customer();
       const existing = state.subscriptions.find((sub) => sub.id === subscriptionId);
       if (revoked || (expires !== undefined && expires <= Date.now())) {

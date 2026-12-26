@@ -13,11 +13,12 @@ All kit code comes from `@disposabl/kit` (installed in `node_modules/@disposabl/
 - **Colors, radii, typography** → edit `:root` `light-dark()` tokens in `apps/app/styles/globals.css` (single stylesheet imported once in `apps/app/layout.tsx`). Pick a distinct theme material and follow the anti-slop rules in [design-craft.md](./design-craft.md).
 - **In-page controls (buttons, cards, dialogs, sheets, inputs, segmented tabs, menus, `CopyButton`, `HoldButton`)** → use app-owned `apps/app/components/ui/*` (built on `one/ui` + Tailwind v4). Restyle them freely inside `apps/app/`.
 
-## Auth, settings, feedback, and MCP consent
+## Auth, payments, settings, feedback, and MCP consent
 
-- [Starter services](./starter-services.md) covers deployment URLs, feedback delivery, payments, and account deletion.
-- **Headless logic** → `@disposabl/kit/client/auth`, `@disposabl/kit/client/auth/hooks`, `@disposabl/kit/client/auth/web`, `@disposabl/kit/client/auth/native`, `@disposabl/kit/client/feedback`, `@disposabl/kit/client/mcp-consent`.
-- **Editable UI** → `apps/app/components/auth/*`, `apps/app/components/SettingsSheet.tsx`, `apps/app/components/FeedbackDialog.tsx`.
+- [Starter services](./starter-services.md) covers deployment URLs, feedback delivery, and account deletion.
+- **Payments, native IAP, Stripe web/CLI checkout & paywall design** → read [payments.md](./payments.md) (env-var-only setup, zero payment tables via `users.storeToken`, Apple StoreKit 2 + Google Play Billing + Autumn Stripe links, and customizable paywall craft + store-review checklist).
+- **Headless logic** → `@disposabl/kit/client/auth`, `@disposabl/kit/client/auth/hooks`, `@disposabl/kit/client/auth/web`, `@disposabl/kit/client/auth/native`, `@disposabl/kit/client/payments`, `@disposabl/kit/client/feedback`, `@disposabl/kit/client/mcp-consent`.
+- **Editable UI** → `apps/app/components/auth/*`, `apps/app/components/PaymentsPanel.tsx`, `apps/app/components/SettingsSheet.tsx`, `apps/app/components/FeedbackDialog.tsx`.
 
 ## Native UI and games
 

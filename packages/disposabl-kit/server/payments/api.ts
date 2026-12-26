@@ -2,17 +2,30 @@ import {
   actionGeneric,
   httpActionGeneric,
   internalActionGeneric,
+  internalMutationGeneric,
+  internalQueryGeneric,
   makeFunctionReference,
   type GenericActionCtx,
   type GenericDataModel,
 } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 import type { DisposablFeatures } from "../../features";
-import type { PaymentsCatalog, Receipt } from "../../payments";
+import { isSubscription, type PaymentsCatalog, type Receipt } from "../../payments";
 import { requireUserId } from "../lib/auth";
 import { deploymentOrigin, type DeploymentEnv } from "../lib/deployment";
-import { billing } from "./autumn";
-import { autumnKey, mobileStore, receipt, status, storeReady, type PaymentEnv } from "./config";
+import { createExposedBuilders, type Platforms } from "../lib/functions";
+import { billing, type BillingConfig } from "./autumn";
+import {
+  autumnConfigured,
+  autumnKey,
+  balanceStatus,
+  mobileStore,
+  receipt,
+  status,
+  storeReady,
+  type CatalogProductSummary,
+  type PaymentEnv,
+} from "./config";
 import { notification, verify } from "./stores";
 
 type UserId = GenericId<"users">;
@@ -20,6 +33,12 @@ type Options = {
   env: PaymentEnv & DeploymentEnv;
   features: Pick<DisposablFeatures, "paymentsEnabled" | "iosBundleId" | "androidApplicationId">;
   catalog: PaymentsCatalog;
+  /** Optional billing overrides (e.g. custom `successPath` or Autumn plan ID mapping). */
+  billing?: Omit<BillingConfig, "catalog">;
+  /** Optional override for checkout/portal return origin (defaults to `deploymentOrigin(env)`). */
+  origin?: () => string;
+  /** Override API/CLI/MCP exposure for `balance`, `checkout`, and `portal` (defaults to `features.paymentsEnabled`). */
+  expose?: Platforms;
 };
 
 const storeAccount = makeFunctionReference<"mutation", { userId: UserId }, string>("payments:storeAccount");
@@ -28,11 +47,40 @@ const reconcile = makeFunctionReference<"action", { receipt: Receipt; userId?: U
   "payments:reconcile",
 );
 
-export function paymentsApi({ env, features, catalog }: Options) {
+const exposedBuilders = createExposedBuilders({
+  internalQuery: internalQueryGeneric,
+  internalMutation: internalMutationGeneric,
+  internalAction: internalActionGeneric,
+});
+
+function summarizeCatalog(catalog: PaymentsCatalog): CatalogProductSummary[] {
+  return catalog.products.map((product) => ({
+    id: product.id,
+    kind: product.kind,
+    name: product.name,
+    tagline: product.tagline,
+    dollars: product.dollars,
+    credits: product.credits,
+    ...(isSubscription(product) ? { interval: product.interval ?? "month" } : {}),
+  }));
+}
+
+export function paymentsApi({
+  env,
+  features,
+  catalog,
+  billing: billingOverrides,
+  origin,
+  expose,
+}: Options) {
+  const billingConfig: BillingConfig = { catalog, ...billingOverrides };
   const key = () => autumnKey(env, features.paymentsEnabled);
+  const siteOrigin = () => (origin ? origin() : deploymentOrigin(env));
+  const exposedPlatforms = expose ?? features.paymentsEnabled;
+
   async function account(ctx: GenericActionCtx<GenericDataModel>) {
     const userId = await requireUserId(ctx);
-    return { userId, customer: billing(key(), userId, { catalog }) };
+    return { userId, customer: billing(key(), userId, billingConfig) };
   }
 
   return {
@@ -46,7 +94,7 @@ export function paymentsApi({ env, features, catalog }: Options) {
       returns: v.object({ url: v.string() }),
       handler: async (ctx, { productId }) => {
         const { customer } = await account(ctx);
-        const site = deploymentOrigin(env);
+        const site = siteOrigin();
         const url =
           productId === undefined ? await customer.portal(site) : await customer.checkout(productId, site);
         return { url };
@@ -78,23 +126,108 @@ export function paymentsApi({ env, features, catalog }: Options) {
         const secret = key();
         const sandbox = secret.startsWith("am_sk_test_");
         const { purchase, finish } = await verify(env, receipt, sandbox, { catalog, ...features });
-        if (purchase.legacyOwnership || purchase.sandbox !== sandbox) {
+        // Test deployments must never accept real production purchases. Production deployments
+        // allow sandbox receipts (Apple TestFlight / App Review & Play License Testers) and
+        // isolate them under `<store>_sandbox_<order>` subscription IDs in Autumn.
+        if (sandbox && purchase.sandbox === false) {
           throw new ConvexError("Purchase does not match this deployment.");
         }
         const id = await ctx.runQuery(owner, { token: purchase.account });
         if (!id || (userId && userId !== id)) throw new ConvexError("Purchase belongs to another account.");
-        await billing(secret, id, { catalog }).sync(purchase);
+        await billing(secret, id, billingConfig).sync(purchase);
         await finish?.();
         return null;
       },
     }),
+    checkCredits: internalActionGeneric({
+      args: { userId: v.id("users"), required: v.optional(v.number()) },
+      returns: v.object({
+        enabled: v.boolean(),
+        allowed: v.boolean(),
+        balance: v.number(),
+        plan: v.union(v.string(), v.null()),
+      }),
+      handler: async (_ctx, { userId, required = 1 }) => {
+        const secret = autumnConfigured(env, features.paymentsEnabled);
+        if (!secret) return { enabled: false, allowed: true, balance: 0, plan: null };
+        const customer = billing(secret, userId, billingConfig);
+        const res = await customer.checkCredits(required);
+        if (res.allowed) {
+          return { enabled: true, allowed: true, balance: res.balance, plan: null };
+        }
+        const full = await customer.status(env).catch(() => null);
+        return {
+          enabled: true,
+          allowed: false,
+          balance: full?.credits ?? res.balance,
+          plan: full?.plan ?? null,
+        };
+      },
+    }),
+    deductCredits: internalActionGeneric({
+      args: {
+        userId: v.id("users"),
+        credits: v.number(),
+        idempotencyKey: v.string(),
+        properties: v.optional(v.record(v.string(), v.any())),
+      },
+      returns: v.object({
+        enabled: v.boolean(),
+        balance: v.union(v.number(), v.null()),
+        duplicate: v.boolean(),
+      }),
+      handler: async (_ctx, { userId, credits, idempotencyKey, properties }) => {
+        const secret = autumnConfigured(env, features.paymentsEnabled);
+        if (!secret || credits <= 0) return { enabled: Boolean(secret), balance: null, duplicate: false };
+        const res = await billing(secret, userId, billingConfig).trackCredits(credits, {
+          idempotencyKey,
+          ...(properties ? { properties } : {}),
+          async: false,
+        });
+        return { enabled: true, balance: res.balance, duplicate: res.duplicate };
+      },
+    }),
+    balance: exposedBuilders.internalAction({
+      platforms: exposedPlatforms,
+      description: "Read your current subscription, remaining credits, and available catalog products from Autumn.",
+      args: { userId: v.id("users") },
+      returns: balanceStatus,
+      handler: async (_ctx, { userId }) => {
+        const currentStatus = await billing(key(), userId, billingConfig).status(env);
+        return { ...currentStatus, products: summarizeCatalog(catalog) };
+      },
+    }),
+    checkout: exposedBuilders.internalAction({
+      platforms: exposedPlatforms,
+      description:
+        "Create a hosted Stripe browser checkout link via Autumn for a subscription or credit top-up (defaults to the first catalog plan when productId is omitted).",
+      args: { userId: v.id("users"), productId: v.optional(v.string()) },
+      returns: v.object({ url: v.string(), productId: v.string() }),
+      handler: async (_ctx, { userId, productId }) => {
+        const resolvedId = productId ?? catalog.plans[0]?.id ?? catalog.products[0]?.id;
+        if (!resolvedId) throw new ConvexError("No products configured.");
+        const url = await billing(key(), userId, billingConfig).checkout(resolvedId, siteOrigin());
+        return { url, productId: resolvedId };
+      },
+    }),
+    portal: exposedBuilders.internalAction({
+      platforms: exposedPlatforms,
+      description: "Create a hosted Stripe customer billing portal link via Autumn to manage an active web subscription.",
+      args: { userId: v.id("users") },
+      returns: v.object({ url: v.string() }),
+      handler: async (_ctx, { userId }) => ({
+        url: await billing(key(), userId, billingConfig).portal(siteOrigin()),
+      }),
+    }),
   };
 }
 
-export function storeWebhook({ env, catalog, features }: Options) {
+export function storeWebhook({ env, catalog, features }: Pick<Options, "env" | "catalog" | "features">) {
   return httpActionGeneric(async (ctx, request) => {
     const secret = env.STORE_WEBHOOK_SECRET?.trim();
-    if (!features.paymentsEnabled || !secret || new URL(request.url).searchParams.get("token") !== secret) {
+    const params = new URL(request.url).searchParams;
+    const provided = params.get("token") ?? params.get("key");
+    if (!features.paymentsEnabled || !secret || provided !== secret) {
       return new Response(null, { status: 401 });
     }
     // Notifications are lookup hints only. Always verify against the store before crediting.

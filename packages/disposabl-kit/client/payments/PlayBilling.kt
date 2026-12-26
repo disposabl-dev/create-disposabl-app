@@ -55,12 +55,16 @@ private suspend fun BillingClient.owned(type: String): List<PlayReceipt> =
         }
     }
 
-// Show the regular monthly base plan and the default one-time purchase option.
+// Show the regular subscription base plan (monthly, yearly, or default) and one-time purchase option.
 private fun ProductDetails.offer(): Pair<String, String?>? {
     if (productType == ProductType.INAPP) {
         return oneTimePurchaseOfferDetails?.let { it.formattedPrice to it.offerToken }
     }
-    val plan = subscriptionOfferDetails?.firstOrNull { it.basePlanId == "monthly" && it.offerId == null }
+    val offers = subscriptionOfferDetails ?: return null
+    val plan = offers.firstOrNull { it.basePlanId == "monthly" && it.offerId == null }
+        ?: offers.firstOrNull { it.basePlanId == "yearly" && it.offerId == null }
+        ?: offers.firstOrNull { it.offerId == null }
+        ?: offers.firstOrNull()
         ?: return null
     return plan.pricingPhases.pricingPhaseList.last().formattedPrice to plan.offerToken
 }

@@ -7,6 +7,8 @@ export type PlanProduct = {
   readonly tagline: string
   readonly dollars: number
   readonly credits: number
+  /** Billing interval for this subscription (defaults to "month"). */
+  readonly interval?: 'month' | 'year'
   /** Autumn plan ID when it differs from the store product ID. */
   readonly autumnPlanId?: string
   /** Optional sandbox-only Autumn plan ID override. */

@@ -5,11 +5,10 @@ import type { Product, Receipt, Store } from '../../payments'
 export type PaymentStatus = {
   credits: number
   plan: string | null
-  source: Store | 'test' | 'web' | null
+  source: Store | 'web' | null
   sandbox: boolean
   apple: boolean
   google: boolean
-  testStores: Store[]
 }
 
 export type Offer = { price: string }
@@ -46,18 +45,9 @@ export type PlayBillingBridge = {
   disconnect: () => Promise<void>
 }
 
-export type TestOrder = { product: Product; id: string } | { product: Product; end: true }
-
-export type PaymentsTestStoreApi = {
-  begin: FunctionReference<'mutation', 'public', { store: Store; productId: string }, string>
-  confirm: FunctionReference<'action', 'public', { id: string }, unknown>
-  endSubscription: FunctionReference<'action', 'public', Record<string, never>, unknown>
-}
-
 export type PaymentsApi = {
   current: FunctionReference<'action', 'public', Record<string, never>, PaymentStatus>
   open: FunctionReference<'action', 'public', { productId?: string }, { url: string }>
   prepare: FunctionReference<'action', 'public', { productId: string; store: Store }, string>
   sync: FunctionReference<'action', 'public', { receipt: Receipt }, null>
-  testStore?: PaymentsTestStoreApi
 }

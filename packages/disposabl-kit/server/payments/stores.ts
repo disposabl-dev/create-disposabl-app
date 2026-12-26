@@ -50,19 +50,13 @@ export function applePurchase(
   const appToken = typeof data.appAccountToken === "string" && data.appAccountToken.length > 0
     ? data.appAccountToken
     : null;
-  // StoreKit 2 renewals, upgrades, and legacy subscriptions may omit appAccountToken;
-  // allow ownership binding via Apple-signed JWS verification for any subscription.
-  const legacyOwnership = !appToken && subscription;
-  const owner = appToken ?? (legacyOwnership ? data.originalTransactionId : null);
-  valid(typeof owner === "string" && owner.length > 0);
-  if (legacyOwnership) valid(/^\d{1,32}$/.test(owner) && data.inAppOwnershipType === "PURCHASED");
+  valid(appToken);
   valid(data.type === (subscription ? "Auto-Renewable Subscription" : "Consumable"));
   const expires = subscription ? Number(data.expiresDate) : undefined;
   if (subscription) valid(Number.isSafeInteger(expires));
   return {
     store: "apple",
-    account: owner.toLowerCase(),
-    legacyOwnership,
+    account: appToken.toLowerCase(),
     sandbox,
     product,
     order: transaction,
@@ -158,19 +152,16 @@ export function googlePurchase(
     valid(item && data.lineItems?.length === 1 && item.latestSuccessfulOrderId);
     const product = config.catalog.storeProductFor(item.productId);
     const expectedBasePlanId = product && isSubscription(product)
-      ? (product.basePlanId ?? config.googleBasePlanId ?? "monthly")
+      ? (product.basePlanId ?? config.googleBasePlanId ?? (product.interval === "year" ? "yearly" : "monthly"))
       : null;
     valid(product && isSubscription(product) && item.offerDetails?.basePlanId === expectedBasePlanId);
-    const externalAccount = data.externalAccountIdentifiers?.obfuscatedExternalAccountId;
-    const legacyOwnership = !externalAccount && isSubscription(product);
-    const account = externalAccount || (legacyOwnership ? tokenHash : undefined);
-    valid(account);
+    const externalAccount = data.externalAccountIdentifiers?.obfuscatedExternalAccountId?.trim();
+    valid(externalAccount);
     const expires = Date.parse(item.expiryTime);
     valid(Number.isSafeInteger(expires));
     return {
       store: "google",
-      account,
-      legacyOwnership,
+      account: externalAccount.toLowerCase(),
       sandbox: isTestPurchase,
       product,
       order: item.latestSuccessfulOrderId,
@@ -181,14 +172,14 @@ export function googlePurchase(
   const item = data.productLineItem?.[0];
   valid(item && data.productLineItem?.length === 1);
   const product = config.catalog.storeProductFor(item.productId);
-  valid(product && !isSubscription(product) && data.obfuscatedExternalAccountId);
+  const externalAccount = data.obfuscatedExternalAccountId?.trim();
+  valid(product && !isSubscription(product) && externalAccount);
   valid((item.productOfferDetails?.quantity ?? 1) === 1);
   const state = data.purchaseStateContext?.purchaseState;
   valid(state === "PURCHASED" || state === "CANCELLED");
   return {
     store: "google",
-    account: data.obfuscatedExternalAccountId,
-    legacyOwnership: false,
+    account: externalAccount.toLowerCase(),
     sandbox: isTestPurchase,
     product,
     order: tokenHash,

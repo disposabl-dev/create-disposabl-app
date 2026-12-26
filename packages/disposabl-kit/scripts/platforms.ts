@@ -52,6 +52,7 @@ function isModule(file: string) {
     file.startsWith("_deps/") ||
     file.includes(" ") ||
     name === "schema.ts" ||
+    name === "http.ts" ||
     !/^[^.#][^.]*\.[^.]+$/.test(name)
   )
     return false;
@@ -69,10 +70,13 @@ function isModule(file: string) {
   const scanner = file.endsWith(".tsx") ? tsx : ts;
   const imports = scanner.scanImports(source);
   const usesKitFunctions = imports.some(({ path }) => /^@disposabl\/kit\/server\/lib\/functions(\.js)?$/.test(path));
+  const usesKitPaymentsApi =
+    imports.some(({ path }) => /^@disposabl\/kit\/server\/payments\/api(\.js)?$/.test(path)) &&
+    /\bpaymentsApi\s*\(/.test(source);
   const usesLocalFunctions =
     imports.some(({ path }) => /^(\.\.?\/)+functions(\.(?:js|ts))?$/.test(path)) &&
     /\bplatform\.(internalQuery|internalMutation|internalAction)\b/.test(source);
-  return usesKitFunctions || usesLocalFunctions;
+  return usesKitFunctions || usesKitPaymentsApi || usesLocalFunctions;
 }
 
 function writeModuleMap() {

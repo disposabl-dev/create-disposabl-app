@@ -135,13 +135,15 @@ describe.runIf(authenticationEnabled)("GDPR account deletion (users.deleteAccoun
     const bobToken = await t.mutation(internal.payments.storeAccount, { userId: bobUserId });
     expect(await t.mutation(internal.payments.storeAccount, { userId: aliceUserId })).toBe(aliceToken);
     expect(await t.query(internal.payments.owner, { token: aliceToken })).toBe(aliceUserId);
+    expect(await t.query(internal.payments.owner, { token: aliceToken.toUpperCase() })).toBe(aliceUserId);
+    expect(await t.query(internal.payments.owner, { token: "   " })).toBeNull();
 
     // Delete Alice's account via the public authenticated mutation
     expect(await alice.mutation(api.users.deleteAccount, {})).toBeNull();
 
     expect(await t.query(internal.payments.owner, { token: aliceToken })).toBeNull();
     expect(await t.query(internal.payments.owner, { token: bobToken })).toBe(bobUserId);
-    expect(await t.run((ctx) => ctx.db.query("storeAccounts").collect())).toHaveLength(1);
+    expect((await t.run((ctx) => ctx.db.get("users", bobUserId)))?.storeToken).toBe(bobToken);
     await expect(t.mutation(internal.payments.storeAccount, { userId: aliceUserId })).rejects.toThrow("Account unavailable");
 
     const credentials = await t.runInComponent("authPassword", (ctx) => ctx.db.query("passwords").collect());

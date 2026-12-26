@@ -1,5 +1,4 @@
 import { providerLabel } from "@disposabl/kit/server/auth/providers";
-import { deleteStoreAccount } from "@disposabl/kit/server/payments/accounts";
 import { accountDeletionApi } from "@disposabl/kit/server/auth/users";
 import { ConvexError, v } from "convex/values";
 import { components } from "./_generated/api";
@@ -32,5 +31,5 @@ export const { purgeAccount, deleteAccount } = accountDeletionApi(
     files: components.files,
     mcp: components.mcp,
   },
-  { enabled: authenticationEnabled, onDelete: deleteStoreAccount },
+  { enabled: authenticationEnabled },
 );

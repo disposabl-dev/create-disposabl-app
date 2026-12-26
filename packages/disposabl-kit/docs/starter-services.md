@@ -20,16 +20,12 @@ The relay must accept authenticated POSTs without redirects and return JSON. Rep
 
 ## Payments
 
-Use `--features payments` when generating an app, or add `"payments"` to `features` in `disposabl.json`. It enables authentication. The separate `billing` option keeps the lightweight iOS management and restore controls.
+Read [payments.md](./payments.md) for the complete minimum-setup env var table, Apple StoreKit 2 + Google Play Billing + Autumn Stripe (Web & CLI) architecture, zero-table `users.storeToken` binding, and paywall design + App Store / Play Store review checklist.
 
-1. Edit the public catalog in root `payments.ts`. The sample uses a monthly `pro_monthly` plan and a prepaid `credits_500` add-on. Match the feature ID, product IDs, price, and credits in Autumn. Set `autumnPlanId` or `sandboxAutumnPlanId` when provider IDs differ.
-2. Set `AUTUMN_SECRET_KEY` on Convex. Start with a test key and configure hosted checkout and customer portal access. Sign in and open Account to view credits, buy, or manage a subscription. Prices and credits are checked on the server. Your app decides when to consume credits using the kit’s server billing helper.
-3. For iOS, register matching products and the bundle ID in App Store Connect. Configure `APP_STORE_ISSUER_ID`, `APP_STORE_KEY_ID`, and `APP_STORE_PRIVATE_KEY`. For Android, register the same products for the application ID and use the `monthly` base plan. Set `GOOGLE_PLAY_SERVICE_ACCOUNT` to the service account JSON. Rebuild native apps after enabling payments. One generates the Android bridge in `apps/app/generated/`.
-4. Set a random `STORE_WEBHOOK_SECRET`. Configure store notifications to POST to `/payments/store?token=<secret>` on the deployment. Keep the full URL private. Notifications trigger provider verification. New purchases are bound to the signed-in user’s store token. The starter rejects unbound legacy purchases and mismatched sandbox and live transactions.
-5. Test checkout, restoration, renewal, cancellation, and refunds with provider sandboxes before switching to live keys. Web and macOS use hosted checkout. iOS and Android use their native stores.
+Quick start: enable `"payments"` in `disposabl.json`, match your products in root `payments.ts`, set `AUTUMN_SECRET_KEY` (plus Apple/Play keys and `STORE_WEBHOOK_SECRET` for mobile), and customize `apps/app/components/PaymentsPanel.tsx`.
 
 ## Deleting accounts
 
-The starter revokes sessions and API grants, clears sign-in identities, deletes the password record and desktop approvals, removes store-account bindings and schedules file cleanup. Keep the starter’s `@convex-dev/auth@2.1.0` patch installed until the upstream component exposes password deletion. If upgrading an existing app, install the matching patch before wiring `authPassword`.
+The starter revokes sessions and API grants, clears sign-in identities, deletes the password record and desktop approvals, erases the user document (including its `storeToken` binding atomically) and schedules file cleanup. Keep the starter’s `@convex-dev/auth@2.1.0` patch installed until the upstream component exposes password deletion. If upgrading an existing app, install the matching patch before wiring `authPassword`.
 
-Extend `onDelete` in `packages/backend/convex/users.ts` for app-specific records and retain the store-account cleanup. Deleting an account does not cancel subscriptions or remove records held by external services such as Autumn or GitHub. Review retention and cancellation instructions before publishing the legal pages.
+Extend `onDelete` in `packages/backend/convex/users.ts` for app-specific records. Deleting an account does not cancel subscriptions or remove records held by external services such as Autumn or GitHub. Review retention and cancellation instructions before publishing the legal pages.

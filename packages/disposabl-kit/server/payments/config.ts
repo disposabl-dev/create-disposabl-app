@@ -8,7 +8,6 @@ export const paymentEnv = {
   APP_STORE_KEY_ID: optional,
   APP_STORE_PRIVATE_KEY: optional,
   GOOGLE_PLAY_SERVICE_ACCOUNT: optional,
-  STORE_TEST_MODE: optional,
   STORE_WEBHOOK_SECRET: optional,
 };
 
@@ -25,13 +24,34 @@ export const receipt = v.object({
 export const status = v.object({
   credits: v.number(),
   plan: v.union(v.string(), v.null()),
-  source: v.union(mobileStore, v.literal("test"), v.literal("web"), v.null()),
+  source: v.union(mobileStore, v.literal("web"), v.null()),
   sandbox: v.boolean(),
   apple: v.boolean(),
   google: v.boolean(),
-  testStores: v.array(mobileStore),
 });
 export type Status = Infer<typeof status>;
+
+export const catalogProduct = v.object({
+  id: v.string(),
+  kind: v.union(v.literal("subscription"), v.literal("topup")),
+  name: v.string(),
+  tagline: v.string(),
+  dollars: v.number(),
+  credits: v.number(),
+  interval: v.optional(v.union(v.literal("month"), v.literal("year"))),
+});
+export type CatalogProductSummary = Infer<typeof catalogProduct>;
+
+export const balanceStatus = v.object({
+  credits: v.number(),
+  plan: v.union(v.string(), v.null()),
+  source: v.union(mobileStore, v.literal("web"), v.null()),
+  sandbox: v.boolean(),
+  apple: v.boolean(),
+  google: v.boolean(),
+  products: v.array(catalogProduct),
+});
+export type BalanceStatus = Infer<typeof balanceStatus>;
 
 export function autumnKey(env: PaymentEnv, enabled = true) {
   if (!enabled) throw new ConvexError("Payments are disabled.");
@@ -52,18 +72,4 @@ export function storeReady(env: PaymentEnv, store: Store) {
   return store === "apple"
     ? !!(env.APP_STORE_ISSUER_ID && env.APP_STORE_KEY_ID && env.APP_STORE_PRIVATE_KEY)
     : !!env.GOOGLE_PLAY_SERVICE_ACCOUNT;
-}
-
-// A missing key, a partial setup, or a native store error must never enable
-// simulated purchases. The server opts in separately for test deployments.
-export function testStoreEnabled(env: PaymentEnv, store: Store) {
-  if (
-    env.STORE_TEST_MODE !== "simulate" ||
-    !env.AUTUMN_SECRET_KEY?.trim().startsWith("am_sk_test_")
-  ) {
-    return false;
-  }
-  return store === "apple"
-    ? !(env.APP_STORE_ISSUER_ID || env.APP_STORE_KEY_ID || env.APP_STORE_PRIVATE_KEY)
-    : !env.GOOGLE_PLAY_SERVICE_ACCOUNT;
 }
