@@ -51,3 +51,53 @@ export const owner = internalQueryGeneric({
     return user ? (user._id as UserId) : null;
   },
 });
+
+/**
+ * Idempotent one-time migration for apps upgrading from the old `storeAccounts` table.
+ * Run before removing `storeAccounts` from `schema.ts` so existing Apple/Google
+ * subscribers keep their original UUID on `users.storeToken`.
+ */
+export const migrateStoreAccounts = internalMutationGeneric({
+  args: {
+    batchSize: v.optional(v.number()),
+    deleteMigrated: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    migrated: v.number(),
+    skipped: v.number(),
+    deleted: v.number(),
+    hasMore: v.boolean(),
+  }),
+  handler: async (ctx, { batchSize = 100, deleteMigrated = true }) => {
+    const limit = Math.max(1, Math.min(500, Math.floor(batchSize)));
+    const rows = await ctx.db.query("storeAccounts" as never).take(limit + 1);
+    const hasMore = rows.length > limit;
+    const batch = hasMore ? rows.slice(0, limit) : rows;
+    let migrated = 0;
+    let skipped = 0;
+    let deleted = 0;
+    for (const raw of batch) {
+      const row = raw as { _id: GenericId<"storeAccounts">; userId?: unknown; token?: unknown };
+      const userId =
+        typeof row.userId === "string" ? ctx.db.normalizeId("users", row.userId) : null;
+      const token = typeof row.token === "string" ? row.token.trim().toLowerCase() : "";
+      if (userId && token) {
+        const user = await ctx.db.get("users", userId);
+        const existing = (user as { storeToken?: unknown } | null)?.storeToken;
+        if (user && (typeof existing !== "string" || existing.length === 0)) {
+          await ctx.db.patch("users", userId, { storeToken: token } as never);
+          migrated += 1;
+        } else {
+          skipped += 1;
+        }
+      } else {
+        skipped += 1;
+      }
+      if (deleteMigrated) {
+        await ctx.db.delete("storeAccounts" as never, row._id as never);
+        deleted += 1;
+      }
+    }
+    return { migrated, skipped, deleted, hasMore };
+  },
+});

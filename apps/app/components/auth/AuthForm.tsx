@@ -347,7 +347,7 @@ export function AccountPanel({
 
       {features.paymentsEnabled && !state.changingPassword && !state.confirmingDelete && (
         <Suspense fallback={null}>
-          <PaymentsPanel />
+          <PaymentsPanel embedded />
         </Suspense>
       )}
 

@@ -126,10 +126,10 @@ export function paymentsApi({
         const secret = key();
         const sandbox = secret.startsWith("am_sk_test_");
         const { purchase, finish } = await verify(env, receipt, sandbox, { catalog, ...features });
-        // Test deployments must never accept real production purchases. Production deployments
-        // allow sandbox receipts (Apple TestFlight / App Review & Play License Testers) and
-        // isolate them under `<store>_sandbox_<order>` subscription IDs in Autumn.
-        if (sandbox && purchase.sandbox === false) {
+        // Test deployments must never accept live or unmarked receipts. Production deployments
+        // allow Apple App Store Review / TestFlight and Play License Tester sandbox receipts
+        // (prefixed as `<store>_sandbox_<order>`, never allowed to replace an active live plan).
+        if (sandbox && !purchase.sandbox) {
           throw new ConvexError("Purchase does not match this deployment.");
         }
         const id = await ctx.runQuery(owner, { token: purchase.account });

@@ -108,6 +108,10 @@ function candidatePlanIds(
   return result;
 }
 
+function isSandboxSubscription(sub: AutumnSubscription): boolean {
+  return sub.id.startsWith("apple_sandbox_") || sub.id.startsWith("google_sandbox_");
+}
+
 function source(sub: AutumnSubscription): Status["source"] {
   if (sub.id.startsWith("apple_")) return "apple";
   if (sub.id.startsWith("google_")) return "google";
@@ -206,14 +210,16 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
     }
   }
 
+  const isActiveSub = (sub: AutumnSubscription) =>
+    knownPlanToProduct.has(sub.planId) &&
+    sub.status === "active" &&
+    !sub.pastDue &&
+    (sub.expiresAt === null || sub.expiresAt > Date.now());
+
+  // Prefer live paid subscriptions over sandbox test subscriptions when both exist.
   const active = (state: AutumnCustomer) =>
-    state.subscriptions.find(
-      (sub) =>
-        knownPlanToProduct.has(sub.planId) &&
-        sub.status === "active" &&
-        !sub.pastDue &&
-        (sub.expiresAt === null || sub.expiresAt > Date.now()),
-    );
+    state.subscriptions.find((sub) => isActiveSub(sub) && !isSandboxSubscription(sub)) ??
+    state.subscriptions.find(isActiveSub);
 
   const planIdForSub = (sub: AutumnSubscription | undefined): string | null =>
     sub ? (knownPlanToProduct.get(sub.planId) ?? null) : null;
@@ -418,10 +424,20 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
       if (isSubscription(product)) {
         if (!expires) throw new ConvexError("Invalid subscription.");
         if (sub) {
+          if (purchase.sandbox && !isSandboxSubscription(sub)) {
+            throw new ConvexError("A sandbox purchase cannot replace an active live subscription.");
+          }
           if (source(sub) !== store) {
             throw new ConvexError("Another subscription is active.");
           }
-          if (sub.planId === planId && sub.expiresAt && sub.expiresAt >= expires) return;
+          if (
+            isSandboxSubscription(sub) === Boolean(purchase.sandbox) &&
+            sub.planId === planId &&
+            sub.expiresAt &&
+            sub.expiresAt >= expires
+          ) {
+            return;
+          }
         }
       }
       const attachRequest: Parameters<typeof billingAttach>[1] = {

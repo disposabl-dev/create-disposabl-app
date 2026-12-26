@@ -45,6 +45,8 @@ export function paymentErrorMessage(error: unknown, fallback: string): string {
 export type PaymentsSession = {
   status: PaymentStatus | undefined
   offers: Record<string, Offer> | undefined
+  offersLoading: boolean
+  offersFailed: boolean
   busy: boolean
   pendingProductId: string | null
   platformMode: Store | 'web'
@@ -52,6 +54,7 @@ export type PaymentsSession = {
   failed: boolean
   storeEnabled: boolean
   refresh: () => Promise<PaymentStatus | undefined>
+  reloadOffers: () => Promise<Record<string, Offer>>
   buy: (product: Product) => Promise<void>
   restore: () => Promise<void>
   manage: () => Promise<void>
@@ -78,6 +81,8 @@ export function usePayments({
 
   const [status, setStatus] = useState<PaymentStatus>()
   const [offers, setOffers] = useState<Record<string, Offer>>()
+  const [offersLoading, setOffersLoading] = useState(false)
+  const [offersFailed, setOffersFailed] = useState(false)
   const [opBusy, setOpBusy] = useState(false)
   const [awaitingStore, setAwaitingStore] = useState(false)
   const [pendingProductId, setPendingProductId] = useState<string | null>(null)
@@ -88,6 +93,7 @@ export function usePayments({
   // so background receipt deliveries cannot unlock an in-flight buy/prepare call.
   const opActiveRef = useRef(false)
   const awaitingStoreRef = useRef(false)
+  const offersLoadIdRef = useRef(0)
 
   const busy = opBusy || awaitingStore
   const platformMode: Store | 'web' = store ? store.id : 'web'
@@ -115,6 +121,29 @@ export function usePayments({
   }, [])
 
   const storeEnabled = Boolean(enabled && store && status?.[store.id])
+
+  const reloadOffers = useCallback(async (): Promise<Record<string, Offer>> => {
+    if (!enabled || !store) return {}
+    const loadId = ++offersLoadIdRef.current
+    setOffersLoading(true)
+    setOffersFailed(false)
+    try {
+      const items = await store.load()
+      if (offersLoadIdRef.current !== loadId) return items
+      if (Object.keys(items).length > 0) {
+        setOffers(items)
+        setOffersFailed(false)
+      } else {
+        setOffersFailed(true)
+      }
+      return items
+    } catch {
+      if (offersLoadIdRef.current === loadId) setOffersFailed(true)
+      return {}
+    } finally {
+      if (offersLoadIdRef.current === loadId) setOffersLoading(false)
+    }
+  }, [enabled, store])
 
   const refresh = useCallback(async () => {
     if (!enabled) return undefined
@@ -173,19 +202,11 @@ export function usePayments({
   useEffect(() => {
     if (!storeEnabled || !store) return undefined
     if (offers && Object.keys(offers).length > 0) return undefined
-    let closed = false
-    void store.load().then(
-      (items) => {
-        if (!closed && Object.keys(items).length > 0) setOffers(items)
-      },
-      () => {
-        // Leave offers undefined so an explicit buy() tap retries cleanly.
-      },
-    )
+    void reloadOffers()
     return () => {
-      closed = true
+      offersLoadIdRef.current += 1
     }
-  }, [store, storeEnabled, offers])
+  }, [store, storeEnabled, offers, reloadOffers])
 
   const buy = useCallback(
     async (product: Product) => {
@@ -201,10 +222,7 @@ export function usePayments({
           }
           let offer = offers?.[product.id]
           if (!offer) {
-            const loaded = await store.load().catch(() => ({}) as Record<string, Offer>)
-            if (Object.keys(loaded).length > 0) {
-              setOffers((prev) => ({ ...(prev ?? {}), ...loaded }))
-            }
+            const loaded = await reloadOffers()
             offer = loaded[product.id]
           }
           if (!offer) {
@@ -252,7 +270,7 @@ export function usePayments({
         finishOp()
       }
     },
-    [enabled, startOp, finishOp, store, status, refresh, offers, prepare, events, open],
+    [enabled, startOp, finishOp, store, status, refresh, offers, reloadOffers, prepare, events, open],
   )
 
   const restore = useCallback(async () => {
@@ -295,6 +313,8 @@ export function usePayments({
     () => ({
       status,
       offers,
+      offersLoading,
+      offersFailed,
       busy,
       pendingProductId,
       platformMode,
@@ -302,6 +322,7 @@ export function usePayments({
       failed,
       storeEnabled,
       refresh,
+      reloadOffers,
       buy,
       restore,
       manage,
@@ -310,6 +331,8 @@ export function usePayments({
     [
       status,
       offers,
+      offersLoading,
+      offersFailed,
       busy,
       pendingProductId,
       platformMode,
@@ -317,6 +340,7 @@ export function usePayments({
       failed,
       storeEnabled,
       refresh,
+      reloadOffers,
       buy,
       restore,
       manage,

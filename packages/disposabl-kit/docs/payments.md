@@ -117,14 +117,15 @@ flowchart LR
 2. When a signed-in mobile user taps Buy, `prepare` validates the offer in Autumn and returns a server-generated UUID stored on `users.storeToken` (created once via `crypto.randomUUID()`).
 3. iOS passes that UUID as `appAccountToken` (Apple persists it automatically across renewals, upgrades, and Server Notifications V2). Android passes the same opaque UUID as `obfuscatedAccountId` (Play requires non-PII obfuscated IDs and returns it on `SubscriptionPurchaseV2` and RTDN).
 4. On unauthenticated store webhooks (`POST /payments/store`), `owner` looks up `users` via `.withIndex("by_storeToken")` in one read. When a user deletes their account (Apple 5.1.1(v) / Google Play / GDPR), deleting the `users` document erases `storeToken` atomically so late webhooks fail closed.
+5. **Upgrading an existing app from `storeAccounts`:** Before removing `storeAccounts` / `paymentTables` from `schema.ts`, export and run `migrateStoreAccounts` from `@disposabl/kit/server/payments/accounts` (repeating while `hasMore` is `true`) to copy every existing UUID onto `users.storeToken` so active mobile subscribers keep renewing cleanly. New apps start with zero payment tables.
 
 ### Server verification, sandboxes & metering
 
 - **Never trust client receipts or webhooks:** Both `sync` and `/payments/store` treat incoming payloads as lookup hints only, then fetch the authoritative transaction directly from Apple (`api.storekit.apple.com`) or Google (`androidpublisher.googleapis.com`).
 - **Play acknowledgment & consumption:** After Autumn records the purchase, the server acknowledges subscriptions (required within 3 days or Google auto-refunds) and consumes one-time top-ups.
 - **TestFlight, App Store Review & Play License Testers:**
-  - Test deployments (`am_sk_test_*`) **reject** real production receipts fail-closed.
-  - Production deployments (`am_sk_live_*`) check Apple Production first and fall back to Apple Sandbox on `404` (required by Apple App Store Review and TestFlight), and accept Play Console License Tester purchases, isolating sandbox entitlements under `apple_sandbox_<order>` / `google_sandbox_<order>` in Autumn.
+  - Test deployments (`am_sk_test_*`) **reject** live or unmarked receipts fail-closed (`if (sandbox && !purchase.sandbox)`).
+  - Production deployments (`am_sk_live_*`) check Apple Production first and fall back to Apple Sandbox on `404` (required by Apple App Store Review and TestFlight), and accept Play Console License Tester purchases. Sandbox subscriptions are prefixed as `apple_sandbox_<order>` / `google_sandbox_<order>` and are blocked from replacing an active live paid subscription. Note that Autumn shares one credit balance per environment, so point public TestFlight betas at a staging deployment using `am_sk_test_*` and reserve production sandbox fallback for App Store Review and internal Play License Testers.
 - **Price & credit integrity:** Before checkout or crediting, `autumn.ts` verifies that Autumn's live plan price, interval, credit feature, and credit grant match `payments.ts`.
 - **Cross-store guard:** Users with an active subscription on one store (e.g., Apple) are directed to manage it in that store rather than accidentally double-subscribing on Web or Google Play.
 - **Server-side credit metering:** Gate metered work with `internal.payments.checkCredits` and settle usage idempotently with `internal.payments.deductCredits` (using a stable `idempotencyKey` per request/job).

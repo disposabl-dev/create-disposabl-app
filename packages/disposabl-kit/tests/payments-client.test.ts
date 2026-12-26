@@ -64,6 +64,15 @@ const catalog = definePaymentsCatalog({
       dollars: 10,
       credits: 1000,
     },
+    {
+      id: 'pro_yearly',
+      kind: 'subscription',
+      name: 'Pro Annual',
+      tagline: '1,000 credits every month · billed yearly',
+      dollars: 96,
+      credits: 1000,
+      interval: 'year',
+    },
   ],
   topups: [
     {
@@ -100,6 +109,7 @@ describe('headless client payments adapters', () => {
     const offers = await store.load()
     expect(offers).toEqual({
       pro_monthly: { price: '$9.99' },
+      pro_yearly: { price: '$4.99' },
       pack_500: { price: '$4.99' },
     })
 
@@ -175,7 +185,7 @@ describe('headless client payments adapters', () => {
     openedUrls.length = 0
     let updateListener: ((status: string, items: PlayReceipt[]) => void) | null = null
     let disconnected = false
-    const bought: Array<{ id: string; sub: boolean; price: string; account: string }> = []
+    const bought: Array<{ id: string; sub: boolean; basePlanId: string; price: string; account: string }> = []
     const restoredItems: PlayReceipt[] = [
       { productId: 'pro_monthly', token: 'tok_restore_1', pending: false },
     ]
@@ -190,13 +200,14 @@ describe('headless client payments adapters', () => {
       async restore() {
         return restoredItems
       },
-      async prices(subs, topups) {
-        expect(subs).toEqual(['pro_monthly'])
+      async prices(subs, basePlanIds, topups) {
+        expect(subs).toEqual(['pro_monthly', 'pro_yearly'])
+        expect(basePlanIds).toEqual(['monthly', 'yearly'])
         expect(topups).toEqual(['pack_500'])
-        return { pro_monthly: '$10.00', pack_500: '$5.00' }
+        return { pro_monthly: '$10.00', pro_yearly: '$96.00', pack_500: '$5.00' }
       },
-      async buy(id, sub, price, account) {
-        bought.push({ id, sub, price, account })
+      async buy(id, sub, basePlanId, price, account) {
+        bought.push({ id, sub, basePlanId, price, account })
       },
       async disconnect() {
         disconnected = true
@@ -209,6 +220,7 @@ describe('headless client payments adapters', () => {
     const offers = await store.load()
     expect(offers).toEqual({
       pro_monthly: { price: '$10.00' },
+      pro_yearly: { price: '$96.00' },
       pack_500: { price: '$5.00' },
     })
 
@@ -245,7 +257,11 @@ describe('headless client payments adapters', () => {
     delivered.length = 0
 
     await store.buy(catalog.plans[0], { price: '$10.00' }, 'acct-1', events)
-    expect(bought).toEqual([{ id: 'pro_monthly', sub: true, price: '$10.00', account: 'acct-1' }])
+    await store.buy(catalog.plans[1], { price: '$96.00' }, 'acct-1', events)
+    expect(bought).toEqual([
+      { id: 'pro_monthly', sub: true, basePlanId: 'monthly', price: '$10.00', account: 'acct-1' },
+      { id: 'pro_yearly', sub: true, basePlanId: 'yearly', price: '$96.00', account: 'acct-1' },
+    ])
 
     await store.manage()
     expect(openedUrls).toEqual(['https://play.google.com/store/account/subscriptions'])

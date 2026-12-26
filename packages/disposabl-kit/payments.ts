@@ -87,6 +87,10 @@ export function isSubscription(product: Product): product is PlanProduct {
   return product.kind === 'subscription'
 }
 
+export function googleBasePlanId(product: PlanProduct, fallback?: string): string {
+  return product.basePlanId ?? fallback ?? (product.interval === 'year' ? 'yearly' : 'monthly')
+}
+
 export function productFor<P extends PlanProduct, T extends TopupProduct>(
   catalog: PaymentsCatalog<P, T>,
   id: string,

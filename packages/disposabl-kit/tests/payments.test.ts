@@ -2,7 +2,7 @@ import { paymentsApi, storeWebhook } from "../server/payments/api";
 import { describe, expect, it } from "bun:test";
 import { creditsFromUsage, definePaymentsCatalog, isSubscription } from "../payments";
 import { exposed } from "../server/lib/functions";
-import { owner as resolveStoreOwner, paymentTables, storeAccount } from "../server/payments/accounts";
+import { migrateStoreAccounts, owner as resolveStoreOwner, paymentTables, storeAccount } from "../server/payments/accounts";
 import { autumnPlanId, billing } from "../server/payments/autumn";
 import { autumnConfigured, autumnKey, storeReady } from "../server/payments/config";
 import { applePurchase, googlePurchase, notification, verify, type StoreConfig } from "../server/payments/stores";
@@ -802,6 +802,78 @@ describe("Native store receipt verification (Apple & Google Play)", () => {
         { token },
       ),
     ).toBeNull();
+  });
+
+  it("migrates legacy storeAccounts rows onto users.storeToken idempotently", async () => {
+    const users = new Map<string, { _id: string; storeToken?: string }>([
+      ["u1", { _id: "u1" }],
+      ["u2", { _id: "u2", storeToken: "existing-uuid" }],
+    ]);
+    const legacyRows = new Map<string, { _id: string; userId: string; token: string }>([
+      ["sa1", { _id: "sa1", userId: "u1", token: "550E8400-E29B-41D4-A716-446655440000" }],
+      ["sa2", { _id: "sa2", userId: "u2", token: "ignored-uuid" }],
+      ["sa3", { _id: "sa3", userId: "u_deleted", token: "orphan-uuid" }],
+    ]);
+    const dbCtx = {
+      db: {
+        normalizeId: (_table: string, id: string) => id,
+        get: async (_table: string, id: string) => users.get(id) ?? null,
+        patch: async (_table: string, id: string, patch: { storeToken: string }) => {
+          const row = users.get(id);
+          if (row) users.set(id, { ...row, ...patch });
+        },
+        delete: async (_table: string, id: string) => {
+          legacyRows.delete(id);
+        },
+        query: () => ({
+          take: async (n: number) => [...legacyRows.values()].slice(0, n),
+        }),
+      },
+    };
+    const res = await (
+      migrateStoreAccounts as unknown as {
+        _handler: (c: unknown, a: Record<string, unknown>) => Promise<{ migrated: number; skipped: number; deleted: number; hasMore: boolean }>;
+      }
+    )._handler(dbCtx, {});
+    expect(res).toEqual({ migrated: 1, skipped: 2, deleted: 3, hasMore: false });
+    expect(users.get("u1")?.storeToken).toBe("550e8400-e29b-41d4-a716-446655440000");
+    expect(users.get("u2")?.storeToken).toBe("existing-uuid");
+    expect(legacyRows.size).toBe(0);
+  });
+
+  it("prevents a sandbox subscription from replacing an active paid live subscription", async () => {
+    const expires = Date.now() + 30 * 86_400_000;
+    const state = {
+      subscriptions: [
+        {
+          id: "apple_live_tx_1",
+          plan_id: "app_monthly",
+          status: "active",
+          past_due: false,
+          expires_at: expires,
+        },
+      ],
+      credits: 750,
+    };
+    const restore = mockAutumn(state);
+    try {
+      const customer = billing("am_sk_live_testkey", "user_live", { catalog });
+      await expect(
+        customer.sync({
+          store: "apple",
+          account: "acct-uuid",
+          sandbox: true,
+          product: catalog.productFor("app_factory")!,
+          order: "sbx_tx_9",
+          expires: expires + 86_400_000,
+          revoked: false,
+        }),
+      ).rejects.toThrow("sandbox purchase cannot replace an active live subscription");
+      expect(state.subscriptions).toHaveLength(1);
+      expect(state.subscriptions[0]?.id).toBe("apple_live_tx_1");
+    } finally {
+      restore();
+    }
   });
 });
 

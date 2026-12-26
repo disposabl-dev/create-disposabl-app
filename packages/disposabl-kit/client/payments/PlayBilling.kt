@@ -55,16 +55,14 @@ private suspend fun BillingClient.owned(type: String): List<PlayReceipt> =
         }
     }
 
-// Show the regular subscription base plan (monthly, yearly, or default) and one-time purchase option.
-private fun ProductDetails.offer(): Pair<String, String?>? {
+// Show the exact requested subscription base plan (without falling back to a
+// mismatched billing period) or the default one-time purchase option.
+private fun ProductDetails.offer(basePlanId: String? = null): Pair<String, String?>? {
     if (productType == ProductType.INAPP) {
         return oneTimePurchaseOfferDetails?.let { it.formattedPrice to it.offerToken }
     }
-    val offers = subscriptionOfferDetails ?: return null
-    val plan = offers.firstOrNull { it.basePlanId == "monthly" && it.offerId == null }
-        ?: offers.firstOrNull { it.basePlanId == "yearly" && it.offerId == null }
-        ?: offers.firstOrNull { it.offerId == null }
-        ?: offers.firstOrNull()
+    val expected = basePlanId?.ifBlank { null } ?: "monthly"
+    val plan = subscriptionOfferDetails?.firstOrNull { it.basePlanId == expected && it.offerId == null }
         ?: return null
     return plan.pricingPhases.pricingPhaseList.last().formattedPrice to plan.offerToken
 }
@@ -109,11 +107,25 @@ object PlayBilling : OneModule {
         }
     }
 
-    suspend fun prices(plans: List<String>, topups: List<String>): Map<String, String> =
+    suspend fun prices(
+        plans: List<String>,
+        basePlanIds: List<String>,
+        topups: List<String>,
+    ): Map<String, String> =
         withContext(Dispatchers.Main.immediate) {
             val billing = connect()
-            val items = billing.products(plans, ProductType.SUBS) + billing.products(topups, ProductType.INAPP)
-            items.mapNotNull { item -> item.offer()?.let { item.productId to it.first } }.toMap()
+            val expectedBasePlans = plans.mapIndexed { index, id ->
+                id to (basePlanIds.getOrNull(index) ?: "monthly")
+            }.toMap()
+            val subItems = billing.products(plans, ProductType.SUBS)
+            val topupItems = billing.products(topups, ProductType.INAPP)
+            val subPrices = subItems.mapNotNull { item ->
+                item.offer(expectedBasePlans[item.productId])?.let { item.productId to it.first }
+            }
+            val topupPrices = topupItems.mapNotNull { item ->
+                item.offer(null)?.let { item.productId to it.first }
+            }
+            (subPrices + topupPrices).toMap()
         }
 
     suspend fun restore(): List<PlayReceipt> = withContext(Dispatchers.Main.immediate) {
@@ -121,13 +133,19 @@ object PlayBilling : OneModule {
         billing.owned(ProductType.SUBS) + billing.owned(ProductType.INAPP)
     }
 
-    suspend fun buy(id: String, subscription: Boolean, price: String, account: String): Unit =
+    suspend fun buy(
+        id: String,
+        subscription: Boolean,
+        basePlanId: String,
+        price: String,
+        account: String,
+    ): Unit =
         withContext(Dispatchers.Main.immediate) {
             val billing = connect()
             val type = if (subscription) ProductType.SUBS else ProductType.INAPP
             // Play offer tokens can expire. Re-query immediately before checkout.
             val item = billing.products(listOf(id), type).single { it.productId == id }
-            val offer = requireNotNull(item.offer())
+            val offer = requireNotNull(item.offer(if (subscription) basePlanId else null))
             check(offer.first == price) { "Price changed" }
             val product = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(item)
             offer.second?.let { product.setOfferToken(it) }

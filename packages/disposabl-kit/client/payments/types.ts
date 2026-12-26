@@ -40,8 +40,18 @@ export type PlayReceipt = {
 export type PlayBillingBridge = {
   onUpdate: (listener: (status: string, items: PlayReceipt[]) => void) => () => void
   restore: () => Promise<PlayReceipt[]>
-  prices: (subscriptions: string[], topups: string[]) => Promise<Record<string, string>>
-  buy: (productId: string, subscription: boolean, price: string, account: string) => Promise<void>
+  prices: (
+    subscriptions: string[],
+    basePlanIds: string[],
+    topups: string[],
+  ) => Promise<Record<string, string>>
+  buy: (
+    productId: string,
+    subscription: boolean,
+    basePlanId: string,
+    price: string,
+    account: string,
+  ) => Promise<void>
   disconnect: () => Promise<void>
 }
 

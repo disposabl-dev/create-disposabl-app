@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 import { decodeJwt, importPKCS8, SignJWT } from "jose";
-import { isSubscription, type PaymentsCatalog, type Receipt } from "../../payments";
+import { googleBasePlanId, isSubscription, type PaymentsCatalog, type Receipt } from "../../payments";
 import type { VerifiedPurchase } from "./autumn";
 import { storeReady, type PaymentEnv } from "./config";
 
@@ -152,7 +152,7 @@ export function googlePurchase(
     valid(item && data.lineItems?.length === 1 && item.latestSuccessfulOrderId);
     const product = config.catalog.storeProductFor(item.productId);
     const expectedBasePlanId = product && isSubscription(product)
-      ? (product.basePlanId ?? config.googleBasePlanId ?? (product.interval === "year" ? "yearly" : "monthly"))
+      ? googleBasePlanId(product, config.googleBasePlanId)
       : null;
     valid(product && isSubscription(product) && item.offerDetails?.basePlanId === expectedBasePlanId);
     const externalAccount = data.externalAccountIdentifiers?.obfuscatedExternalAccountId?.trim();
