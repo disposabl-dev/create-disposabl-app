@@ -269,6 +269,8 @@ describe('app-owned Tailwind + one/ui components', () => {
     expect(smallScale.step).toBeLessThanOrEqual(0.02)
     expect(formatChartNumber(0.02, smallScale.step)).toBe('0.02')
     expect(formatChartNumber(0.04, smallScale.step)).toBe('0.04')
+    expect(formatChartNumber(0.25, 0.25)).toBe('0.25')
+    expect(formatChartNumber(0.025, 0.025)).toBe('0.025')
     expect(formatChartNumber(0.005)).toBe('0.005')
 
     const negScale = computeScale([-18, 22], { ticks: 4 })

@@ -277,7 +277,7 @@ export function formatChartNumber(value: number, step?: number): string {
   if (abs >= 1_000_000) return `${stripTrailingZeros((value / 1_000_000).toFixed(1))}M`
   if (abs >= 1_000) return `${stripTrailingZeros((value / 1_000).toFixed(1))}k`
   if (step !== undefined && Number.isFinite(step) && step > 0 && step < 1) {
-    const decimals = Math.min(6, Math.max(1, Math.ceil(-Math.log10(step))))
+    const decimals = Math.min(6, Math.max(1, Math.ceil(-Math.log10(step)) + 1))
     return stripTrailingZeros(value.toFixed(decimals))
   }
   if (Number.isInteger(value)) return String(value)
@@ -345,16 +345,15 @@ function ChartInspectorControls({
           />
         </svg>
       </button>
-      {activeIndex !== null ? (
-        <button
-          type="button"
-          onClick={() => onChange(null)}
-          aria-label={`Clear selected ${itemNoun}`}
-          className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-opacity duration-150 hover:bg-accent hover:text-foreground active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none sm:min-h-9"
-        >
-          Reset
-        </button>
-      ) : null}
+      <button
+        type="button"
+        disabled={activeIndex === null}
+        onClick={() => onChange(null)}
+        aria-label={`Clear selected ${itemNoun}`}
+        className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-opacity duration-150 hover:bg-accent hover:text-foreground active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none sm:min-h-9"
+      >
+        Reset
+      </button>
     </div>
   )
 }
@@ -499,8 +498,9 @@ export function BarChart({
   const barW = Math.min(40, Math.min(slotW * 0.85, Math.max(1.5, slotW * 0.62)))
   const barRx = Math.min(4, barW / 2)
   const descendingTicks = [...scale.ticks].reverse()
-  const compactLabels = data.length <= 7
-  const sparseLabelIndices = compactLabels ? [] : computeAxisLabelIndices(data.length, 5)
+  const visibleLabelSet = new Set(
+    data.length <= 7 ? data.map((_, i) => i) : computeAxisLabelIndices(data.length, 5),
+  )
 
   const total = values.reduce((sum, v) => sum + v, 0)
   const activeDatum = activeIndex !== null ? data[activeIndex] : null
@@ -612,32 +612,38 @@ export function BarChart({
 
         <div className="flex items-center gap-2.5">
           <span aria-hidden="true" className="w-12 shrink-0" />
-          {compactLabels ? (
-            <div className="flex min-w-0 flex-1 items-center">
-              {data.map((datum, idx) => (
-                <span
+          <div className="flex min-w-0 flex-1 items-center">
+            {data.map((datum, idx) => {
+              const showLabel = visibleLabelSet.has(idx)
+              const edgeAlign =
+                data.length === 1
+                  ? 'justify-center'
+                  : idx === 0
+                    ? 'justify-start'
+                    : idx === data.length - 1
+                      ? 'justify-end'
+                      : 'justify-center'
+              return (
+                <div
                   key={`${datum.label}-${idx}`}
-                  className={cn(
-                    'min-w-0 flex-1 text-center text-xs leading-tight',
-                    activeIndex === idx ? 'font-medium text-foreground' : 'text-muted-foreground',
-                  )}
+                  className={cn('flex min-w-0 flex-1 overflow-visible', edgeAlign)}
                 >
-                  {datum.label}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <div className="flex min-w-0 flex-1 items-center justify-between gap-2 text-xs leading-tight text-muted-foreground">
-              {sparseLabelIndices.map((idx) => (
-                <span
-                  key={`${data[idx]!.label}-${idx}`}
-                  className={cn(activeIndex === idx && 'font-medium text-foreground')}
-                >
-                  {data[idx]!.label}
-                </span>
-              ))}
-            </div>
-          )}
+                  {showLabel ? (
+                    <span
+                      className={cn(
+                        'whitespace-nowrap text-xs leading-tight',
+                        activeIndex === idx
+                          ? 'font-medium text-foreground'
+                          : 'text-muted-foreground',
+                      )}
+                    >
+                      {datum.label}
+                    </span>
+                  ) : null}
+                </div>
+              )
+            })}
+          </div>
         </div>
       </div>
     </ChartFrame>
@@ -993,7 +999,7 @@ export function DonutChart({
           </svg>
           <div
             aria-live="polite"
-            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-4 text-center"
+            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-9 text-center"
           >
             <span className="text-xl font-semibold tracking-tight text-foreground tabular-nums">
               {centerPrimary}
@@ -1155,7 +1161,10 @@ export function HeatmapChart({
           })}
         </svg>
 
-        <div className="flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
+        <div
+          dir="ltr"
+          className="flex items-center justify-end gap-1.5 text-xs text-muted-foreground"
+        >
           <span>Less</span>
           <svg
             width="66"
