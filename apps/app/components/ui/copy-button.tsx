@@ -88,37 +88,37 @@ export function CopyButton({
           className="relative flex h-4 w-4 shrink-0 items-center justify-center"
           aria-hidden="true"
         >
-        {copied ? (
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-            <path
-              d="M3.25 8.5 6.5 11.75 12.75 4.75"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="animate-checkmark-draw"
-            />
-          </svg>
-        ) : (
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-            <rect
-              x="5.5"
-              y="5.5"
-              width="7.5"
-              height="8"
-              rx="1.5"
-              stroke="currentColor"
-              strokeWidth="1.4"
-            />
-            <path
-              d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-            />
-          </svg>
-        )}
-      </span>
+          {copied ? (
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M3.25 8.5 6.5 11.75 12.75 4.75"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="animate-checkmark-draw"
+              />
+            </svg>
+          ) : (
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <rect
+                x="5.5"
+                y="5.5"
+                width="7.5"
+                height="8"
+                rx="1.5"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+              <path
+                d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            </svg>
+          )}
+        </span>
         {label ? <span>{copied ? copiedLabel : label}</span> : null}
       </span>
     </OneButton>

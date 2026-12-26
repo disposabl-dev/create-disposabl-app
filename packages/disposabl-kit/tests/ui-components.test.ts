@@ -208,6 +208,7 @@ describe('app-owned Tailwind + one/ui components', () => {
     const button = readFileSync(resolve(UI_DIR, 'button.tsx'), 'utf8')
     expect(button).toContain("variant !== 'link'")
     expect(button).toContain('active:opacity-80')
+    expect(button).toContain('disabled:opacity-50 data-[disabled]:opacity-50')
     expect(button).toContain('disabled:active:opacity-50')
     expect(button).toContain('data-[disabled]:active:opacity-50')
     expect(button).toContain('motion-reduce:transition-none')
