@@ -12,6 +12,14 @@ New apps now start with richer status colors, rolling numeric counters, animated
 - Added accessible success, warning, and info badge styles, smooth rolling numbers for live totals, stroke-drawn confirmation checkmarks, and larger mobile-friendly select triggers that wrap cleanly at enlarged text sizes.
 - Upgraded the built-in design, 3D game, workflow, and verification guides with distinct visual surface styles, sculpted 3D art direction, and native simulator checks across iPhone, iPad, Android, and foldable devices.
 
+### Reliable Android, OTA, and macOS builds on One 3.26+
+Platforms: Android, iOS, Mac
+
+Updated `@disposabl/kit` native build integration for One 3.26+ so Android Play Billing builds, mobile OTA updates, and macOS Sparkle releases build cleanly.
+
+- Removed trailing commas in `PlayBilling.kt` exported method signatures (workaround for One parser bug `onejs/one#1664`) and switched Android Play Billing dependencies to a colocated `generated/play-billing/one.android.json` manifest instead of the removed `native.androidModules` option.
+- Updated `macos/build.mjs` to locate both npm-namespaced (`OneSwiftPackage__disposabl_kit_AppMenu.dylib`) and local (`OneSwiftPackage_AppMenu.dylib`) AppMenu dylibs when verifying Sparkle linkage.
+
 ## 2026-12-26
 
 ### Cleaner zero-compat payments and sharper code review guide

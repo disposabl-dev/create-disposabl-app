@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, hkdfSync } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
+import { findAppMenuDylibs } from "./app-menu.mjs";
 
 const SPARKLE_VERSION = "2.10.1";
 const SPARKLE_SHA256 = "4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a";
@@ -141,8 +142,14 @@ for (const [keyName, value] of Object.entries({
 }
 if (key) {
   const frameworks = resolve(app, "Contents/Frameworks");
-  const links = execFileSync("otool", ["-L", resolve(frameworks, "OneSwiftPackage_AppMenu.dylib")]);
-  if (!links.includes("@rpath/Sparkle.framework/")) throw new Error("AppMenu did not link Sparkle");
+  const appMenuDylibs = findAppMenuDylibs(frameworks);
+  if (appMenuDylibs.length === 0) {
+    throw new Error(`Missing AppMenu Swift package dylib in ${frameworks}`);
+  }
+  const linkedSparkle = appMenuDylibs.some((entry) =>
+    execFileSync("otool", ["-L", resolve(frameworks, entry)]).includes("@rpath/Sparkle.framework/"),
+  );
+  if (!linkedSparkle) throw new Error("AppMenu did not link Sparkle");
   run("ditto", [resolve(framework, "Sparkle.framework"), resolve(frameworks, "Sparkle.framework")]);
   copyFileSync(resolve(tools, "LICENSE"), resolve(app, "Contents/Resources/Sparkle-LICENSE.txt"));
 }

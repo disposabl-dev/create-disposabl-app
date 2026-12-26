@@ -110,7 +110,7 @@ object PlayBilling : OneModule {
     suspend fun prices(
         plans: List<String>,
         basePlanIds: List<String>,
-        topups: List<String>,
+        topups: List<String>
     ): Map<String, String> =
         withContext(Dispatchers.Main.immediate) {
             val billing = connect()
@@ -138,7 +138,7 @@ object PlayBilling : OneModule {
         subscription: Boolean,
         basePlanId: String,
         price: String,
-        account: String,
+        account: String
     ): Unit =
         withContext(Dispatchers.Main.immediate) {
             val billing = connect()

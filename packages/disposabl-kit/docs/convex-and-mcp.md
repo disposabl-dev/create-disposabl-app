@@ -4,7 +4,7 @@ _Backend lifecycle and AI-host UI patterns pre-installed in every Disposabl app.
 
 ## 1. Convex State Machines (`@convex-dev/state-machines`)
 
-Use a state machine for any table row that moves through stages over time where allowed actions, valid fields, or deadlines depend on the stage (orders, bookings, jobs, subscriptions, approvals, previews, deployments, lobbies). Keep non-lifecycle tables (profiles, settings, logs) as plain Convex tables; if a non-machine table has a `kind`-tagged `state` field, list `"table.field"` in `notMachines` in `convex/machines.ts` (and pass it to a local `packages/backend/eslint.config.mjs` extending `@disposabl/kit/eslint.config` if you customize ESLint beyond `disposabl-kit eslint-config`).
+Use a state machine for any table row that moves through stages over time where allowed actions, valid fields, or deadlines depend on the stage (orders, bookings, jobs, subscriptions, approvals, previews, deployments, lobbies). Keep non-lifecycle tables (profiles, settings, logs) as plain Convex tables; if a non-machine table has a `kind`-tagged `state` field, list `"table.field"` in `notMachines` in `convex/machines.ts` (and if you customize ESLint with a local `packages/backend/eslint.config.mjs` extending `@disposabl/kit/eslint.config`, also pass `-c eslint.config.mjs` instead of `-c "$(disposabl-kit eslint-config)"` in `packages/backend/package.json`'s `lint` script).
 
 1. **Tagged union schema (`packages/backend/convex/schema.ts`):**
    - Put stage-specific fields inside a required `state: v.union(v.object({ kind: v.literal("..."), ... }), ...)`.

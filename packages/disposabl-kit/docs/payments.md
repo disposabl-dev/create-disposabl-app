@@ -80,7 +80,7 @@ Set only the variables for the payment rails you ship. Keep every secret strictl
   - Internal V8 actions (no `"use node"`): `reconcile`, `checkCredits`, `deductCredits`
   - Exposed CLI / HTTP API / MCP commands (auto-discovered by `disposabl-kit platforms` when `payments` is enabled): `balance`, `checkout`, `portal`
 - **Webhook (`packages/backend/convex/http.ts`):** One route — `http.route({ path: "/payments/store", method: "POST", handler: storeWebhook({ env, features, catalog }) })`.
-- **Android bridge (`apps/app/one.config.ts`):** `configurePayments(project, import.meta)` auto-generates `apps/app/generated/PlayBilling.kt` (Google Play Billing Library 9.1.0) and `store.android.ts` whenever `android` + `payments` are enabled. Rebuild native binaries after toggling `"payments"`.
+- **Android bridge (`apps/app/one.config.ts`):** `configurePayments(project, import.meta)` auto-generates `apps/app/generated/play-billing/PlayBilling.kt` + `one.android.json` (Google Play Billing Library 9.1.0) and `store.android.ts` whenever `android` + `payments` are enabled. Rebuild native binaries after toggling `"payments"`.
 
 ### Step 5 — CLI & Web Stripe links out of the box
 
