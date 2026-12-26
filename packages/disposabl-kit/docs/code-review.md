@@ -67,7 +67,7 @@ flowchart LR
   - `3/5` — 1–2 open `P1`s, failing CI check, or merge conflict blocking CI; fix before merge.
   - `2/5` — 3+ open `P1`s or broad contract/data breakage; needs a full pass before merge.
   - `1/5` — Open `P0` (security flaw, cross-user data leak/deletion, data loss, or guaranteed crash).
-- **Simple diagram (when flow or architecture changed):** Include a compact `mermaid` diagram inside `<details open><summary>Diagram</summary>...</details>` on the initial pass (or when architecture changed since the prior round) whenever architecture, data flow, state transitions, or multi-actor request/webhook lifecycles changed meaningfully — omit it on docs, copy, dependency bumps, tiny single-file fixes, and unchanged re-reviews.
+- **Simple diagram (when flow or architecture changed):** Include a compact `mermaid` diagram inside `<details open><summary>Diagram</summary>...</details>` whenever architecture, data flow, state transitions, or multi-actor request/webhook lifecycles changed meaningfully — on in-place re-review edits, keep the existing diagram (updating it only if architecture changed), and omit it on docs, copy, dependency bumps, tiny single-file fixes, or fallback delta comments.
   - Use `flowchart LR` or `flowchart TD` (5–9 nodes) for architecture, pipelines, or data flows; use `sequenceDiagram` (3–5 participants, with `alt`/`Note` only to highlight a key branch or failure path) for cross-service or webhook interactions.
   - Keep syntax plain and GitHub-safe: quote labels with punctuation (`API["paymentsApi (V8)"]`, `-->|"sync receipt"|`), avoid raw HTML tags, and omit custom themes/CSS so GitHub adapts automatically to light and dark mode.
 
