@@ -42,10 +42,35 @@ jobs:
         id: release
         if: github.repository == 'disposabl-dev/create-disposabl-app'
         working-directory: packages/disposabl-kit
+        shell: bash
         run: |
           meta=$(npm view @disposabl/kit@latest --prefer-online --json 2>/dev/null || true)
           version=$(printf '%s' "$meta" | node version.mjs)
+          already_published=""
+          if [[ -z "$version" && -n "$meta" ]]; then
+            already_published=$(printf '%s' "$meta" | node -e '
+              const d = JSON.parse(require("node:fs").readFileSync(0, "utf8") || "{}");
+              if (d.gitHead === process.env.GITHUB_SHA && typeof d.version === "string" && d.version) {
+                console.log(d.version.replace(/^v/, ""));
+              }
+            ' 2>/dev/null || true)
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "already_published=$already_published" >> "$GITHUB_OUTPUT"
+      - name: Record already-published @disposabl/kit version
+        if: steps.release.outputs.version == '' && steps.release.outputs.already_published != ''
+        env:
+          VERSION: ${{ steps.release.outputs.already_published }}
+        shell: bash
+        run: printf '%s\n' "${VERSION#v}" > "$RUNNER_TEMP/kit-version.txt"
+      - name: Upload already-published @disposabl/kit version artifact
+        if: steps.release.outputs.version == '' && steps.release.outputs.already_published != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: kit-version
+          path: ${{ runner.temp }}/kit-version.txt
+          if-no-files-found: error
+          overwrite: true
       - name: Pack @disposabl/kit
         id: pack
         working-directory: packages/disposabl-kit
@@ -88,3 +113,15 @@ jobs:
           npm pack
           echo "$DIGEST  disposabl-kit-${VERSION#v}.tgz" | sha256sum -c -
       - run: npm publish ./disposabl-kit-*.tgz --provenance --access public
+      - name: Record published @disposabl/kit version
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        shell: bash
+        run: printf '%s\n' "${VERSION#v}" > "$RUNNER_TEMP/kit-version.txt"
+      - name: Upload @disposabl/kit version artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: kit-version
+          path: ${{ runner.temp }}/kit-version.txt
+          if-no-files-found: error
+          overwrite: true

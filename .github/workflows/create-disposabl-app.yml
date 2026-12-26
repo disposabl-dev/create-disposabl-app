@@ -72,14 +72,13 @@ jobs:
               kit_changed="true"
             fi
           fi
-          meta=$(npm view @disposabl/kit@latest --prefer-online --json 2>/dev/null || true)
-          published=$(printf '%s' "$meta" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8") || "{}"); console.log(d.version || "")' 2>/dev/null || true)
-          version=""
           if [[ "$kit_changed" == "true" ]]; then
-            bumped=$(printf '%s' "$meta" | node version.mjs)
-            version="${bumped#v}"
+            # Authoritative @disposabl/kit version is chosen by publish-kit.yml and stamped in the publish job.
+            version="0.0.0-pending"
+          else
+            published=$(npm view @disposabl/kit@latest version --prefer-online 2>/dev/null | tr -d '[:space:]' || true)
+            version="${published:-$(node -p "require('./package.json').version")}"
           fi
-          version="${version:-${published:-$(node -p "require('./package.json').version")}}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "changed=$kit_changed" >> "$GITHUB_OUTPUT"
           npm pack --pack-destination "$RUNNER_TEMP"
@@ -145,7 +144,8 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Wait for publish-kit.yml when kit changed
+      - name: Wait for publish-kit.yml and download published version
+        id: wait-kit
         if: needs.package.outputs.kit_changed == 'true' && github.repository == 'disposabl-dev/create-disposabl-app'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -153,18 +153,20 @@ jobs:
         run: |
           status=""
           conclusion=""
+          run_id=""
           echo "Waiting for publish-kit.yml run for ${GITHUB_SHA} to finish..."
           for i in $(seq 1 90); do
-            info=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow publish-kit.yml --commit "$GITHUB_SHA" --json status,conclusion --jq '.[0] // empty')
+            info=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow publish-kit.yml --commit "$GITHUB_SHA" --json databaseId,status,conclusion --jq '.[0] // empty')
             if [[ -n "$info" ]]; then
               status=$(printf '%s' "$info" | jq -r '.status')
               conclusion=$(printf '%s' "$info" | jq -r '.conclusion')
+              run_id=$(printf '%s' "$info" | jq -r '.databaseId')
               if [[ "$status" == "completed" ]]; then
                 if [[ "$conclusion" == "success" ]]; then
-                  echo "publish-kit.yml succeeded for ${GITHUB_SHA}."
-                  exit 0
+                  echo "publish-kit.yml run ${run_id} succeeded for ${GITHUB_SHA}."
+                  break
                 fi
-                echo "::error::publish-kit.yml finished with conclusion=${conclusion} for ${GITHUB_SHA}; aborting create-disposabl-app release."
+                echo "::error::publish-kit.yml run ${run_id} finished with conclusion=${conclusion} for ${GITHUB_SHA}; aborting create-disposabl-app release."
                 exit 1
               fi
             elif [[ $i -ge 12 ]]; then
@@ -173,14 +175,43 @@ jobs:
             fi
             sleep 5
           done
-          echo "::error::Timed out waiting for publish-kit.yml for ${GITHUB_SHA}."
-          exit 1
+          if [[ "$status" != "completed" || "$conclusion" != "success" || -z "$run_id" ]]; then
+            echo "::error::Timed out waiting for publish-kit.yml for ${GITHUB_SHA}."
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/kit-version"
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n kit-version -D "$RUNNER_TEMP/kit-version"; then
+              break
+            fi
+            if [[ $attempt -eq 3 ]]; then
+              echo "::error::Failed to download kit-version artifact from publish-kit.yml run ${run_id}."
+              exit 1
+            fi
+            sleep 3
+          done
+          if [[ ! -f "$RUNNER_TEMP/kit-version/kit-version.txt" ]]; then
+            echo "::error::Missing kit-version.txt in kit-version artifact from publish-kit.yml run ${run_id}."
+            exit 1
+          fi
+          version=$(tr -d '[:space:]' < "$RUNNER_TEMP/kit-version/kit-version.txt")
+          version="${version#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid @disposabl/kit version '${version}' in kit-version artifact from publish-kit.yml run ${run_id}."
+            exit 1
+          fi
+          echo "Resolved @disposabl/kit@${version} from publish-kit.yml run ${run_id}."
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Verify @disposabl/kit version is published on npm
         env:
-          KIT_VERSION: ${{ needs.package.outputs.kit_version }}
+          KIT_VERSION: ${{ steps.wait-kit.outputs.version || needs.package.outputs.kit_version }}
           KIT_CHANGED: ${{ needs.package.outputs.kit_changed }}
         shell: bash
         run: |
+          if [[ -z "$KIT_VERSION" || "$KIT_VERSION" == "0.0.0-pending" ]]; then
+            echo "::error::Invalid resolved @disposabl/kit version '${KIT_VERSION}'."
+            exit 1
+          fi
           for i in $(seq 1 36); do
             published=$(npm view "@disposabl/kit@${KIT_VERSION}" version --prefer-online 2>/dev/null | tr -d '[:space:]' || true)
             if [[ "$published" == "$KIT_VERSION" ]]; then
@@ -198,12 +229,18 @@ jobs:
           done
           echo "::error::@disposabl/kit@${KIT_VERSION} is not published on npm yet. Run Publish Disposabl Kit first."
           exit 1
-      - name: Reproduce the tested CLI before publishing
+      - name: Reproduce the tested CLI and stamp @disposabl/kit version before publishing
         env:
           VERSION: ${{ needs.package.outputs.version }}
           DIGEST: ${{ needs.package.outputs.digest }}
-          DISPOSABL_KIT_VERSION: ${{ needs.package.outputs.kit_version }}
+          TESTED_KIT_VERSION: ${{ needs.package.outputs.kit_version }}
+          KIT_VERSION: ${{ steps.wait-kit.outputs.version || needs.package.outputs.kit_version }}
+        shell: bash
         run: |
+          if [[ -z "$KIT_VERSION" || "$KIT_VERSION" == "0.0.0-pending" ]]; then
+            echo "::error::Invalid resolved @disposabl/kit version '${KIT_VERSION}'."
+            exit 1
+          fi
           node -e '
             const fs = require("node:fs");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
@@ -211,6 +248,17 @@ jobs:
             pkg.gitHead = process.env.GITHUB_SHA;
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
-          npm pack
-          echo "$DIGEST  create-disposabl-app-${VERSION#v}.tgz" | sha256sum -c -
+          tarball="create-disposabl-app-${VERSION#v}.tgz"
+          DISPOSABL_KIT_VERSION="$TESTED_KIT_VERSION" npm pack
+          echo "$DIGEST  $tarball" | sha256sum -c -
+          if [[ "$KIT_VERSION" != "$TESTED_KIT_VERSION" ]]; then
+            rm -f "$tarball"
+            DISPOSABL_KIT_VERSION="$KIT_VERSION" npm pack
+          fi
+          stamped=$(tar -xzOf "$tarball" package/kit.json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); console.log(d.version || "")')
+          if [[ "$stamped" != "$KIT_VERSION" ]]; then
+            echo "::error::Packed kit.json has version '${stamped}', expected '${KIT_VERSION}'."
+            exit 1
+          fi
+          echo "Verified ${tarball} stamps @disposabl/kit@${stamped}."
       - run: npm publish ./create-disposabl-app-*.tgz --provenance --access public
