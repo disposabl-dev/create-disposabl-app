@@ -2,6 +2,16 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-27
+
+### Reliable Android, OTA, and macOS builds on One 3.26+
+Platforms: Android, iOS, Mac
+
+Updated `@disposabl/kit` native build integration for One 3.26+ so Android Play Billing builds, mobile OTA updates, and macOS Sparkle releases build cleanly.
+
+- Removed trailing commas in `PlayBilling.kt` exported method signatures (workaround for One parser bug `onejs/one#1664`) and switched Android Play Billing dependencies to a colocated `generated/play-billing/one.android.json` manifest instead of the removed `native.androidModules` option.
+- Updated `macos/build.mjs` to locate both npm-namespaced (`OneSwiftPackage__disposabl_kit_AppMenu.dylib`) and local (`OneSwiftPackage_AppMenu.dylib`) AppMenu dylibs when verifying Sparkle linkage.
+
 ## 2026-12-26
 
 ### Cleaner zero-compat payments and sharper code review guide

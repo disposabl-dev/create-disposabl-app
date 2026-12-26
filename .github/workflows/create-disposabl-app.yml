@@ -118,7 +118,8 @@ jobs:
           bun run lint
           bun run build
           test -s apps/app/dist/static/index.html
-          test -s apps/app/generated/PlayBilling.kt
+          test -s apps/app/generated/play-billing/PlayBilling.kt
+          test -s apps/app/generated/play-billing/one.android.json
           grep -q 'Welcome to the guide' apps/app/dist/static/docs.html
           grep -q 'Welcome to the blog' apps/app/dist/static/blog/release.html
           test -s apps/app/dist/static/legal/delete-account.html

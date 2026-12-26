@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const nativeTargets = ["web", "android", "ios", "macos"] as const;
@@ -35,10 +35,6 @@ type Project = {
 };
 
 export type ResolveAppExtras = {
-  androidModules?: {
-    sources: readonly string[];
-    dependencies?: readonly string[];
-  };
   bunPlugins?: readonly unknown[];
 };
 
@@ -108,7 +104,6 @@ export function resolveApp(
         apple || android
           ? {
               reactNative: false,
-              ...(android && extras?.androidModules ? { androidModules: extras.androidModules } : {}),
               app: {
                 orientation: resolvedOrientation,
                 ...(ota && { updates: ota }),
@@ -121,38 +116,53 @@ export function resolveApp(
   } as const;
 }
 
-// One compiles Kotlin from the app source tree. Keep Play Billing and its Gradle
-// dependency out of builds that don't use it, including after a feature toggle.
+// One compiles Kotlin discovered from JS imports and reads colocated one.android.json
+// for Maven dependencies. Isolate Play Billing in generated/play-billing/ so it stays
+// out of builds that don't use it (including after a feature toggle) and never sweeps
+// unrelated generated/*.kt files (such as OneRoutes.kt) into its Android module.
 export function configurePayments(project: Project, config: ImportMeta): ResolveAppExtras {
   const dir = join(config.dir, "generated");
+  const billingDir = join(dir, "play-billing");
   mkdirSync(dir, { recursive: true });
-  const sync = (name: string, content: string) => {
-    const path = join(dir, name);
-    if (!existsSync(path) || readFileSync(path, "utf8") !== content) writeFileSync(path, content);
+  const sync = (path: string, content: string) => {
+    if (existsSync(path) && readFileSync(path, "utf8") === content) return;
+    const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    writeFileSync(tmp, content);
+    renameSync(tmp, path);
   };
   const base = 'export { createStore } from "@disposabl/kit/client/payments"\n';
-  sync("store.ts", base);
+  sync(join(dir, "store.ts"), base);
+  // Remove legacy root-level PlayBilling files left over from older kit versions.
+  rmSync(join(dir, "PlayBilling.kt"), { force: true });
+  rmSync(join(dir, "PlayBilling.d.kt.ts"), { force: true });
   if (!project.platforms?.includes("android") || !project.features?.includes("payments")) {
-    sync("store.android.ts", base);
+    sync(join(dir, "store.android.ts"), base);
+    rmSync(billingDir, { recursive: true, force: true });
     return {};
   }
-  sync("PlayBilling.kt", readFileSync(join(import.meta.dir, "client/payments/PlayBilling.kt"), "utf8"));
+  mkdirSync(billingDir, { recursive: true });
+  sync(
+    join(billingDir, "PlayBilling.kt"),
+    readFileSync(join(import.meta.dir, "client/payments/PlayBilling.kt"), "utf8"),
+  );
+  sync(
+    join(billingDir, "one.android.json"),
+    JSON.stringify({ dependencies: ["com.android.billingclient:billing:9.1.0"] }, null, 2) + "\n",
+  );
   // One replaces this initial declaration with its own bindings during native builds.
-  if (!existsSync(join(dir, "PlayBilling.d.kt.ts"))) {
-    sync("PlayBilling.d.kt.ts", 'export declare const PlayBilling: import("@disposabl/kit/client/payments").PlayBillingBridge\n');
+  if (!existsSync(join(billingDir, "PlayBilling.d.kt.ts"))) {
+    sync(
+      join(billingDir, "PlayBilling.d.kt.ts"),
+      'export declare const PlayBilling: import("@disposabl/kit/client/payments").PlayBillingBridge\n',
+    );
   }
-  sync("store.android.ts", `import type { PaymentsCatalog } from "@disposabl/kit/payments"
+  sync(join(dir, "store.android.ts"), `import type { PaymentsCatalog } from "@disposabl/kit/payments"
 import { createGoogleStore } from "@disposabl/kit/client/payments/google"
-import { PlayBilling } from "./PlayBilling.kt"
+import { PlayBilling } from "./play-billing/PlayBilling.kt"
 
 export function createStore(catalog: PaymentsCatalog) {
   return createGoogleStore(catalog, PlayBilling)
 }
 `);
-  return {
-    androidModules: {
-      sources: ["generated/PlayBilling.kt"],
-      dependencies: ["com.android.billingclient:billing:9.1.0"],
-    },
-  };
+  return {};
 }
