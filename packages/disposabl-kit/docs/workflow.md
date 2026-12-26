@@ -77,4 +77,4 @@ gh pr merge <pr> --squash && \
 
 ## 6. Improve reviews continuously
 
-When running Disposabl code review alongside human reviewers and review bots, watch for recurring stack-specific catches that our review missed (or noisy rules that cause false positives) and fold one-line refinements back into [code-review.md](./code-review.md). Over time, the shared guide stays light while catching the issues that actually matter in this codebase.
+When running Disposabl code review alongside human reviewers and automated review bots, compare what Disposabl caught against what other reviewers caught. Whenever another reviewer catches a real recurring bug class that [code-review.md](./code-review.md) missed (or a rule causes false positives), spawn a read-only audit subagent across recent PRs if needed and fold one-line refinements back into [code-review.md](./code-review.md) in the next `@disposabl/kit` update. Over time, the shared guide stays light while catching the issues that actually matter in this codebase.

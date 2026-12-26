@@ -225,9 +225,7 @@ export function paymentsApi({
 export function storeWebhook({ env, catalog, features }: Pick<Options, "env" | "catalog" | "features">) {
   return httpActionGeneric(async (ctx, request) => {
     const secret = env.STORE_WEBHOOK_SECRET?.trim();
-    const params = new URL(request.url).searchParams;
-    const provided = params.get("token") ?? params.get("key");
-    if (!features.paymentsEnabled || !secret || provided !== secret) {
+    if (!features.paymentsEnabled || !secret || new URL(request.url).searchParams.get("token") !== secret) {
       return new Response(null, { status: 401 });
     }
     // Notifications are lookup hints only. Always verify against the store before crediting.

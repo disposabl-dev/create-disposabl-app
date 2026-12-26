@@ -151,7 +151,6 @@ describe('headless client payments adapters', () => {
         store: 'apple',
         token: 'tx_buy_1',
         subscription: false,
-        signedTransaction: 'jws_buy',
       },
     ])
     expect(finishedAppleTxs).toEqual(['tx_buy_1'])
@@ -164,8 +163,6 @@ describe('headless client payments adapters', () => {
         store: 'apple',
         token: 'tx_owned_1',
         subscription: true,
-        signedTransaction: 'jws_owned',
-        restore: true,
       },
     ])
     expect(finishedAppleTxs).toEqual(['tx_buy_1', 'tx_owned_1'])
@@ -252,7 +249,7 @@ describe('headless client payments adapters', () => {
 
     await store.restore(events)
     expect(delivered).toEqual([
-      { store: 'google', token: 'tok_restore_1', subscription: true, restore: true },
+      { store: 'google', token: 'tok_restore_1', subscription: true },
     ])
     delivered.length = 0
 
@@ -320,7 +317,7 @@ describe('headless client payments adapters', () => {
     })
     expect(failedGoogle).toHaveLength(1)
     expect(deliveredGoogle).toEqual([
-      { store: 'google', token: 'tok_good_topup', subscription: false, restore: true },
+      { store: 'google', token: 'tok_good_topup', subscription: false },
     ])
 
     finishedAppleTxs.length = 0
@@ -347,8 +344,6 @@ describe('headless client payments adapters', () => {
         store: 'apple',
         token: 'tx_good_apple',
         subscription: false,
-        signedTransaction: 'jws_good',
-        restore: true,
       },
     ])
     expect(finishedAppleTxs).toEqual(['tx_good_apple'])
