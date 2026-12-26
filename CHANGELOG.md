@@ -13,6 +13,18 @@ Every new app now starts with crisper motion, concentric corners, cleaner starte
 - Added cross-platform `CopyButton` and keyboard-accessible `HoldButton` primitives plus `prefers-reduced-motion`-safe `animate-error-shake` and `animate-pulse-confirm` helpers in `apps/app/styles/globals.css`.
 - Removed decorative non-exception badges from built-in account and MCP consent screens and shipped `packages/disposabl-kit/docs/design-craft.md` with theme material recipes, anti-slop rules, and a pre-verify self-critique checklist.
 
+
+### Faster CI builds, static-hosting deploys, and release publishing
+Platforms: iOS, Android, Mac, Web
+
+Starter and release workflows now deploy static sites with higher upload concurrency and parallelized maintenance calls, overlap `create-disposabl-app` smoke tests with `@disposabl/kit` publishing, and trim redundant CI work across web, OTA, and native jobs.
+
+- Raised `@convex-dev/static-hosting` upload concurrency from 5 to 32, forwarded `--concurrency` / `-j` through `deploy`, and parallelized upload-URL generation, manifest staging, and abandoned-upload cleanup.
+- Parsed deployed frontend and Convex URLs directly from `bun run deploy` output in `pipeline.yml`, keeping `lib:getUrls` as a fallback.
+- Removed the blocking `@disposabl/kit@latest` CDN wait from the `create-disposabl-app` smoke test and moved exact-version npm verification into `publish` so smoke testing runs in parallel with `publish-kit`.
+- Fixed Bun cache key bloat (`bun-v2-...` without loose prefix fallback), added Turborepo caching and `--ignore-scripts` where One CLI is already installed, parallelized Android/iOS OTA signing, gated extra iOS Simulator builds behind opt-in `build_ios_simulator`, avoided duplicate `one check` lint runs, and enabled blobless native checkouts.
+
+
 ## 2026-12-25
 
 ### Single generated platform spec across CLI, OpenAPI, and MCP Apps
