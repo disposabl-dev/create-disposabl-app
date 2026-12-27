@@ -1,36 +1,54 @@
 const PENDING_CACHE = 'disposabl-push-opens'
-const PENDING_KEY = '/_notifications/pending-opens'
+const PENDING_PREFIX = '/_notifications/pending-opens/'
+let pendingOp = Promise.resolve()
 
-async function queuePendingOpen(entry) {
-  if (typeof entry.id !== 'string' || !entry.id) return
-  try {
-    const cache = await caches.open(PENDING_CACHE)
-    const prev = await cache.match(PENDING_KEY)
-    const list = prev ? await prev.json().catch(() => []) : []
-    const next = Array.isArray(list) ? list.filter((item) => item?.id !== entry.id) : []
-    next.push(entry)
-    await cache.put(
-      PENDING_KEY,
-      new Response(JSON.stringify(next.slice(-20)), {
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    )
-  } catch {
-    // Cache API may be unavailable in restricted contexts.
-  }
+function serializePending(fn) {
+  const next = pendingOp.then(fn, fn)
+  pendingOp = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return next
 }
 
-async function drainPendingOpens() {
-  try {
-    const cache = await caches.open(PENDING_CACHE)
-    const prev = await cache.match(PENDING_KEY)
-    if (!prev) return []
-    await cache.delete(PENDING_KEY)
-    const list = await prev.json().catch(() => [])
-    return Array.isArray(list) ? list : []
-  } catch {
-    return []
-  }
+function queuePendingOpen(entry) {
+  if (typeof entry.id !== 'string' || !entry.id) return Promise.resolve()
+  return serializePending(async () => {
+    try {
+      const cache = await caches.open(PENDING_CACHE)
+      const keys = await cache.keys()
+      if (keys.length >= 20) {
+        await Promise.all(keys.slice(0, keys.length - 19).map((k) => cache.delete(k)))
+      }
+      await cache.put(
+        PENDING_PREFIX + encodeURIComponent(entry.id),
+        new Response(JSON.stringify(entry), {
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+    } catch {
+      // Cache API may be unavailable in restricted contexts.
+    }
+  })
+}
+
+function drainPendingOpens() {
+  return serializePending(async () => {
+    try {
+      const cache = await caches.open(PENDING_CACHE)
+      const keys = await cache.keys()
+      const items = []
+      for (const req of keys) {
+        const res = await cache.match(req)
+        await cache.delete(req)
+        const entry = res ? await res.json().catch(() => null) : null
+        if (entry && typeof entry.id === 'string') items.push(entry)
+      }
+      return items
+    } catch {
+      return []
+    }
+  })
 }
 
 self.addEventListener('install', () => self.skipWaiting())
