@@ -8,6 +8,7 @@
  */
 :root {
   color-scheme: light dark;
+  --dir: 1;
 
   --background: light-dark(#faf9f6, #0c1220);
   --foreground: light-dark(#101a32, #faf9f6);
@@ -43,6 +44,14 @@ html.t_light {
 
 html.t_dark {
   color-scheme: dark;
+}
+
+[dir='ltr'] {
+  --dir: 1;
+}
+
+[dir='rtl'] {
+  --dir: -1;
 }
 
 @theme {
