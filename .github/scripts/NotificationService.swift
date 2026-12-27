@@ -104,7 +104,9 @@ final class NotificationService: UNNotificationServiceExtension {
 
     private func attach(_ attachment: UNNotificationAttachment) {
         lock.lock()
-        updated?.attachments = [attachment]
+        if callback != nil {
+            updated?.attachments = [attachment]
+        }
         lock.unlock()
     }
 
@@ -112,7 +114,11 @@ final class NotificationService: UNNotificationServiceExtension {
         lock.lock()
         let handler = callback
         callback = nil
-        let value: UNNotificationContent? = updated ?? fallback
+        let value: UNNotificationContent? = (updated?.copy() as? UNNotificationContent) ?? fallback
+        updated = nil
+        fallback = nil
+        download = nil
+        receiptTask = nil
         lock.unlock()
         if let value { handler?(value) }
     }

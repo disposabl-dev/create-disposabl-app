@@ -37,8 +37,13 @@ export const dispatch = internalAction({
     else {
       const { fingerprint: _fingerprint, receiptToken, ...message } = job;
       const receiptUrl =
-        message.endpoint.platform === "ios" && env.CONVEX_SITE_URL
+        message.endpoint.platform === "ios" &&
+        env.CONVEX_SITE_URL?.startsWith("https://")
           ? new URL(notificationReceiptPath, env.CONVEX_SITE_URL).href
+          : undefined;
+      const sendReceiptToken =
+        message.endpoint.platform === "web" || receiptUrl !== undefined
+          ? receiptToken
           : undefined;
       try {
         result = await deliver(
@@ -46,10 +51,7 @@ export const dispatch = internalAction({
             ...message,
             attempt: args.attempt,
             deliveryId: args.id,
-            receiptToken:
-              message.endpoint.platform === "android"
-                ? undefined
-                : receiptToken,
+            receiptToken: sendReceiptToken,
             receiptUrl,
           },
           env,

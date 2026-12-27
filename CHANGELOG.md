@@ -9,6 +9,14 @@ Platforms: iOS, Android, Web
 
 Apps can now offer push notifications with images and links to specific screens. Developers can schedule alerts, cancel pending sends, and inspect per-device acceptance, delivery receipts, opens, and aggregate insights.
 
+### Right-to-left switches, indeterminate progress animation, and accessible Android calendar dates
+Platforms: iOS, Android, Mac, Web
+
+Indeterminate progress bars now animate reliably on web and desktop while respecting reduced-motion settings, switch thumbs stay inside their tracks in right-to-left languages, and Android calendar days announce their full localized date to screen readers.
+
+- Registered indeterminate progress motion so unknown-progress bars animate smoothly and turn off cleanly under reduced-motion preferences.
+- Added right-to-left switch thumb alignment on web and macOS, and added full localized date labels to each day button in the Android date picker.
+
 ### Native mobile switches, pickers, spinners, tabs, and confirmation alerts
 Platforms: iOS, Android, Mac, Web
 

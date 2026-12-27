@@ -532,6 +532,74 @@ test("records provider acceptance, HTTP device delivery receipts, foreground rec
   expect(metrics.latencyMs.deliveredAvg).toBeGreaterThanOrEqual(0);
   expect(metrics.latencyMs.openedAvg).toBeGreaterThanOrEqual(400);
 
+  // Oversized chunked POSTs without Content-Length are rejected with 413 cleanly.
+  const oversizedStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(600).fill(97));
+      controller.enqueue(new Uint8Array(600).fill(97));
+      controller.close();
+    },
+  });
+  expect(
+    (
+      await t.fetch("/notifications/receipt", {
+        method: "POST",
+        body: oversizedStream,
+      })
+    ).status,
+  ).toBe(413);
+
+  // Open-fallback receipt (deliveredVia === "open") does not pollute deliveredAvg and measures openedAvg from acceptedAt.
+  const openFallbackId = await t.mutation(internal.notifications.send, {
+    to: { userId },
+    dedupeKey: "open-fallback-1",
+    content: { ...content, category: "alerts" },
+    platforms: ["android"],
+    sendAt: Date.now() + 1000,
+  });
+  await advanceTime(t, 2000);
+  const openFallbackStatus = await t.query(internal.notifications.status, {
+    notificationId: openFallbackId,
+  });
+  const openDeliveryId = String(openFallbackStatus!.deliveries[0].deliveryId);
+  vi.advanceTimersByTime(3000);
+  await asUser.mutation(api.notifications.markRead, {
+    installation: androidInst,
+    notificationId: openFallbackId,
+    deliveryId: openDeliveryId,
+    opened: true,
+  });
+  const alertInsights = await t.query(internal.notifications.insights, {
+    category: "alerts",
+  });
+  expect(alertInsights.deliverySources.open).toBe(1);
+  expect(alertInsights.latencyMs.deliveredAvg).toBeUndefined();
+  expect(alertInsights.latencyMs.openedAvg).toBeGreaterThanOrEqual(3000);
+
+  // Non-HTTPS local CONVEX_SITE_URL omits iOS receiptUrl/receiptToken so local dev pushes succeed cleanly.
+  const prevSite = process.env.CONVEX_SITE_URL;
+  process.env.CONVEX_SITE_URL = "http://127.0.0.1:3211";
+  try {
+    sentBodies.length = 0;
+    const localId = await t.mutation(internal.notifications.send, {
+      to: { userId },
+      dedupeKey: "local-http-ios",
+      content,
+      platforms: ["ios"],
+      sendAt: Date.now() + 1000,
+    });
+    await advanceTime(t, 2000);
+    const localSt = await t.query(internal.notifications.status, {
+      notificationId: localId,
+    });
+    expect(localSt!.status).toBe("accepted");
+    expect(sentBodies[0].receiptUrl).toBeUndefined();
+    expect(sentBodies[0].receiptToken).toBeUndefined();
+  } finally {
+    if (prevSite === undefined) delete process.env.CONVEX_SITE_URL;
+    else process.env.CONVEX_SITE_URL = prevSite;
+  }
+
   // GDPR purge removes all notificationReceipts for the deleted user.
   await t.mutation(internal.notifications.purge, { userId });
   expect(

@@ -446,13 +446,45 @@ export const recordReceipt = internalMutation({
   },
 });
 
+async function readBoundedText(
+  request: Request,
+  maxBytes: number,
+): Promise<string | null> {
+  const len = request.headers.get("content-length");
+  if (len !== null && (!/^\d+$/.test(len.trim()) || Number(len) > maxBytes))
+    return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 export const receipt = httpAction(async (ctx, request): Promise<Response> => {
   if (!features.notificationsEnabled)
     return new Response(null, { status: 404 });
-  if (Number(request.headers.get("content-length")) > 1024)
-    return new Response(null, { status: 413 });
-  const raw = await request.text();
-  if (raw.length > 1024) return new Response(null, { status: 413 });
+  const raw = await readBoundedText(request, 1024);
+  if (raw === null) return new Response(null, { status: 413 });
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -963,7 +995,13 @@ export const insights = internalQuery({
           deliveries.delivered++;
           p.delivered++;
           if (r.deliveredVia) deliverySources[r.deliveredVia]++;
-          if (d.state.kind === "accepted" && r.deliveredAt >= d.state.at) {
+          // Exclude open-inferred fallbacks (deliveredVia === "open") from delivery latency
+          // so human time-to-open never distorts device delivery speed.
+          if (
+            r.deliveredVia !== "open" &&
+            d.state.kind === "accepted" &&
+            r.deliveredAt >= d.state.at
+          ) {
             deliveredSum += r.deliveredAt - d.state.at;
             deliveredSamples++;
           }
@@ -972,7 +1010,11 @@ export const insights = internalQuery({
           deliveries.opened++;
           p.opened++;
           const base =
-            r.deliveredAt ?? (d.state.kind === "accepted" ? d.state.at : undefined);
+            r.deliveredVia !== "open" && r.deliveredAt !== undefined
+              ? r.deliveredAt
+              : d.state.kind === "accepted"
+                ? d.state.at
+                : undefined;
           if (base !== undefined && r.openedAt >= base) {
             openedSum += r.openedAt - base;
             openedSamples++;

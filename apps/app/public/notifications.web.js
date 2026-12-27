@@ -59,15 +59,20 @@ async function acknowledgeDelivery(deliveryId, receiptToken) {
     !receiptToken
   )
     return
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5000)
   try {
     await fetch(new URL('/notifications/receipt', self.location.origin), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deliveryId, receiptToken, source: 'web_push' }),
+      signal: controller.signal,
       keepalive: true,
     })
   } catch {
-    // Delivery receipts are best-effort and must never block showing the alert.
+    // Delivery receipts are best-effort and must never stall the push event deadline.
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -112,8 +117,8 @@ self.addEventListener('push', (event) => {
     data,
   } = payload
   event.waitUntil(
-    Promise.all([
-      self.registration.showNotification(title, {
+    (async () => {
+      await self.registration.showNotification(title, {
         body,
         tag,
         image,
@@ -122,9 +127,9 @@ self.addEventListener('push', (event) => {
         requireInteraction,
         data: { notificationId, deliveryId, url, actions, data },
         actions: actions.map(({ title }, index) => ({ action: String(index), title })),
-      }),
-      acknowledgeDelivery(deliveryId, receiptToken),
-    ]),
+      })
+      await acknowledgeDelivery(deliveryId, receiptToken)
+    })(),
   )
 })
 self.addEventListener('notificationclick', (event) => {
