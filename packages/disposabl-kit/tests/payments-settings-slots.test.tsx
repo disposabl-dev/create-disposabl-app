@@ -260,7 +260,7 @@ describe("PaymentsPanel & SettingsSheet opt-in slots", () => {
     expect(nativeStoreHtml).toContain("Terms of Use");
   });
 
-  test("SettingsSheet preserves starter defaults and renders opt-in slots and primitives", () => {
+  test("SettingsSheet preserves starter defaults and renders opt-in slots and primitives", async () => {
     expect(resolveProfileLabel({ signedIn: false })).toEqual({
       title: "Sign in or create account",
       subtitle: "Sync your data across devices",
@@ -419,7 +419,7 @@ describe("PaymentsPanel & SettingsSheet opt-in slots", () => {
       expect(scrollEl?.querySelector('[data-testid="sheet-body"]')?.textContent).toBe("Body");
       expect(scrollEl?.textContent).not.toContain("Plans");
     } finally {
-      frameWin.close();
+      await frameWin.happyDOM.close();
     }
 
     const dividedHtml = renderToStaticMarkup(
