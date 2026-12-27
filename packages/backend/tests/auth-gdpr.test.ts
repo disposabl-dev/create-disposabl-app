@@ -166,11 +166,13 @@ describe.runIf(authenticationEnabled)("auth, GDPR deletion, desktop auth, and pu
           endpoint: {
             platform: "web",
             endpoint: "https://attacker.example/push",
-            p256dh: "B".repeat(87),
-            auth: "A".repeat(22),
+            keys: {
+              p256dh: "B".repeat(87),
+              auth: "A".repeat(22),
+            },
           },
         }),
-      ).rejects.toThrow();
+      ).rejects.toThrow("Unsupported Web Push subscription");
 
       let calls = 0;
       globalThis.fetch = (async (url) => {
