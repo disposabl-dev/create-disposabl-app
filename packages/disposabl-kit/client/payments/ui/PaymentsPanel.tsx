@@ -485,9 +485,9 @@ function StandalonePaymentsPanel({
 }: PaymentsPanelProps & { api: PaymentsApi }) {
   return (
     <PaymentsPanelContent
-      session={usePayments({ api, catalog, store })}
-      catalog={catalog}
       {...props}
+      catalog={catalog}
+      session={usePayments({ api, catalog, store })}
     />
   );
 }
@@ -495,7 +495,7 @@ function StandalonePaymentsPanel({
 export function PaymentsPanel(props: PaymentsPanelProps) {
   const existing = usePaymentsSession();
   const activeSession = props.session ?? existing;
-  if (activeSession) return <PaymentsPanelContent session={activeSession} {...props} />;
+  if (activeSession) return <PaymentsPanelContent {...props} session={activeSession} />;
   return props.api ? <StandalonePaymentsPanel {...props} api={props.api} /> : null;
 }
 

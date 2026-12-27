@@ -1,20 +1,35 @@
 import { describe, expect, mock, test } from "bun:test";
+import { Window } from "happy-dom";
 import { join, resolve } from "node:path";
-import type { ReactElement } from "react";
+import { act, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AccountApi } from "../client/auth/client";
 import type { FeedbackApi } from "../client/feedback/index";
 import * as oneShim from "../client/one-mcp-shim.web";
-import type { PaymentsSession } from "../client/payments/index";
+import type { PaymentsApi, PaymentsSession } from "../client/payments/index";
 import { definePaymentsCatalog } from "../payments";
 
 let hapticSelections = 0;
 
+const mockConvexAction = async () => ({
+  credits: 420,
+  plan: null,
+  source: null,
+  apple: false,
+  google: false,
+});
+
+mock.module("convex/react", () => ({
+  useAction: () => mockConvexAction,
+  useQuery: () => undefined,
+}));
 mock.module("one", () => ({
   ...oneShim,
   One: {
     ...oneShim.One,
     AppInfo: { version: "1.2.3", build: "42", name: "Starter" },
+    AppState: { subscribe: () => () => {} },
     Haptics: {
       selection: () => {
         hapticSelections += 1;
@@ -27,6 +42,7 @@ mock.module("one", () => ({
 }));
 mock.module("one/ui", () => oneShim);
 
+const { PaymentsProvider } = await import("../client/payments/index");
 const { PaymentsPanel, formatProductPrice, resolveFeaturedPlanId } =
   await import("../client/payments/ui/PaymentsPanel");
 const {
@@ -97,6 +113,43 @@ function makeSession(overrides: Partial<PaymentsSession> = {}): PaymentsSession 
 
 const dummyApi = {} as unknown as AccountApi;
 const dummyFeedback = {} as unknown as FeedbackApi;
+const dummyPaymentsApi = {} as unknown as PaymentsApi;
+
+async function withMountedDom(run: (container: HTMLElement) => Promise<void> | void) {
+  const win = new Window({ url: "https://example.test" });
+  const keys = [
+    "window",
+    "document",
+    "HTMLElement",
+    "Node",
+    "Event",
+    "MouseEvent",
+    "IS_REACT_ACT_ENVIRONMENT",
+  ] as const;
+  const saved = new Map<string, PropertyDescriptor | undefined>(
+    keys.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+  );
+  const assign = (key: string, value: unknown) =>
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  assign("window", win);
+  assign("document", win.document);
+  assign("HTMLElement", win.HTMLElement);
+  assign("Node", win.Node);
+  assign("Event", win.Event);
+  assign("MouseEvent", win.MouseEvent);
+  assign("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = win.document.createElement("div");
+  win.document.body.appendChild(container);
+  try {
+    await run(container as unknown as HTMLElement);
+  } finally {
+    for (const [key, desc] of saved) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete (globalThis as Record<string, unknown>)[key];
+    }
+    await win.happyDOM.close();
+  }
+}
 
 describe("PaymentsPanel & SettingsSheet opt-in slots", () => {
   test("subpath exports resolve client/payments/ui and client/settings", () => {
@@ -221,13 +274,32 @@ describe("PaymentsPanel & SettingsSheet opt-in slots", () => {
       resolveProfileLabel({
         signedIn: true,
         label: "alice@example.com",
-        displayLabel: "Alice",
+        displayLabel: "Bob",
         masked: true,
       }),
     ).toEqual({
-      title: "Alice",
+      title: "Bob",
       subtitle: "Manage your account",
-      initials: "AL",
+      initials: "BO",
+      isMasked: false,
+    });
+    expect(
+      resolveProfileLabel({
+        signedIn: true,
+        label: "alice@example.com",
+        displayLabel: "   ",
+        masked: true,
+      }),
+    ).toEqual({
+      title: "a••••@example.com",
+      subtitle: "Manage your account",
+      initials: "•",
+      isMasked: true,
+    });
+    expect(resolveProfileLabel({ signedIn: false, displayLabel: "   " })).toEqual({
+      title: "Sign in or create account",
+      subtitle: "Sync your data across devices",
+      initials: "?",
       isMasked: false,
     });
 
@@ -297,14 +369,34 @@ describe("PaymentsPanel & SettingsSheet opt-in slots", () => {
       <SettingsSheet
         open
         onOpenChange={() => {}}
+        feedback={dummyFeedback}
         appearanceSection={<div data-testid="custom-appearance">Theme picker</div>}
       />,
     );
     expect(replacedAppearanceHtml).toContain('data-testid="custom-appearance"');
     expect(replacedAppearanceHtml).not.toContain("Appearance, System");
+    expect(replacedAppearanceHtml).toContain("Report bug or feedback");
+
+    const suppressedFeedbackHtml = renderToStaticMarkup(
+      <SettingsSheet
+        open
+        onOpenChange={() => {}}
+        feedback={dummyFeedback}
+        feedbackSlot={null}
+        appearanceSection={<div data-testid="custom-appearance">Theme picker</div>}
+      />,
+    );
+    expect(suppressedFeedbackHtml).toContain('data-testid="custom-appearance"');
+    expect(suppressedFeedbackHtml).not.toContain("Report bug or feedback");
 
     const maskedProfileHtml = renderToStaticMarkup(
-      <ProfileCard label="alice@example.com" signedIn maskIdentity onOpen={() => {}} />,
+      <ProfileCard
+        label="alice@example.com"
+        displayLabel="   "
+        signedIn
+        maskIdentity
+        onOpen={() => {}}
+      />,
     );
     expect(maskedProfileHtml).toContain("a••••@example.com");
     expect(maskedProfileHtml).toContain('aria-label="Reveal account"');
@@ -365,5 +457,185 @@ describe("PaymentsPanel & SettingsSheet opt-in slots", () => {
     expect(clicks).toBe(2);
     expect(customHaptics).toBe(1);
     expect(hapticSelections).toBe(1);
+
+    const disabledEl = SettingsRow({
+      label: "Disabled haptic",
+      hapticsEnabled: false,
+      onHaptic: () => {
+        customHaptics += 1;
+      },
+      onClick: () => {
+        clicks += 1;
+      },
+    }) as ReactElement<{ onClick: () => void }>;
+    disabledEl.props.onClick();
+    expect(clicks).toBe(3);
+    expect(customHaptics).toBe(1);
+    expect(hapticSelections).toBe(1);
+  });
+
+  test("PaymentsPanel handles undefined session, toggles expand/collapse, and refreshes on extraRefreshKey changes", async () => {
+    await withMountedDom(async (container) => {
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(
+            <PaymentsProvider api={dummyPaymentsApi} catalog={catalog}>
+              <PaymentsPanel catalog={catalog} session={undefined} />
+            </PaymentsProvider>,
+          );
+        });
+        expect(container.textContent).toContain("420 credits");
+
+        await act(async () => {
+          root.render(
+            <PaymentsPanel catalog={catalog} api={dummyPaymentsApi} session={undefined} />,
+          );
+        });
+        expect(container.textContent).toContain("420 credits");
+
+        let refreshCalls = 0;
+        const session = makeSession({
+          refresh: async () => {
+            refreshCalls += 1;
+            return undefined;
+          },
+        });
+
+        await act(async () => {
+          root.render(
+            <PaymentsPanel
+              catalog={catalog}
+              session={session}
+              defaultExpanded={false}
+              extraRefreshKey={0}
+            />,
+          );
+        });
+        expect(refreshCalls).toBe(0);
+        const toggle = () => container.querySelector("button[aria-expanded]") as HTMLButtonElement;
+        expect(toggle().getAttribute("aria-expanded")).toBe("false");
+        expect(container.textContent).not.toContain("Choose Pro");
+
+        await act(async () => {
+          toggle().click();
+        });
+        expect(toggle().getAttribute("aria-expanded")).toBe("true");
+        expect(container.textContent).toContain("Choose Pro");
+
+        await act(async () => {
+          toggle().click();
+        });
+        expect(toggle().getAttribute("aria-expanded")).toBe("false");
+        expect(container.textContent).not.toContain("Choose Pro");
+
+        await act(async () => {
+          root.render(
+            <PaymentsPanel
+              catalog={catalog}
+              session={session}
+              defaultExpanded={false}
+              extraRefreshKey={0}
+            />,
+          );
+        });
+        expect(refreshCalls).toBe(0);
+
+        await act(async () => {
+          root.render(
+            <PaymentsPanel
+              catalog={catalog}
+              session={session}
+              defaultExpanded={false}
+              extraRefreshKey={1}
+            />,
+          );
+        });
+        expect(refreshCalls).toBe(1);
+
+        await act(async () => {
+          root.render(
+            <PaymentsPanel
+              catalog={catalog}
+              session={session}
+              defaultExpanded={false}
+              extraRefreshKey={1}
+            />,
+          );
+        });
+        expect(refreshCalls).toBe(1);
+
+        await act(async () => {
+          root.render(
+            <PaymentsPanel
+              catalog={catalog}
+              session={session}
+              defaultExpanded={false}
+              extraRefreshKey={undefined}
+            />,
+          );
+        });
+        expect(refreshCalls).toBe(1);
+
+        await act(async () => {
+          root.render(
+            <PaymentsPanel
+              catalog={catalog}
+              session={session}
+              defaultExpanded={false}
+              extraRefreshKey={2}
+            />,
+          );
+        });
+        expect(refreshCalls).toBe(2);
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  test("ProfileCard respects hapticsEnabled={false} on both open and reveal buttons", async () => {
+    await withMountedDom(async (container) => {
+      const root = createRoot(container);
+      let opened = 0;
+      let customHaptics = 0;
+      hapticSelections = 0;
+      try {
+        await act(async () => {
+          root.render(
+            <ProfileCard
+              label="alice@example.com"
+              signedIn
+              maskIdentity
+              hapticsEnabled={false}
+              onHaptic={() => {
+                customHaptics += 1;
+              }}
+              onOpen={() => {
+                opened += 1;
+              }}
+            />,
+          );
+        });
+        const buttons = Array.from(container.querySelectorAll("button"));
+        expect(buttons.length).toBe(2);
+        await act(async () => {
+          buttons[1]!.click();
+        });
+        expect(container.textContent).toContain("alice@example.com");
+        await act(async () => {
+          buttons[0]!.click();
+        });
+        expect(opened).toBe(1);
+        expect(customHaptics).toBe(0);
+        expect(hapticSelections).toBe(0);
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    });
   });
 });

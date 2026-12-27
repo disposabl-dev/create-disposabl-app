@@ -51,6 +51,7 @@ function triggerSelectionHaptic() {
 }
 
 function runRowHaptic(onRowHaptic?: () => void, hapticsEnabled?: boolean) {
+  if (hapticsEnabled === false) return;
   if (onRowHaptic) onRowHaptic();
   else if (hapticsEnabled) triggerSelectionHaptic();
 }
@@ -67,17 +68,19 @@ export function resolveProfileLabel({
   masked?: boolean;
 }): { title: string; subtitle: string; initials: string; isMasked: boolean } {
   const raw = label?.trim() ?? "";
+  const display = displayLabel?.trim() || undefined;
   if (!signedIn) {
+    const initialsSource = display ?? raw;
     return {
-      title: displayLabel ?? "Sign in or create account",
+      title: display ?? "Sign in or create account",
       subtitle: "Sync your data across devices",
-      initials: raw ? raw.slice(0, 2).toUpperCase() : "?",
+      initials: initialsSource ? initialsSource.slice(0, 2).toUpperCase() : "?",
       isMasked: false,
     };
   }
-  const isMasked = Boolean(masked && raw && !displayLabel);
-  const title = displayLabel ?? (isMasked ? maskIdentityValue(raw) : raw || "Account");
-  const initialsSource = raw || displayLabel?.trim() || "";
+  const isMasked = Boolean(masked && raw && !display);
+  const title = display ?? (isMasked ? maskIdentityValue(raw) : raw || "Account");
+  const initialsSource = display ?? raw;
   const initials = isMasked ? "•" : initialsSource ? initialsSource.slice(0, 2).toUpperCase() : "?";
   return {
     title,
@@ -221,7 +224,7 @@ export function ProfileCard({
 }: ProfileCardProps) {
   const [reveal, setReveal] = useState(false);
   const canReveal = Boolean(
-    signedIn && shouldMaskIdentity && accountLabel?.trim() && !displayLabel,
+    signedIn && shouldMaskIdentity && accountLabel?.trim() && !displayLabel?.trim(),
   );
   const resolved = resolveProfileLabel({
     label: accountLabel,
@@ -498,6 +501,20 @@ export function SettingsSheet({
     onOpenChange(next);
   };
 
+  const defaultFeedbackRow = feedback ? (
+    <SettingsRow
+      label="Report bug or feedback"
+      trailing={
+        <span aria-hidden="true" className="text-muted-foreground">
+          ›
+        </span>
+      }
+      onHaptic={onRowHaptic}
+      hapticsEnabled={hapticsEnabled}
+      onClick={() => setReporting(true)}
+    />
+  ) : null;
+
   return (
     <SettingsSheetFrame
       open={open}
@@ -544,7 +561,11 @@ export function SettingsSheet({
           {appearanceSection !== undefined ? (
             <>
               {appearanceSection}
-              {feedbackSlot}
+              {feedbackSlot !== undefined ? (
+                feedbackSlot
+              ) : defaultFeedbackRow ? (
+                <SettingsSection>{defaultFeedbackRow}</SettingsSection>
+              ) : null}
             </>
           ) : (
             <SettingsSection>
@@ -587,20 +608,10 @@ export function SettingsSheet({
                     {feedbackSlot}
                   </>
                 ) : null
-              ) : feedback ? (
+              ) : defaultFeedbackRow ? (
                 <>
                   <Separator />
-                  <SettingsRow
-                    label="Report bug or feedback"
-                    trailing={
-                      <span aria-hidden="true" className="text-muted-foreground">
-                        ›
-                      </span>
-                    }
-                    onHaptic={onRowHaptic}
-                    hapticsEnabled={hapticsEnabled}
-                    onClick={() => setReporting(true)}
-                  />
+                  {defaultFeedbackRow}
                 </>
               ) : null}
             </SettingsSection>
