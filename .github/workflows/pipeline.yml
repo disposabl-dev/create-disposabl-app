@@ -2,7 +2,7 @@ name: Pipeline
 
 on:
   pull_request:
-    paths-ignore: ['**/README.md']
+    paths-ignore: ['README.md', 'apps/*/README.md', 'packages/*/README.md']
   push:
     branches: [main]
     tags: ['macos-v*']

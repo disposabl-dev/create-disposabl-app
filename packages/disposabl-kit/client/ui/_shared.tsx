@@ -45,7 +45,7 @@ export function UserBadge({ label, subtitle, initialsSource, inline = false, cla
   }
   const initials = (initialsSource ?? label) ? (initialsSource ?? label).slice(0, 2).toUpperCase() : '?'
   return (
-    <div className={cn('flex min-w-0 flex-1 items-center gap-3', className)}>
+    <div className={cn('flex min-w-0 items-center gap-3', className)}>
       <Avatar><AvatarFallback className="bg-primary font-semibold text-primary-foreground">{initials}</AvatarFallback></Avatar>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-sm font-semibold text-foreground">{label}</span>

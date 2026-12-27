@@ -23,7 +23,7 @@ function ProfileCard({ label: accountLabel, signedIn, onOpen }: { label?: string
   return (
     <Card className="p-0">
       <Button variant="ghost" className="flex min-h-[72px] w-full items-center justify-between gap-3.5 rounded-xl px-4 py-3 text-left sm:min-h-[72px]" onClick={onOpen}>
-        <UserBadge label={signedIn ? (accountLabel ?? 'Account') : 'Sign in or create account'} subtitle={signedIn ? 'Manage your account' : 'Sync your data across devices'} initialsSource={accountLabel ?? ''} />
+        <UserBadge className="flex-1" label={signedIn ? (accountLabel ?? 'Account') : 'Sign in or create account'} subtitle={signedIn ? 'Manage your account' : 'Sync your data across devices'} initialsSource={accountLabel ?? ''} />
         <span aria-hidden="true" className="text-base text-muted-foreground">›</span>
       </Button>
     </Card>

@@ -3,8 +3,8 @@ import type { PushTransport } from './push'
 
 const STORAGE_KEY = 'disposabl.push.installation', SW_PATH = '/notifications.web.js', SW_SCOPE = '/_notifications/'
 const seenOpens = new Set<string>()
-const postToActive = (message: unknown) =>
-  navigator.serviceWorker?.getRegistration(SW_SCOPE).then((reg) => { if (reg?.scope === location.origin + SW_SCOPE) reg.active?.postMessage(message) })
+const postToActive = (message: unknown, canPost?: () => boolean) =>
+  navigator.serviceWorker?.getRegistration(SW_SCOPE).then((reg) => { if ((!canPost || canPost()) && reg?.scope === location.origin + SW_SCOPE) reg.active?.postMessage(message) })
 
 export async function installation() {
   const saved = localStorage.getItem(STORAGE_KEY)
@@ -59,7 +59,7 @@ export const transport: (client: PushClient, environment?: 'sandbox' | 'producti
       open(event.data.id, undefined, event.data.action, event.data.deliveryId)
     }
     navigator.serviceWorker?.addEventListener('message', handler)
-    void postToActive({ type: 'push-ready' })?.catch((error) => { if (!disposed) onError(error) })
+    void postToActive({ type: 'push-ready' }, () => !disposed)?.catch((error) => { if (!disposed) onError(error) })
     return () => { disposed = true; navigator.serviceWorker?.removeEventListener('message', handler) }
   },
 })

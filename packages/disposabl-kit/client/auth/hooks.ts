@@ -50,7 +50,7 @@ export function useCredentialsForm({ mode, onSubmit, waiting, unavailable }: { m
 }
 
 export function useDeleteAccount(deleteAccountMutation?: DeleteAccountMutation) {
-  const mutationRef = deleteAccountMutation ?? useDeleteAccountMutation(), convex = useConvex(), { signOut } = useAuthActions()
+  const defaultMutation = useDeleteAccountMutation(), mutationRef = deleteAccountMutation ?? defaultMutation, convex = useConvex(), { signOut } = useAuthActions()
   const [confirming, setConfirming] = useState(false), { pending, error, setError, run } = useAsync(), available = !!mutationRef
   return {
     available, confirming, pending, error,
@@ -95,7 +95,7 @@ export function useAccount(api: AuthApi, options?: { deleteAccount?: DeleteAccou
 }
 
 export function useMobileSocialAuth(api: AuthApi, config?: ProvidersConfig, mobileCallbackOverride?: string): Social {
-  const mobileCallback = mobileCallbackOverride ?? useAuthClientConfig().mobileCallback
+  const { mobileCallback: defaultMobileCallback } = useAuthClientConfig(), mobileCallback = mobileCallbackOverride ?? defaultMobileCallback
   const startGoogle = useMutation(api.startSignInWithGoogle), startApple = useMutation(api.startSignInWithApple)
   const finishGoogle = useMutation(api.completeSignInWithGoogle), finishApple = useMutation(api.completeSignInWithApple)
   const { setSession } = useAuthActions(), supported = typeof One.Browser?.openAuthSession === 'function' && !!mobileCallback
@@ -168,7 +168,7 @@ export function useDesktopSignIn({ api, loading, config }: { api: AuthApi; loadi
 }
 
 export function usePurchases(billingEnabledOverride?: boolean) {
-  const enabled = (billingEnabledOverride ?? useAuthClientConfig().billingEnabled) && One.platform === 'ios'
+  const { billingEnabled: defaultBillingEnabled } = useAuthClientConfig(), enabled = (billingEnabledOverride ?? defaultBillingEnabled) && One.platform === 'ios'
   const [plan, setPlan] = useState<string>(), [notice, setNotice] = useState<string>(), [pending, setPending] = useState(false)
   const refresh = async (restore = false) => {
     if (!enabled) return
