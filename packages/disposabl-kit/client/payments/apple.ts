@@ -10,93 +10,45 @@ export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
   async function deliver(item: Transaction, events: StoreEvents, finish = true) {
     const product = catalog.storeProductFor(item.productId)
     if (!product) return
-    // The purchase sheet, listener, and unfinished queue can report the same sale.
     const pending = inFlight.get(item.id)
     if (pending) return pending
-    const verified = events.deliver({
-      store: 'apple',
-      token: item.id,
-      subscription: isSubscription(product),
-    })
-    if (!finish) {
-      inFlight.set(item.id, verified)
-      try {
-        await verified
-      } finally {
-        inFlight.delete(item.id)
-      }
-      return
-    }
-    const delivery = verified.then(() => One.Purchases.finishTransaction(item.id))
-    inFlight.set(item.id, delivery)
-    try {
-      await delivery
-    } finally {
-      inFlight.delete(item.id)
-    }
+    const verified = events.deliver({ store: 'apple', token: item.id, subscription: isSubscription(product) })
+    const work = finish ? verified.then(() => One.Purchases.finishTransaction(item.id)) : verified
+    inFlight.set(item.id, work)
+    try { await work } finally { inFlight.delete(item.id) }
   }
 
   return {
     id: 'apple',
     listen(events) {
       let active = true
-      const remove = One.Purchases.addTransactionListener((update) => {
-        if (active && update.status === 'verified' && update.transaction) {
-          void deliver(update.transaction, events).catch((err) => {
-            if (active) events.fail(err)
-          })
-        }
+      const onErr = (err: unknown) => { if (active) events.fail(err) }
+      const remove = One.Purchases.addTransactionListener((u) => {
+        if (active && u.status === 'verified' && u.transaction) void deliver(u.transaction, events).catch(onErr)
       })
       void One.Purchases.getUnfinishedTransactions()
-        .then(async (items) => {
-          for (const item of items) {
-            if (!active) return
-            await deliver(item, events).catch((err) => {
-              if (active) events.fail(err)
-            })
-          }
-        })
-        .catch((err) => {
-          if (active) events.fail(err)
-        })
-      return () => {
-        active = false
-        remove()
-      }
+        .then(async (items) => { for (const item of items) { if (!active) return; await deliver(item, events).catch(onErr) } })
+        .catch(onErr)
+      return () => { active = false; remove() }
     },
     async load() {
       const available = await One.Purchases.getProducts(catalog.products.map((p) => p.id))
-      return Object.fromEntries(available.map((item) => [item.id, { price: item.displayPrice }]))
+      return Object.fromEntries(available.map((i) => [i.id, { price: i.displayPrice }]))
     },
     async buy(product, _offer, account, events) {
-      const result = await One.Purchases.purchase(product.id, account)
-      if (result.status === 'cancelled') return events.cancel()
-      if (result.status === 'pending') return events.pending()
-      if (!result.transaction) return events.fail()
-      await deliver(result.transaction, events)
+      const res = await One.Purchases.purchase(product.id, account)
+      if (res.status === 'cancelled') return events.cancel()
+      if (res.status === 'pending') return events.pending()
+      if (!res.transaction) return events.fail()
+      await deliver(res.transaction, events)
     },
     async restore(events) {
       await One.Purchases.sync()
       const owned = await One.Purchases.getCurrentEntitlements()
       const unfinished = await One.Purchases.getUnfinishedTransactions()
-      const pending = new Set(unfinished.map((item) => item.id))
-      // Restore subscriptions before consumable top-ups. An active entitlement
-      // can already be finished, or it can also appear in the unfinished queue.
-      for (const item of owned) {
-        try {
-          await deliver(item, events, pending.delete(item.id))
-        } catch (error) {
-          events.fail(error)
-        }
-      }
-      for (const item of unfinished) {
-        if (!pending.has(item.id)) continue
-        try {
-          await deliver(item, events, true)
-        } catch (error) {
-          events.fail(error)
-        }
-      }
+      const pending = new Set(unfinished.map((i) => i.id))
+      for (const item of owned) try { await deliver(item, events, pending.delete(item.id)) } catch (e) { events.fail(e) }
+      for (const item of unfinished) if (pending.has(item.id)) try { await deliver(item, events, true) } catch (e) { events.fail(e) }
     },
     manage: () => One.Purchases.showManageSubscriptions(),
   }

@@ -10,9 +10,8 @@ const TRANSPILERS = new Map();
 
 function scanModule(filePath, source) {
   const ext = extname(filePath).toLowerCase();
-  const loader = ext === ".tsx" ? "tsx" : ext === ".jsx" ? "jsx" : ext === ".ts" || ext === ".mts" || ext === ".cts" ? "ts" : "js";
-  let t = TRANSPILERS.get(loader);
-  if (!t) TRANSPILERS.set(loader, (t = new Bun.Transpiler({ loader })));
+  const loader = ext === ".tsx" ? "tsx" : ext === ".jsx" ? "jsx" : [".ts", ".mts", ".cts"].includes(ext) ? "ts" : "js";
+  const t = TRANSPILERS.get(loader) ?? TRANSPILERS.set(loader, new Bun.Transpiler({ loader })).get(loader);
   const { exports, imports } = t.scan(source);
   return { exports: new Set(exports), imports: imports.filter((i) => i.kind !== "internal").map((i) => i.path) };
 }
@@ -46,9 +45,8 @@ export function resolveMcpUiFile(appDir, target, slug) {
 }
 
 function findForbiddenImportChain(entryFile, maxFiles = 200) {
-  const visited = new Set([entryFile]);
-  const queue = [{ file: entryFile, chain: [basename(entryFile)] }];
-  while (queue.length > 0 && visited.size <= maxFiles) {
+  const visited = new Set([entryFile]), queue = [{ file: entryFile, chain: [basename(entryFile)] }];
+  while (queue.length && visited.size <= maxFiles) {
     const { file, chain } = queue.shift();
     let scanned;
     try { scanned = scanModule(file, readFileSync(file, "utf8")); } catch { continue; }
@@ -57,9 +55,7 @@ function findForbiddenImportChain(entryFile, maxFiles = 200) {
       if (!spec.startsWith(".")) continue;
       const base = resolve(dirname(file), spec);
       const next = LOCAL_SUFFIXES.map((s) => `${base}${s}`).find((c) => existsSync(c) && /\.(?:tsx?|jsx?|mjs|cjs)$/.test(c));
-      if (!next || visited.has(next)) continue;
-      visited.add(next);
-      queue.push({ file: next, chain: [...chain, basename(next)] });
+      if (next && !visited.has(next)) { visited.add(next); queue.push({ file: next, chain: [...chain, basename(next)] }); }
     }
   }
   return null;
@@ -73,53 +69,39 @@ export function validateMcpUiTarget({ appDir, rawTarget, exportName }) {
   if (!resolved) {
     const dir = resolve(appDir, dirname(normalized.target.startsWith("components/") ? normalized.target : `components/${normalized.target}`));
     let hint = "";
-    if (existsSync(dir)) {
-      try {
-        const relDir = relative(appDir, dir).replaceAll("\\", "/");
-        const nearby = readdirSync(dir).filter((f) => /\.(?:web\.)?tsx$/.test(f)).map((f) => `${relDir ? `${relDir}/` : ""}${f.replace(/(?:\.web)?\.tsx$/, "")}`).sort().slice(0, 5);
-        if (nearby.length) hint = ` Available in that folder: ${nearby.join(", ")}.`;
-      } catch { /* ignore */ }
-    }
+    try {
+      const relDir = relative(appDir, dir).replaceAll("\\", "/");
+      const nearby = existsSync(dir) ? readdirSync(dir).filter((f) => /\.(?:web\.)?tsx$/.test(f)).map((f) => `${relDir ? `${relDir}/` : ""}${f.replace(/(?:\.web)?\.tsx$/, "")}`).sort().slice(0, 5) : [];
+      if (nearby.length) hint = ` Available in that folder: ${nearby.join(", ")}.`;
+    } catch { /* ignore */ }
     return [`MCP App ui target "${rawTarget}" was not found under apps/app/${normalized.target}.tsx (or apps/app/components/${normalized.target}.tsx).${hint}`];
   }
-
   const relFile = relative(appDir, resolved.filePath).replaceAll("\\", "/");
   let source;
   try { source = readFileSync(resolved.filePath, "utf8"); } catch (err) { return [`Unable to read MCP App component "apps/app/${relFile}": ${err.message}`]; }
 
   const errors = [];
   if (resolved.mode === "auto-component") {
-    const stem = basename(resolved.filePath).replace(/(\.web)?\.tsx?$/i, "");
-    const { exports } = scanModule(resolved.filePath, source);
-    if (exportName && !exports.has(exportName)) {
-      errors.push(`MCP App component "apps/app/${relFile}" does not export "${exportName}" (found exports: ${[...exports].join(", ") || "none"}).`);
-    } else if (!exportName && !exports.has("default") && !exports.has(stem) && ![...exports].some((n) => /^[A-Z]/.test(n))) {
+    const stem = basename(resolved.filePath).replace(/(\.web)?\.tsx?$/i, ""), { exports } = scanModule(resolved.filePath, source);
+    if (exportName && !exports.has(exportName)) errors.push(`MCP App component "apps/app/${relFile}" does not export "${exportName}" (found exports: ${[...exports].join(", ") || "none"}).`);
+    else if (!exportName && !exports.has("default") && !exports.has(stem) && ![...exports].some((n) => /^[A-Z]/.test(n))) {
       errors.push(`MCP App target "apps/app/${relFile}" has no React component export (expected default export, "${stem}", or a PascalCase component export).`);
     }
   }
-
   const forbidden = findForbiddenImportChain(resolved.filePath);
-  if (forbidden) {
-    errors.push(`MCP App component "apps/app/${relFile}" depends on "${forbidden[forbidden.length - 1]}" (${forbidden.join(" → ")}), which cannot run inside a sandboxed MCP iframe without ConvexProvider. Use a shared *View component reading useMcpApp() from "@disposabl/kit/client/mcp".`);
-  }
+  if (forbidden) errors.push(`MCP App component "apps/app/${relFile}" depends on "${forbidden[forbidden.length - 1]}" (${forbidden.join(" → ")}), which cannot run inside a sandboxed MCP iframe without ConvexProvider. Use a shared *View component reading useMcpApp() from "@disposabl/kit/client/mcp".`);
   return errors;
 }
 
-const getProp = (obj, key) =>
-  obj?.type === "ObjectExpression"
-    ? obj.properties.find((p) => p.type === "Property" && !p.computed && ((p.key.type === "Identifier" && p.key.name === key) || (p.key.type === "Literal" && p.key.value === key))) ?? null
-    : null;
-const readString = (n) =>
-  n?.type === "Literal" && typeof n.value === "string" ? n.value : n?.type === "TemplateLiteral" && n.expressions.length === 0 ? (n.quasis[0]?.value?.cooked ?? null) : null;
-const isMcpEnabled = (p) =>
-  !p ? false : p.value.type === "Literal" ? p.value.value === true : p.value.type === "ObjectExpression" ? ((m) => (m ? (m.value.type === "Literal" ? m.value.value === true : true) : false))(getProp(p.value, "mcp")) : true;
-const isBuilderCall = (c) =>
-  (c.type === "Identifier" && BUILDERS.has(c.name)) || (c.type === "MemberExpression" && !c.computed && c.property.type === "Identifier" && BUILDERS.has(c.property.name));
+const getProp = (obj, key) => obj?.type === "ObjectExpression" ? obj.properties.find((p) => p.type === "Property" && !p.computed && ((p.key.type === "Identifier" && p.key.name === key) || (p.key.type === "Literal" && p.key.value === key))) ?? null : null;
+const readString = (n) => n?.type === "Literal" && typeof n.value === "string" ? n.value : n?.type === "TemplateLiteral" && !n.expressions.length ? (n.quasis[0]?.value?.cooked ?? null) : null;
+const isMcpEnabled = (p) => !p ? false : p.value.type === "Literal" ? p.value.value === true : p.value.type === "ObjectExpression" ? ((m) => (m ? (m.value.type === "Literal" ? m.value.value === true : true) : false))(getProp(p.value, "mcp")) : true;
+const isBuilderCall = (c) => (c.type === "Identifier" && BUILDERS.has(c.name)) || (c.type === "MemberExpression" && !c.computed && c.property.type === "Identifier" && BUILDERS.has(c.property.name));
 
 function findAppDir(filename) {
   for (let dir = dirname(resolve(filename)), i = 0; i < 10; i++) {
-    const candidate = join(dir, "apps/app");
-    if (existsSync(candidate)) return candidate;
+    const c = join(dir, "apps/app");
+    if (existsSync(c)) return c;
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
@@ -137,41 +119,21 @@ export const disposablMcpUiPlugin = {
         const appDir = filename && filename !== "<input>" ? findAppDir(filename) : null;
         return {
           CallExpression(node) {
-            if (!isBuilderCall(node.callee)) return;
-            const arg = node.arguments[0];
-            const uiProp = getProp(arg, "ui");
+            const arg = isBuilderCall(node.callee) ? node.arguments[0] : null, uiProp = getProp(arg, "ui");
             if (!uiProp) return;
-            if (!isMcpEnabled(getProp(arg, "platforms"))) {
-              context.report({ node: uiProp, message: 'Cannot set `ui` without enabling MCP (`platforms: true` or `platforms: { mcp: true }`).' });
-              return;
-            }
-            let rawTarget = readString(uiProp.value);
-            let reportNode = uiProp.value;
-            let exportName;
+            if (!isMcpEnabled(getProp(arg, "platforms"))) return context.report({ node: uiProp, message: 'Cannot set `ui` without enabling MCP (`platforms: true` or `platforms: { mcp: true }`).' });
+            let rawTarget = readString(uiProp.value), reportNode = uiProp.value, exportName;
             if (rawTarget === null) {
-              if (uiProp.value.type !== "ObjectExpression") {
-                context.report({ node: uiProp.value, message: 'MCP `ui` must be a static component path string (e.g. `ui: "components/apps/AppsListView"`) or an object with `{ component: "..." }`.' });
-                return;
-              }
+              if (uiProp.value.type !== "ObjectExpression") return context.report({ node: uiProp.value, message: 'MCP `ui` must be a static component path string (e.g. `ui: "components/apps/AppsListView"`) or an object with `{ component: "..." }`.' });
               const compProp = getProp(uiProp.value, "component") ?? getProp(uiProp.value, "resource");
-              if (!compProp) {
-                context.report({ node: uiProp.value, message: 'MCP `ui` object must specify a `component` path (e.g. `ui: { component: "components/apps/AppsListView" }`).' });
-                return;
-              }
+              if (!compProp) return context.report({ node: uiProp.value, message: 'MCP `ui` object must specify a `component` path (e.g. `ui: { component: "components/apps/AppsListView" }`).' });
               rawTarget = readString(compProp.value);
-              if (rawTarget === null) {
-                context.report({ node: compProp.value, message: "MCP `ui.component` must be a static string literal so it can be validated and bundled at build time." });
-                return;
-              }
+              if (rawTarget === null) return context.report({ node: compProp.value, message: "MCP `ui.component` must be a static string literal so it can be validated and bundled at build time." });
               reportNode = compProp.value;
               const exportProp = getProp(uiProp.value, "export");
               if (exportProp) {
-                const expStr = readString(exportProp.value)?.trim();
-                if (!expStr) {
-                  context.report({ node: exportProp.value, message: "MCP `ui.export` must be a non-empty static string literal." });
-                  return;
-                }
-                exportName = expStr;
+                exportName = readString(exportProp.value)?.trim();
+                if (!exportName) return context.report({ node: exportProp.value, message: "MCP `ui.export` must be a non-empty static string literal." });
               }
             }
             if (appDir) for (const message of validateMcpUiTarget({ appDir, rawTarget, exportName })) context.report({ node: reportNode, message });

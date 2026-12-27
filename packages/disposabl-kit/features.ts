@@ -1,32 +1,16 @@
 export type DisposablProject = {
-  name: string
-  id: string
-  androidId?: string
-  macosId?: string
-  version?: string
-  scheme: string
-  platforms?: readonly string[]
-  features?: readonly string[]
-  developerName?: string
-  supportEmail?: string
-  [key: string]: unknown
+  name: string; id: string; androidId?: string; macosId?: string; version?: string; scheme: string;
+  platforms?: readonly string[]; features?: readonly string[]; developerName?: string; supportEmail?: string;
+  [key: string]: unknown;
 }
 
 export type DisposablFeatures = {
-  project: DisposablProject
-  apiEnabled: boolean
-  notificationsEnabled: boolean
-  paymentsEnabled: boolean
-  authenticationEnabled: boolean
-  billingEnabled: boolean
-  mobileCallback: string
-  iosBundleId: string
-  androidApplicationId: string
-  macosBundleId: string
-  appVersion: string
-  developerName: string
-  supportEmail?: string
+  project: DisposablProject; apiEnabled: boolean; notificationsEnabled: boolean; paymentsEnabled: boolean;
+  authenticationEnabled: boolean; billingEnabled: boolean; mobileCallback: string; iosBundleId: string;
+  androidApplicationId: string; macosBundleId: string; appVersion: string; developerName: string; supportEmail?: string;
 }
+
+const str = (v: unknown, fb: string) => (typeof v === 'string' && v ? v : fb)
 
 export function resolveFeatures(project: DisposablProject): DisposablFeatures {
   const features = Array.isArray(project.features) ? project.features : []
@@ -41,19 +25,10 @@ export function resolveFeatures(project: DisposablProject): DisposablFeatures {
     billingEnabled: paymentsEnabled || features.includes('billing'),
     mobileCallback: project.scheme.toLowerCase() + '://auth/callback',
     iosBundleId: project.id,
-    androidApplicationId:
-      typeof project.androidId === 'string' && project.androidId ? project.androidId : project.id,
-    macosBundleId:
-      typeof project.macosId === 'string' && project.macosId ? project.macosId : project.id,
-    appVersion:
-      typeof project.version === 'string' && project.version ? project.version : '1.0.0',
-    developerName:
-      typeof project.developerName === 'string' && project.developerName
-        ? project.developerName
-        : project.name,
-    supportEmail:
-      typeof project.supportEmail === 'string' && project.supportEmail
-        ? project.supportEmail
-        : undefined,
+    androidApplicationId: str(project.androidId, project.id),
+    macosBundleId: str(project.macosId, project.id),
+    appVersion: str(project.version, '1.0.0'),
+    developerName: str(project.developerName, project.name),
+    supportEmail: typeof project.supportEmail === 'string' && project.supportEmail ? project.supportEmail : undefined,
   }
 }

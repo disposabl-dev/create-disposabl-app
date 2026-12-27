@@ -13,19 +13,9 @@ export default defineConfig([
   {
     files,
     extends: [js.configs.recommended, ...ts.configs["flat/recommended-type-checked"]],
-    languageOptions: {
-      globals: { ...globals.browser, ...globals.node },
-      parserOptions: { project: true },
-    },
+    languageOptions: { globals: { ...globals.browser, ...globals.node }, parserOptions: { project: true } },
     rules: {
-      "@typescript-eslint/no-unused-vars": [
-        "warn",
-        {
-          varsIgnorePattern: "^_",
-          argsIgnorePattern: "^_",
-        },
-      ],
-
+      "@typescript-eslint/no-unused-vars": ["warn", { varsIgnorePattern: "^_", argsIgnorePattern: "^_" }],
       "@typescript-eslint/ban-ts-comment": "error",
       "@typescript-eslint/no-explicit-any": "off",
       "@typescript-eslint/no-unsafe-argument": "off",
@@ -37,34 +27,9 @@ export default defineConfig([
     },
   },
   ...convexPlugin.configs.recommended.map((config) => ({ ...config, files })),
-  {
-    files,
-    ...machines.configs.recommended,
-  },
-  {
-    files: ["convex/**/*.ts"],
-    plugins: { disposabl: disposablMcpUiPlugin },
-    rules: {
-      "disposabl/valid-mcp-ui": "error",
-    },
-  },
-  {
-    files: ["convex/machines.ts"],
-    rules: {
-      "machines/no-brand-bypass": ["error", { deliverEvent: false }],
-    },
-  },
-  {
-    files: ["server/files/**/*.ts"],
-    rules: {
-      "machines/no-direct-state-writes": "off",
-      "machines/no-optional-on-machine-tables": "off",
-    },
-  },
-  {
-    files: ["**/*.test.ts"],
-    rules: {
-      "machines/no-brand-bypass": "off",
-    },
-  },
+  { files, ...machines.configs.recommended },
+  { files: ["convex/**/*.ts"], plugins: { disposabl: disposablMcpUiPlugin }, rules: { "disposabl/valid-mcp-ui": "error" } },
+  { files: ["convex/machines.ts"], rules: { "machines/no-brand-bypass": ["error", { deliverEvent: false }] } },
+  { files: ["server/files/**/*.ts"], rules: { "machines/no-direct-state-writes": "off", "machines/no-optional-on-machine-tables": "off" } },
+  { files: ["**/*.test.ts"], rules: { "machines/no-brand-bypass": "off" } },
 ]);

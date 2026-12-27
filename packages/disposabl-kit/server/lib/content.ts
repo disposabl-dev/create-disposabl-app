@@ -3,83 +3,66 @@ export type StaticAssetServe = (
   contentType: string,
   opts?: { varyAccept?: boolean; cors?: boolean },
 ) => Promise<Response | null>;
-
-type Format = "html" | "markdown" | "json";
+export type ContentFormat = "html" | "markdown" | "json";
 
 const SAFE_SLUG = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/;
-const MIME: Record<Format, string> = {
+export const MIME: Record<ContentFormat, string> = {
   html: "text/html; charset=utf-8",
   markdown: "text/markdown; charset=utf-8",
   json: "application/json; charset=utf-8",
 };
-const EXT: Record<Format, string> = { html: "html", markdown: "md", json: "json" };
-const notFound = () => new Response("Not Found", { status: 404 });
+export const EXT: Record<ContentFormat, string> = { html: "html", markdown: "md", json: "json" };
+export const notFound = () => new Response("Not Found", { status: 404 });
 
-export function negotiateFormat(accept: string | null, allowJson: boolean): Format {
+export function negotiateFormat(accept: string | null, allowJson: boolean): ContentFormat {
   const lower = (accept ?? "").toLowerCase();
   if (!lower || lower.includes("text/html") || lower.includes("application/xhtml+xml")) return "html";
-  if (allowJson && (lower.includes("application/json") || lower.includes("application/vnd.oai.openapi+json"))) {
-    return "json";
-  }
+  if (allowJson && (lower.includes("application/json") || lower.includes("application/vnd.oai.openapi+json"))) return "json";
   if (lower.includes("text/markdown") || lower.includes("text/x-markdown")) return "markdown";
   return lower.includes("text/plain") && !lower.includes("*/*") ? "markdown" : "html";
 }
 
-export async function resolveOpenApiStaticRoute(
-  pathname: string,
-  accept: string | null,
-  serve: StaticAssetServe,
-): Promise<Response> {
+const serveOr404 = async (serve: StaticAssetServe, path: string, type: string, opts?: { varyAccept?: boolean; cors?: boolean }) =>
+  (await serve(path, type, opts)) ?? notFound();
+
+export function resolveOpenApiStaticRoute(pathname: string, accept: string | null, serve: StaticAssetServe): Promise<Response> {
   const clean = pathname.replace(/\/+$/, "") || "/openapi";
-  if (clean === "/openapi.json") return (await serve("/openapi.json", MIME.json, { cors: true })) ?? notFound();
-  if (clean === "/openapi.md") return (await serve("/openapi.md", MIME.markdown, { cors: true })) ?? notFound();
-  if (clean === "/openapi.html") return (await serve("/openapi.html", MIME.html)) ?? notFound();
-  if (clean !== "/openapi") return notFound();
+  const exact: Record<string, [string, { cors?: boolean }?]> = {
+    "/openapi.json": [MIME.json, { cors: true }],
+    "/openapi.md": [MIME.markdown, { cors: true }],
+    "/openapi.html": [MIME.html],
+  };
+  if (Object.hasOwn(exact, clean)) return serveOr404(serve, clean, exact[clean][0], exact[clean][1]);
+  if (clean !== "/openapi") return Promise.resolve(notFound());
   const fmt = negotiateFormat(accept, true);
-  return (await serve(`/openapi.${EXT[fmt]}`, MIME[fmt], { varyAccept: true, cors: fmt !== "html" })) ?? notFound();
+  return serveOr404(serve, `/openapi.${EXT[fmt]}`, MIME[fmt], { varyAccept: true, cors: fmt !== "html" });
 }
 
-export async function resolveSectionStaticRoute(
-  base: "/docs" | "/blog",
-  pathname: string,
-  accept: string | null,
-  serve: StaticAssetServe,
-): Promise<Response> {
+export function resolveSectionStaticRoute(base: "/docs" | "/blog", pathname: string, accept: string | null, serve: StaticAssetServe): Promise<Response> {
   const clean = pathname.replace(/\/+$/, "") || base;
   const isBlog = base === "/blog";
-
-  if (isBlog && clean === "/blog/rss.xml") {
-    return (await serve("/blog/rss.xml", "application/rss+xml; charset=utf-8", { cors: true })) ?? notFound();
-  }
-  if (!isBlog && clean === "/docs/search-index.json") {
-    return (await serve("/docs/search-index.json", MIME.json, { cors: true })) ?? notFound();
-  }
-  if (isBlog && clean === "/blog.json") {
-    return (await serve("/blog.json", MIME.json, { cors: true })) ?? notFound();
-  }
-  if (clean === `${base}.md`) return (await serve(`${base}.md`, MIME.markdown, { cors: true })) ?? notFound();
-  if (clean === `${base}.html`) return (await serve(`${base}.html`, MIME.html)) ?? notFound();
+  const exact: Record<string, [string, { cors?: boolean }?]> = {
+    [`${base}.md`]: [MIME.markdown, { cors: true }],
+    [`${base}.html`]: [MIME.html],
+    ...(isBlog
+      ? { "/blog/rss.xml": ["application/rss+xml; charset=utf-8", { cors: true }], "/blog.json": [MIME.json, { cors: true }] }
+      : { "/docs/search-index.json": [MIME.json, { cors: true }] }),
+  };
+  if (Object.hasOwn(exact, clean)) return serveOr404(serve, clean, exact[clean][0], exact[clean][1]);
   if (clean === base) {
     const fmt = negotiateFormat(accept, isBlog);
-    return (await serve(`${base}.${EXT[fmt]}`, MIME[fmt], { varyAccept: true, cors: fmt !== "html" })) ?? notFound();
+    return serveOr404(serve, `${base}.${EXT[fmt]}`, MIME[fmt], { varyAccept: true, cors: fmt !== "html" });
   }
-
   const prefix = `${base}/`;
-  if (!clean.startsWith(prefix)) return notFound();
-  const rest = clean.slice(prefix.length);
-  if (!rest || rest.includes("..") || !SAFE_SLUG.test(rest)) return notFound();
-  if (rest.endsWith(".md")) return (await serve(`${prefix}${rest}`, MIME.markdown, { cors: true })) ?? notFound();
-  if (rest.endsWith(".html")) return (await serve(`${prefix}${rest}`, MIME.html)) ?? notFound();
-
+  const rest = clean.startsWith(prefix) ? clean.slice(prefix.length) : "";
+  if (!rest || rest.includes("..") || !SAFE_SLUG.test(rest)) return Promise.resolve(notFound());
+  if (rest.endsWith(".md")) return serveOr404(serve, `${prefix}${rest}`, MIME.markdown, { cors: true });
+  if (rest.endsWith(".html")) return serveOr404(serve, `${prefix}${rest}`, MIME.html);
   const fmt = negotiateFormat(accept, false);
-  return (
-    (await serve(`${prefix}${rest}.${EXT[fmt]}`, MIME[fmt], { varyAccept: true, cors: fmt === "markdown" })) ??
-    notFound()
-  );
+  return serveOr404(serve, `${prefix}${rest}.${EXT[fmt]}`, MIME[fmt], { varyAccept: true, cors: fmt === "markdown" });
 }
 
 export const resolveDocsStaticRoute = (pathname: string, accept: string | null, serve: StaticAssetServe) =>
   resolveSectionStaticRoute("/docs", pathname, accept, serve);
-
 export const resolveBlogStaticRoute = (pathname: string, accept: string | null, serve: StaticAssetServe) =>
   resolveSectionStaticRoute("/blog", pathname, accept, serve);

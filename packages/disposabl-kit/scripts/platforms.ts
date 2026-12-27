@@ -1,312 +1,136 @@
-import { existsSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, watch } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { exposed } from "../server/lib/functions";
+import { readJson, writeAtomic } from "./_util";
 import { buildOpenApiSpec } from "./openapi-build";
 import {
-  buildPlatformSpec,
-  detectBreakingChanges,
-  extractExposedOperations,
-  formatBreakingReport,
-  isBreakingOverrideEnabled,
-  PLATFORM_SPEC_FILE,
-  toPlatformContract,
-  type CliPackageInput,
-  type PlatformContract,
-  type PlatformSpec,
-  type ProjectConfigInput,
+  buildPlatformSpec, detectBreakingChanges, extractExposedOperations, formatBreakingReport,
+  isBreakingOverrideEnabled, PLATFORM_SPEC_FILE, toPlatformContract,
+  type CliPackageInput, type PlatformContract, type PlatformSpec, type ProjectConfigInput,
 } from "./platform-contract";
 import { verifyMcpUiEntries } from "./verify-mcp-apps";
 
-const backend = process.cwd();
-const root = resolve(backend, "../..");
-const convex = join(backend, "convex");
-const moduleMapPath = join(backend, "platforms.generated.ts");
-const specPath = join(backend, PLATFORM_SPEC_FILE);
-const legacyContractPath = join(backend, "platforms.contract.json");
-const cliDir = resolve(backend, "../cli");
+const backend = process.cwd(), root = resolve(backend, "../.."), convex = join(backend, "convex");
+const moduleMapPath = join(backend, "platforms.generated.ts"), specPath = join(backend, PLATFORM_SPEC_FILE);
+const legacyContractPath = join(backend, "platforms.contract.json"), cliDir = resolve(backend, "../cli");
 const files = new Bun.Glob("**/*.{ts,tsx,mts,cts}");
-const ts = new Bun.Transpiler({ loader: "ts" });
-const tsx = new Bun.Transpiler({ loader: "tsx" });
+const ts = new Bun.Transpiler({ loader: "ts" }), tsx = new Bun.Transpiler({ loader: "tsx" });
+const modulePath = (file: string) => file.replaceAll(sep, "/");
 
-function modulePath(file: string) {
-  return file.replaceAll(sep, "/");
-}
-
-function readJson<T>(file: string): T {
-  return JSON.parse(readFileSync(file, "utf8")) as T;
-}
-
-function writeAtomic(file: string, content: string) {
-  if (existsSync(file) && readFileSync(file, "utf8") === content) return;
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, content);
-  renameSync(temporary, file);
-}
-
-// Match Convex's TypeScript entry points. Nested components have their own API.
 function isModule(file: string) {
   const name = basename(file);
-  if (
-    file.startsWith("_generated/") ||
-    file.startsWith("_deps/") ||
-    file.includes(" ") ||
-    name === "schema.ts" ||
-    name === "http.ts" ||
-    !/^[^.#][^.]*\.[^.]+$/.test(name)
-  )
-    return false;
-  for (let dir = dirname(file); dir !== "."; dir = dirname(dir)) {
-    if (existsSync(join(convex, dir, "convex.config.ts"))) return false;
-  }
-
-  // Convex skips .ts and .tsx scripts without a top-level import or export.
+  if (file.startsWith("_generated/") || file.startsWith("_deps/") || file.includes(" ") || name === "schema.ts" || name === "http.ts" || file === "functions.ts" || !/^[^.#][^.]*\.[^.]+$/.test(name)) return false;
+  for (let dir = dirname(file); dir !== "."; dir = dirname(dir)) if (existsSync(join(convex, dir, "convex.config.ts"))) return false;
   const source = readFileSync(join(convex, file), "utf8");
   if (/\.tsx?$/.test(file) && !/^\s{0,100}(import|export)/m.test(source)) return false;
-
-  // Only import modules using the kit's builders so unrelated Node actions
-  // never enter the HTTP action's bundle.
-  if (file === "functions.ts") return false;
-  const scanner = file.endsWith(".tsx") ? tsx : ts;
-  const imports = scanner.scanImports(source);
-  const usesKitFunctions = imports.some(({ path }) => /^@disposabl\/kit\/server\/lib\/functions(\.js)?$/.test(path));
-  const usesKitPaymentsApi =
-    imports.some(({ path }) => /^@disposabl\/kit\/server\/payments\/api(\.js)?$/.test(path)) &&
-    /\bpaymentsApi\s*\(/.test(source);
-  const usesLocalFunctions =
-    imports.some(({ path }) => /^(\.\.?\/)+functions(\.(?:js|ts))?$/.test(path)) &&
-    /\bplatform\.(internalQuery|internalMutation|internalAction)\b/.test(source);
-  return usesKitFunctions || usesKitPaymentsApi || usesLocalFunctions;
+  const imports = (file.endsWith(".tsx") ? tsx : ts).scanImports(source);
+  return (
+    imports.some(({ path }) => /^@disposabl\/kit\/server\/lib\/functions(\.js)?$/.test(path)) ||
+    (imports.some(({ path }) => /^@disposabl\/kit\/server\/payments\/api(\.js)?$/.test(path)) && /\bpaymentsApi\s*\(/.test(source)) ||
+    (imports.some(({ path }) => /^(\.\.?\/)+functions(\.(?:js|ts))?$/.test(path)) && /\bplatform\.(internalQuery|internalMutation|internalAction)\b/.test(source))
+  );
 }
 
 function writeModuleMap() {
-  const modules = [...files.scanSync({ cwd: convex, dot: true })]
-    .map(modulePath)
-    .filter(isModule)
-    .sort()
-    .map((file) => {
-      const ext = extname(file);
-      const name = file.slice(0, -ext.length);
-      // TypeScript and esbuild need explicit specifiers for .mts and .cts.
-      const suffix = ext === ".mts" ? ".mjs" : ext === ".cts" ? ".cjs" : "";
-      return { name, specifier: `./convex/${name}${suffix}` };
-    });
-  const source = [
+  const modules = [...files.scanSync({ cwd: convex, dot: true })].map(modulePath).filter(isModule).sort().map((file) => {
+    const ext = extname(file), name = file.slice(0, -ext.length);
+    return { name, specifier: `./convex/${name}${ext === ".mts" ? ".mjs" : ext === ".cts" ? ".cjs" : ""}` };
+  });
+  writeAtomic(moduleMapPath, [
     "// Generated by bun run generate:platforms. Do not edit.",
     ...modules.map(({ specifier }, i) => `import * as module${i} from ${JSON.stringify(specifier)};`),
-    "",
-    "export default {",
-    ...modules.map(({ name }, i) => `  ${JSON.stringify(name)}: module${i},`),
-    "};",
-    "",
-  ].join("\n");
-  writeAtomic(moduleMapPath, source);
+    "", "export default {", ...modules.map(({ name }, i) => `  ${JSON.stringify(name)}: module${i},`), "};", "",
+  ].join("\n"));
+}
+
+const toKebab = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2").toLowerCase();
+
+function syncLegacyArtifacts(spec: PlatformSpec) {
+  if (existsSync(legacyContractPath)) writeAtomic(legacyContractPath, JSON.stringify(toPlatformContract(spec.operations), null, 2) + "\n");
+  const legacyOpenApiPath = join(backend, "openapi.generated.json");
+  if (existsSync(legacyOpenApiPath)) writeAtomic(legacyOpenApiPath, JSON.stringify(buildOpenApiSpec(spec.operations, { name: spec.app.name, version: spec.app.version }), null, 2) + "\n");
+  const legacyCliPath = join(backend, "cli.generated.ts");
+  if (existsSync(legacyCliPath)) {
+    const cliConfig = spec.cli ? { name: spec.cli.name, packageName: spec.cli.packageName, bin: spec.cli.bin, private: spec.cli.private } : null;
+    writeAtomic(legacyCliPath, `// Generated by bun run generate:platforms. Do not edit.\nimport type { CliInstallConfig } from "@disposabl/kit/server/lib/install";\n\nexport const cliConfig: CliInstallConfig | null = ${JSON.stringify(cliConfig, null, 2)};\n`);
+  }
+  const legacyCommandsPath = join(cliDir, "commands.generated.json");
+  if (spec.cli && existsSync(legacyCommandsPath)) {
+    const operations = spec.operations.filter((op) => op.platforms.api).map((op) => {
+      const segs = op.path.split("/"), command = segs.map(toKebab);
+      return { path: op.path, name: op.name, command, aliases: segs.map((s, i) => (s === command[i] ? "" : s)), method: op.method, kind: op.kind, destructive: op.destructive, description: op.description, inputSchema: op.inputSchema };
+    });
+    writeAtomic(legacyCommandsPath, JSON.stringify({
+      name: spec.cli.name, bin: spec.cli.bin, scheme: spec.cli.scheme,
+      ...(spec.cli.defaultOrigin ? { defaultOrigin: spec.cli.defaultOrigin } : {}),
+      ...(spec.cli.defaultCloudOrigin ? { defaultCloudOrigin: spec.cli.defaultCloudOrigin } : {}),
+      operations,
+    }, null, 2) + "\n");
+  }
 }
 
 async function emitSpec() {
-  const allowBreaking = isBreakingOverrideEnabled();
-  const hasCli = existsSync(cliDir);
-
-  const imported = (await import(pathToFileURL(moduleMapPath).href)) as {
-    default: Record<string, Record<string, unknown>>;
-  };
-  const modules = imported.default ?? {};
-
+  const allowBreaking = isBreakingOverrideEnabled(), hasCli = existsSync(cliDir);
+  const modules = ((await import(pathToFileURL(moduleMapPath).href)) as { default?: Record<string, Record<string, unknown>> }).default ?? {};
   const uiErrors = verifyMcpUiEntries(backend, modules);
-  if (uiErrors.length > 0) {
-    for (const err of uiErrors) console.error(`✖ ${err}`);
-    process.exit(1);
-  }
+  if (uiErrors.length) { for (const err of uiErrors) console.error(`✖ ${err}`); process.exit(1); }
 
-  const exposedOps = extractExposedOperations(modules, exposed);
-  const projectPath = join(root, "disposabl.json");
-  const project: ProjectConfigInput = existsSync(projectPath) ? readJson(projectPath) : {};
-  const cliPkgPath = join(cliDir, "package.json");
-  const cliPkg: CliPackageInput | null = hasCli && existsSync(cliPkgPath) ? readJson(cliPkgPath) : null;
-  const spec = buildPlatformSpec({ operations: exposedOps, project, cliPkg, hasCli });
+  const spec = buildPlatformSpec({
+    operations: extractExposedOperations(modules, exposed),
+    project: readJson<ProjectConfigInput>(join(root, "disposabl.json")) ?? {},
+    cliPkg: hasCli ? readJson<CliPackageInput>(join(cliDir, "package.json")) : null,
+    hasCli,
+  });
 
-  const baselinePath = existsSync(specPath)
-    ? specPath
-    : existsSync(legacyContractPath)
-      ? legacyContractPath
-      : null;
-
+  const baselinePath = existsSync(specPath) ? specPath : existsSync(legacyContractPath) ? legacyContractPath : null;
   if (baselinePath) {
     let baseline: PlatformContract;
-    try {
-      baseline = readJson<PlatformContract>(baselinePath);
-    } catch (error) {
+    try { baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as PlatformContract; }
+    catch (error) {
       if (!allowBreaking) {
-        const msg = error instanceof Error ? error.message : String(error);
-        console.error(
-          `✖ Failed to parse ${baselinePath}: ${msg}\nRegenerate with \`bun run --cwd packages/backend generate:platforms --allow-breaking\`.`,
-        );
+        console.error(`✖ Failed to parse ${baselinePath}: ${error instanceof Error ? error.message : String(error)}\nRegenerate with \`bun run --cwd packages/backend generate:platforms --allow-breaking\`.`);
         process.exit(1);
       }
       baseline = { version: 1, operations: [] };
     }
-
     const breaking = detectBreakingChanges(baseline, spec, hasCli);
-    if (breaking.length > 0) {
-      if (!allowBreaking) {
-        console.error(formatBreakingReport(breaking, false));
-        process.exit(1);
-      }
+    if (breaking.length) {
+      if (!allowBreaking) { console.error(formatBreakingReport(breaking, false)); process.exit(1); }
       console.warn(formatBreakingReport(breaking, true));
     }
   }
-
   writeAtomic(specPath, JSON.stringify(spec, null, 2) + "\n");
   syncLegacyArtifacts(spec);
 }
 
-function toKebab(segment: string) {
-  return segment
-    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
-    .toLowerCase();
-}
-
-// Keep pre-unification checkouts working when they upgrade @disposabl/kit via ^1.x
-// without migrating their template yet: only refresh legacy files that already exist.
-function syncLegacyArtifacts(spec: PlatformSpec) {
-  if (existsSync(legacyContractPath)) {
-    writeAtomic(legacyContractPath, JSON.stringify(toPlatformContract(spec.operations), null, 2) + "\n");
-  }
-
-  const legacyOpenApiPath = join(backend, "openapi.generated.json");
-  if (existsSync(legacyOpenApiPath)) {
-    const openApi = buildOpenApiSpec(spec.operations, { name: spec.app.name, version: spec.app.version });
-    writeAtomic(legacyOpenApiPath, JSON.stringify(openApi, null, 2) + "\n");
-  }
-
-  const legacyCliGeneratedPath = join(backend, "cli.generated.ts");
-  if (existsSync(legacyCliGeneratedPath)) {
-    const cliConfig = spec.cli
-      ? {
-          name: spec.cli.name,
-          packageName: spec.cli.packageName,
-          bin: spec.cli.bin,
-          private: spec.cli.private,
-        }
-      : null;
-    writeAtomic(
-      legacyCliGeneratedPath,
-      [
-        "// Generated by bun run generate:platforms. Do not edit.",
-        'import type { CliInstallConfig } from "@disposabl/kit/server/lib/install";',
-        "",
-        `export const cliConfig: CliInstallConfig | null = ${JSON.stringify(cliConfig, null, 2)};`,
-        "",
-      ].join("\n"),
-    );
-  }
-
-  const legacyCommandsPath = join(cliDir, "commands.generated.json");
-  if (spec.cli && existsSync(legacyCommandsPath)) {
-    const operations = spec.operations
-      .filter((op) => op.platforms.api)
-      .map((op) => {
-        const segments = op.path.split("/");
-        const command = segments.map(toKebab);
-        const aliases = segments.map((segment, index) => (segment === command[index] ? "" : segment));
-        return {
-          path: op.path,
-          name: op.name,
-          command,
-          aliases,
-          method: op.method,
-          kind: op.kind,
-          destructive: op.destructive,
-          description: op.description,
-          inputSchema: op.inputSchema,
-        };
-      });
-    const manifest = {
-      name: spec.cli.name,
-      bin: spec.cli.bin,
-      scheme: spec.cli.scheme,
-      ...(spec.cli.defaultOrigin ? { defaultOrigin: spec.cli.defaultOrigin } : {}),
-      ...(spec.cli.defaultCloudOrigin ? { defaultCloudOrigin: spec.cli.defaultCloudOrigin } : {}),
-      operations,
-    };
-    writeAtomic(legacyCommandsPath, JSON.stringify(manifest, null, 2) + "\n");
-  }
-}
-
 const rawArgs = process.argv.slice(2);
-const emitSpecOnly = rawArgs.includes("--emit-spec");
-const isDev = rawArgs.includes("--dev");
 const allowBreaking = rawArgs.includes("--allow-breaking") || rawArgs.includes("--override-breaking");
-const devArgs = rawArgs.filter(
-  (a) => a !== "--dev" && a !== "--emit-spec" && a !== "--allow-breaking" && a !== "--override-breaking",
-);
-
-if (emitSpecOnly) {
-  await emitSpec();
-  process.exit(0);
-}
+if (rawArgs.includes("--emit-spec")) { await emitSpec(); process.exit(0); }
 
 function spawnEmitSpec(exitOnFail = false) {
-  const cmd = [
-    process.execPath,
-    import.meta.filename,
-    "--emit-spec",
-    ...(allowBreaking ? ["--allow-breaking"] : []),
-  ];
-  const result = Bun.spawnSync(cmd, {
-    cwd: backend,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  if (result.exitCode !== 0) {
-    if (exitOnFail) process.exit(result.exitCode || 1);
-    throw new Error(`Failed to generate ${PLATFORM_SPEC_FILE} (exit ${result.exitCode}).`);
-  }
+  const res = Bun.spawnSync([process.execPath, import.meta.filename, "--emit-spec", ...(allowBreaking ? ["--allow-breaking"] : [])], { cwd: backend, stdout: "inherit", stderr: "inherit" });
+  if (res.exitCode !== 0) { if (exitOnFail) process.exit(res.exitCode || 1); throw new Error(`Failed to generate ${PLATFORM_SPEC_FILE} (exit ${res.exitCode}).`); }
 }
 
-if (!isDev) {
-  writeModuleMap();
-  await emitSpec();
-  process.exit(0);
-}
+if (!rawArgs.includes("--dev")) { writeModuleMap(); await emitSpec(); process.exit(0); }
 
 writeModuleMap();
 spawnEmitSpec(true);
-
-let timer: ReturnType<typeof setTimeout> | undefined;
-let needsFull = false;
+let timer: ReturnType<typeof setTimeout> | undefined, needsFull = false;
 const schedule = (full: boolean) => {
-  needsFull = needsFull || full;
+  needsFull ||= full;
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
-    const runFull = needsFull;
-    needsFull = false;
-    timer = undefined;
-    try {
-      if (runFull) writeModuleMap();
-      spawnEmitSpec(false);
-    } catch (error) {
-      console.error(error);
-    }
+    const runFull = needsFull; needsFull = false; timer = undefined;
+    try { if (runFull) writeModuleMap(); spawnEmitSpec(false); } catch (e) { console.error(e); }
   }, 150);
 };
-const watchers = [
-  watch(convex, { recursive: true }, (_, path) => {
-    if (path && modulePath(path).startsWith("_generated/")) return;
-    schedule(true);
-  }),
-];
-for (const watchedFile of [join(root, "disposabl.json"), join(cliDir, "package.json")]) {
-  if (existsSync(watchedFile)) watchers.push(watch(watchedFile, () => schedule(false)));
-}
-const child = Bun.spawn(["bunx", "convex", "dev", ...devArgs], {
-  cwd: backend,
-  stdin: "inherit",
-  stdout: "inherit",
-  stderr: "inherit",
-});
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
+const watchers = [watch(convex, { recursive: true }, (_, p) => { if (!p || !modulePath(p).startsWith("_generated/")) schedule(true); })];
+for (const f of [join(root, "disposabl.json"), join(cliDir, "package.json")]) if (existsSync(f)) watchers.push(watch(f, () => schedule(false)));
+const devArgs = rawArgs.filter((a) => !["--dev", "--emit-spec", "--allow-breaking", "--override-breaking"].includes(a));
+const child = Bun.spawn(["bunx", "convex", "dev", ...devArgs], { cwd: backend, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => child.kill(sig));
 process.exitCode = await child.exited;
 if (timer) clearTimeout(timer);
-for (const watcher of watchers) watcher.close();
+for (const w of watchers) w.close();

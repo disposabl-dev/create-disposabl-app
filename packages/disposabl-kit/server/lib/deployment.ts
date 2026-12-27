@@ -13,6 +13,13 @@ export function deploymentUrl(value: string): URL {
   return url;
 }
 
+export function requireRootOrigin(value: string, error = "Expected an HTTPS origin or local development URL."): URL {
+  let url: URL;
+  try { url = deploymentUrl(value.trim()); } catch { throw new Error(error); }
+  if (url.pathname !== "/" || url.search || url.hash) throw new Error(error);
+  return url;
+}
+
 export function deploymentOrigin(env: DeploymentEnv): string {
   const site = env.DISPOSABL_SITE_URL?.trim() || env.CONVEX_SITE_URL?.trim();
   if (!site) throw new Error("Configure DISPOSABL_SITE_URL or CONVEX_SITE_URL.");
