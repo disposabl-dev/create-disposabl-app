@@ -4,7 +4,7 @@ import type { Endpoint } from "../../server/notifications/schema";
 export type { Endpoint };
 export type PushClient = {
   key: () => Promise<string>;
-  save: (endpoint: Endpoint) => Promise<void>;
+  save: (endpoint: Endpoint, refreshOnly: boolean) => Promise<void>;
   remove: () => Promise<void>;
 };
 
@@ -36,11 +36,20 @@ export function nativeNotifications(
   environment: "sandbox" | "production",
 ) {
   const api = One.Notifications;
-  const save = (token: { type: string; data: string }) => {
+  const save = (
+    refreshOnly: boolean,
+    token: { type: string; data: string },
+  ) => {
     if (token.type === "ios")
-      return client.save({ platform: "ios", environment, token: token.data });
+      return client.save(
+        { platform: "ios", environment, token: token.data },
+        refreshOnly,
+      );
     if (token.type === "android")
-      return client.save({ platform: "android", token: token.data });
+      return client.save(
+        { platform: "android", token: token.data },
+        refreshOnly,
+      );
     throw new Error("Unsupported push provider");
   };
   return {
@@ -59,7 +68,7 @@ export function nativeNotifications(
         await client.remove();
         throw new Error("Allow notifications in device settings.");
       }
-      await save(await api.getDevicePushToken());
+      await save(!prompt, await api.getDevicePushToken());
     },
     disable: client.remove,
     listen(
@@ -78,7 +87,7 @@ export function nativeNotifications(
       const launch = api.getLastResponse();
       if (launch) handle(launch);
       const token = api.addPushTokenListener(
-        (value) => void save(value).catch(onError),
+        (value) => void save(true, value).catch(onError),
       );
       return () => {
         response.remove();

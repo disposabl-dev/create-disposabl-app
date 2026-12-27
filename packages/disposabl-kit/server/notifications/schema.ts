@@ -82,7 +82,7 @@ export const notificationTables = {
     updatedAt: v.number(),
     session: str,
   })
-    .index("by_owner", ["owner"])
+    .index("by_owner", ["owner", "updatedAt"])
     .index("by_installation", ["installation"])
     .index("by_fingerprint", ["fingerprint"]),
   notificationPreferences: defineTable({

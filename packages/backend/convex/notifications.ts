@@ -38,7 +38,7 @@ async function identity(ctx: QueryCtx, secret: string) {
 }
 
 export const register = mutation({
-  args: { installation, endpoint },
+  args: { installation, endpoint, refreshOnly: v.optional(v.boolean()) },
   returns: v.id("notificationDevices"),
   handler: async (ctx, args) => {
     const who = await identity(ctx, args.installation);
@@ -54,6 +54,15 @@ export const register = mutation({
         q.eq("installation", who.installation),
       )
       .unique();
+    // A token refresh that finishes after opt-out or account switch must never
+    // recreate a subscription or transfer it to a new owner.
+    if (
+      args.refreshOnly &&
+      (previous?.owner !== who.owner || previous.session !== who.session)
+    )
+      throw new ConvexError(
+        "Subscription changed. Enable notifications again.",
+      );
     const duplicate = await ctx.db
       .query("notificationDevices")
       .withIndex("by_fingerprint", (q) => q.eq("fingerprint", fingerprint))
@@ -65,6 +74,13 @@ export const register = mutation({
       return previous._id;
     }
     if (previous) await ctx.db.delete("notificationDevices", previous._id);
+    const devices = await ctx.db
+      .query("notificationDevices")
+      .withIndex("by_owner", (q) => q.eq("owner", who.owner))
+      .order("desc")
+      .take(32);
+    if (devices.length === 32)
+      await ctx.db.delete("notificationDevices", devices[31]._id);
     return ctx.db.insert("notificationDevices", record);
   },
 });
@@ -173,9 +189,8 @@ export const send = internalMutation({
       : await ctx.db
           .query("notificationDevices")
           .withIndex("by_owner", (q) => q.eq("owner", owner))
-          .take(33);
-    if (devices.length > 32)
-      throw new ConvexError("Too many installations. Remove stale devices.");
+          .order("desc")
+          .take(32);
     const id = await ctx.db.insert("notifications", {
       owner,
       dedupeKey,
@@ -406,7 +421,7 @@ export const registered = query({
         q.eq("installation", who.installation),
       )
       .unique();
-    return d?.owner === who.owner;
+    return d?.owner === who.owner && d.session === who.session;
   },
 });
 

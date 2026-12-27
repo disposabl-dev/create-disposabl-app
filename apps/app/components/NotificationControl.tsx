@@ -5,24 +5,25 @@ import { api } from '../../../packages/backend/convex/_generated/api'
 import { installation, transport } from '../lib/push'
 import { Button } from './ui/button'
 
-export function NotificationControl({ signedIn }: { signedIn: boolean }) {
+function usePush() {
   const client = useConvex()
-  const router = useRouter()
   const [id, setId] = useState('')
-  const [enabled, setEnabled] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const report = (e: unknown) =>
     setError(e instanceof Error ? e.message : 'Could not update notifications.')
   useEffect(() => {
-    void installation().then(setId, report)
-  }, [])
+    if (client) void installation().then(setId, report)
+  }, [client])
   const push = useMemo(
     () =>
       transport({
         key: () => client.action(api.pushWorker.webKey, {}),
-        save: async (endpoint) => {
-          await client.mutation(api.notifications.register, { installation: id, endpoint })
+        save: async (endpoint, refreshOnly) => {
+          await client.mutation(api.notifications.register, {
+            installation: id,
+            endpoint,
+            refreshOnly,
+          })
         },
         remove: async () => {
           await client.mutation(api.notifications.unregister, { installation: id })
@@ -30,23 +31,16 @@ export function NotificationControl({ signedIn }: { signedIn: boolean }) {
       }),
     [id, client],
   )
+  return { client, id, push, report, error, setError }
+}
+
+// Notification responses and rotated tokens can arrive on any screen.
+export function NotificationListener() {
+  const { client, id, push } = usePush()
+  const router = useRouter()
   useEffect(() => {
-    if (!id) return
-    let current = true
-    void client
-      .query(api.notifications.registered, { installation: id })
-      .then(async (active) => {
-        if (!current) return
-        setEnabled(active)
-        if (active) await push.enable(false)
-      })
-      .catch(report)
-    return () => {
-      current = false
-    }
-  }, [push, id, signedIn, client])
-  useEffect(() => {
-    if (!enabled) return
+    if (!client || !id) return
+    const report = () => console.warn('Could not sync notification state.')
     return push.listen((notificationId, path) => {
       if (typeof notificationId === 'string')
         void client
@@ -58,7 +52,36 @@ export function NotificationControl({ signedIn }: { signedIn: boolean }) {
           .catch(report)
       if (path) router.push(path)
     }, report)
-  }, [client, enabled, id, push, router])
+  }, [client, id, push, router])
+  return null
+}
+
+export function NotificationControl({ signedIn }: { signedIn: boolean }) {
+  const { client, id, push, report, error, setError } = usePush()
+  const [enabled, setEnabled] = useState(false)
+  const [busy, setBusy] = useState(true)
+  useEffect(() => {
+    if (!id) return
+    let current = true
+    setBusy(true)
+    setEnabled(false)
+    void client
+      .query(api.notifications.registered, { installation: id })
+      .then(async (active) => {
+        if (!current) return
+        if (active) await push.enable(false)
+        if (current) setEnabled(active)
+      })
+      .catch((e) => {
+        if (current) report(e)
+      })
+      .finally(() => {
+        if (current) setBusy(false)
+      })
+    return () => {
+      current = false
+    }
+  }, [push, id, signedIn, client])
   const toggle = async () => {
     setBusy(true)
     setError('')

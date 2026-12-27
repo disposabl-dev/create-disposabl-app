@@ -9,7 +9,12 @@ import type { PushRequest, Result } from "./schema";
 
 export type Credential =
   | { platform: "ios"; bundleId: string; jwt: string }
-  | { platform: "android"; projectId: string; accessToken: string };
+  | {
+      platform: "android";
+      projectId: string;
+      packageName: string;
+      accessToken: string;
+    };
 
 export async function sendNative(
   req: PushRequest,
@@ -21,7 +26,13 @@ export async function sendNative(
   const ttl = Math.ceil((expiresAt - Date.now()) / 1000);
   if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 2419200)
     return { status: "failed", code: "invalid_ttl" };
-  const body = payload(notificationId, c, e, ttl);
+  const body = payload(
+    notificationId,
+    c,
+    e,
+    ttl,
+    auth.platform === "android" ? auth.packageName : undefined,
+  );
   if (Buffer.byteLength(body) > 4096)
     return { status: "failed", code: "payload_too_large" };
   if (e.platform === "android" && auth.platform === "android") {

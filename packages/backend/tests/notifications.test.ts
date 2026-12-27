@@ -1,9 +1,10 @@
+import { registerCore, sessionIdentity } from "@convex-dev/auth/test";
 import { advanceTime, register } from "@convex-dev/state-machines/test";
 import { verifyFeedbackJwt } from "@disposabl/kit/server/feedback";
 import { relayUrl } from "@disposabl/kit/server/notifications/schema";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { api, internal } from "../convex/_generated/api";
+import { api, components, internal } from "../convex/_generated/api";
 import { features } from "../convex/features";
 import schema from "../convex/schema";
 
@@ -198,5 +199,75 @@ test("permanent errors stop and interrupted requests exhaust a finite budget", a
     kind: "failed",
     code: "transport_error",
     attempt: 6,
+  });
+});
+test("a token refresh cannot re-enable a removed subscription", async () => {
+  const { t } = await setup();
+  await t.mutation(api.notifications.unregister, { installation });
+  await expect(
+    t.mutation(api.notifications.register, {
+      installation,
+      endpoint,
+      refreshOnly: true,
+    }),
+  ).rejects.toThrow("Subscription changed");
+  expect(await t.query(api.notifications.registered, { installation })).toBe(
+    false,
+  );
+});
+
+test("revoking a real session stops a scheduled user notification", async () => {
+  const { t, message, rows } = await setup();
+  registerCore(t);
+  const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+  const session = await t.mutation(
+    components.auth.public._internal_dangerous_signIn,
+    {
+      userId,
+      componentPath: "authPassword",
+      claims: { method: "usernamePassword", profile: {} },
+      accessTokenTtlSeconds: 1800,
+      refreshInactivityTimeoutSeconds: 86400,
+      sessionMaxLifetimeSeconds: 86400,
+    },
+  );
+  const identity = sessionIdentity(session);
+  const user = t.withIdentity(identity);
+  await user.mutation(api.notifications.register, { installation, endpoint });
+  expect(await user.query(api.notifications.registered, { installation })).toBe(
+    true,
+  );
+  for (let i = 0; i < 32; i++) {
+    vi.advanceTimersByTime(1);
+    await user.mutation(api.notifications.register, {
+      installation: installation + i,
+      endpoint: { ...endpoint, token: endpoint.token + i },
+    });
+  }
+  expect(await user.query(api.notifications.registered, { installation })).toBe(
+    false,
+  );
+  expect(
+    (await t.run((ctx) => ctx.db.query("notificationDevices").collect()))
+      .length,
+  ).toBe(32);
+  await t.mutation(internal.notifications.send, { ...message, to: { userId } });
+  globalThis.fetch = (async () =>
+    Response.json({ status: "accepted", code: "fcm" })) as typeof fetch;
+  await advanceTime(t, 6000);
+  expect((await rows())[0].state.kind).toBe("accepted");
+  await t.mutation(internal.notifications.send, {
+    ...message,
+    dedupeKey: "post-revocation",
+    sendAt: Date.now() + 5000,
+    to: { userId },
+  });
+  await t.mutation(components.auth.public.revokeSessions, {
+    sessionIds: [identity.subject],
+  });
+  await advanceTime(t, 6000);
+  expect((await rows()).at(-1)!.state).toMatchObject({
+    kind: "failed",
+    code: "signed_out",
   });
 });

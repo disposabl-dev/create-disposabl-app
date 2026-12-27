@@ -60,7 +60,13 @@ export function validateContent(c: Content) {
   )
     throw new ConvexError("Invalid notification options.");
 }
-export function payload(id: string, c: Content, e: Endpoint, ttl: number) {
+export function payload(
+  id: string,
+  c: Content,
+  e: Endpoint,
+  ttl: number,
+  packageName?: string,
+) {
   const { title, body, image, url, sound, badge, group, category, data } = c;
   const tag = c.collapseId ?? id;
   const custom = { notificationId: id, url, image, data };
@@ -95,6 +101,7 @@ export function payload(id: string, c: Content, e: Endpoint, ttl: number) {
         android: {
           priority: c.priority === "high" ? "HIGH" : "NORMAL",
           ttl: ttl + "s",
+          restricted_package_name: packageName,
           collapse_key: c.collapseId,
           notification: {
             tag,

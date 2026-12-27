@@ -42,11 +42,14 @@ export function transport(client: PushClient) {
         }))
       const { keys } = sub.toJSON()
       if (!keys?.auth || !keys.p256dh) throw new Error('Missing subscription keys.')
-      await client.save({
-        platform: 'web',
-        endpoint: sub.endpoint,
-        keys: { auth: keys.auth, p256dh: keys.p256dh },
-      })
+      await client.save(
+        {
+          platform: 'web',
+          endpoint: sub.endpoint,
+          keys: { auth: keys.auth, p256dh: keys.p256dh },
+        },
+        !prompt,
+      )
     },
     async disable() {
       await client.remove()

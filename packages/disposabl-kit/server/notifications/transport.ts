@@ -46,6 +46,7 @@ export async function deliver(
   env: Env,
   options: {
     bundleId: string;
+    packageName: string;
     origin: string;
     webKeys: () => Promise<{ publicKey: string; privateKey: string } | null>;
     sign: (body: string) => Promise<string>;
@@ -116,6 +117,7 @@ export async function deliver(
     return sendNative(req, {
       platform: "android",
       projectId: account.project_id,
+      packageName: options.packageName,
       accessToken: await googleToken(account),
     });
   }

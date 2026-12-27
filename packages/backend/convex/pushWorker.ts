@@ -39,6 +39,7 @@ export const dispatch = internalAction({
           env,
           {
             bundleId: features.iosBundleId,
+            packageName: features.androidApplicationId,
             origin: env.CONVEX_SITE_URL,
             webKeys: () => ctx.runQuery(internal.notifications.webKeys, {}),
             sign: (body) =>

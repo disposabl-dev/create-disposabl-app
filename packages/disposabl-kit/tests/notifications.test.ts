@@ -81,6 +81,9 @@ test("FCM v1 targets the configured project and only retires confirmed unregistr
   try {
     globalThis.fetch = (async (url, init) => {
       calls.push(String(url));
+      expect(
+        JSON.parse(String(init?.body)).message.android.restricted_package_name,
+      ).toBe("dev.mobile");
       expect(JSON.parse(String(init?.body)).message.token).toBe(android.token);
       return Response.json(
         { error: { details: [{ errorCode: "UNREGISTERED" }] } },
@@ -96,7 +99,12 @@ test("FCM v1 targets the configured project and only retires confirmed unregistr
         notificationId: "xyz",
         attempt: 1,
       },
-      { platform: "android", projectId: "mobile", accessToken: "token" },
+      {
+        platform: "android",
+        projectId: "mobile",
+        packageName: "dev.mobile",
+        accessToken: "token",
+      },
     );
     expect(out.status).toBe("expired");
     expect(calls).toEqual([
