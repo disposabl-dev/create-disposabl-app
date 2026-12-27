@@ -41,7 +41,7 @@ const {
   extractNativeAlertParts,
 } = await import('../../../apps/app/components/ui/alert-dialog')
 const { Button } = await import('../../../apps/app/components/ui/button')
-const { clampDateToRange, isDateWithinRange } = await import(
+const { clampDateToRange, isDateWithinRange, stepTimeField } = await import(
   '../../../apps/app/components/ui/date-field.android'
 )
 import {
@@ -508,6 +508,19 @@ describe('app-owned Tailwind + one/ui components', () => {
     expect(dateFieldAndroidSrc).toContain('aria-describedby={ariaDescribedBy}')
     expect(dateFieldAndroidSrc).toContain('data-testid={testId}')
     expect(dateFieldAndroidSrc).toContain('open={dialogOpen}')
+    expect(dateFieldAndroidSrc).toContain('if (disabled || readOnly) setOpen(false)')
+
+    // stepTimeField wraps cleanly across midnight/hour boundaries and clears seconds
+    const midnight = new Date(2026, 6, 15, 0, 0, 42)
+    const hourBack = stepTimeField(midnight, 'hour', -1)
+    expect(hourBack.getHours()).toBe(23)
+    expect(hourBack.getSeconds()).toBe(0)
+    const minuteBack = stepTimeField(midnight, 'minute', -1)
+    expect(minuteBack.getHours()).toBe(0)
+    expect(minuteBack.getMinutes()).toBe(59)
+    const minuteForward = stepTimeField(new Date(2026, 6, 15, 10, 59, 12), 'minute', 1)
+    expect(minuteForward.getHours()).toBe(10)
+    expect(minuteForward.getMinutes()).toBe(0)
 
     const feedbackDialogSrc = readFileSync(
       resolve(ROOT, 'apps/app/components/FeedbackDialog.tsx'),

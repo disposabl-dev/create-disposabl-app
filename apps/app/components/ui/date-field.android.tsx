@@ -1,5 +1,5 @@
 import { Button as OneButton, type DateField as OneDateField } from 'one/ui'
-import { useState, type ComponentProps } from 'react'
+import { useEffect, useState, type ComponentProps } from 'react'
 import { cn } from '../../lib/utils'
 import { Button } from './button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './dialog'
@@ -145,6 +145,21 @@ export function clampDateToRange(
   return base
 }
 
+export function stepTimeField(prev: Date, field: 'hour' | 'minute', delta: number): Date {
+  const next = new Date(prev.getTime())
+  if (field === 'hour') {
+    const target = (prev.getHours() + delta + 24) % 24
+    next.setHours(target)
+    if (delta < 0 && next.getHours() === prev.getHours()) {
+      next.setHours((target + delta + 24) % 24)
+    }
+  } else {
+    next.setMinutes((prev.getMinutes() + delta + 60) % 60)
+  }
+  next.setSeconds(0, 0)
+  return next
+}
+
 function isDayDisabled(year: number, month: number, day: number, min?: Date, max?: Date): boolean {
   const ts = new Date(year, month, day).getTime()
   const lo = isValidDate(min) ? startOfDay(min) : null
@@ -206,6 +221,10 @@ export function DateField({
   const [viewYear, setViewYear] = useState(() => draft.getFullYear())
   const [viewMonth, setViewMonth] = useState(() => draft.getMonth())
 
+  useEffect(() => {
+    if (disabled || readOnly) setOpen(false)
+  }, [disabled, readOnly])
+
   const current = value !== undefined ? value : uncontrolled
   const hasValidCurrent = isValidDate(current)
   const dialogOpen = open && !disabled && !readOnly
@@ -254,13 +273,7 @@ export function DateField({
   }
 
   const adjustTime = (field: 'hour' | 'minute', delta: number) => {
-    setDraft((prev) => {
-      const next = new Date(prev.getTime())
-      if (field === 'hour') next.setHours((prev.getHours() + delta + 24) % 24)
-      else next.setMinutes((prev.getMinutes() + delta + 60) % 60)
-      next.setSeconds(0, 0)
-      return next
-    })
+    setDraft((prev) => stepTimeField(prev, field, delta))
   }
 
   const firstWeekday = new Date(viewYear, viewMonth, 1).getDay()
