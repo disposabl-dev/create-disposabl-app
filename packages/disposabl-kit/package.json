@@ -44,6 +44,7 @@
     "./macos": "./macos/AppMenu/Menu.swift",
     "./macos/build": "./macos/build.mjs",
     "./docs/*": "./docs/*",
+    "./scripts/_semver": "./scripts/_semver.mjs",
     "./scripts/semver": "./scripts/semver.mjs",
     "./scripts/semver.mjs": "./scripts/semver.mjs",
     "./scripts/*": "./scripts/*.ts",

@@ -10,13 +10,13 @@ import { AuthAlert } from './AccountActions'
 import { AccountPanel, ConnectedAuthForm, CredentialsForm } from './AuthForm'
 
 export function AuthShell({
-  appName, logo, title, description, backHref = '/', onBack, maxWidthClass = 'max-w-[400px]', showLegalFooter = true, children,
+  appName, logo, title, description, backHref = '/', onBack, maxWidthClass = 'max-w-[400px]', showLegalFooter = true, className, children,
 }: {
   appName: string; logo?: ReactNode; title?: string; description?: string; backHref?: string
-  onBack?: () => void; maxWidthClass?: string; showLegalFooter?: boolean; children: ReactNode
+  onBack?: () => void; maxWidthClass?: string; showLegalFooter?: boolean; className?: string; children: ReactNode
 }) {
   return (
-    <main className="flex min-h-dvh flex-col bg-background px-4 py-6 text-foreground">
+    <main className={cn('flex min-h-dvh flex-col bg-background px-4 py-6 text-foreground', className)}>
       <div className="mx-auto flex w-full max-w-4xl items-center">
         {onBack
           ? <button type="button" onClick={onBack} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>← Back to {appName}</button>

@@ -134,9 +134,9 @@ jobs:
         shell: bash
         run: |
           [[ -n "$KIT_VERSION" && "$KIT_VERSION" != "0.0.0-pending" ]] || { echo "::error::Invalid @disposabl/kit version '${KIT_VERSION}'"; exit 1; }
-          for delay in 0 2 4 8 12 19; do
+          for delay in 0 3 5 8 12 15 20 25 32; do
             (( delay > 0 )) && sleep "$delay"
-            meta=$(curl -fsSL --max-time 5 "https://registry.npmjs.org/@disposabl%2Fkit/${KIT_VERSION}?_=$(date +%s)" 2>/dev/null || true)
+            meta=$(curl -fsSL --max-time 5 -H 'Cache-Control: no-cache' "https://registry.npmjs.org/@disposabl%2Fkit/${KIT_VERSION}?_=$(date +%s)" 2>/dev/null || npm view "@disposabl/kit@${KIT_VERSION}" --prefer-online --json 2>/dev/null || true)
             published=$(jq -r '.version // empty' <<< "$meta" 2>/dev/null || true)
             head=$(jq -r '.gitHead // empty' <<< "$meta" 2>/dev/null || true)
             if [[ "$published" == "$KIT_VERSION" ]]; then
@@ -144,7 +144,7 @@ jobs:
               echo "@disposabl/kit@${KIT_VERSION} is live on npm."; exit 0
             fi
           done
-          echo "::error::@disposabl/kit@${KIT_VERSION} not live on npm after 45s."; exit 1
+          echo "::error::@disposabl/kit@${KIT_VERSION} not live on npm after 120s."; exit 1
       - name: Reproduce tested CLI, stamp @disposabl/kit, and publish
         env: { VERSION: '${{ needs.package.outputs.version }}', DIGEST: '${{ needs.package.outputs.digest }}', TESTED_KIT_VERSION: '${{ needs.package.outputs.kit_version }}', KIT_VERSION: '${{ steps.wait-kit.outputs.version || needs.package.outputs.kit_version }}' }
         shell: bash
