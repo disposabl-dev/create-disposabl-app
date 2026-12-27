@@ -4,6 +4,15 @@
 
 ## 2026-12-27
 
+### Native mobile switches, pickers, spinners, tabs, and confirmation alerts
+Platforms: iOS, Android, Mac, Web
+
+Native iOS and Android controls now render cleanly with their own system sizing and styling instead of colliding with web dimensions or borders.
+
+- Fixed clipped switches and background halos on iOS, unlocked native Material 3 switches and sliders on Android, and aligned switch thumbs cleanly on desktop and web.
+- Fixed clipped indeterminate progress indicators on iOS, added smooth indeterminate progress motion on Android and web, improved loading spinner contrast inside buttons on iOS, and made loading spinners clearly visible on Android.
+- Removed double tracks and nested boxes around native tabs, toggles, pickers, and date fields on iOS, added a working calendar and time picker sheet for Android date fields, and prevented confirmation alerts from crashing on iOS.
+
 ### Built-in charts, smooth expanding sections, and cleaner component styling rules
 Platforms: iOS, Android, Mac, Web
 

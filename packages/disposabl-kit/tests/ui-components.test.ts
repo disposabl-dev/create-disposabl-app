@@ -1,7 +1,34 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, mock, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createElement as h } from 'react'
 import { cn, partClassName } from '../../../apps/app/lib/utils'
+
+const noopComponent = () => null
+mock.module('one/ui', () => ({
+  AlertDialog: {
+    Root: noopComponent,
+    Trigger: noopComponent,
+    Viewport: noopComponent,
+    Backdrop: noopComponent,
+    Popup: noopComponent,
+    Title: noopComponent,
+    Description: noopComponent,
+    Close: noopComponent,
+  },
+  Button: noopComponent,
+}))
+
+const {
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  extractNativeAlertParts,
+} = await import('../../../apps/app/components/ui/alert-dialog')
+const { Button } = await import('../../../apps/app/components/ui/button')
 import {
   buildAreaPath,
   buildAreaSubpaths,
@@ -28,6 +55,7 @@ const ONE_UI_COMPONENTS = [
   'collapsible.tsx',
   'context-menu.tsx',
   'copy-button.tsx',
+  'date-field.android.tsx',
   'date-field.tsx',
   'dialog.tsx',
   'dropdown-menu.tsx',
@@ -80,7 +108,7 @@ describe('app-owned Tailwind + one/ui components', () => {
     }
   })
 
-  test('ships all 38 expected UI primitives with zero inline styles or non-One UI libraries', () => {
+  test('ships all 39 expected UI primitives with zero inline styles or non-One UI libraries', () => {
     const expected = [...ONE_UI_COMPONENTS, ...DISPLAY_COMPONENTS].sort()
     const actual = readdirSync(UI_DIR).sort()
     expect(actual).toEqual(expected)
@@ -421,5 +449,77 @@ describe('app-owned Tailwind + one/ui components', () => {
     const nanInit = { prev: Number.NaN, direction: null, tick: 0 } as const
     expect(nextRollState(nanInit, Number.NaN)).toBe(nanInit)
     expect(nextRollState(up, Number.NaN)).toEqual({ prev: Number.NaN, direction: null, tick: 1 })
+  })
+
+  test('adapts native-backed one/ui controls for iOS and Android without fixed Web chrome or alert crashes', () => {
+    const switchSrc = readFileSync(resolve(UI_DIR, 'switch.tsx'), 'utf8')
+    expect(switchSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    expect(switchSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+    expect(switchSrc).not.toContain('border-2 border-transparent')
+
+    const sliderSrc = readFileSync(resolve(UI_DIR, 'slider.tsx'), 'utf8')
+    expect(sliderSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    expect(sliderSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+
+    const progressSrc = readFileSync(resolve(UI_DIR, 'progress.tsx'), 'utf8')
+    expect(progressSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    expect(progressSrc).toContain('data-[indeterminate]:animate-progress-indeterminate')
+
+    const spinnerSrc = readFileSync(resolve(UI_DIR, 'spinner.tsx'), 'utf8')
+    expect(spinnerSrc).toContain("color ?? 'currentColor'")
+    expect(spinnerSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+
+    const tabsSrc = readFileSync(resolve(UI_DIR, 'tabs.tsx'), 'utf8')
+    expect(tabsSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    expect(tabsSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+
+    const toggleSrc = readFileSync(resolve(UI_DIR, 'toggle.tsx'), 'utf8')
+    expect(toggleSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    const toggleGroupSrc = readFileSync(resolve(UI_DIR, 'toggle-group.tsx'), 'utf8')
+    expect(toggleGroupSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+
+    const selectSrc = readFileSync(resolve(UI_DIR, 'select.tsx'), 'utf8')
+    expect(selectSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+
+    const dateFieldSrc = readFileSync(resolve(UI_DIR, 'date-field.tsx'), 'utf8')
+    expect(dateFieldSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    const dateFieldAndroidSrc = readFileSync(resolve(UI_DIR, 'date-field.android.tsx'), 'utf8')
+    expect(dateFieldAndroidSrc).toContain('Intl.DateTimeFormat')
+    expect(dateFieldAndroidSrc).toContain('Select date')
+
+    const chartSrc = readFileSync(resolve(UI_DIR, 'chart.tsx'), 'utf8')
+    expect(chartSrc).toContain('dir="ltr"')
+    expect(chartSrc).toContain('opacity={dimmed ? 0.28 : 1}')
+
+    for (const file of ['accordion.tsx', 'collapsible.tsx']) {
+      const src = readFileSync(resolve(UI_DIR, file), 'utf8')
+      expect(src).toContain("typeof className === 'function'")
+      expect(src).toContain("typeof className === 'string'")
+    }
+
+    const onCancel = () => {}
+    const onDelete = () => {}
+    const extracted = extractNativeAlertParts([
+      h(
+        AlertDialogHeader,
+        { key: 'h' },
+        h(AlertDialogTitle, null, 'Delete account?'),
+        h(AlertDialogDescription, null, 'This action cannot be undone.'),
+      ),
+      h('p', { key: 'e', role: 'alert' }, 'Network error'),
+      h(
+        AlertDialogFooter,
+        { key: 'f' },
+        h(AlertDialogCancel, { onClick: onCancel }, 'Cancel'),
+        h(AlertDialogAction, { destructive: true, onClick: onDelete }, 'Delete'),
+        h(Button, { variant: 'destructive', onClick: onDelete }, 'Force delete'),
+      ),
+    ])
+    expect(extracted.title).toBe('Delete account?')
+    expect(extracted.description).toBe('This action cannot be undone.\n\nNetwork error')
+    expect(extracted.actions).toHaveLength(3)
+    expect(extracted.actions[0]).toMatchObject({ cancel: true, onClick: onCancel })
+    expect(extracted.actions[1]).toMatchObject({ destructive: true, onClick: onDelete })
+    expect(extracted.actions[2]).toMatchObject({ destructive: true, onClick: onDelete })
   })
 })
