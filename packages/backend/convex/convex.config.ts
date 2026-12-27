@@ -10,11 +10,12 @@ import stateMachines from "@convex-dev/state-machines/convex.config.js";
 import staticHosting from "@convex-dev/static-hosting/convex.config.js";
 import { authEnv, installAuth } from "@disposabl/kit/server/auth/install";
 import { paymentEnv } from "@disposabl/kit/server/payments/config";
+import { pushEnv } from "@disposabl/kit/server/notifications/schema";
 import { feedbackEnv } from "@disposabl/kit/server/feedback";
 import files from "@disposabl/kit/server/files/convex.config.js";
 import { fileEnv } from "@disposabl/kit/server/files/schema.js";
 
-const app = defineApp({ env: { ...fileEnv, ...authEnv, ...feedbackEnv, ...paymentEnv } });
+const app = defineApp({ env: { ...fileEnv, ...authEnv, ...feedbackEnv, ...paymentEnv, ...pushEnv } });
 installAuth(app, { auth, password, username, google, apple });
 app.use(mcp);
 app.use(stateMachines);

@@ -15,6 +15,7 @@ export type DisposablProject = {
 export type DisposablFeatures = {
   project: DisposablProject
   apiEnabled: boolean
+  notificationsEnabled: boolean
   paymentsEnabled: boolean
   authenticationEnabled: boolean
   billingEnabled: boolean
@@ -34,6 +35,7 @@ export function resolveFeatures(project: DisposablProject): DisposablFeatures {
   return {
     project,
     apiEnabled: platforms.includes('api'),
+    notificationsEnabled: features.includes('notifications'),
     paymentsEnabled,
     authenticationEnabled: paymentsEnabled || features.includes('authentication'),
     billingEnabled: paymentsEnabled || features.includes('billing'),

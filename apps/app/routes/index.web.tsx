@@ -5,6 +5,8 @@ import { useConvex, useConvexAuth } from 'convex/react'
 import { Head, Link } from 'one'
 import { lazy, Suspense, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
+import { NotificationControl } from '../components/NotificationControl'
+import { features } from '../lib/features'
 import Home from '../components/Home'
 import { Button, buttonVariants } from '../components/ui/button'
 
@@ -18,6 +20,11 @@ const contentLinks = [
   { href: '/openapi', label: 'API', enabled: apiEnabled },
   { href: '/changelog', label: 'Changelog', enabled: true },
 ].filter((link) => link.enabled)
+
+function ConnectedPush() {
+  const { isAuthenticated } = useConvexAuth()
+  return <NotificationControl signedIn={isAuthenticated} />
+}
 
 function ConnectedAuthActions() {
   const { isAuthenticated } = useConvexAuth()
@@ -54,6 +61,13 @@ export default function Index() {
         actions={
           <div className="flex flex-wrap items-center justify-center gap-2">
             {authenticationEnabled && connection ? <ConnectedAuthActions /> : null}
+            {client &&
+              features.notificationsEnabled &&
+              (authenticationEnabled && connection ? (
+                <ConnectedPush />
+              ) : (
+                <NotificationControl signedIn={false} />
+              ))}
             {contentLinks.map(({ href, label }) => (
               <a key={href} href={href} className={buttonVariants({ variant: 'ghost' })}>
                 {label}

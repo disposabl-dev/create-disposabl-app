@@ -12,6 +12,7 @@ All kit code and docs come from `@disposabl/kit` (`node_modules/@disposabl/kit/`
 | **Designing or editing any UI, layout, landing page, or motion** | [design-craft.md](./design-craft.md) + [setup-and-theme.md](./setup-and-theme.md) |
 | **Building iOS, Android, Foldable, macOS desktop, or 3D/2D games** | [native-and-games.md](./native-and-games.md) + `apps/app/.one/docs/README.md` |
 | **Adding Convex state machines or single-line `ui:` MCP Apps** | [convex-and-mcp.md](./convex-and-mcp.md) + `packages/backend/node_modules/convex/docs/what-to-use-when.md` |
+| **Sending push notifications or scheduling reminders** | [notifications.md](./notifications.md) |
 | **Setting up payments, IAP, Stripe checkout, or paywalls** | [payments.md](./payments.md) |
 | **Configuring deployment URLs, feedback relay, or GDPR deletion** | [starter-services.md](./starter-services.md) |
 | **Verifying changes, running E2E / Peach Canvas, Proof v2, or changelog** | [verify-and-ship.md](./verify-and-ship.md) |

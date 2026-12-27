@@ -125,6 +125,12 @@ export function useDeleteAccountMutation(): DeleteAccountMutation | null {
   return useContext(AccountDeletionContext)
 }
 
+export const ConvexAvailableContext = createContext(false)
+
+export function useConvexAvailable(): boolean {
+  return useContext(ConvexAvailableContext)
+}
+
 export type AuthApi = ApiFromModules<{
   auth: ReturnType<typeof setupAuth> & ReturnType<typeof desktopAuth>
 }>['auth']

@@ -13,6 +13,7 @@
  *   - IOS_APP_STORE_PROFILE_BASE64   (Optional: Base64 App Store .mobileprovision;
  *                                     if omitted, automatically fetched from App Store Connect)
  */
+import { embedNotificationService } from "./notification-extension.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -72,15 +73,27 @@ async function ascFetch(creds, path, body) {
   return res.status === 204 ? null : res.json();
 }
 
-async function resolveAppStoreProfile(creds, bundleId, certSha1Hex) {
+async function resolveAppStoreProfile(creds, bundleId, certSha1Hex, mode = "app") {
   const explicit = process.env.IOS_APP_STORE_PROFILE_BASE64?.trim();
-  if (explicit) return Buffer.from(explicit, "base64");
+  if (explicit && mode !== "extension") return Buffer.from(explicit, "base64");
 
   const bundleRes = await ascFetch(
     creds,
     `/v1/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&limit=10`,
   );
-  const bundleRecord = (bundleRes?.data ?? []).find((item) => item?.attributes?.identifier === bundleId);
+  let bundleRecord = (bundleRes?.data ?? []).find((item) => item?.attributes?.identifier === bundleId);
+  if (!bundleRecord && mode === "extension") {
+    bundleRecord = (await ascFetch(creds, "/v1/bundleIds", { data: { type: "bundleIds", attributes: {
+      platform: "IOS", identifier: bundleId, name: ("Notification Service " + bundleId).replace(/[^A-Za-z0-9 ]+/g, " ").trim(),
+    } } })).data;
+  }
+  if (bundleRecord && mode === "push") {
+    const caps = await ascFetch(creds, `/v1/bundleIds/${bundleRecord.id}/bundleIdCapabilities?limit=100`);
+    if (!caps.data.some(c => c.attributes.capabilityType === "PUSH_NOTIFICATIONS")) {
+      await ascFetch(creds, "/v1/bundleIdCapabilities", { data: { type: "bundleIdCapabilities", attributes: { capabilityType: "PUSH_NOTIFICATIONS" },
+        relationships: { bundleId: { data: { type: "bundleIds", id: bundleRecord.id } } } } });
+    }
+  }
   if (!bundleRecord) {
     throw new Error(`Bundle ID ${bundleId} not found in App Store Connect.`);
   }
@@ -113,7 +126,13 @@ async function resolveAppStoreProfile(creds, bundleId, certSha1Hex) {
         const hasCert = (pCerts?.data ?? []).some((c) => c?.id === matchedCertId);
         if (!hasCert) continue;
       }
-      return Buffer.from(attr.profileContent, "base64");
+      const bytes = Buffer.from(attr.profileContent, "base64");
+      if (mode === "push") {
+        const xml = runCapture("security", ["cms", "-D"], { input: bytes });
+        const aps = spawnSync("plutil", ["-extract", "Entitlements.aps-environment", "raw", "-"], { input: xml, encoding: "utf8" });
+        if (aps.stdout?.trim() !== "production") continue;
+      }
+      return bytes;
     }
   }
 
@@ -206,7 +225,10 @@ async function main() {
     }
     const identitySha1 = identityMatch[1];
 
-    const profileBytes = await resolveAppStoreProfile(creds, bundleId, identitySha1);
+    const push = project.features?.includes("notifications");
+    const profileBytes = await resolveAppStoreProfile(creds, bundleId, identitySha1, push ? "push" : "app");
+    const extensionId = bundleId + ".NotificationService";
+    const extension = push && await resolveAppStoreProfile(creds, extensionId, identitySha1, "extension");
     const profilePath = join(scratch, "profile.mobileprovision");
     const profilePlistPath = join(scratch, "profile.plist");
     writeFileSync(profilePath, profileBytes, { mode: 0o600 });
@@ -300,6 +322,10 @@ ent = {
 for k, v in orig.items():
     if k in allowed and k not in ent:
         ent[k] = v
+if sys.argv[6] == "push":
+    if allowed.get("aps-environment") != "production":
+        raise SystemExit("The iOS distribution profile needs production push. Regenerate IOS_APP_STORE_PROFILE_BASE64 or remove the override.")
+    ent["aps-environment"] = "production"
 (scratch / "entitlements.plist").write_bytes(plistlib.dumps(ent))
 `,
         appDir,
@@ -307,9 +333,12 @@ for k, v in orig.items():
         bundleId,
         targetVersion,
         buildNumber,
+        push ? "push" : "app",
       ]);
 
       writeFileSync(join(appDir, "embedded.mobileprovision"), profileBytes);
+
+      if (extension) embedNotificationService({ run, runCapture, appDir, scratch, bundleId: extensionId, profile: extension, identity: identitySha1, keychain });
 
       // Re-sign embedded frameworks/dylibs depth-first before signing the main .app bundle.
       const frameworksDir = join(appDir, "Frameworks");
@@ -349,6 +378,12 @@ for k, v in orig.items():
       ]);
       run("codesign", ["--verify", "--deep", "--strict", appDir]);
 
+      if (push) {
+        const xml = runCapture("codesign", ["--display", "--entitlements", "-", "--xml", appDir]);
+        if (runCapture("plutil", ["-extract", "aps-environment", "raw", "-"], { input: xml }).trim() !== "production") {
+          throw new Error("Missing production push entitlement on signed TestFlight app");
+        }
+      }
       const signedIpa = join(scratch, "App-TestFlight.ipa");
       rmSync(signedIpa, { force: true });
       run("ditto", ["-c", "-k", "--norsrc", "--keepParent", payloadDir, signedIpa]);

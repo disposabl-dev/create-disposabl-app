@@ -21,6 +21,7 @@ import {
 import {
   AccountDeletionContext,
   AuthClientConfigContext,
+  ConvexAvailableContext,
   useAppClient,
   useCancel,
   type AuthApi,
@@ -92,8 +93,11 @@ export function WebAuthProvider({
     </AuthClientConfigContext.Provider>
   )
   if (!client || (typeof window !== 'undefined' && window.top !== window.self)) return wrapped
+  const connected = (
+    <ConvexAvailableContext.Provider value={true}>{wrapped}</ConvexAvailableContext.Provider>
+  )
   if (!features.authenticationEnabled) {
-    return <ConvexProvider client={client}>{wrapped}</ConvexProvider>
+    return <ConvexProvider client={client}>{connected}</ConvexProvider>
   }
   return (
     <ConvexAuthProvider
@@ -103,7 +107,7 @@ export function WebAuthProvider({
       storage={storage}
       storageNamespace={device ? client.url + device : undefined}
     >
-      <Connection.Provider value={value}>{wrapped}</Connection.Provider>
+      <Connection.Provider value={value}>{connected}</Connection.Provider>
     </ConvexAuthProvider>
   )
 }

@@ -1,7 +1,7 @@
 import { providerLabel } from "@disposabl/kit/server/auth/providers";
 import { accountDeletionApi } from "@disposabl/kit/server/auth/users";
 import { ConvexError, v } from "convex/values";
-import { components } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import { authenticationEnabled } from "./features";
 import { platform } from "./functions";
 
@@ -31,5 +31,5 @@ export const { purgeAccount, deleteAccount } = accountDeletionApi(
     files: components.files,
     mcp: components.mcp,
   },
-  { enabled: authenticationEnabled },
+  { enabled: authenticationEnabled, onDelete: async (ctx, userId) => { await ctx.runMutation(internal.notifications.purge, { userId }); } },
 );
