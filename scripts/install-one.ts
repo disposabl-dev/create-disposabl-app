@@ -138,7 +138,7 @@ const cliPrefix = process.env.ONE_CLI_PREFIX || join(homedir(), ".local");
 const cliPath = join(cliPrefix, "bin", "one");
 const installedVersion = readInstalledVersion(cliPath);
 
-// If `one` is managed externally as a read-only system binary (e.g. Boat sandbox `/usr/local/bin/one`),
+// If `one` is managed externally as a read-only system binary (e.g. cloud sandbox `/usr/local/bin/one`),
 // never attempt to overwrite or downgrade it from repo postinstall hooks.
 if (installedVersion && !isWritableTarget(cliPath)) {
   process.exit(0);

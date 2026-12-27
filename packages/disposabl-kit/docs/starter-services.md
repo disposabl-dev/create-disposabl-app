@@ -12,11 +12,37 @@ Choose one delivery mode for GitHub feedback.
 | Direct (self-hosted) | Set `FEEDBACK_GITHUB_REPO=owner/repo` and a repository-scoped `GITHUB_TOKEN`. Reports publish straight to GitHub without calling the relay. Partial or invalid GitHub config fails closed and keeps reports `pending`. |
 | Single-repo relay | Set the direct credentials and pass `allowedIssuers` (or `resolveIssuer`) to `feedbackRelay(env, opts)` on `/api/feedback`. |
 
-Submitted reports and attachments are always saved in the app’s `feedbackReports` table first (with secrets scrubbed from text fields). A background action then forwards the scrubbed report to `/api/feedback` with `Authorization: Bearer <deployment-jwt>` (5-minute ES256 token bound to `aud`, `reportId`, and the SHA-256 `bodyHash`). The relay looks up the registered root `CONVEX_CLOUD_URL` issuer (rejecting unknown issuers and `/components/...` sub-issuers), verifies the JWT against that deployment’s `/.well-known/jwks.json`, runs Decision 2 triage, and publishes to GitHub with its GitHub App installation token without exposing the private key or requiring per-app AI Gateway access.
+Submitted reports and attachments are always saved in the app’s `feedbackReports` table first (with secrets scrubbed from text fields). A background action then forwards the scrubbed report to `/api/feedback` with `Authorization: Bearer <deployment-jwt>` (5-minute ES256 token bound to `aud`, `reportId`, and the SHA-256 `bodyHash`). The relay looks up the registered root `CONVEX_CLOUD_URL` issuer (rejecting unknown issuers and `/components/...` sub-issuers), verifies the JWT against that deployment’s `/.well-known/jwks.json`, runs automated triage, and publishes to GitHub with its GitHub App installation token without exposing the private key or requiring per-app AI Gateway access.
 
 After delivery is confirmed, attachment blobs are deleted from `_storage` and the row is marked `forwarded` with any returned issue metadata. If delivery fails or no destination is configured yet, the report remains `pending` with its attachments intact so it can be retried.
 
 The relay must accept authenticated POSTs without redirects and return JSON. Reports and attachments are visible to repository readers. Text redaction is best effort. Screenshots and other binary attachments are passed through. The starter reserves the root Convex storage namespace for feedback attachments. Use the files component for private app uploads.
+
+### Reporting bugs, improvements, feature requests & RFCs
+
+Both humans and coding agents can file bugs, UX improvements, feature proposals, or RFCs through the in-app `FeedbackDialog`, the generated CLI (`<bin>` is `disposabl-starter` in the starter repo, `disposabl` for Disposabl itself, or your app's configured CLI name), or MCP (`feedback_report` / `feedback_createUploadUrlForAgent`):
+
+```sh
+# Report a bug (replace `disposabl-starter` with your app's CLI bin name)
+disposabl-starter feedback report --kind bug --title "Crash on empty list" --platform ios --message "Steps to reproduce..."
+
+# Submit a feature request, improvement, or RFC proposal
+disposabl-starter feedback report --kind feedback --title "[RFC] Offline draft sync" --message "## Problem
+...
+
+## Proposal
+...
+
+## Alternatives
+..."
+
+# Attach files or screenshots (max 5 files, 10 MB each)
+disposabl-starter feedback create-upload-url-for-agent
+# POST bytes to uploadUrl -> { storageId }, then pass:
+# --attachments '[{"storageId":"<id>","filename":"screen.png","contentType":"image/png"}]'
+```
+
+Optional flags: `--context '<json>'`, `--platform <web|ios|android|macos|cli|backend|ci>`, and `--fingerprint <8-64 hex>` (deduplicates recurring reports onto the existing open GitHub issue). Reports are scrubbed best-effort and auto-labeled (`bug`/`feedback`, `enhancement`, `ux`, `docs`, `priority:*`, `source:*`, `platform:*`).
 
 ## Payments
 

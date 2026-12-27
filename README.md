@@ -44,7 +44,7 @@ iOS and Android launch directly into [Home.tsx](apps/app/components/Home.tsx) wi
 
 Use `--features payments` for hosted checkout on web and macOS, StoreKit on iOS, and Google Play Billing on Android. Edit [payments.ts](payments.ts) to match the products you sell. The separate `billing` option retains iOS subscription management and restoration only.
 
-Set `DISPOSABL_SITE_URL` on Convex for a branded deployment. Feedback is saved to `feedbackReports` first and forwarded to `/api/feedback` using a short-lived Convex deployment JWT (`signJwt`) for Decision 2 triage and GitHub App delivery, or published directly with a configured GitHub repository and token. See the [starter services guide](node_modules/@disposabl/kit/docs/starter-services.md) for provider setup and account deletion.
+Set `DISPOSABL_SITE_URL` on Convex for a branded deployment. Feedback is saved to `feedbackReports` first and forwarded to `/api/feedback` using a short-lived Convex deployment JWT (`signJwt`) for automated triage and GitHub App delivery, or published directly with a configured GitHub repository and token. Users and coding agents can submit bugs, improvements, feature requests, or `[RFC]` proposals from the in-app feedback dialog, `<app-cli> feedback report --kind <bug|feedback> --title "..." --message "..."`, or MCP `feedback_report`. See the [starter services guide](node_modules/@disposabl/kit/docs/starter-services.md) for provider setup, CLI flags, and account deletion.
 
 ## Connect Convex (optional)
 
