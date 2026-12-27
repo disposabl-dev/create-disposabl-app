@@ -17,6 +17,18 @@ mock.module('one/ui', () => ({
     Close: noopComponent,
   },
   Button: noopComponent,
+  Dialog: {
+    Root: noopComponent,
+    Trigger: noopComponent,
+    Viewport: noopComponent,
+    Backdrop: noopComponent,
+    Popup: noopComponent,
+    Title: noopComponent,
+    Description: noopComponent,
+    Close: noopComponent,
+    useDialogPresentation: () => 'modal',
+    useDialogScrollIntoView: () => {},
+  },
 }))
 
 const {
@@ -29,6 +41,9 @@ const {
   extractNativeAlertParts,
 } = await import('../../../apps/app/components/ui/alert-dialog')
 const { Button } = await import('../../../apps/app/components/ui/button')
+const { clampDateToRange, isDateWithinRange } = await import(
+  '../../../apps/app/components/ui/date-field.android'
+)
 import {
   buildAreaPath,
   buildAreaSubpaths,
@@ -486,6 +501,65 @@ describe('app-owned Tailwind + one/ui components', () => {
     const dateFieldAndroidSrc = readFileSync(resolve(UI_DIR, 'date-field.android.tsx'), 'utf8')
     expect(dateFieldAndroidSrc).toContain('Intl.DateTimeFormat')
     expect(dateFieldAndroidSrc).toContain('Select date')
+    expect(dateFieldAndroidSrc).toContain("adjustTime('minute', 1)")
+    expect(dateFieldAndroidSrc).toContain("adjustTime('minute', -1)")
+    expect(dateFieldAndroidSrc).toContain('dir="ltr" className="flex items-center justify-center')
+    expect(dateFieldAndroidSrc).toContain('aria-labelledby={ariaLabelledBy}')
+    expect(dateFieldAndroidSrc).toContain('aria-describedby={ariaDescribedBy}')
+    expect(dateFieldAndroidSrc).toContain('data-testid={testId}')
+    expect(dateFieldAndroidSrc).toContain('open={dialogOpen}')
+
+    const feedbackDialogSrc = readFileSync(
+      resolve(ROOT, 'apps/app/components/FeedbackDialog.tsx'),
+      'utf8',
+    )
+    expect(feedbackDialogSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    const authFormSrc = readFileSync(resolve(ROOT, 'apps/app/components/auth/AuthForm.tsx'), 'utf8')
+    expect(authFormSrc).toContain('className="text-current"')
+
+    // DateField Android min/max validation and clamping helpers
+    const minDate = new Date(2026, 11, 10, 9, 30, 0)
+    const maxDate = new Date(2026, 11, 20, 17, 0, 0)
+    expect(isDateWithinRange(new Date(2026, 11, 9, 23, 59), 'date', minDate, maxDate)).toBe(false)
+    expect(isDateWithinRange(new Date(2026, 11, 10, 0, 0), 'date', minDate, maxDate)).toBe(true)
+    expect(isDateWithinRange(new Date(2026, 11, 20, 23, 59), 'date', minDate, maxDate)).toBe(true)
+    expect(isDateWithinRange(new Date(2026, 11, 21, 0, 0), 'date', minDate, maxDate)).toBe(false)
+    expect(isDateWithinRange(new Date('invalid'), 'date', minDate, maxDate)).toBe(false)
+    expect(isDateWithinRange(new Date(2026, 11, 15), 'date', maxDate, minDate)).toBe(false)
+
+    const clampedLowDate = clampDateToRange(new Date(2026, 11, 1, 12, 0), 'date', minDate, maxDate)
+    expect(clampedLowDate.getDate()).toBe(10)
+    const clampedHighDate = clampDateToRange(
+      new Date(2026, 11, 28, 12, 0),
+      'date',
+      minDate,
+      maxDate,
+    )
+    expect(clampedHighDate.getDate()).toBe(20)
+
+    expect(
+      isDateWithinRange(new Date(2026, 11, 10, 9, 29), 'datetime-local', minDate, maxDate),
+    ).toBe(false)
+    expect(
+      isDateWithinRange(new Date(2026, 11, 10, 9, 30), 'datetime-local', minDate, maxDate),
+    ).toBe(true)
+    expect(
+      clampDateToRange(new Date(2026, 11, 10, 8, 0), 'datetime-local', minDate, maxDate).getTime(),
+    ).toBe(minDate.getTime())
+    expect(
+      clampDateToRange(new Date(2026, 11, 20, 19, 0), 'datetime-local', minDate, maxDate).getTime(),
+    ).toBe(maxDate.getTime())
+
+    // Time mode compares time-of-day even when min/max live on a different calendar date
+    const minTime = new Date(2000, 0, 1, 9, 30, 0)
+    const maxTime = new Date(2000, 0, 1, 17, 0, 0)
+    expect(isDateWithinRange(new Date(2026, 11, 27, 9, 29), 'time', minTime, maxTime)).toBe(false)
+    expect(isDateWithinRange(new Date(2026, 11, 27, 14, 15), 'time', minTime, maxTime)).toBe(true)
+    expect(isDateWithinRange(new Date(2026, 11, 27, 17, 1), 'time', minTime, maxTime)).toBe(false)
+    const clampedTime = clampDateToRange(new Date(2026, 11, 27, 7, 10), 'time', minTime, maxTime)
+    expect(clampedTime.getFullYear()).toBe(2026)
+    expect(clampedTime.getHours()).toBe(9)
+    expect(clampedTime.getMinutes()).toBe(30)
 
     const chartSrc = readFileSync(resolve(UI_DIR, 'chart.tsx'), 'utf8')
     expect(chartSrc).toContain('dir="ltr"')

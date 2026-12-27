@@ -238,7 +238,10 @@ export function CredentialsForm({
           <span>{form.isSignUp ? 'Create account' : 'Continue'}</span>
           {form.pending && !reduced && (
             <span className="absolute right-3.5">
-              <Spinner aria-label={form.isSignUp ? 'Creating account' : 'Signing in'} />
+              <Spinner
+                className="text-current"
+                aria-label={form.isSignUp ? 'Creating account' : 'Signing in'}
+              />
             </span>
           )}
         </FormSubmit>
