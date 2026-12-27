@@ -340,8 +340,8 @@ async function runCli(): Promise<void> {
   const platform: StorePlatform = rawPlatform;
   const cwd = str("--cwd") ? resolve(str("--cwd")!) : process.cwd();
   const projectPath = str("--project") ? resolve(cwd, str("--project")!) : null;
-  const project = projectPath && existsSync(projectPath)
-    ? (readJson<{ id?: string; androidId?: string; version?: string }>(projectPath) ?? {})
+  const project = projectPath
+    ? (existsSync(projectPath) ? (readJson<{ id?: string; androidId?: string; version?: string }>(projectPath) ?? {}) : {})
     : readProjectManifest(findRepoRoot(cwd, 4));
   const floorVersion = str("--floor") || project.version || "1.0.0";
   const bundleId = str("--bundle-id") || (platform === "android" ? project.androidId || project.id : project.id);

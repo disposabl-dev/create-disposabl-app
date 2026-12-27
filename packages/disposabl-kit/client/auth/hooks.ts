@@ -64,7 +64,8 @@ export function useCredentialsForm({ mode, onSubmit, waiting, unavailable }: {
 }
 
 export function useDeleteAccount(deleteAccountMutation?: DeleteAccountMutation) {
-  const mutationRef = deleteAccountMutation ?? useDeleteAccountMutation()
+  const defaultMutation = useDeleteAccountMutation()
+  const mutationRef = deleteAccountMutation ?? defaultMutation
   const convex = useConvex()
   const { signOut } = useAuthActions()
   const [confirming, setConfirming] = useState(false)
@@ -130,7 +131,8 @@ export function useAccount(api: AuthApi, options?: { deleteAccount?: DeleteAccou
 }
 
 export function useMobileSocialAuth(api: AuthApi, config?: ProvidersConfig, mobileCallbackOverride?: string): Social {
-  const mobileCallback = mobileCallbackOverride ?? useAuthClientConfig().mobileCallback
+  const { mobileCallback: defaultMobileCallback } = useAuthClientConfig()
+  const mobileCallback = mobileCallbackOverride ?? defaultMobileCallback
   const startGoogle = useMutation(api.startSignInWithGoogle), startApple = useMutation(api.startSignInWithApple)
   const finishGoogle = useMutation(api.completeSignInWithGoogle), finishApple = useMutation(api.completeSignInWithApple)
   const { setSession } = useAuthActions()
@@ -221,7 +223,8 @@ export function useDesktopSignIn({ api, loading, config }: { api: AuthApi; loadi
 }
 
 export function usePurchases(billingEnabledOverride?: boolean) {
-  const enabled = (billingEnabledOverride ?? useAuthClientConfig().billingEnabled) && One.platform === 'ios'
+  const { billingEnabled: defaultBillingEnabled } = useAuthClientConfig()
+  const enabled = (billingEnabledOverride ?? defaultBillingEnabled) && One.platform === 'ios'
   const [plan, setPlan] = useState<string>(), [notice, setNotice] = useState<string>(), [pending, setPending] = useState(false)
 
   async function refresh(restore = false) {

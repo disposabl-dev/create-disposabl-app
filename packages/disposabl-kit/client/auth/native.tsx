@@ -15,8 +15,11 @@ function tokenStorage(): TokenStorage {
   if (!isMobilePlatform && One.platform !== "macos") return memory;
   const opts = { keychainAccessible: "whenUnlockedThisDeviceOnly" } as const;
   let secureOk = true;
-  const wrap = <T,>(secure: () => Promise<T>, fallback: () => Promise<T> | T): Promise<T> =>
-    secureOk ? secure().catch(() => { secureOk = false; return fallback(); }) : Promise.resolve(fallback());
+  const wrap = async <T,>(secure: () => Promise<T>, fallback: () => Promise<T> | T): Promise<T> => {
+    if (!secureOk) return fallback();
+    try { return await secure(); }
+    catch { secureOk = false; return fallback(); }
+  };
   return {
     getItem: (k) => wrap(() => One.SecureStore.getItem(k, opts), () => memory.getItem(k)),
     setItem: (k, v) => wrap(() => One.SecureStore.setItem(k, v, opts), () => memory.setItem(k, v)),
