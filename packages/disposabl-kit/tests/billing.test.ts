@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { creditsFromUsage, definePaymentsCatalog, formatCredits, isSubscription, roundCredits } from "../payments";
+import {
+  creditsFromUsage,
+  definePaymentsCatalog,
+  formatCredits,
+  isSubscription,
+  roundCredits,
+} from "../payments";
 import { paymentsApi, storeWebhook } from "../server/payments/api";
 import { billing } from "../server/payments/autumn";
 import { applePurchase, googlePurchase, verify, type StoreConfig } from "../server/payments/stores";
@@ -7,10 +13,33 @@ import { applePurchase, googlePurchase, verify, type StoreConfig } from "../serv
 const catalog = definePaymentsCatalog({
   creditFeature: "app_credits",
   plans: [
-    { id: "lite_monthly", kind: "subscription", name: "Lite", tagline: "750 credits", dollars: 5, credits: 750 },
-    { id: "pro_monthly", kind: "subscription", name: "Pro", tagline: "10000 credits", dollars: 49, credits: 10_000 },
+    {
+      id: "lite_monthly",
+      kind: "subscription",
+      name: "Lite",
+      tagline: "750 credits",
+      dollars: 5,
+      credits: 750,
+    },
+    {
+      id: "pro_monthly",
+      kind: "subscription",
+      name: "Pro",
+      tagline: "10000 credits",
+      dollars: 49,
+      credits: 10_000,
+    },
   ],
-  topups: [{ id: "pack_500", kind: "topup", name: "Pack", tagline: "500 credits", dollars: 5, credits: 500 }],
+  topups: [
+    {
+      id: "pack_500",
+      kind: "topup",
+      name: "Pack",
+      tagline: "500 credits",
+      dollars: 5,
+      credits: 500,
+    },
+  ],
 });
 
 const storeConfig: StoreConfig = {
@@ -97,7 +126,11 @@ describe("billing and store security invariants", () => {
       expect((await billing("am_sk_test_1", "u1", { catalog }).status({})).credits).toBe(0);
       const api = paymentsApi({
         env: { AUTUMN_SECRET_KEY: "am_sk_test_1", CONVEX_SITE_URL: "https://app.convex.site" },
-        features: { paymentsEnabled: true, iosBundleId: "dev.example.mobile", androidApplicationId: "com.example.app" },
+        features: {
+          paymentsEnabled: true,
+          iosBundleId: "dev.example.mobile",
+          androidApplicationId: "com.example.app",
+        },
         catalog,
       });
       const checked = await (api.checkCredits as any)._handler({}, { userId: "u1", required: 1 });
@@ -152,7 +185,11 @@ describe("billing and store security invariants", () => {
 
     const webhook = storeWebhook({
       env: { STORE_WEBHOOK_SECRET: "whsec_test_123" },
-      features: { paymentsEnabled: true, iosBundleId: "dev.example.mobile", androidApplicationId: "com.example.app" },
+      features: {
+        paymentsEnabled: true,
+        iosBundleId: "dev.example.mobile",
+        androidApplicationId: "com.example.app",
+      },
       catalog,
     });
     const res = await (webhook as any)._handler(

@@ -1,7 +1,7 @@
-import { BlogIndexPage, BlogPostPage } from '../blog/Blog.web'
-import type { loadBlogRoute } from './load-blog'
-import { ContentHead } from './Topbar.web'
-import type { ContentRouteProps } from './types'
+import { BlogIndexPage, BlogPostPage } from "../blog/Blog.web";
+import type { loadBlogRoute } from "./load-blog";
+import { ContentHead } from "./Topbar.web";
+import type { ContentRouteProps } from "./types";
 
 export function BlogRoute({ data, appName, logo }: ContentRouteProps<typeof loadBlogRoute>) {
   if (data.isIndex) {
@@ -10,21 +10,34 @@ export function BlogRoute({ data, appName, logo }: ContentRouteProps<typeof load
         <ContentHead
           title={`Blog · ${appName}`}
           description={`Stories, releases, and updates from ${appName}.`}
-          links={[['application/rss+xml', '/blog/rss.xml'], ['text/markdown', '/blog.md'], ['text/plain', '/llms.txt']]}
+          links={[
+            ["application/rss+xml", "/blog/rss.xml"],
+            ["text/markdown", "/blog.md"],
+            ["text/plain", "/llms.txt"],
+          ]}
         />
         <BlogIndexPage document={data.index} logo={logo} />
       </>
-    )
+    );
   }
-  const { post, hasDocs, hasOpenApi } = data
+  const { post, hasDocs, hasOpenApi } = data;
   return (
     <>
       <ContentHead
         title={`${post.title} · Blog · ${appName}`}
         description={post.description}
-        links={[['text/markdown', post.mdHref], ['application/rss+xml', '/blog/rss.xml']]}
+        links={[
+          ["text/markdown", post.mdHref],
+          ["application/rss+xml", "/blog/rss.xml"],
+        ]}
       />
-      <BlogPostPage appName={appName} post={post} logo={logo} hasDocs={hasDocs} hasOpenApi={hasOpenApi} />
+      <BlogPostPage
+        appName={appName}
+        post={post}
+        logo={logo}
+        hasDocs={hasDocs}
+        hasOpenApi={hasOpenApi}
+      />
     </>
-  )
+  );
 }

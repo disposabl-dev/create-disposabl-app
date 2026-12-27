@@ -20,19 +20,84 @@ meta.update(CFBundleIdentifier=bundle, CFBundleExecutable="NotificationService",
 (Path(ext) / "Info.plist").write_bytes(plistlib.dumps(meta))
 `;
 
-export function embedNotificationService({ run, runCapture: cap, appDir, scratch, bundleId, profile, identity, keychain }: {
-  run: typeof runCmd; runCapture: typeof runCapture; appDir: string; scratch: string; bundleId: string; profile: Buffer; identity: string; keychain: string;
+export function embedNotificationService({
+  run,
+  runCapture: cap,
+  appDir,
+  scratch,
+  bundleId,
+  profile,
+  identity,
+  keychain,
+}: {
+  run: typeof runCmd;
+  runCapture: typeof runCapture;
+  appDir: string;
+  scratch: string;
+  bundleId: string;
+  profile: Buffer;
+  identity: string;
+  keychain: string;
 }): void {
-  const dir = join(appDir, "PlugIns", "NotificationService.appex"), entitlements = join(scratch, "extension-entitlements.plist");
+  const dir = join(appDir, "PlugIns", "NotificationService.appex"),
+    entitlements = join(scratch, "extension-entitlements.plist");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "embedded.mobileprovision"), profile);
   run("python3", ["-c", EXT_PY, appDir, dir, bundleId, entitlements]);
-  const minimum = cap("plutil", ["-extract", "MinimumOSVersion", "raw", join(appDir, "Info.plist")]).trim();
-  run("xcrun", ["--sdk", "iphoneos", "swiftc", "-O", "-application-extension", "-parse-as-library", "-target", `arm64-apple-ios${minimum}`, "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../Frameworks", fileURLToPath(new URL("./NotificationService.swift", import.meta.url)), "-o", join(dir, "NotificationService")]);
-  run("codesign", ["--force", "--sign", identity, "--keychain", keychain, "--entitlements", entitlements, dir]);
+  const minimum = cap("plutil", [
+    "-extract",
+    "MinimumOSVersion",
+    "raw",
+    join(appDir, "Info.plist"),
+  ]).trim();
+  run("xcrun", [
+    "--sdk",
+    "iphoneos",
+    "swiftc",
+    "-O",
+    "-application-extension",
+    "-parse-as-library",
+    "-target",
+    `arm64-apple-ios${minimum}`,
+    "-Xlinker",
+    "-e",
+    "-Xlinker",
+    "_NSExtensionMain",
+    "-Xlinker",
+    "-rpath",
+    "-Xlinker",
+    "@executable_path/../../Frameworks",
+    fileURLToPath(new URL("./NotificationService.swift", import.meta.url)),
+    "-o",
+    join(dir, "NotificationService"),
+  ]);
+  run("codesign", [
+    "--force",
+    "--sign",
+    identity,
+    "--keychain",
+    keychain,
+    "--entitlements",
+    entitlements,
+    dir,
+  ]);
 }
 
 if (import.meta.main) {
-  const args = parseArgs(process.argv.slice(2)), req = (k: string) => { const v = args.get(k); if (typeof v !== "string" || !v) throw new Error(`Missing required ${k}`); return v; };
-  embedNotificationService({ run: runCmd, runCapture, appDir: req("--app-dir"), scratch: req("--scratch"), bundleId: req("--bundle-id"), profile: readFileSync(req("--profile")), identity: req("--identity"), keychain: req("--keychain") });
+  const args = parseArgs(process.argv.slice(2)),
+    req = (k: string) => {
+      const v = args.get(k);
+      if (typeof v !== "string" || !v) throw new Error(`Missing required ${k}`);
+      return v;
+    };
+  embedNotificationService({
+    run: runCmd,
+    runCapture,
+    appDir: req("--app-dir"),
+    scratch: req("--scratch"),
+    bundleId: req("--bundle-id"),
+    profile: readFileSync(req("--profile")),
+    identity: req("--identity"),
+    keychain: req("--keychain"),
+  });
 }

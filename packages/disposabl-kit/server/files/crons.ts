@@ -5,7 +5,12 @@ import { internalMutation } from "./_generated/server";
 import { readUploadKey, saveBlob } from "./lib";
 
 const crons = cronJobs();
-crons.interval("Reconcile uploads and retry deletions", { minutes: 15 }, internal.crons.sweepBlobs, {});
+crons.interval(
+  "Reconcile uploads and retry deletions",
+  { minutes: 15 },
+  internal.crons.sweepBlobs,
+  {},
+);
 export default crons;
 
 // Recover interrupted POSTs before expiring reservations. Only scan new blobs in this component.
@@ -17,15 +22,28 @@ export const sweepBlobs = internalMutation({
     if (scan && scan.scannedBefore >= before) return;
     const batch = await ctx.db.system
       .query("_storage")
-      .withIndex("by_creation_time", (q) => q.gte("_creationTime", scan?.scannedBefore ?? 0).lt("_creationTime", before))
+      .withIndex("by_creation_time", (q) =>
+        q.gte("_creationTime", scan?.scannedBefore ?? 0).lt("_creationTime", before),
+      )
       .paginate({ numItems: 50, cursor: cursor ?? null });
     const claimed = new Set<string>();
     await Promise.all(
       batch.page.map(async (blob) => {
-        if (await ctx.db.query("files").withIndex("by_storageId", (q) => q.eq("storageId", blob._id)).first()) return;
+        if (
+          await ctx.db
+            .query("files")
+            .withIndex("by_storageId", (q) => q.eq("storageId", blob._id))
+            .first()
+        )
+          return;
         // A file ID alone must never authorize attaching a client-supplied blob.
         const key = readUploadKey(blob.contentType);
-        const file = key && (await ctx.db.query("files").withIndex("by_uploadKey", (q) => q.eq("uploadKey", key)).first());
+        const file =
+          key &&
+          (await ctx.db
+            .query("files")
+            .withIndex("by_uploadKey", (q) => q.eq("uploadKey", key))
+            .first());
         if (file && file.state === "pending" && !file.bucket && !claimed.has(file._id)) {
           claimed.add(file._id);
           await saveBlob(ctx, file._id, blob._id);
@@ -35,10 +53,16 @@ export const sweepBlobs = internalMutation({
       }),
     );
     if (!batch.isDone) {
-      await ctx.scheduler.runAfter(0, internal.crons.sweepBlobs, { cursor: batch.continueCursor, before });
+      await ctx.scheduler.runAfter(0, internal.crons.sweepBlobs, {
+        cursor: batch.continueCursor,
+        before,
+      });
       return;
     }
-    const dueCleanup = await ctx.db.query("files").withIndex("by_cleanupAt", (q) => q.gt("cleanupAt", 0).lte("cleanupAt", before)).first();
+    const dueCleanup = await ctx.db
+      .query("files")
+      .withIndex("by_cleanupAt", (q) => q.gt("cleanupAt", 0).lte("cleanupAt", before))
+      .first();
     if (batch.page.length === 0 && !dueCleanup) return;
     if (scan) await ctx.db.patch("storageScan", scan._id, { scannedBefore: before });
     else await ctx.db.insert("storageScan", { scannedBefore: before });

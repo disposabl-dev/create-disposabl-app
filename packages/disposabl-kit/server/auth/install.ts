@@ -9,16 +9,26 @@ import type apple from "@convex-dev/auth/components/apple/convex.config.js";
 
 const optStr = v.optional(v.string());
 export const authEnv = {
-  AUTH_GOOGLE_CLIENT_ID: optStr, AUTH_GOOGLE_CLIENT_SECRET: optStr, AUTH_APPLE_CLIENT_ID: optStr,
-  AUTH_APPLE_TEAM_ID: optStr, AUTH_APPLE_KEY_ID: optStr, AUTH_APPLE_PRIVATE_KEY: optStr,
-  RESEND_API_KEY: optStr, AUTH_EMAIL_FROM: optStr,
+  AUTH_GOOGLE_CLIENT_ID: optStr,
+  AUTH_GOOGLE_CLIENT_SECRET: optStr,
+  AUTH_APPLE_CLIENT_ID: optStr,
+  AUTH_APPLE_TEAM_ID: optStr,
+  AUTH_APPLE_KEY_ID: optStr,
+  AUTH_APPLE_PRIVATE_KEY: optStr,
+  RESEND_API_KEY: optStr,
+  AUTH_EMAIL_FROM: optStr,
 };
 
 export function installAuth(
   app: AppDefinition<typeof authEnv>,
   components: {
-    auth: typeof auth; password: typeof password; username?: typeof username;
-    email?: typeof email; resend?: ComponentDefinition; google: typeof google; apple: typeof apple;
+    auth: typeof auth;
+    password: typeof password;
+    username?: typeof username;
+    email?: typeof email;
+    resend?: ComponentDefinition;
+    google: typeof google;
+    apple: typeof apple;
   },
 ) {
   app.use(components.auth);
@@ -28,10 +38,18 @@ export function installAuth(
   if (components.username) app.use(components.username);
   app.use(components.google, {
     httpPrefix: "/oauth/google",
-    env: { CLIENT_ID: app.env.AUTH_GOOGLE_CLIENT_ID, CLIENT_SECRET: app.env.AUTH_GOOGLE_CLIENT_SECRET },
+    env: {
+      CLIENT_ID: app.env.AUTH_GOOGLE_CLIENT_ID,
+      CLIENT_SECRET: app.env.AUTH_GOOGLE_CLIENT_SECRET,
+    },
   });
   app.use(components.apple, {
     httpPrefix: "/oauth/apple",
-    env: { CLIENT_ID: app.env.AUTH_APPLE_CLIENT_ID, TEAM_ID: app.env.AUTH_APPLE_TEAM_ID, KEY_ID: app.env.AUTH_APPLE_KEY_ID, PRIVATE_KEY: app.env.AUTH_APPLE_PRIVATE_KEY },
+    env: {
+      CLIENT_ID: app.env.AUTH_APPLE_CLIENT_ID,
+      TEAM_ID: app.env.AUTH_APPLE_TEAM_ID,
+      KEY_ID: app.env.AUTH_APPLE_KEY_ID,
+      PRIVATE_KEY: app.env.AUTH_APPLE_PRIVATE_KEY,
+    },
   });
 }

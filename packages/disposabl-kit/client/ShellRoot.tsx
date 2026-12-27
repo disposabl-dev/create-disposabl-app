@@ -1,1 +1,1 @@
-export { Slot as RootShell } from 'one'
+export { Slot as RootShell } from "one";

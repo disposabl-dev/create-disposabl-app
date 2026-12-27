@@ -10,20 +10,27 @@ export const disposablEnv = { ...fileEnv, ...authEnv, ...feedbackEnv, ...payment
 export const disposablTables = { ...authTables, ...feedbackTables, ...notificationTables };
 
 export type DisposablComponents = {
-  auth?: Parameters<typeof installAuth>[1]; mcp?: ComponentDefinition; stateMachines?: ComponentDefinition;
-  staticHosting?: ComponentDefinition; files?: ComponentDefinition<any, any>;
+  auth?: Parameters<typeof installAuth>[1];
+  mcp?: ComponentDefinition;
+  stateMachines?: ComponentDefinition;
+  staticHosting?: ComponentDefinition;
+  files?: ComponentDefinition<any, any>;
 };
 
 export function installDisposabl<Env extends typeof authEnv & typeof fileEnv>(
-  app: AppDefinition<Env>, components: DisposablComponents, options?: { macosUpdates?: boolean; otaUpdates?: boolean },
+  app: AppDefinition<Env>,
+  components: DisposablComponents,
+  options?: { macosUpdates?: boolean; otaUpdates?: boolean },
 ) {
   if (components.auth) installAuth(app, components.auth);
   if (components.mcp) app.use(components.mcp);
   if (components.stateMachines) app.use(components.stateMachines);
   if (components.staticHosting) {
     app.use(components.staticHosting);
-    if (options?.macosUpdates !== false) app.use(components.staticHosting, { name: "macosHosting", httpPrefix: "/updates/macos/" });
-    if (options?.otaUpdates !== false) app.use(components.staticHosting, { name: "otaHosting", httpPrefix: "/ota/" });
+    if (options?.macosUpdates !== false)
+      app.use(components.staticHosting, { name: "macosHosting", httpPrefix: "/updates/macos/" });
+    if (options?.otaUpdates !== false)
+      app.use(components.staticHosting, { name: "otaHosting", httpPrefix: "/ota/" });
   }
   if (components.files) {
     const keys = Object.keys(fileEnv) as (keyof typeof fileEnv)[];
@@ -37,13 +44,20 @@ export type CliInstallConfig = { name: string; packageName: string; bin: string;
 const PACKAGE_NAME_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 const BIN_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const shQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-const envPrefix = (bin: string) => bin.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+const envPrefix = (bin: string) =>
+  bin
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_|_$/g, "");
 
 export function renderInstallScript(config: CliInstallConfig): string {
-  if (!PACKAGE_NAME_RE.test(config.packageName)) throw new Error(`Invalid CLI package name: ${config.packageName}`);
+  if (!PACKAGE_NAME_RE.test(config.packageName))
+    throw new Error(`Invalid CLI package name: ${config.packageName}`);
   if (!BIN_NAME_RE.test(config.bin)) throw new Error(`Invalid CLI bin name: ${config.bin}`);
   const prefix = envPrefix(config.bin);
-  const privateNote = config.private ? "# Note: packages/cli is currently marked private. Publish it to npm to install publicly.\n" : "";
+  const privateNote = config.private
+    ? "# Note: packages/cli is currently marked private. Publish it to npm to install publicly.\n"
+    : "";
   return `#!/bin/sh
 # Install the ${config.name} CLI (${config.packageName}).
 # Usage: curl -fsSL <origin>/install.sh | sh
@@ -78,7 +92,12 @@ echo "Run '$BIN login' or '$BIN --help' to get started."
 export const installScriptResponse = (config: CliInstallConfig): Response =>
   new Response(renderInstallScript(config), {
     status: 200,
-    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" },
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
+      "X-Content-Type-Options": "nosniff",
+    },
   });
 
-export const createInstallHandler = (config: CliInstallConfig) => httpActionGeneric(async () => installScriptResponse(config));
+export const createInstallHandler = (config: CliInstallConfig) =>
+  httpActionGeneric(async () => installScriptResponse(config));
