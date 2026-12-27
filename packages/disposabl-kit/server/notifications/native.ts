@@ -76,8 +76,16 @@ export async function sendNative(
   );
   try {
     return await new Promise<Result>((resolve, reject) => {
-      client.on("error", reject);
-      client.setTimeout(15000, () => reject(new Error("APNs timeout")));
+      let settled = false;
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        fn();
+      };
+      client.on("error", (err) => done(() => reject(err)));
+      client.setTimeout(15000, () =>
+        done(() => reject(new Error("APNs timeout"))),
+      );
       const stream = client.request({
         ":method": "POST",
         ":path": "/3/device/" + e.token,
@@ -92,7 +100,10 @@ export async function sendNative(
         response = "",
         providerId = "",
         retryAfter = "";
-      stream.on("error", reject);
+      stream.on("error", (err) => done(() => reject(err)));
+      stream.on("close", () =>
+        done(() => reject(new Error("APNs stream closed"))),
+      );
       stream.on("response", (h) => {
         status = Number(h[":status"]);
         providerId = String(h["apns-id"] ?? "");
@@ -104,14 +115,16 @@ export async function sendNative(
       });
       stream.on("end", () => {
         if (status === 200)
-          return resolve({ status: "accepted", code: "apns", providerId });
+          return done(() =>
+            resolve({ status: "accepted", code: "apns", providerId }),
+          );
         let reason = "apns_" + status;
         try {
           reason = JSON.parse(response).reason ?? reason;
         } catch {
           /* empty response */
         }
-        resolve(classify(status || 503, reason, retryAfter));
+        done(() => resolve(classify(status || 503, reason, retryAfter)));
       });
       stream.end(body);
     });

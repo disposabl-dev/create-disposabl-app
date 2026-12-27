@@ -14,6 +14,9 @@ export { generateVAPIDKeys };
 
 type Env = { [K in keyof typeof pushEnv]?: Infer<(typeof pushEnv)[K]> };
 
+const normalizePem = (raw: string) =>
+  raw.includes("\\n") ? raw.replaceAll("\\n", "\n") : raw;
+
 async function googleToken(service: {
   client_email: string;
   private_key: string;
@@ -27,7 +30,7 @@ async function googleToken(service: {
     .setAudience(url)
     .setIssuedAt()
     .setExpirationTime("10m")
-    .sign(await importPKCS8(service.private_key, "RS256"));
+    .sign(await importPKCS8(normalizePem(service.private_key), "RS256"));
   const response = await fetch(url, {
     method: "POST",
     redirect: "error",
@@ -101,11 +104,18 @@ export async function deliver(
         status: "failed",
         code: "check_apns_credentials_and_environment",
       };
-    const jwt = await new SignJWT({})
-      .setProtectedHeader({ alg: "ES256", kid: env.PUSH_APNS_KEY_ID })
-      .setIssuer(env.PUSH_APNS_TEAM_ID)
-      .setIssuedAt()
-      .sign(await importPKCS8(env.PUSH_APNS_PRIVATE_KEY, "ES256"));
+    let jwt: string;
+    try {
+      jwt = await new SignJWT({})
+        .setProtectedHeader({ alg: "ES256", kid: env.PUSH_APNS_KEY_ID })
+        .setIssuer(env.PUSH_APNS_TEAM_ID)
+        .setIssuedAt()
+        .sign(
+          await importPKCS8(normalizePem(env.PUSH_APNS_PRIVATE_KEY), "ES256"),
+        );
+    } catch {
+      return { status: "failed", code: "invalid_apns_credentials" };
+    }
     return sendNative(req, {
       platform: "ios",
       bundleId: options.bundleId,
@@ -113,12 +123,26 @@ export async function deliver(
     });
   }
   if (e.platform === "android" && env.PUSH_FCM_SERVICE_ACCOUNT) {
-    const account = JSON.parse(env.PUSH_FCM_SERVICE_ACCOUNT);
+    let account: {
+      project_id?: string;
+      client_email?: string;
+      private_key?: string;
+    };
+    try {
+      account = JSON.parse(env.PUSH_FCM_SERVICE_ACCOUNT);
+    } catch {
+      return { status: "failed", code: "invalid_fcm_credentials" };
+    }
+    if (!account.project_id || !account.client_email || !account.private_key)
+      return { status: "failed", code: "invalid_fcm_credentials" };
     return sendNative(req, {
       platform: "android",
       projectId: account.project_id,
       packageName: options.packageName,
-      accessToken: await googleToken(account),
+      accessToken: await googleToken({
+        client_email: account.client_email,
+        private_key: account.private_key,
+      }),
     });
   }
   const body = JSON.stringify(req);

@@ -1,10 +1,13 @@
+import { ConvexError } from "convex/values";
 import { test, expect } from "bun:test";
 import {
   validateContent,
+  validateEndpoint,
   payload,
   classify,
 } from "../server/notifications/message";
 import { sendNative } from "../server/notifications/native";
+import { deliver } from "../server/notifications/transport";
 import { detectNativeChanges } from "../scripts/plan-release";
 import { resolveApp } from "../one";
 
@@ -67,13 +70,64 @@ test("rejects unsafe routes, oversized UTF-8 payloads and invalid media", () => 
   expect(() => validateContent({ ...c, body: "🏖".repeat(900) })).toThrow();
   expect(() =>
     validateContent({ ...c, image: "http://example.org" }),
-  ).toThrow();
+  ).toThrow(ConvexError);
+  expect(() =>
+    validateContent({ ...c, image: "not a url" }),
+  ).toThrow(ConvexError);
+  expect(() =>
+    validateEndpoint({
+      platform: "web",
+      endpoint: "not a url",
+      keys: { auth: "a".repeat(22), p256dh: "b".repeat(87) },
+    }),
+  ).toThrow(ConvexError);
   expect(classify(429, "quota", "120")).toMatchObject({
     status: "retry",
     retryAfterMs: 120000,
   });
   expect(classify(403, "invalid_credentials").status).toBe("failed");
   expect(classify(410, "Unregistered").status).toBe("expired");
+});
+
+test("malformed direct self-hosted credentials fail cleanly without retrying", async () => {
+  const opts = {
+    bundleId: "dev.example",
+    packageName: "dev.example",
+    origin: "https://example.convex.site",
+    webKeys: async () => null,
+    sign: async () => "unused",
+  };
+  const apnsOut = await deliver(
+    {
+      endpoint: { platform: "ios", environment: "production", token: "ab".repeat(32) },
+      content: c,
+      expiresAt: Date.now() + 60000,
+      deliveryId: "d1",
+      notificationId: "n1",
+      attempt: 1,
+    },
+    {
+      PUSH_APNS_TEAM_ID: "TEAM123456",
+      PUSH_APNS_KEY_ID: "KEY1234567",
+      PUSH_APNS_PRIVATE_KEY: "not-a-valid-pem",
+      PUSH_APNS_ENVIRONMENT: "production",
+    },
+    opts,
+  );
+  expect(apnsOut).toEqual({ status: "failed", code: "invalid_apns_credentials" });
+  const fcmOut = await deliver(
+    {
+      endpoint: android,
+      content: c,
+      expiresAt: Date.now() + 60000,
+      deliveryId: "d2",
+      notificationId: "n2",
+      attempt: 1,
+    },
+    { PUSH_FCM_SERVICE_ACCOUNT: "{not-json" },
+    opts,
+  );
+  expect(fcmOut).toEqual({ status: "failed", code: "invalid_fcm_credentials" });
 });
 test("FCM v1 targets the configured project and only retires confirmed unregistrations", async () => {
   const old = globalThis.fetch;

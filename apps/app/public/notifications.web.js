@@ -1,4 +1,12 @@
+self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('push', (event) => {
+  let payload
+  try {
+    payload = event.data?.json()
+  } catch {
+    return
+  }
+  if (!payload || typeof payload.title !== 'string') return
   const {
     title,
     body,
@@ -11,7 +19,7 @@ self.addEventListener('push', (event) => {
     requireInteraction,
     actions = [],
     data,
-  } = event.data.json()
+  } = payload
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
@@ -27,7 +35,7 @@ self.addEventListener('push', (event) => {
 })
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const { url, notificationId, actions } = event.notification.data
+  const { url, notificationId, actions } = event.notification.data || {}
   const target = new URL(actions?.[event.action]?.url || url || '/', self.location.origin)
   if (target.origin !== self.location.origin) return
   event.waitUntil(

@@ -1,19 +1,24 @@
+import { useConvexAvailable } from '@disposabl/kit/client/auth'
 import { useConvex } from 'convex/react'
 import { useRouter } from 'one'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { installation, transport } from '../lib/push'
 import { Button } from './ui/button'
 
-function usePush() {
+function usePush(onRemoved?: () => void) {
   const client = useConvex()
   const [id, setId] = useState('')
   const [error, setError] = useState('')
-  const report = (e: unknown) =>
-    setError(e instanceof Error ? e.message : 'Could not update notifications.')
+  const onRemovedRef = useRef(onRemoved)
+  onRemovedRef.current = onRemoved
+  const report = useCallback(
+    (e: unknown) => setError(e instanceof Error ? e.message : 'Could not update notifications.'),
+    [],
+  )
   useEffect(() => {
     if (client) void installation().then(setId, report)
-  }, [client])
+  }, [client, report])
   const push = useMemo(
     () =>
       transport({
@@ -27,6 +32,7 @@ function usePush() {
         },
         remove: async () => {
           await client.mutation(api.notifications.unregister, { installation: id })
+          onRemovedRef.current?.()
         },
       }),
     [id, client],
@@ -34,8 +40,7 @@ function usePush() {
   return { client, id, push, report, error, setError }
 }
 
-// Notification responses and rotated tokens can arrive on any screen.
-export function NotificationListener() {
+function ConnectedNotificationListener() {
   const { client, id, push } = usePush()
   const router = useRouter()
   useEffect(() => {
@@ -56,43 +61,70 @@ export function NotificationListener() {
   return null
 }
 
-export function NotificationControl({ signedIn }: { signedIn: boolean }) {
-  const { client, id, push, report, error, setError } = usePush()
+// Notification responses and rotated tokens can arrive on any screen.
+export function NotificationListener() {
+  return useConvexAvailable() ? <ConnectedNotificationListener /> : null
+}
+
+function ConnectedNotificationControl({ signedIn }: { signedIn: boolean }) {
+  const removedRef = useRef(false)
+  const { client, id, push, report, error, setError } = usePush(() => {
+    removedRef.current = true
+  })
   const [enabled, setEnabled] = useState(false)
-  const [busy, setBusy] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const seqRef = useRef(0)
   useEffect(() => {
-    if (!id) return
-    let current = true
+    if (!client || !id) return
+    const seq = ++seqRef.current
+    const isCurrent = () => seqRef.current === seq
     setBusy(true)
-    setEnabled(false)
+    setError('')
     void client
       .query(api.notifications.registered, { installation: id })
       .then(async (active) => {
-        if (!current) return
-        if (active) await push.enable(false)
-        if (current) setEnabled(active)
+        if (!isCurrent()) return
+        setEnabled(active)
+        if (!active) return
+        removedRef.current = false
+        try {
+          await push.enable(false)
+        } catch (e) {
+          if (!isCurrent()) return
+          // Keep opt-out available if a transient refresh error left the server registration active.
+          const stillActive = removedRef.current
+            ? false
+            : await client
+                .query(api.notifications.registered, { installation: id })
+                .catch(() => true)
+          if (isCurrent()) {
+            setEnabled(stillActive)
+            report(e)
+          }
+        }
       })
       .catch((e) => {
-        if (current) report(e)
+        if (isCurrent()) report(e)
       })
       .finally(() => {
-        if (current) setBusy(false)
+        if (isCurrent()) setBusy(false)
       })
     return () => {
-      current = false
+      seqRef.current++
     }
-  }, [push, id, signedIn, client])
+  }, [push, id, signedIn, client, report, setError])
   const toggle = async () => {
+    const seq = ++seqRef.current
     setBusy(true)
     setError('')
     try {
       if (enabled) await push.disable()
       else await push.enable(true)
-      setEnabled(!enabled)
+      if (seqRef.current === seq) setEnabled(!enabled)
     } catch (e) {
-      report(e)
+      if (seqRef.current === seq) report(e)
     } finally {
-      setBusy(false)
+      if (seqRef.current === seq) setBusy(false)
     }
   }
   return (
@@ -112,4 +144,8 @@ export function NotificationControl({ signedIn }: { signedIn: boolean }) {
       )}
     </div>
   )
+}
+
+export function NotificationControl({ signedIn }: { signedIn: boolean }) {
+  return useConvexAvailable() ? <ConnectedNotificationControl signedIn={signedIn} /> : null
 }

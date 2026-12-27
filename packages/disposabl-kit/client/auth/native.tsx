@@ -12,6 +12,7 @@ import {
 import {
   AccountDeletionContext,
   AuthClientConfigContext,
+  ConvexAvailableContext,
   useAppClient,
   type AuthApi,
   type AuthClientConfig,
@@ -133,8 +134,13 @@ export function NativeAuthProvider({
     </AuthClientConfigContext.Provider>
   );
   if (!client) return wrapped;
+  const connected = (
+    <ConvexAvailableContext.Provider value={true}>
+      {wrapped}
+    </ConvexAvailableContext.Provider>
+  );
   if (!authenticationEnabled)
-    return <ConvexProvider client={client}>{wrapped}</ConvexProvider>;
+    return <ConvexProvider client={client}>{connected}</ConvexProvider>;
   return (
     <ConvexAuthProvider
       client={client}
@@ -142,7 +148,7 @@ export function NativeAuthProvider({
       storage={storage}
       ambientSignIns={[]}
     >
-      <AccountApi.Provider value={auth}>{wrapped}</AccountApi.Provider>
+      <AccountApi.Provider value={auth}>{connected}</AccountApi.Provider>
     </ConvexAuthProvider>
   );
 }

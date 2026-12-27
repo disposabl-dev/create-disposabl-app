@@ -1,9 +1,17 @@
 import { ConvexError } from "convex/values";
 import type { Content, Endpoint, Result } from "./schema";
 
+function parseUrl(raw: string, message: string) {
+  try {
+    return new URL(raw);
+  } catch {
+    throw new ConvexError(message);
+  }
+}
+
 export function validateEndpoint(e: Endpoint) {
   if (e.platform === "web") {
-    const url = new URL(e.endpoint);
+    const url = parseUrl(e.endpoint, "Unsupported Web Push subscription.");
     // Never let a registration turn the delivery worker into an arbitrary HTTP client.
     if (
       url.protocol !== "https:" ||
@@ -44,7 +52,7 @@ export function validateContent(c: Content) {
   }
   for (const asset of [c.image, c.web?.icon, c.web?.badge]) {
     if (asset !== undefined) {
-      const url = new URL(asset);
+      const url = parseUrl(asset, "Media requires a public HTTPS URL.");
       if (url.protocol !== "https:" || url.username || url.password)
         throw new ConvexError("Media requires a public HTTPS URL.");
     }
