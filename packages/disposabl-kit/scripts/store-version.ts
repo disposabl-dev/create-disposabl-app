@@ -230,7 +230,7 @@ function signJwt(
 ): string {
   const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
   const input = `${b64(header)}.${b64(payload)}`,
-    key = rawKey.includes("\\n") ? rawKey.replaceAll("\\n", "\n") : rawKey;
+    key = rawKey.replaceAll("\\n", "\n");
   return `${input}.${sign("sha256", Buffer.from(input), ieeeP1363 ? { key, dsaEncoding: "ieee-p1363" } : key).toString("base64url")}`;
 }
 
@@ -480,21 +480,12 @@ export async function resolveStoreVersion(opts: {
       ? Boolean(opts.appleCreds || opts.highestLiveVersion)
       : Boolean(opts.playServiceAccountJson || opts.playVersionInfo || opts.highestLiveVersion);
   if (!hasStore) {
-    const floorVersion = normalizeSemver(opts.floorVersion) ?? "1.0.0";
     return {
-      platform: opts.platform,
-      floorVersion,
-      highestLiveVersion: null,
-      highestVersionCode: null,
-      tag: null,
-      commitBump: null,
-      semverFromCommits: null,
-      effectiveVersion: floorVersion,
-      effectiveBuildNumber: isNonNegInt(opts.requestedBuildNumber)
-        ? opts.requestedBuildNumber
-        : null,
-      staleTag: false,
-      source: "floor",
+      ...resolveEffectiveStoreVersion({
+        platform: opts.platform,
+        floorVersion: opts.floorVersion,
+        requestedBuildNumber: opts.requestedBuildNumber,
+      }),
       reason: "store credentials not set; skipping automatic versioning",
     };
   }
@@ -572,10 +563,7 @@ if (import.meta.main) {
       (rawPlatform === "android" ? project.androidId || project.id : project.id),
     cwd,
     strict: args.get("--strict") === true,
-    requestedBuildNumber:
-      typeof requestedBuildNumber === "number" && Number.isInteger(requestedBuildNumber)
-        ? requestedBuildNumber
-        : null,
+    requestedBuildNumber,
     appleCreds: issuerId && keyId && privateKey ? { issuerId, keyId, privateKey } : null,
     playServiceAccountJson: process.env.GOOGLE_PLAY_SERVICE_ACCOUNT?.trim() || null,
   });

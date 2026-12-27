@@ -159,13 +159,14 @@ const workflowEnv = (
     return { ok: false };
   }
 };
-const packageOneVersion = (text: string) => {
+const packageOneVersion = (text: string): { version: string | null } | null => {
   const p = parseJsonSafe<{
     devDependencies?: Record<string, unknown>;
     dependencies?: Record<string, unknown>;
   }>(text);
-  const spec = p.ok ? (p.data?.devDependencies?.one ?? p.data?.dependencies?.one) : undefined;
-  return p.ok ? { ok: true as const, version: typeof spec === "string" ? spec.trim() : null } : p;
+  if (!p.ok) return null;
+  const spec = p.data?.devDependencies?.one ?? p.data?.dependencies?.one;
+  return { version: typeof spec === "string" ? spec.trim() : null };
 };
 const packageDepsFingerprint = (text: string) => {
   const p = parseJsonSafe<{ dependencies?: unknown; peerDependencies?: unknown }>(text);
@@ -177,31 +178,19 @@ const packageDepsFingerprint = (text: string) => {
     : null;
 };
 
+const platformProjectId = (p: ProjectConfig, platform: NativePlatform) =>
+  platform === "android"
+    ? (p.androidId ?? p.id)
+    : platform === "macos"
+      ? (p.macosId ?? p.id)
+      : p.id;
+
 export function getFilePlatformScope(file: string): "ios" | "android" | "macos" | "web" | "shared" {
   const m = PLATFORM_FILE_RE.exec(file);
   if (m) return m[1]!.toLowerCase() as "ios" | "android" | "macos" | "web";
   if (file === "apps/app/routes/_desktop.ts" || file === "apps/app/routes/_commands.ts")
     return "macos";
   return WEB_PUBLIC_RE.test(file) ? "web" : "shared";
-}
-
-function withFakeNativeEnv<T>(platform: NativePlatform, fn: () => T): T {
-  const prev = Object.fromEntries(FAKE_ENV_KEYS.map((k) => [k, process.env[k]]));
-  Object.assign(process.env, {
-    DISPOSABL_MACOS_BUILD: platform === "macos" ? "1" : "",
-    ONE_PLATFORM: platform,
-    CONVEX_SITE_URL: "https://example.convex.site",
-    ONE_UPDATES_PUBLIC_KEY: "test",
-    DISPOSABL_GOOGLE_SERVICES_FILE: "google-services.json",
-    DISPOSABL_APNS_ENV: "production",
-  });
-  try {
-    return fn();
-  } finally {
-    for (const k of FAKE_ENV_KEYS)
-      if (prev[k] === undefined) delete process.env[k];
-      else process.env[k] = prev[k];
-  }
 }
 
 function pickNativeSubtree(
@@ -231,22 +220,55 @@ function pickNativeSubtree(
   return { ...rest, native: filteredNative };
 }
 
+function evalSandboxedTs<T>(
+  source: string,
+  platform: NativePlatform,
+  allowImport: (path: string) => boolean,
+  run: (strippedJs: string, rawJs: string) => T | null,
+): T | null {
+  let prev: Record<string, string | undefined> | undefined;
+  try {
+    const js = TS_TRANSPILER.transformSync(source);
+    if (TS_TRANSPILER.scanImports(js).some((i) => !allowImport(i.path))) return null;
+    const stripped = js
+      .replace(/^\s*import\s+[\s\S]*?from\s+["']([^"']+)["'];?/gm, (match, path) =>
+        allowImport(path) ? "" : match,
+      )
+      .replace(/\bimport\.meta\b/g, "({ dir: '' })");
+    prev = Object.fromEntries(FAKE_ENV_KEYS.map((k) => [k, process.env[k]]));
+    Object.assign(process.env, {
+      DISPOSABL_MACOS_BUILD: platform === "macos" ? "1" : "",
+      ONE_PLATFORM: platform,
+      CONVEX_SITE_URL: "https://example.convex.site",
+      ONE_UPDATES_PUBLIC_KEY: "test",
+      DISPOSABL_GOOGLE_SERVICES_FILE: "google-services.json",
+      DISPOSABL_APNS_ENV: "production",
+    });
+    return run(stripped, js);
+  } catch {
+    return null;
+  } finally {
+    if (prev) {
+      for (const k of FAKE_ENV_KEYS) {
+        if (prev[k] === undefined) delete process.env[k];
+        else process.env[k] = prev[k];
+      }
+    }
+  }
+}
+
 function evalResolveAppFromOneTs(
   source: string,
   project: ProjectConfig,
   platform: NativePlatform,
-): { subtree: unknown; paymentsBody: string } | null {
-  try {
-    if (
-      TS_TRANSPILER.scanImports(source).some((i) => i.path !== "node:fs" && i.path !== "node:path")
-    )
-      return null;
-    const body = TS_TRANSPILER.transformSync(source)
-      .replace(/^\s*import\s+[\s\S]*?from\s+["']node:(?:fs|path)["'];?/gm, "")
-      .replace(/\bimport\.meta\b/g, "({ dir: '' })")
-      .replace(/\bexport\s+function\b/g, "function");
-    const noop = () => {};
-    return withFakeNativeEnv(platform, () => {
+): { subtree: string; paymentsBody: string } | null {
+  const noop = () => {};
+  return evalSandboxedTs(
+    source,
+    platform,
+    (path) => path === "node:fs" || path === "node:path",
+    (stripped) => {
+      const body = stripped.replace(/\bexport\s+function\b/g, "function");
       const mod = new Function(
         "existsSync",
         "mkdirSync",
@@ -270,52 +292,51 @@ function evalResolveAppFromOneTs(
       };
       if (typeof mod?.resolveApp !== "function") return null;
       return {
-        subtree: pickNativeSubtree(mod.resolveApp(project).options, platform),
+        subtree: stableStringify(pickNativeSubtree(mod.resolveApp(project).options, platform)),
         paymentsBody:
           typeof mod.configurePayments === "function"
             ? mod.configurePayments.toString().replace(/\s+/g, " ")
             : "",
       };
-    });
-  } catch {
-    return null;
-  }
+    },
+  );
 }
 
 function evalOneConfig(
   source: string,
   project: ProjectConfig,
   platform: NativePlatform,
-): Record<string, any> | null {
-  try {
-    const js = TS_TRANSPILER.transformSync(source);
-    if (
-      TS_TRANSPILER.scanImports(js).some(
-        (i) => i.path !== "@disposabl/kit/one" && !i.path.endsWith("disposabl.json"),
-      )
-    )
-      return null;
-    const projVar =
-      /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s+["'][^"']*disposabl\.json["']/m.exec(js)?.[1] ??
-      "project";
-    const stripped = js
-      .replace(
-        /^\s*import\s+[\s\S]*?from\s+["'](?:@disposabl\/kit\/one|[^"']*disposabl\.json)["'];?/gm,
-        "",
-      )
-      .replace(/\bimport\.meta\b/g, "({ dir: '' })")
-      .replace(/\bexport\s+default\b/, "return ");
-    return withFakeNativeEnv(platform, () => {
-      const out = new Function("resolveApp", "configurePayments", projVar, stripped)(
-        resolveApp,
-        () => ({}),
-        project,
-      ) as Record<string, any>;
-      return out && typeof out === "object" ? out : null;
-    });
-  } catch {
-    return null;
-  }
+  slice: (config: Record<string, any>) => unknown,
+): string | null {
+  return evalSandboxedTs(
+    source,
+    platform,
+    (path) => path === "@disposabl/kit/one" || path.endsWith("disposabl.json"),
+    (stripped, rawJs) => {
+      const projVar =
+        /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s+["'][^"']*disposabl\.json["']/m.exec(
+          rawJs,
+        )?.[1] ?? "project";
+      const out = new Function(
+        "resolveApp",
+        "configurePayments",
+        projVar,
+        stripped.replace(/\bexport\s+default\b/, "return "),
+      )(resolveApp, () => ({}), project) as Record<string, any>;
+      return out && typeof out === "object" ? stableStringify(slice(out)) : null;
+    },
+  );
+}
+
+function pairChanged<T>(
+  baseText: string | null | undefined,
+  headText: string | null | undefined,
+  parse: (text: string) => T | null,
+  same: (base: T, head: T) => boolean = (b, h) => b === h,
+): boolean {
+  const b = baseText ? parse(baseText) : null;
+  const h = headText ? parse(headText) : null;
+  return !b || !h || !same(b, h);
 }
 
 export function extractKitLockVersion(lockText: string | null | undefined): string | null {
@@ -349,7 +370,7 @@ export function computeNativeDepsHash(
   if (oneTs) {
     const evaluated = evalResolveAppFromOneTs(oneTs, project, platform);
     if (evaluated) {
-      parts.push(`one.ts:subtree:${stableStringify(evaluated.subtree)}`);
+      parts.push(`one.ts:subtree:${evaluated.subtree}`);
       if (platform === "android" && project.features?.includes("payments"))
         parts.push(`one.ts:payments:${evaluated.paymentsBody}`);
     } else parts.push(`one.ts:raw:${oneTs}`);
@@ -450,44 +471,38 @@ export function detectNativeChanges(options: {
     headNativeDepsHash,
     readFile,
   } = options;
-  const triggers: string[] = [],
-    add = (item: string) => {
-      if (!triggers.includes(item)) triggers.push(item);
-    };
-  const iconFiles = new Set([
-    ...SHARED_NATIVE_FILES,
-    ...(resolveProjectIconPath(headProject.icon)
-      ? [resolveProjectIconPath(headProject.icon)!]
-      : []),
-  ]);
+  const triggers = new Set<string>();
+  const iconFiles = new Set(SHARED_NATIVE_FILES);
+  const projectIcon = resolveProjectIconPath(headProject.icon);
+  if (projectIcon) iconFiles.add(projectIcon);
   if (baseNativeDepsHash && headNativeDepsHash && baseNativeDepsHash !== headNativeDepsHash)
-    add("@disposabl/kit (nativeDepsHash changed)");
+    triggers.add("@disposabl/kit (nativeDepsHash changed)");
 
   const exactRules: Record<string, () => void> = {
     "apps/app/one.config.ts": () => {
-      const b = baseOneConfigText ? evalOneConfig(baseOneConfigText, headProject, platform) : null;
-      const h = headOneConfigText ? evalOneConfig(headOneConfigText, headProject, platform) : null;
       if (
-        !b ||
-        !h ||
-        stableStringify(pickNativeSubtree(b, platform)) !==
-          stableStringify(pickNativeSubtree(h, platform))
+        pairChanged(baseOneConfigText, headOneConfigText, (t) =>
+          evalOneConfig(t, headProject, platform, (c) => pickNativeSubtree(c, platform)),
+        )
       )
-        add("apps/app/one.config.ts");
+        triggers.add("apps/app/one.config.ts");
     },
     "packages/disposabl-kit/one.ts": () => {
-      const b = baseOneTsText
-        ? evalResolveAppFromOneTs(baseOneTsText, headProject, platform)
-        : null;
-      const h = headOneTsText
-        ? evalResolveAppFromOneTs(headOneTsText, headProject, platform)
-        : null;
-      const payChanged =
-        platform === "android" &&
-        headProject.features?.includes("payments") &&
-        b?.paymentsBody !== h?.paymentsBody;
-      if (!b || !h || stableStringify(b.subtree) !== stableStringify(h.subtree) || payChanged)
-        add("packages/disposabl-kit/one.ts");
+      if (
+        pairChanged(
+          baseOneTsText,
+          headOneTsText,
+          (t) => evalResolveAppFromOneTs(t, headProject, platform),
+          (b, h) =>
+            b.subtree === h.subtree &&
+            !(
+              platform === "android" &&
+              headProject.features?.includes("payments") &&
+              b.paymentsBody !== h.paymentsBody
+            ),
+        )
+      )
+        triggers.add("packages/disposabl-kit/one.ts");
     },
     "bun.lock": () => {
       if (
@@ -495,23 +510,17 @@ export function detectNativeChanges(options: {
         headNativeDepsHash &&
         !baseNativeDepsHash
       )
-        add("bun.lock (@disposabl/kit native deps)");
+        triggers.add("bun.lock (@disposabl/kit native deps)");
     },
     "disposabl.json": () => {
       const parsed = baseManifestText ? parseJsonSafe<ProjectConfig>(baseManifestText) : null;
       if (!parsed?.ok) {
-        add("disposabl.json");
+        triggers.add("disposabl.json");
         return;
       }
-      const base = parsed.data,
-        pid = (p: ProjectConfig) =>
-          platform === "android"
-            ? (p.androidId ?? p.id)
-            : platform === "macos"
-              ? (p.macosId ?? p.id)
-              : p.id;
-      if (pid(base) !== pid(headProject))
-        add(
+      const base = parsed.data;
+      if (platformProjectId(base, platform) !== platformProjectId(headProject, platform))
+        triggers.add(
           `disposabl.json (${platform === "android" ? "androidId" : platform === "macos" ? "macosId" : "id"})`,
         );
       for (const [label, get, scope] of MANIFEST_NATIVE_FIELDS) {
@@ -521,15 +530,21 @@ export function detectNativeChanges(options: {
             (scope === "android" && platform === "android")) &&
           get(base) !== get(headProject)
         )
-          add(`disposabl.json (${label})`);
+          triggers.add(`disposabl.json (${label})`);
       }
       if (!Array.isArray(base.platforms) || !base.platforms.includes(platform))
-        add(`disposabl.json (added ${platform})`);
+        triggers.add(`disposabl.json (added ${platform})`);
     },
     "package.json": () => {
-      const b = basePackageText ? packageOneVersion(basePackageText) : null,
-        h = headPackageText ? packageOneVersion(headPackageText) : null;
-      if (!b?.ok || !h?.ok || b.version !== h.version) add("package.json (one)");
+      if (
+        pairChanged(
+          basePackageText,
+          headPackageText,
+          packageOneVersion,
+          (b, h) => b.version === h.version,
+        )
+      )
+        triggers.add("package.json (one)");
     },
     ".github/workflows/pipeline.yml": () => {
       if (!baseWorkflowText || !headWorkflowText) return;
@@ -537,32 +552,32 @@ export function detectNativeChanges(options: {
         h = workflowEnv(headWorkflowText);
       if (!b.ok || !h.ok) return;
       if (b.oneVersion && h.oneVersion && b.oneVersion !== h.oneVersion)
-        add(".github/workflows/pipeline.yml (ONE_VERSION)");
+        triggers.add(".github/workflows/pipeline.yml (ONE_VERSION)");
       if (
         platform === "ios" &&
         headProject.features?.includes("notifications") &&
         b.apnsEnv !== h.apnsEnv
       )
-        add(".github/workflows/pipeline.yml (DISPOSABL_APNS_ENV)");
+        triggers.add(".github/workflows/pipeline.yml (DISPOSABL_APNS_ENV)");
     },
   };
 
   for (const file of changedFiles) {
     if (IOS_DELIVER_FILES.has(file)) {
-      if (platform === "ios") add(file);
+      if (platform === "ios") triggers.add(file);
     } else if (IOS_NOTIFICATION_EXT_FILES.has(file)) {
-      if (platform === "ios" && headProject.features?.includes("notifications")) add(file);
+      if (platform === "ios" && headProject.features?.includes("notifications")) triggers.add(file);
     } else if (
       file.startsWith("apps/app/native/") ||
       (file.startsWith("packages/disposabl-kit/client/") && ANDROID_NATIVE_EXT_RE.test(file))
     ) {
-      if (nativeSourcePlatforms(file, readFile).includes(platform)) add(file);
+      if (nativeSourcePlatforms(file, readFile).includes(platform)) triggers.add(file);
     } else if (file.startsWith("packages/disposabl-kit/macos/")) {
-      if (platform === "macos") add(file);
-    } else if (iconFiles.has(file)) add(file);
+      if (platform === "macos") triggers.add(file);
+    } else if (iconFiles.has(file)) triggers.add(file);
     else exactRules[file]?.();
   }
-  return triggers;
+  return [...triggers];
 }
 
 export function detectFrontendChanges(options: {
@@ -589,32 +604,30 @@ export function detectFrontendChanges(options: {
     baseOneConfigText,
     headOneConfigText,
   } = options;
-  const triggers: string[] = [],
-    add = (item: string) => {
-      if (!triggers.includes(item)) triggers.push(item);
-    };
+  const triggers = new Set<string>();
 
   const exactRules: Record<string, () => void> = {
     "apps/app/one.config.ts": () => {
-      const b = baseOneConfigText ? evalOneConfig(baseOneConfigText, headProject, platform) : null;
-      const h = headOneConfigText ? evalOneConfig(headOneConfigText, headProject, platform) : null;
-      if (!b || !h || stableStringify({ ...b, web: null }) !== stableStringify({ ...h, web: null }))
-        add("apps/app/one.config.ts");
+      if (
+        pairChanged(baseOneConfigText, headOneConfigText, (t) =>
+          evalOneConfig(t, headProject, platform, (c) => ({ ...c, web: null })),
+        )
+      )
+        triggers.add("apps/app/one.config.ts");
     },
     "apps/app/package.json": () => {
-      const b = baseAppPackageText ? packageDepsFingerprint(baseAppPackageText) : null,
-        h = headAppPackageText ? packageDepsFingerprint(headAppPackageText) : null;
-      if (!baseAppPackageText || !headAppPackageText) add("apps/app/package.json");
-      else if (!b || !h || b !== h) add("apps/app/package.json (dependencies)");
+      if (!baseAppPackageText || !headAppPackageText) triggers.add("apps/app/package.json");
+      else if (pairChanged(baseAppPackageText, headAppPackageText, packageDepsFingerprint))
+        triggers.add("apps/app/package.json (dependencies)");
     },
     "bun.lock": () => {
       if (extractKitLockVersion(baseLockText) !== extractKitLockVersion(headLockText))
-        add("bun.lock (@disposabl/kit)");
+        triggers.add("bun.lock (@disposabl/kit)");
     },
     "disposabl.json": () => {
       const p = baseManifestText ? parseJsonSafe<ProjectConfig>(baseManifestText) : null;
       if (!p?.ok) {
-        add("disposabl.json");
+        triggers.add("disposabl.json");
         return;
       }
       const b = p.data;
@@ -624,7 +637,7 @@ export function detectFrontendChanges(options: {
         JSON.stringify(b.features ?? []) !== JSON.stringify(headProject.features ?? []) ||
         (b.version ?? null) !== (headProject.version ?? null)
       )
-        add("disposabl.json");
+        triggers.add("disposabl.json");
     },
   };
 
@@ -639,10 +652,10 @@ export function detectFrontendChanges(options: {
     if (exactRules[file]) exactRules[file]();
     else if (file.startsWith("apps/app/") || file.startsWith("packages/disposabl-kit/client/")) {
       const scope = getFilePlatformScope(file);
-      if (scope === "shared" || scope === platform) add(file);
-    } else if (KIT_FRONTEND_FILES.has(file)) add(file);
+      if (scope === "shared" || scope === platform) triggers.add(file);
+    } else if (KIT_FRONTEND_FILES.has(file)) triggers.add(file);
   }
-  return triggers;
+  return [...triggers];
 }
 
 async function fetchProbe(
@@ -752,15 +765,22 @@ async function probeLiveManifest(opts: {
     };
   }
 
-  const meta = m.metadata as { gitCommit?: unknown; nativeDepsHash?: unknown } | undefined;
-  const baseCommit = typeof meta?.gitCommit === "string" ? meta.gitCommit : "";
-  const nativeDepsHash =
-    typeof meta?.nativeDepsHash === "string" && meta.nativeDepsHash
-      ? meta.nativeDepsHash
-      : undefined;
-  return SHA_RE.test(baseCommit)
-    ? { ok: true, baseCommit, nativeDepsHash }
+  const meta = parseBaselineMeta(m.metadata);
+  return meta
+    ? { ok: true, baseCommit: meta.gitCommit, nativeDepsHash: meta.nativeDepsHash }
     : { ok: false, reason: `Live ${platform}/${runtime} manifest has no valid gitCommit metadata` };
+}
+
+function parseBaselineMeta(raw: unknown): { gitCommit: string; nativeDepsHash?: string } | null {
+  const meta = raw as { gitCommit?: unknown; nativeDepsHash?: unknown } | null | undefined;
+  if (typeof meta?.gitCommit !== "string" || !SHA_RE.test(meta.gitCommit)) return null;
+  return {
+    gitCommit: meta.gitCommit,
+    nativeDepsHash:
+      typeof meta.nativeDepsHash === "string" && meta.nativeDepsHash
+        ? meta.nativeDepsHash
+        : undefined,
+  };
 }
 
 async function probeMacosBaseline(
@@ -775,19 +795,7 @@ async function probeMacosBaseline(
     "macOS release-meta.json probe",
     retryDelays,
   );
-  if (!res.ok) return null;
-  const data = (await res.json().catch(() => null)) as {
-    gitCommit?: unknown;
-    nativeDepsHash?: unknown;
-  } | null;
-  if (typeof data?.gitCommit !== "string" || !SHA_RE.test(data.gitCommit)) return null;
-  return {
-    gitCommit: data.gitCommit,
-    nativeDepsHash:
-      typeof data.nativeDepsHash === "string" && data.nativeDepsHash
-        ? data.nativeDepsHash
-        : undefined,
-  };
+  return res.ok ? parseBaselineMeta(await res.json().catch(() => null)) : null;
 }
 
 export async function planRelease(options: PlanReleaseOptions = {}): Promise<ReleasePlan> {
@@ -843,47 +851,42 @@ export async function planRelease(options: PlanReleaseOptions = {}): Promise<Rel
   ].map(readOpt);
   const diffCache = new Map<string, { ok: boolean; files: string[] }>(),
     fileCache = new Map<string, string | null>();
-  const getChangedFiles = (base: string) => {
-    const hit = diffCache.get(base);
-    if (hit) return hit;
-    const diff = runGit(cwd, ["cat-file", "-e", `${base}^{commit}`]).ok
-      ? runGit(cwd, [
-          "-c",
-          "core.quotepath=false",
-          "diff",
-          "--name-only",
-          "--no-renames",
-          base,
-          headRef,
-        ])
-      : { ok: false, stdout: "" };
-    const r = {
-      ok: diff.ok,
-      files: diff.ok
-        ? diff.stdout
-            .split("\n")
-            .map((l) => l.trim())
-            .filter(Boolean)
-        : [],
-    };
-    diffCache.set(base, r);
-    return r;
-  };
-  const getFileAt = (commit: string, rel: string) => {
-    const key = `${commit}:${rel}`;
-    if (fileCache.has(key)) return fileCache.get(key) ?? null;
-    const val = runGit(cwd, ["show", `${commit}:${rel}`]);
-    const out = val.ok ? val.stdout : null;
-    fileCache.set(key, out);
-    return out;
-  };
-  const readHeadFile = (rel: string) => {
-    const key = `HEAD:${rel}`;
-    if (fileCache.has(key)) return fileCache.get(key) ?? null;
-    const val = readOpt(rel) ?? getFileAt(headRef, rel);
-    fileCache.set(key, val);
+  const cached = <V>(map: Map<string, V>, key: string, load: () => V): V => {
+    if (map.has(key)) return map.get(key)!;
+    const val = load();
+    map.set(key, val);
     return val;
   };
+  const getChangedFiles = (base: string) =>
+    cached(diffCache, base, () => {
+      const diff = runGit(cwd, ["cat-file", "-e", `${base}^{commit}`]).ok
+        ? runGit(cwd, [
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            base,
+            headRef,
+          ])
+        : { ok: false, stdout: "" };
+      return {
+        ok: diff.ok,
+        files: diff.ok
+          ? diff.stdout
+              .split("\n")
+              .map((l) => l.trim())
+              .filter(Boolean)
+          : [],
+      };
+    });
+  const getFileAt = (commit: string, rel: string) =>
+    cached(fileCache, `${commit}:${rel}`, () => {
+      const val = runGit(cwd, ["show", `${commit}:${rel}`]);
+      return val.ok ? val.stdout : null;
+    });
+  const readHeadFile = (rel: string) =>
+    cached(fileCache, `HEAD:${rel}`, () => readOpt(rel) ?? getFileAt(headRef, rel));
   const classify = (
     platform: NativePlatform,
     nativeBase: string,
@@ -1080,7 +1083,7 @@ export async function planRelease(options: PlanReleaseOptions = {}): Promise<Rel
     const probe = await probeLiveManifest({
       platform,
       runtime,
-      projectId: platform === "android" ? (project.androidId ?? project.id) : project.id,
+      projectId: platformProjectId(project, platform),
       siteUrl: options.siteUrl,
       publicKey: options.publicKey,
       fetchImpl,
