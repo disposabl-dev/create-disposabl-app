@@ -51,6 +51,14 @@ const recordReceiptRef = makeFunctionReference<"mutation", { deliveryId: string;
 const purgeRef = makeFunctionReference<"mutation", { userId: GenericId<"users"> }, null>("notifications:purge");
 const sendRef = makeFunctionReference<"mutation", SendArgs, GenericId<"notifications">>("notifications:send");
 
+const statusCounts = v.object({
+  total: v.number(), queued: v.number(), sending: v.number(), accepted: v.number(),
+  failed: v.number(), delivered: v.number(), opened: v.number(),
+});
+const platformBreakdown = v.object({
+  total: v.number(), accepted: v.number(), failed: v.number(), delivered: v.number(), opened: v.number(),
+});
+
 const statusResult = v.union(
   v.null(),
   v.object({
@@ -61,7 +69,7 @@ const statusResult = v.union(
     ),
     sendAt: v.number(), expiresAt: v.number(), cancelled: v.boolean(), readAt: optNum,
     firstAcceptedAt: optNum, firstDeliveredAt: optNum, firstOpenedAt: optNum,
-    counts: v.object({ total: v.number(), queued: v.number(), sending: v.number(), accepted: v.number(), failed: v.number(), delivered: v.number(), opened: v.number() }),
+    counts: statusCounts,
     deliveries: v.array(v.object({
       deliveryId: v.id("notificationDeliveries"), deviceId: v.id("notificationDevices"), platform: platformKind,
       state: v.union(v.literal("queued"), v.literal("sending"), v.literal("accepted"), v.literal("failed")),
@@ -70,6 +78,17 @@ const statusResult = v.union(
     })),
   }),
 );
+
+const insightsResult = v.object({
+  sampledNotifications: v.number(),
+  truncated: v.boolean(),
+  notifications: v.object({ total: v.number(), cancelled: v.number(), read: v.number() }),
+  deliveries: statusCounts,
+  byPlatform: v.object({ ios: platformBreakdown, android: platformBreakdown, web: platformBreakdown }),
+  deliverySources: v.object({ web_push: v.number(), ios_extension: v.number(), foreground: v.number(), open: v.number() }),
+  failureCodes: v.array(v.object({ code: v.string(), count: v.number() })),
+  latencyMs: v.object({ acceptedAvg: optNum, deliveredAvg: optNum, openedAvg: optNum }),
+});
 
 const minTime = (prev: number | undefined, next: number | undefined) => (next === undefined ? prev : prev === undefined ? next : Math.min(prev, next));
 const deviceByInstallation = (ctx: QCtx, hash: string) =>
@@ -377,6 +396,77 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
           sendAt: n.sendAt, expiresAt: n.expiresAt, cancelled: n.cancelled, counts, deliveries: items,
           ...(n.readAt !== undefined ? { readAt: n.readAt } : {}), ...(firstAcceptedAt !== undefined ? { firstAcceptedAt } : {}),
           ...(firstDeliveredAt !== undefined ? { firstDeliveredAt } : {}), ...(firstOpenedAt !== undefined ? { firstOpenedAt } : {}),
+        };
+      },
+    }),
+    // Bounded analytics rollup over recent notifications (pure DB query; pass explicit since/until bounds).
+    insights: internalQuery({
+      args: { since: optNum, until: optNum, category: optStr, limit: optNum }, returns: insightsResult,
+      handler: async (ctx: QCtx, { since, until, category, limit }) => {
+        const capped = Math.min(Math.max(1, Math.floor(limit ?? 50)), 100);
+        const scanned = await ctx.db
+          .query("notifications")
+          .withIndex("by_creation_time", (q) => {
+            const lower = since !== undefined ? q.gte("_creationTime", since) : q;
+            return until !== undefined ? lower.lte("_creationTime", until) : lower;
+          })
+          .order("desc")
+          .take(capped + 1);
+        const truncated = scanned.length > capped;
+        const rows = scanned.slice(0, capped);
+        const matched = category !== undefined ? rows.filter((n) => (n.content.category ?? "default") === category) : rows;
+        const notifications = { total: matched.length, cancelled: 0, read: 0 };
+        const deliveries = { total: 0, queued: 0, sending: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 };
+        const byPlatform: Record<PlatformKind, { total: number; accepted: number; failed: number; delivered: number; opened: number }> = {
+          ios: { total: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 },
+          android: { total: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 },
+          web: { total: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 },
+        };
+        const deliverySources: Record<DeliveryReceiptSource, number> = { web_push: 0, ios_extension: 0, foreground: 0, open: 0 };
+        const failureCounts = new Map<string, number>();
+        let acceptedSum = 0, acceptedSamples = 0, deliveredSum = 0, deliveredSamples = 0, openedSum = 0, openedSamples = 0;
+
+        for (const n of matched) {
+          if (n.cancelled) notifications.cancelled++;
+          if (n.readAt !== undefined) notifications.read++;
+          const [nDeliveries, nReceipts] = await Promise.all([
+            ctx.db.query("notificationDeliveries").withIndex("by_notification", (q) => q.eq("notificationId", n._id)).collect(),
+            ctx.db.query("notificationReceipts").withIndex("by_notification_device", (q) => q.eq("notificationId", n._id)).collect(),
+          ]);
+          const byDelivery = new Map(nReceipts.map((r) => [r.deliveryId, r]));
+          for (const d of nDeliveries) {
+            const p = byPlatform[d.platform], r = byDelivery.get(d._id);
+            deliveries.total++; p.total++; deliveries[d.state.kind]++;
+            if (d.state.kind === "accepted") {
+              p.accepted++;
+              if (d.state.at >= n.sendAt) { acceptedSum += d.state.at - n.sendAt; acceptedSamples++; }
+            } else if (d.state.kind === "failed") {
+              p.failed++;
+              failureCounts.set(d.state.code, (failureCounts.get(d.state.code) ?? 0) + 1);
+            }
+            if (r?.deliveredAt !== undefined) {
+              deliveries.delivered++; p.delivered++;
+              if (r.deliveredVia) deliverySources[r.deliveredVia]++;
+              // Exclude open-inferred fallbacks so human time-to-open never distorts device delivery speed.
+              if (r.deliveredVia !== "open" && d.state.kind === "accepted" && r.deliveredAt >= d.state.at) {
+                deliveredSum += r.deliveredAt - d.state.at; deliveredSamples++;
+              }
+            }
+            if (r?.openedAt !== undefined) {
+              deliveries.opened++; p.opened++;
+              const base = r.deliveredVia !== "open" && r.deliveredAt !== undefined ? r.deliveredAt : d.state.kind === "accepted" ? d.state.at : undefined;
+              if (base !== undefined && r.openedAt >= base) { openedSum += r.openedAt - base; openedSamples++; }
+            }
+          }
+        }
+        const failureCodes = [...failureCounts.entries()].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
+        return {
+          sampledNotifications: matched.length, truncated, notifications, deliveries, byPlatform, deliverySources, failureCodes,
+          latencyMs: {
+            ...(acceptedSamples ? { acceptedAvg: Math.round(acceptedSum / acceptedSamples) } : {}),
+            ...(deliveredSamples ? { deliveredAvg: Math.round(deliveredSum / deliveredSamples) } : {}),
+            ...(openedSamples ? { openedAvg: Math.round(openedSum / openedSamples) } : {}),
+          },
         };
       },
     }),

@@ -1,6 +1,6 @@
 import { useConvexAvailable } from '@disposabl/kit/client/auth'
 import { useWebAuth } from '@disposabl/kit/client/auth/web'
-import { NotificationControl } from '@disposabl/kit/client/notifications/ui'
+import { buildNotificationsApi, NotificationControl } from '@disposabl/kit/client/notifications/ui'
 import { Button, buttonVariants } from '@disposabl/kit/client/ui'
 import { useConvexAuth } from 'convex/react'
 import { Head, Link } from 'one'
@@ -13,7 +13,7 @@ import { apiEnabled, authenticationEnabled, features, project } from '../lib/fea
 const LazyFeedbackDialog = lazy(() =>
   import('@disposabl/kit/client/feedback/ui').then((m) => ({ default: m.FeedbackDialog })),
 )
-const notificationsApi = { ...api.notifications, webKey: api.pushWorker.webKey }
+const notificationsApi = buildNotificationsApi(api.notifications, api.pushWorker.webKey)
 
 const contentLinks = [
   { href: '/docs', label: 'Docs', enabled: hasDocs },

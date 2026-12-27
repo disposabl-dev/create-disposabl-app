@@ -61,7 +61,16 @@ jobs:
       - name: Bump version from changes since last npm release
         id: release
         if: github.event_name == 'push' && github.repository == 'disposabl-dev/create-disposabl-app'
-        run: echo "version=$(npm view create-disposabl-app@latest --prefer-online --json | node ../disposabl-kit/scripts/semver.mjs --legacy-version 2.0.0)" >> "$GITHUB_OUTPUT"
+        shell: bash
+        run: |
+          set -euo pipefail
+          meta=$(npm view create-disposabl-app@latest --prefer-online --json)
+          if [[ -z "$meta" ]]; then
+            echo "::error::Failed to fetch published create-disposabl-app metadata from npm."
+            exit 1
+          fi
+          version=$(printf '%s' "$meta" | node ../disposabl-kit/scripts/semver.mjs --legacy-version 2.0.0)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Pack the CLI
         id: pack
         env: { DISPOSABL_KIT_VERSION: '${{ steps.kit.outputs.version }}' }

@@ -23,6 +23,7 @@ export type ReleasePlan = {
 export type PlanReleaseOptions = {
   cwd?: string; project?: ProjectConfig; siteUrl?: string; publicKey?: string;
   signAndroid?: boolean; forceNative?: boolean; includeMacosFrontend?: boolean;
+  platforms?: readonly NativePlatform[];
   headRef?: string; fetchImpl?: typeof fetch; retryDelaysMs?: readonly number[];
 };
 
@@ -33,10 +34,15 @@ const SHA_RE = /^[0-9a-f]{40}$/i;
 const PLATFORM_FILE_RE = /\.(ios|android|macos|web)\.(?:[cm]?[jt]sx?|css|json)$/i;
 const ANDROID_NATIVE_EXT_RE = /\.(?:kt|d\.kt\.ts|java|aidl|gradle(?:\.kts)?|pro)$/i;
 const APPLE_NATIVE_EXT_RE = /\.(?:swift|d\.swift\.ts|mm?|h|pch|storyboard|xib|xcassets|entitlements|plist)$/i;
+const IOS_DELIVER_FILES = new Set(["packages/disposabl-kit/scripts/deliver-ios.ts", ".github/scripts/deliver-testflight.mjs"]);
 const IOS_NOTIFICATION_EXT_FILES = new Set([
   ".github/scripts/NotificationService.swift", ".github/scripts/notification-extension.mjs",
   "packages/disposabl-kit/scripts/NotificationService.swift", "packages/disposabl-kit/scripts/notification-extension.ts",
 ]);
+const isMacosTagRef = (ref?: string, refName?: string) =>
+  Boolean(ref?.startsWith("refs/tags/macos-v") || refName?.startsWith("macos-v"));
+const extractDeliverIosStampPy = (source: string | null | undefined) =>
+  source ? /const STAMP_PY\s*=\s*`([\s\S]*?)`;/.exec(source)?.[1] ?? null : null;
 const SHARED_NATIVE_FILES = new Set(["apps/app/public/app-icon.png", "apps/app/public/app-icon.svg"]);
 const FRONTEND_SKIP_PREFIXES = [
   "packages/backend/", "packages/disposabl-kit/server/", "packages/disposabl-kit/scripts/",
@@ -189,14 +195,15 @@ export function computeNativeDepsHash(cwd: string, platform: NativePlatform, pro
     const kt = readKit("client/payments/PlayBilling.kt");
     const billingDep = oneTs ? /com\.android\.billingclient:billing:[^"']+/.exec(oneTs)?.[0] ?? "" : "";
     if (kt) parts.push(`PlayBilling.kt:${kt}`, `billing:${billingDep}`);
-  } else if (platform === "ios" && project.features?.includes("notifications")) {
-    const swift = readKit("scripts/NotificationService.swift") ?? (existsSync(join(cwd, ".github/scripts/NotificationService.swift")) ? readFileSync(join(cwd, ".github/scripts/NotificationService.swift"), "utf8") : null);
-    const ext = readKit("scripts/notification-extension.ts") ?? (existsSync(join(cwd, ".github/scripts/notification-extension.mjs")) ? readFileSync(join(cwd, ".github/scripts/notification-extension.mjs"), "utf8") : null);
-    const deliverIos = readKit("scripts/deliver-ios.ts");
-    const stampPy = deliverIos ? /const STAMP_PY\s*=\s*`([\s\S]*?)`;/.exec(deliverIos)?.[1] ?? null : null;
-    if (swift) parts.push(`NotificationService.swift:${swift}`);
-    if (ext) parts.push(`notification-extension:${ext}`);
+  } else if (platform === "ios") {
+    const stampPy = extractDeliverIosStampPy(readKit("scripts/deliver-ios.ts"));
     if (stampPy) parts.push(`deliver-ios:STAMP_PY:${stampPy}`);
+    if (project.features?.includes("notifications")) {
+      const swift = readKit("scripts/NotificationService.swift") ?? (existsSync(join(cwd, ".github/scripts/NotificationService.swift")) ? readFileSync(join(cwd, ".github/scripts/NotificationService.swift"), "utf8") : null);
+      const ext = readKit("scripts/notification-extension.ts") ?? (existsSync(join(cwd, ".github/scripts/notification-extension.mjs")) ? readFileSync(join(cwd, ".github/scripts/notification-extension.mjs"), "utf8") : null);
+      if (swift) parts.push(`NotificationService.swift:${swift}`);
+      if (ext) parts.push(`notification-extension:${ext}`);
+    }
   } else if (platform === "macos") {
     const menu = readKit("macos/AppMenu/Menu.swift"), build = readKit("macos/build.mjs"), appMenu = readKit("macos/app-menu.mjs");
     if (menu) parts.push(`Menu.swift:${menu}`);
@@ -238,6 +245,7 @@ export function detectNativeChanges(options: {
   if (baseNativeDepsHash && headNativeDepsHash && baseNativeDepsHash !== headNativeDepsHash) add("@disposabl/kit (nativeDepsHash changed)");
 
   for (const file of changedFiles) {
+    if (IOS_DELIVER_FILES.has(file)) { if (platform === "ios") add(file); continue; }
     if (IOS_NOTIFICATION_EXT_FILES.has(file)) { if (platform === "ios" && headProject.features?.includes("notifications")) add(file); continue; }
     if (file.startsWith("apps/app/native/") || (file.startsWith("packages/disposabl-kit/client/") && ANDROID_NATIVE_EXT_RE.test(file))) {
       if (nativeSourcePlatforms(file, readFile).includes(platform)) add(file);
@@ -399,7 +407,8 @@ async function probeMacosBaseline(siteUrl: string | undefined, fetchImpl: typeof
 export async function planRelease(options: PlanReleaseOptions = {}): Promise<ReleasePlan> {
   const cwd = options.cwd ?? process.cwd(), fetchImpl = options.fetchImpl ?? fetch, headRef = options.headRef ?? "HEAD";
   const project = options.project ?? (JSON.parse(readFileSync(join(cwd, "disposabl.json"), "utf8")) as ProjectConfig);
-  const native = NATIVE_PLATFORMS.filter((p) => Array.isArray(project.platforms) && project.platforms.includes(p));
+  const allowed = options.platforms ?? (isMacosTagRef(process.env.GITHUB_REF, process.env.GITHUB_REF_NAME) ? (["macos"] as const) : NATIVE_PLATFORMS);
+  const native = NATIVE_PLATFORMS.filter((p) => allowed.includes(p) && Array.isArray(project.platforms) && project.platforms.includes(p));
   const runtimeRaw = project.updates?.runtimeVersion;
   const runtime = typeof runtimeRaw === "string" && RUNTIME_PATTERN.test(runtimeRaw) ? runtimeRaw : undefined;
   const decisions: PlatformDecision[] = [], nativeRequired: NativePlatform[] = [], nativeFallback: NativePlatform[] = [];
@@ -500,7 +509,12 @@ export async function planRelease(options: PlanReleaseOptions = {}): Promise<Rel
     if (!probe.ok) { push({ platform, strategy: "native-and-ota", reason: probe.reason }); continue; }
 
     const otaBaseCommit = probe.baseCommit, nativeBaseCommit = gitNativeBase ?? otaBaseCommit;
-    const res = classify(platform, nativeBaseCommit, otaBaseCommit, probe.nativeDepsHash);
+    const reuseProbeHash = nativeBaseCommit === otaBaseCommit || (() => {
+      const nVer = extractKitLockVersion(getFileAt(nativeBaseCommit, "bun.lock"));
+      const oVer = extractKitLockVersion(getFileAt(otaBaseCommit, "bun.lock"));
+      return Boolean(nVer && !nVer.startsWith("workspace:") && nVer === oVer);
+    })();
+    const res = classify(platform, nativeBaseCommit, otaBaseCommit, reuseProbeHash ? probe.nativeDepsHash : undefined);
     if (!res.ok) push({ platform, strategy: "native-and-ota", reason: `Deployed commit ${res.missing.slice(0, 7)} not found in git history`, baseCommit: otaBaseCommit, nativeBaseCommit });
     else if (res.nativeTriggers.length) push({ platform, strategy: "native-and-ota", reason: `Native changes since ${nativeBaseCommit.slice(0, 7)}: ${formatTriggers(res.nativeTriggers)} (OTA runs in parallel)`, baseCommit: otaBaseCommit, nativeBaseCommit });
     else if (!res.frontendTriggers.length) push({ platform, strategy: "skip", reason: `No ${platform} native or frontend changes since ${otaBaseCommit.slice(0, 7)} (backend/docs/web-only change)`, baseCommit: otaBaseCommit, nativeBaseCommit });
@@ -541,8 +555,9 @@ if (import.meta.main) {
     publicKey = createPublicKey(key).export({ type: "spki", format: "der" }).subarray(-32).toString("base64");
   }
   const project = JSON.parse(readFileSync(join(cwd, "disposabl.json"), "utf8")) as ProjectConfig;
+  const isMacosTag = isMacosTagRef(process.env.GITHUB_REF, process.env.GITHUB_REF_NAME);
   const { targets } = resolveApp({ ...project, updates: project.updates ? { runtimeVersion: project.updates.runtimeVersion ?? "" } : undefined });
-  const nativeTargets = targets.filter((p): p is NativePlatform => p !== "web");
+  const nativeTargets = targets.filter((p): p is NativePlatform => p !== "web" && (!isMacosTag || p === "macos"));
   const baseExtra = { has_prod: hasProd ? "true" : "", convex_url: convexUrl, site_url: siteUrl, public_key: publicKey };
   if (!hasProd || !nativeTargets.length) {
     const empty: ReleasePlan = { native: nativeTargets, nativeRequired: [], nativeFallback: [], mobile: [], otaPlatforms: [], otaFirst: [], otaPostNative: [], skipped: [], decisions: [] };
@@ -553,7 +568,8 @@ if (import.meta.main) {
   const plan = await planRelease({
     cwd, project, siteUrl, publicKey: publicKey || undefined, signAndroid: process.env.SIGN_ANDROID === "true",
     forceNative: process.env.FORCE_NATIVE === "true",
-    includeMacosFrontend: process.env.FORCE_MACOS_FRONTEND === "true" || process.env.INCLUDE_MACOS_FRONTEND === "true" || process.env.GITHUB_EVENT_NAME === "schedule" || Boolean(process.env.GITHUB_REF_NAME?.startsWith("macos-v")),
+    platforms: isMacosTag ? ["macos"] : undefined,
+    includeMacosFrontend: process.env.FORCE_MACOS_FRONTEND === "true" || process.env.INCLUDE_MACOS_FRONTEND === "true" || process.env.GITHUB_EVENT_NAME === "schedule" || isMacosTag,
   });
   const outputs = formatGithubOutputs(plan, baseExtra);
   if (process.env.GITHUB_OUTPUT) appendGithubOutput(process.env.GITHUB_OUTPUT, outputs.trimEnd().split("\n")); else process.stdout.write(outputs);

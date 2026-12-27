@@ -7,7 +7,7 @@ import {
 } from '@disposabl/kit/client/auth/native'
 import { NativeAuthDialog } from '@disposabl/kit/client/auth/ui'
 import { FeedbackDialog } from '@disposabl/kit/client/feedback/ui'
-import { NotificationControl } from '@disposabl/kit/client/notifications/ui'
+import { buildNotificationsApi, NotificationControl } from '@disposabl/kit/client/notifications/ui'
 import { SettingsSheet } from '@disposabl/kit/client/settings'
 import { Button } from '@disposabl/kit/client/ui'
 import { lazy, Suspense, useEffect, useState } from 'react'
@@ -18,7 +18,7 @@ import { environment } from '../generated/push'
 import { features, project } from '../lib/features'
 
 const LazyPaymentsPanel = lazy(() => import('../components/PaymentsPanel'))
-const notificationsApi = { ...api.notifications, webKey: api.pushWorker.webKey }
+const notificationsApi = buildNotificationsApi(api.notifications, api.pushWorker.webKey)
 
 function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & { api: AuthApi } }) {
   const scheme = useAppScheme()

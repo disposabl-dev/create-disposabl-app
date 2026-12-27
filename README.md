@@ -38,7 +38,7 @@ Open the local URL printed by One. Edit [Home.tsx](apps/app/components/Home.tsx)
 
 ## Mobile starter
 
-iOS and Android launch directly into [Home.tsx](apps/app/components/Home.tsx) with app-owned Sign in / Account ([NativeAuthDialog.tsx](apps/app/components/auth/NativeAuthDialog.tsx)) and Settings ([SettingsSheet.tsx](apps/app/components/SettingsSheet.tsx)) sheets built on [`apps/app/components/ui/`](apps/app/components/ui/) and headless hooks from `@disposabl/kit`. Customize or replace any of these screens directly in `apps/app/components/`.
+iOS and Android launch directly into [Home.tsx](apps/app/components/Home.tsx) with Sign in / Account ([`@disposabl/kit/client/auth/ui`](packages/disposabl-kit/client/auth/ui/NativeAuthDialog.tsx)) and Settings ([`@disposabl/kit/client/settings`](packages/disposabl-kit/client/settings/SettingsSheet.tsx)) sheets built on [`@disposabl/kit/client/ui`](packages/disposabl-kit/client/ui/index.ts) and headless hooks from `@disposabl/kit`. Customize or replace any of these screens directly in `apps/app/components/`.
 
 ## Payments and feedback
 
@@ -104,7 +104,7 @@ Add the secrets for the features you want under **Settings → Secrets and varia
 
 Native uploads require a repository registered with Disposabl for deployment tracking. Creating the starter locally only copies files. If your repository isn't connected yet, set `"platforms": ["web"]` in [disposabl.json](disposabl.json) before deploying to production to skip native jobs.
 
-Each native job uses GitHub OIDC to request upload URLs from Disposabl and sends its files directly to private Backblaze B2 storage. The [upload script](.github/scripts/upload-native.mjs) contacts Disposabl directly. Your app needs no upload URL, storage keys or deployment tables. A failed upload fails the job and blocks mobile OTA. The workflow does not store native builds as GitHub Actions artifacts.
+Each native job uses GitHub OIDC to request upload URLs from Disposabl and sends its files directly to private Backblaze B2 storage. The [`disposabl-kit upload-native`](packages/disposabl-kit/scripts/upload-native.ts) command contacts Disposabl directly. Your app needs no upload URL, storage keys or deployment tables. A failed upload fails the job and blocks mobile OTA. The workflow does not store native builds as GitHub Actions artifacts.
 
 - iOS produces an IPA for physical devices. Re-sign it with your Apple certificate and provisioning profile before installing.
 - macOS produces a DMG containing the ad hoc signed Apple silicon app alongside an `Applications` shortcut so users can drag it into Applications for updates. The pipeline does not perform Developer ID signing or notarization.

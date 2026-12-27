@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { anyApi, getFunctionName } from "convex/server";
 import { v } from "convex/values";
 import { extractEmailCode, mobileAuthDeepLink, parseMobileAuthDeepLink } from "../client/auth/client";
+import { buildNotificationsApi } from "../client/notifications/api";
 import { resolveFeatures } from "../features";
 import { resolveApp } from "../one";
 import { buildPlatformSpec, detectBreakingChanges, extractExposedOperations, type ExposedDefinition } from "../scripts/platform-contract";
 import { setupEmailPasswordAuth } from "../server/auth/setup";
 import { computeFeedbackFingerprint, scrubSecrets } from "../server/feedback";
+import { notificationsApi } from "../server/notifications/api";
 
 const baseProject = { name: "Focus Tasks", id: "dev.example.focustasks", scheme: "focus-tasks" };
 
@@ -89,5 +92,23 @@ describe("kit core contracts", () => {
       message: "Crash 11111111-2222-3333-4444-555555555555 at app.js:99:4",
     });
     expect(fp1).toBe(fp2);
+  });
+
+  test("buildNotificationsApi preserves Convex anyApi Proxy references and notificationsApi exposes insights", () => {
+    const built = buildNotificationsApi(anyApi.notifications as any, anyApi.pushWorker.webKey as any);
+    expect(getFunctionName(built.register)).toBe("notifications:register");
+    expect(getFunctionName(built.unregister)).toBe("notifications:unregister");
+    expect(getFunctionName(built.registered)).toBe("notifications:registered");
+    expect(getFunctionName(built.markRead)).toBe("notifications:markRead");
+    expect(getFunctionName(built.confirmDelivery)).toBe("notifications:confirmDelivery");
+    expect(getFunctionName(built.webKey)).toBe("pushWorker:webKey");
+
+    const stub = (def: unknown) => def as any;
+    const api = notificationsApi({
+      builders: { mutation: stub, internalMutation: stub, query: stub, internalQuery: stub },
+      features: { notificationsEnabled: true },
+    });
+    expect(typeof (api.insights as any).handler).toBe("function");
+    expect(typeof (api.status as any).handler).toBe("function");
   });
 });

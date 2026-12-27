@@ -1,23 +1,13 @@
 import { useConvex, useConvexAuth } from 'convex/react'
-import type { FunctionReference } from 'convex/server'
 import type { GenericId } from 'convex/values'
 import { useRouter } from 'one'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuthClientConfig, useConvexAvailable } from '../auth/client'
 import { Button } from '../ui'
-import type { Endpoint } from './index'
+import { buildNotificationsApi, type NotificationsApi } from './api'
 import { installation, transport, type PushTransport } from './push'
 
-export { installation, transport, type PushTransport }
-
-export type NotificationsApi = {
-  webKey: FunctionReference<'action', 'public', Record<string, never>, string>
-  register: FunctionReference<'mutation', 'public', { installation: string; endpoint: Endpoint; refreshOnly?: boolean }, unknown>
-  unregister: FunctionReference<'mutation', 'public', { installation: string }, unknown>
-  registered: FunctionReference<'query', 'public', { installation: string }, boolean>
-  markRead: FunctionReference<'mutation', 'public', { installation: string; notificationId: GenericId<'notifications'>; deliveryId?: string; actionId?: string; opened?: boolean }, unknown>
-  confirmDelivery: FunctionReference<'mutation', 'public', { installation: string; notificationId: GenericId<'notifications'>; deliveryId?: string }, unknown>
-}
+export { buildNotificationsApi, installation, transport, type NotificationsApi, type PushTransport }
 
 type NotificationsProps = {
   api: NotificationsApi

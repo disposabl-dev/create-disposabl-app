@@ -193,6 +193,11 @@ describe.runIf(authenticationEnabled)("auth, GDPR deletion, desktop auth, and pu
       await t.mutation(components.auth.public.signOut, { refreshToken: session.refreshToken });
       await advanceTime(t, 6_000);
       expect(calls).toBe(0);
+
+      const summary = await t.query(internal.notifications.insights, {});
+      expect(summary.sampledNotifications).toBe(1);
+      expect(summary.deliveries.failed).toBe(1);
+      expect(summary.failureCodes).toEqual([{ code: "signed_out", count: 1 }]);
     });
   });
 });

@@ -36,7 +36,12 @@ jobs:
         uses: actions/cache@v5
         with: { path: ~/.bun/install/cache, key: "bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}" }
       - shell: bash
-        run: '[[ -f bun.lock ]] && bun install --frozen-lockfile --ignore-scripts || bun install --ignore-scripts'
+        run: |
+          if [[ -f bun.lock ]]; then
+            bun install --frozen-lockfile --ignore-scripts
+          else
+            bun install --ignore-scripts
+          fi
       - name: Plan surface-aware OTA and native delivery
         id: plan
         env: { CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}', OTA_SIGNING_KEY_PEM: '${{ secrets.OTA_SIGNING_KEY_PEM }}', SIGN_ANDROID: "${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}", FORCE_NATIVE: "${{ github.event_name == 'workflow_dispatch' && inputs.force_native != false }}", FORCE_MACOS_FRONTEND: "${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/macos-v') }}" }
@@ -78,8 +83,16 @@ jobs:
         shell: bash
         run: |
           bun run check & p1=$!; bun run --cwd apps/app format --check & p2=$!
-          p3=""; [[ -d packages/disposabl-kit/tests ]] && { bun test packages/disposabl-kit/tests & p3=$!; }
-          wait "$p1"; wait "$p2"; [[ -n "$p3" ]] && wait "$p3"; bun run lint --filter='!app'
+          p3=""
+          if [[ -d packages/disposabl-kit/tests ]]; then
+            bun test packages/disposabl-kit/tests & p3=$!
+          fi
+          rc=0
+          wait "$p1" || rc=$?
+          wait "$p2" || rc=$?
+          if [[ -n "$p3" ]]; then wait "$p3" || rc=$?; fi
+          (( rc == 0 )) || exit "$rc"
+          bun run lint --filter='!app'
       - name: Check customer changelog
         if: github.event_name == 'pull_request'
         env: { GITHUB_BASE_REF: '${{ github.base_ref }}', PR_TITLE: '${{ github.event.pull_request.title }}', PR_LABELS: '${{ toJSON(github.event.pull_request.labels.*.name) }}' }
@@ -89,8 +102,17 @@ jobs:
         if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
         working-directory: packages/backend
         shell: bash
-        env: { IS_PR: '${{ github.event_name == ''pull_request'' }}', CONVEX_DEPLOY_KEY: '${{ github.event_name == ''pull_request'' && secrets.CONVEX_DEPLOY_KEY_PREVIEW || secrets.CONVEX_DEPLOY_KEY }}', PR_NUMBER: '${{ github.event.number }}', PREVIEW_BRANCH: '${{ github.head_ref || github.ref_name }}', BASE_REF: '${{ github.base_ref }}', HAS_PREVIEW_LABEL: '${{ contains(github.event.pull_request.labels.*.name, ''preview'') }}' }
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          CONVEX_DEPLOY_KEY_PREVIEW: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && secrets.CONVEX_DEPLOY_KEY_PREVIEW || '' }}
+          CONVEX_DEPLOY_KEY: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && secrets.CONVEX_DEPLOY_KEY || '' }}
+          PR_NUMBER: ${{ github.event.number }}
+          PREVIEW_BRANCH: ${{ github.head_ref || github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HAS_PREVIEW_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'preview') }}
         run: |
+          if [[ "$IS_PR" == "true" ]]; then export CONVEX_DEPLOY_KEY="$CONVEX_DEPLOY_KEY_PREVIEW"; fi
+          unset CONVEX_DEPLOY_KEY_PREVIEW
           if [[ -z "$CONVEX_DEPLOY_KEY" ]]; then echo "::notice::Set CONVEX_DEPLOY_KEY(_PREVIEW) to enable web deployment."; exit 0; fi
           if [[ "$IS_PR" == "true" ]]; then
             pr_diff=$(git diff --name-only "origin/${BASE_REF}...HEAD" 2>/dev/null || git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
@@ -109,7 +131,8 @@ jobs:
           cloud=$(tr -d '\r' < "$log" | sed -nE 's/^[[:space:]]*VITE_CONVEX_URL=(https:\/\/[^[:space:]]+)[[:space:]]*$/\1/p' | tail -n 1)
           if [[ -z "$site" || ("$IS_PR" != "true" && -z "$cloud") ]]; then
             urls=$(bunx convex run ${CONVEX_PREVIEW_NAME:+--preview-name "$CONVEX_PREVIEW_NAME"} --component staticHosting lib:getUrls '{}')
-            site="${site:-$(jq -er .siteUrl <<< "$urls")}"; [[ "$IS_PR" != "true" ]] && cloud="${cloud:-$(jq -er .cloudUrl <<< "$urls")}"
+            site="${site:-$(jq -er .siteUrl <<< "$urls")}"
+            if [[ "$IS_PR" != "true" ]]; then cloud="${cloud:-$(jq -er .cloudUrl <<< "$urls")}"; fi
           fi
           echo "[Open deployed site]($site)" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$IS_PR" == "true" ]]; then printf 'preview_url=%s\npreview_deployed=true\n' "$site" >> "$GITHUB_OUTPUT"
@@ -208,7 +231,10 @@ jobs:
           [[ -d "$ANDROID_HOME/platforms/android-37.0" ]] || missing+=("platforms;android-37.0")
           [[ -d "$ANDROID_HOME/build-tools/37.0.0" ]] || missing+=("build-tools;37.0.0")
           [[ -x "$ANDROID_HOME/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" ]] || missing+=("ndk;27.1.12297006")
-          (( ${#missing[@]} )) && { yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true; "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "${missing[@]}"; } || true
+          if (( ${#missing[@]} > 0 )); then
+            { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "${missing[@]}"
+          fi
       - name: Select Xcode
         if: runner.os == 'macOS'
         run: |
@@ -242,7 +268,7 @@ jobs:
           mkdir -p artifacts; floor=$(jq -r '.version // "1.0.0"' ../../disposabl.json); app_ver="$floor"; build_num=$((30000 + ${GITHUB_RUN_NUMBER:-1}))
           if [[ "$PLATFORM" == macos ]]; then
             ../../node_modules/.bin/disposabl-kit macos-build; unset OTA_SIGNING_KEY_PEM
-            [[ -f .one/native/macos/updates/appcast.xml ]] && echo "sparkle=true" >> "$GITHUB_OUTPUT"
+            if [[ -f .one/native/macos/updates/appcast.xml ]]; then echo "sparkle=true" >> "$GITHUB_OUTPUT"; fi
             mv .one/native/macos/release.dmg artifacts/app.dmg
           elif [[ "$PLATFORM" == android ]]; then
             if jq -e '(.features // []) | index("notifications") != null' ../../disposabl.json >/dev/null; then
@@ -269,7 +295,8 @@ jobs:
               echo "::notice::Building debug APK. Configure Android signing to enable Android OTA and Google Play Testing."
               one build --target android --version "$app_ver" --build-number "$build_num"
             fi
-            mv .one/native/android/app.apk artifacts/app.apk; [[ -f .one/native/android/app.aab ]] && mv .one/native/android/app.aab artifacts/app.aab
+            mv .one/native/android/app.apk artifacts/app.apk
+            if [[ -f .one/native/android/app.aab ]]; then mv .one/native/android/app.aab artifacts/app.aab; fi
           else
             if [[ -n "$APP_STORE_CONNECT_ISSUER_ID" && -n "$APP_STORE_CONNECT_KEY_ID" && -n "$APP_STORE_CONNECT_PRIVATE_KEY" ]]; then
               res=$(../../node_modules/.bin/disposabl-kit store-version --platform ios --project ../../disposabl.json --floor "$floor" --build-number "$build_num" --json)
@@ -283,11 +310,17 @@ jobs:
               plutil -replace CFBundleShortVersionString -string "$app_ver" "$app/Info.plist"
               plutil -replace CFBundleVersion -string "$build_num" "$app/Info.plist"
               plutil -replace ITSAppUsesNonExemptEncryption -bool false "$app/Info.plist"
-              plutil -extract DTPlatformName raw "$app/Info.plist" >/dev/null 2>&1 || codesign -v "$app" >/dev/null 2>&1 || plutil -insert DTPlatformName -string iphoneos "$app/Info.plist"
+              if ! plutil -extract DTPlatformName raw "$app/Info.plist" >/dev/null 2>&1 && ! codesign -v "$app" >/dev/null 2>&1; then
+                plutil -insert DTPlatformName -string iphoneos "$app/Info.plist"
+              fi
             done
             zip -qry artifacts/app.ipa Payload
             if [[ "$BUILD_IOS_SIMULATOR" == "true" ]] && one build --target ios-simulator; then
-              for s in .one/native/ios-simulator/*.app; do [[ -f "$s/Info.plist" ]] && ! plutil -extract DTPlatformName raw "$s/Info.plist" >/dev/null 2>&1 && ! codesign -v "$s" >/dev/null 2>&1 && plutil -insert DTPlatformName -string iphonesimulator "$s/Info.plist"; done
+              for s in .one/native/ios-simulator/*.app; do
+                if [[ -f "$s/Info.plist" ]] && ! plutil -extract DTPlatformName raw "$s/Info.plist" >/dev/null 2>&1 && ! codesign -v "$s" >/dev/null 2>&1; then
+                  plutil -insert DTPlatformName -string iphonesimulator "$s/Info.plist"
+                fi
+              done
               (cd .one/native/ios-simulator && zip -qry ../../../artifacts/app.sim.zip *.app)
             fi
           fi
@@ -300,15 +333,25 @@ jobs:
             ios_input=$(find apps/app/Payload -maxdepth 1 -name '*.app' -print -quit)
             ./node_modules/.bin/disposabl-kit deliver-ios "${ios_input:-apps/app/artifacts/app.ipa}" & pid_store=$!
           elif [[ "$PLATFORM" == android && "$GITHUB_REF" == refs/heads/main ]]; then
-            [[ -f apps/app/artifacts/app.aab ]] && { ./node_modules/.bin/disposabl-kit deliver-android apps/app/artifacts/app.aab & pid_store=$!; } || echo "::notice::No signed .aab; skipping Google Play delivery."
+            if [[ -f apps/app/artifacts/app.aab ]]; then
+              ./node_modules/.bin/disposabl-kit deliver-android apps/app/artifacts/app.aab & pid_store=$!
+            else
+              echo "::notice::No signed .aab; skipping Google Play delivery."
+            fi
           elif [[ "$PLATFORM" == macos && "$SPARKLE" == true ]]; then
             (cd packages/backend; site="${CONVEX_SITE_URL%/}/updates/macos"; dist=../../apps/app/.one/native/macos/updates
               bun run static-hosting upload --component macosHosting --dist "$dist" --no-spa
-              for p in "$dist"/appcast.xml "$dist"/release-meta.json "$dist"/*.zip; do [[ -f "$p" ]] && curl -fsSL --retry 3 "${site}/${p##*/}" | cmp - "$p"; done) & pid_store=$!
+              for p in "$dist"/appcast.xml "$dist"/release-meta.json "$dist"/*.zip; do
+                [[ -f "$p" ]] || continue
+                curl -fsSL --retry 3 "${site}/${p##*/}" | cmp - "$p"
+              done) & pid_store=$!
           fi
-          wait "$pid_b2"; [[ -n "$pid_store" ]] && wait "$pid_store"
+          rc=0
+          wait "$pid_b2" || rc=$?
+          if [[ -n "$pid_store" ]]; then wait "$pid_store" || rc=$?; fi
+          exit "$rc"
       - name: Record per-platform native baseline
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/macos-v')
+        if: github.ref == 'refs/heads/main' || (matrix.platform == 'macos' && startsWith(github.ref, 'refs/tags/macos-v'))
         env: { PLATFORM: '${{ matrix.platform }}', GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
         run: |
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
