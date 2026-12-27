@@ -39,14 +39,45 @@ jobs:
         run: |
           bun run --cwd packages/disposabl-kit lint & p1=$!
           bun test packages/disposabl-kit/tests & p2=$!
-          wait "$p1"; wait "$p2"
+          rc=0
+          wait "$p1" || rc=$?
+          wait "$p2" || rc=$?
+          (( rc == 0 )) || exit "$rc"
       - name: Bump version from changes since last npm release
         id: release
         if: github.repository == 'disposabl-dev/create-disposabl-app'
         working-directory: packages/disposabl-kit
         shell: bash
         run: |
-          meta=$(npm view @disposabl/kit@latest --prefer-online --json 2>/dev/null || true)
+          set -euo pipefail
+          err_file=$(mktemp "$RUNNER_TEMP/npm-view.err.XXXXXX")
+          trap 'rm -f "$err_file"' EXIT
+          meta=""
+          resolved=false
+          for attempt in 1 2 3; do
+            rc=0
+            out=$(timeout 15 npm view @disposabl/kit@latest --prefer-online --fetch-retries=0 --fetch-timeout=10000 --json 2>"$err_file") || rc=$?
+            if (( rc == 0 )) && [[ -n "$out" ]] && jq -e 'type == "object" and (.version | type == "string" and length > 0)' >/dev/null 2>&1 <<< "$out"; then
+              meta="$out"
+              resolved=true
+              break
+            fi
+            err_code=$(jq -r '.error.code // empty' 2>/dev/null <<< "$out" || true)
+            if [[ "$err_code" == "E404" ]] || grep -q 'code E404' "$err_file"; then
+              meta=""
+              resolved=true
+              break
+            fi
+            echo "::warning::npm view @disposabl/kit@latest failed on attempt ${attempt}/3 (exit ${rc}): $(head -n 3 "$err_file" | tr '\n' ' ')"
+            if (( attempt < 3 )); then
+              sleep $(( attempt * 3 ))
+            fi
+          done
+          if [[ "$resolved" != "true" ]]; then
+            echo "::error::Failed to query @disposabl/kit@latest metadata from npm after 3 attempts."
+            cat "$err_file" >&2 || true
+            exit 1
+          fi
           version=$(printf '%s' "$meta" | node scripts/semver.mjs --paths .)
           already_published=""
           if [[ -z "$version" && -n "$meta" ]]; then
