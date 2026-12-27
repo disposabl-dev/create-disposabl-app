@@ -27,7 +27,8 @@ const rawPubBase64 = edPub.export({ type: "spki", format: "der" }).subarray(-32)
 
 function makeRepo(files: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), "plan-release-test-"));
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-b", "main");
   git("config", "user.email", "test@example.com");
   git("config", "user.name", "Test");
@@ -45,27 +46,43 @@ function makeRepo(files: Record<string, string>) {
     return git("rev-parse", "HEAD");
   };
   const sha = commit("init", files);
-  return { dir, git, writeFiles, commit, initialSha: sha, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return {
+    dir,
+    git,
+    writeFiles,
+    commit,
+    initialSha: sha,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
 }
 
-function makeSignedOtaFetch(entries: Record<string, { gitCommit: string; nativeDepsHash?: string }>, macos?: { gitCommit: string; nativeDepsHash?: string }): typeof fetch {
+function makeSignedOtaFetch(
+  entries: Record<string, { gitCommit: string; nativeDepsHash?: string }>,
+  macos?: { gitCommit: string; nativeDepsHash?: string },
+): typeof fetch {
   return (async (input: string | URL | Request) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.endsWith("/updates/macos/release-meta.json")) {
-      return macos ? new Response(JSON.stringify(macos), { status: 200 }) : new Response("not found", { status: 404 });
+      return macos
+        ? new Response(JSON.stringify(macos), { status: 200 })
+        : new Response("not found", { status: 404 });
     }
     for (const [platform, meta] of Object.entries(entries)) {
       const prefix = `/ota/${platform}/1.0`;
       const manifest = JSON.stringify({
         runtimeVersion: "1.0",
         format: `one-${platform}-source-v1`,
-        ...(platform === "android" ? { applicationId: baseProject.id } : { bundleIdentifier: baseProject.id }),
+        ...(platform === "android"
+          ? { applicationId: baseProject.id }
+          : { bundleIdentifier: baseProject.id }),
         metadata: meta,
       });
       const manifestBytes = Buffer.from(manifest, "utf8");
-      if (url.endsWith(`${prefix}/manifest.json`)) return new Response(manifestBytes, { status: 200 });
+      if (url.endsWith(`${prefix}/manifest.json`))
+        return new Response(manifestBytes, { status: 200 });
       const sigPath = `${prefix}/assets/${sha256(manifestBytes, "base64url")}.sig`;
-      if (url.endsWith(sigPath)) return new Response(sign(null, manifestBytes, edPriv), { status: 200 });
+      if (url.endsWith(sigPath))
+        return new Response(sign(null, manifestBytes, edPriv), { status: 200 });
     }
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
@@ -73,7 +90,8 @@ function makeSignedOtaFetch(entries: Record<string, { gitCommit: string; nativeD
 
 describe("plan-release regressions & fixes", () => {
   test("probe.nativeDepsHash from parallel OTA never masks failed native rebuild", async () => {
-    const kitLock = (v: string) => `{\n  "packages": {\n    "@disposabl/kit": ["@disposabl/kit@${v}", "", {}, "sha512-x"]\n  }\n}\n`;
+    const kitLock = (v: string) =>
+      `{\n  "packages": {\n    "@disposabl/kit": ["@disposabl/kit@${v}", "", {}, "sha512-x"]\n  }\n}\n`;
     const oneTs = readFileSync(join(import.meta.dir, "../one.ts"), "utf8");
     const deliverIos = readFileSync(join(import.meta.dir, "../scripts/deliver-ios.ts"), "utf8");
     const repo = makeRepo({
@@ -91,7 +109,9 @@ describe("plan-release regressions & fixes", () => {
 
       // Commit B upgrades @disposabl/kit (changing native code); OTA succeeds stamping new hash, native fails (ref stays at A).
       const shaB = repo.commit("upgrade kit", { "bun.lock": kitLock("1.1.0") });
-      const shaC = repo.commit("js edit", { "apps/app/routes/index.tsx": "export default () => 2\n" });
+      const shaC = repo.commit("js edit", {
+        "apps/app/routes/index.tsx": "export default () => 2\n",
+      });
       expect(shaC).not.toBe(shaB);
 
       const headIosHash = computeNativeDepsHash(repo.dir, "ios", baseProject)!;
@@ -123,7 +143,8 @@ describe("plan-release regressions & fixes", () => {
   });
 
   test("probe.nativeDepsHash still allows genuine OTA when kit version at nativeBase matches otaBase", async () => {
-    const kitLock = (v: string) => `{\n  "packages": {\n    "@disposabl/kit": ["@disposabl/kit@${v}", "", {}, "sha512-x"]\n  }\n}\n`;
+    const kitLock = (v: string) =>
+      `{\n  "packages": {\n    "@disposabl/kit": ["@disposabl/kit@${v}", "", {}, "sha512-x"]\n  }\n}\n`;
     const oneTs = readFileSync(join(import.meta.dir, "../one.ts"), "utf8");
     const deliverIos = readFileSync(join(import.meta.dir, "../scripts/deliver-ios.ts"), "utf8");
     const repo = makeRepo({
@@ -140,7 +161,9 @@ describe("plan-release regressions & fixes", () => {
       repo.git("update-ref", `${NATIVE_BASELINE_REF_PREFIX}macos`, shaA);
 
       // Commit B is JS-only OTA (same kit 1.0.0), Commit C bumps kit 1.0.0 -> 1.0.1 with identical native deps hash.
-      const shaB = repo.commit("js edit", { "apps/app/routes/index.tsx": "export default () => 2\n" });
+      const shaB = repo.commit("js edit", {
+        "apps/app/routes/index.tsx": "export default () => 2\n",
+      });
       repo.commit("js-only kit bump", { "bun.lock": kitLock("1.0.1") });
 
       const headIosHash = computeNativeDepsHash(repo.dir, "ios", baseProject)!;
@@ -209,8 +232,10 @@ describe("plan-release regressions & fixes", () => {
       expect(plan.otaPlatforms).toEqual([]);
       expect(plan.decisions.map((d) => d.platform)).toEqual(["macos"]);
     } finally {
-      if (prevRef === undefined) delete process.env.GITHUB_REF; else process.env.GITHUB_REF = prevRef;
-      if (prevRefName === undefined) delete process.env.GITHUB_REF_NAME; else process.env.GITHUB_REF_NAME = prevRefName;
+      if (prevRef === undefined) delete process.env.GITHUB_REF;
+      else process.env.GITHUB_REF = prevRef;
+      if (prevRefName === undefined) delete process.env.GITHUB_REF_NAME;
+      else process.env.GITHUB_REF_NAME = prevRefName;
       repo.cleanup();
     }
   });
@@ -219,26 +244,45 @@ describe("plan-release regressions & fixes", () => {
     const dir = mkdtempSync(join(tmpdir(), "plan-release-stamp-"));
     try {
       const oneTs = readFileSync(join(import.meta.dir, "../one.ts"), "utf8");
-      const makeDeliver = (body: string) => `const STAMP_PY = \`\n${body}\n\`;\nexport const x = 1;\n`;
+      const makeDeliver = (body: string) =>
+        `const STAMP_PY = \`\n${body}\n\`;\nexport const x = 1;\n`;
       mkdirSync(join(dir, "packages/disposabl-kit/scripts"), { recursive: true });
       writeFileSync(join(dir, "packages/disposabl-kit/one.ts"), oneTs);
-      writeFileSync(join(dir, "packages/disposabl-kit/scripts/deliver-ios.ts"), makeDeliver("print('v1')"));
-      writeFileSync(join(dir, "packages/disposabl-kit/scripts/NotificationService.swift"), "// swift v1");
+      writeFileSync(
+        join(dir, "packages/disposabl-kit/scripts/deliver-ios.ts"),
+        makeDeliver("print('v1')"),
+      );
+      writeFileSync(
+        join(dir, "packages/disposabl-kit/scripts/NotificationService.swift"),
+        "// swift v1",
+      );
 
       const noNotif: ProjectConfig = { ...baseProject, features: ["authentication"] };
-      const withNotif: ProjectConfig = { ...baseProject, features: ["authentication", "notifications"] };
+      const withNotif: ProjectConfig = {
+        ...baseProject,
+        features: ["authentication", "notifications"],
+      };
 
       const h1 = computeNativeDepsHash(dir, "ios", noNotif);
-      writeFileSync(join(dir, "packages/disposabl-kit/scripts/NotificationService.swift"), "// swift v2");
+      writeFileSync(
+        join(dir, "packages/disposabl-kit/scripts/NotificationService.swift"),
+        "// swift v2",
+      );
       const h2 = computeNativeDepsHash(dir, "ios", noNotif);
       expect(h2).toBe(h1); // NotificationService.swift still gated on notifications
 
       const n1 = computeNativeDepsHash(dir, "ios", withNotif);
-      writeFileSync(join(dir, "packages/disposabl-kit/scripts/NotificationService.swift"), "// swift v3");
+      writeFileSync(
+        join(dir, "packages/disposabl-kit/scripts/NotificationService.swift"),
+        "// swift v3",
+      );
       const n2 = computeNativeDepsHash(dir, "ios", withNotif);
       expect(n2).not.toBe(n1);
 
-      writeFileSync(join(dir, "packages/disposabl-kit/scripts/deliver-ios.ts"), makeDeliver("print('v2')"));
+      writeFileSync(
+        join(dir, "packages/disposabl-kit/scripts/deliver-ios.ts"),
+        makeDeliver("print('v2')"),
+      );
       const h3 = computeNativeDepsHash(dir, "ios", noNotif);
       expect(h3).not.toBe(h1); // STAMP_PY change MUST change hash without notifications!
 
@@ -250,13 +294,25 @@ describe("plan-release regressions & fixes", () => {
       expect(h4).not.toBe(h3); // TypeScript signing/entitlement changes outside STAMP_PY MUST also bust hash!
 
       expect(
-        detectNativeChanges({ platform: "ios", changedFiles: ["packages/disposabl-kit/scripts/deliver-ios.ts"], headProject: noNotif }),
+        detectNativeChanges({
+          platform: "ios",
+          changedFiles: ["packages/disposabl-kit/scripts/deliver-ios.ts"],
+          headProject: noNotif,
+        }),
       ).toEqual(["packages/disposabl-kit/scripts/deliver-ios.ts"]);
       expect(
-        detectNativeChanges({ platform: "android", changedFiles: ["packages/disposabl-kit/scripts/deliver-ios.ts"], headProject: noNotif }),
+        detectNativeChanges({
+          platform: "android",
+          changedFiles: ["packages/disposabl-kit/scripts/deliver-ios.ts"],
+          headProject: noNotif,
+        }),
       ).toEqual([]);
       expect(
-        detectNativeChanges({ platform: "macos", changedFiles: ["packages/disposabl-kit/scripts/deliver-ios.ts"], headProject: noNotif }),
+        detectNativeChanges({
+          platform: "macos",
+          changedFiles: ["packages/disposabl-kit/scripts/deliver-ios.ts"],
+          headProject: noNotif,
+        }),
       ).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -276,7 +332,9 @@ describe("plan-release regressions & fixes", () => {
       repo.git("update-ref", `${NATIVE_BASELINE_REF_PREFIX}macos`, shaA);
 
       // Web-only public file change -> skip all native & OTA
-      repo.commit("web robots edit", { "apps/app/public/robots.txt": "User-agent: *\nDisallow:\n" });
+      repo.commit("web robots edit", {
+        "apps/app/public/robots.txt": "User-agent: *\nDisallow:\n",
+      });
       const webOnly = await planRelease({
         cwd: repo.dir,
         project: baseProject,
@@ -284,7 +342,10 @@ describe("plan-release regressions & fixes", () => {
         publicKey: rawPubBase64,
         signAndroid: true,
         retryDelaysMs: [],
-        fetchImpl: makeSignedOtaFetch({ ios: { gitCommit: shaA }, android: { gitCommit: shaA } }, { gitCommit: shaA }),
+        fetchImpl: makeSignedOtaFetch(
+          { ios: { gitCommit: shaA }, android: { gitCommit: shaA } },
+          { gitCommit: shaA },
+        ),
       });
       expect(webOnly.nativeRequired).toEqual([]);
       expect(webOnly.otaPlatforms).toEqual([]);
@@ -299,7 +360,10 @@ describe("plan-release regressions & fixes", () => {
         publicKey: rawPubBase64,
         signAndroid: true,
         retryDelaysMs: [],
-        fetchImpl: makeSignedOtaFetch({ ios: { gitCommit: shaA }, android: { gitCommit: shaA } }, { gitCommit: shaA }),
+        fetchImpl: makeSignedOtaFetch(
+          { ios: { gitCommit: shaA }, android: { gitCommit: shaA } },
+          { gitCommit: shaA },
+        ),
       });
       expect(normalPush.nativeRequired).toEqual([]);
       expect(normalPush.otaPlatforms).toEqual(["android", "ios"]);
@@ -313,7 +377,10 @@ describe("plan-release regressions & fixes", () => {
         signAndroid: true,
         includeMacosFrontend: true,
         retryDelaysMs: [],
-        fetchImpl: makeSignedOtaFetch({ ios: { gitCommit: shaA }, android: { gitCommit: shaA } }, { gitCommit: shaA }),
+        fetchImpl: makeSignedOtaFetch(
+          { ios: { gitCommit: shaA }, android: { gitCommit: shaA } },
+          { gitCommit: shaA },
+        ),
       });
       expect(dispatched.nativeRequired).toEqual(["macos"]);
       expect(dispatched.otaPlatforms).toEqual(["android", "ios"]);

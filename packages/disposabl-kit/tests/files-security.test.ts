@@ -17,10 +17,16 @@ type FileDoc = {
 
 type StorageDoc = { _id: string; _creationTime: number; contentType?: string; size: number };
 
-function createMockCtx(opts?: { files?: FileDoc[]; storageDocs?: StorageDoc[]; storageUrls?: Record<string, string> }) {
+function createMockCtx(opts?: {
+  files?: FileDoc[];
+  storageDocs?: StorageDoc[];
+  storageUrls?: Record<string, string>;
+}) {
   let nextId = 1;
   const files = new Map<string, FileDoc>((opts?.files ?? []).map((d) => [d._id, { ...d }]));
-  const storageDocs = new Map<string, StorageDoc>((opts?.storageDocs ?? []).map((d) => [d._id, { ...d }]));
+  const storageDocs = new Map<string, StorageDoc>(
+    (opts?.storageDocs ?? []).map((d) => [d._id, { ...d }]),
+  );
   const storageUrls = new Map<string, string>(Object.entries(opts?.storageUrls ?? {}));
   let scanDoc: { _id: string; scannedBefore: number } | null = null;
   const deletedStorage: string[] = [];
@@ -56,7 +62,7 @@ function createMockCtx(opts?: { files?: FileDoc[]; storageDocs?: StorageDoc[]; s
   const ctx: any = {
     db: {
       normalizeId: (t: string, id: string) => (t === "files" && files.has(id) ? id : null),
-      get: async (t: string, id: string) => (t === "files" ? files.get(id) ?? null : null),
+      get: async (t: string, id: string) => (t === "files" ? (files.get(id) ?? null) : null),
       insert: async (t: string, value: any) => {
         if (t === "storageScan") {
           scanDoc = { _id: "scan_1", ...value };
@@ -88,9 +94,12 @@ function createMockCtx(opts?: { files?: FileDoc[]; storageDocs?: StorageDoc[]; s
           ? { first: async () => scanDoc }
           : { withIndex: (_n: string, b: (q: any) => any) => query(() => [...files.values()], b) },
       system: {
-        normalizeId: (t: string, id: string) => (t === "_storage" && storageDocs.has(id) ? id : null),
+        normalizeId: (t: string, id: string) =>
+          t === "_storage" && storageDocs.has(id) ? id : null,
         get: async (_t: string, id: string) => storageDocs.get(id) ?? null,
-        query: () => ({ withIndex: (_n: string, b: (q: any) => any) => query(() => [...storageDocs.values()], b) }),
+        query: () => ({
+          withIndex: (_n: string, b: (q: any) => any) => query(() => [...storageDocs.values()], b),
+        }),
       },
     },
     storage: {
@@ -119,7 +128,10 @@ describe("files security invariants", () => {
     expect(files.get(res.fileId)?.disposition).toBe('attachment; filename="a.png"');
 
     await expect(
-      (generateUploadUrl as any)._handler(ctx, { userId: "u1", disposition: "inline\r\nX-Evil: 1" }),
+      (generateUploadUrl as any)._handler(ctx, {
+        userId: "u1",
+        disposition: "inline\r\nX-Evil: 1",
+      }),
     ).rejects.toThrow("Invalid content disposition");
     await expect(
       (generateUploadUrl as any)._handler(ctx, { userId: "u1", contentType: "invalid" }),
@@ -128,9 +140,16 @@ describe("files security invariants", () => {
 
   test("rejects mismatched upload key, enforces auth on delete, and sweeps orphan blobs", async () => {
     const { ctx, files, deletedStorage } = createMockCtx({
-      files: [{ _id: "f1", _creationTime: 1000, userId: "u1", uploadKey: "good_key", state: "pending" }],
+      files: [
+        { _id: "f1", _creationTime: 1000, userId: "u1", uploadKey: "good_key", state: "pending" },
+      ],
       storageDocs: [
-        { _id: "b_bad", _creationTime: 1000, contentType: "image/png; disposabl-upload=wrong_key", size: 10 },
+        {
+          _id: "b_bad",
+          _creationTime: 1000,
+          contentType: "image/png; disposabl-upload=wrong_key",
+          size: 10,
+        },
         { _id: "b_orphan", _creationTime: 1000, contentType: "text/plain", size: 5 },
       ],
       storageUrls: { b_bad: "https://storage/bad" },
@@ -142,7 +161,10 @@ describe("files security invariants", () => {
 
     const api = fileApi({ lib: { deleteFiles: "lib:deleteFiles" } } as any);
     await expect(
-      (api.deleteFile as any)._handler({ ...ctx, auth: { getUserIdentity: async () => null } }, { fileId: "f1" }),
+      (api.deleteFile as any)._handler(
+        { ...ctx, auth: { getUserIdentity: async () => null } },
+        { fileId: "f1" },
+      ),
     ).rejects.toThrow("Sign in required");
 
     await (deleteFiles as any)._handler(ctx, { userId: "u1", fileIds: ["f1"] });

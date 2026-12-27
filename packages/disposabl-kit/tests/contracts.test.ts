@@ -1,11 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { anyApi, getFunctionName } from "convex/server";
 import { v } from "convex/values";
-import { extractEmailCode, mobileAuthDeepLink, parseMobileAuthDeepLink } from "../client/auth/client";
+import {
+  extractEmailCode,
+  mobileAuthDeepLink,
+  parseMobileAuthDeepLink,
+} from "../client/auth/client";
 import { buildNotificationsApi } from "../client/notifications/api";
 import { resolveFeatures } from "../features";
 import { resolveApp } from "../one";
-import { buildPlatformSpec, detectBreakingChanges, extractExposedOperations, type ExposedDefinition } from "../scripts/platform-contract";
+import {
+  buildPlatformSpec,
+  detectBreakingChanges,
+  extractExposedOperations,
+  type ExposedDefinition,
+} from "../scripts/platform-contract";
 import { setupEmailPasswordAuth } from "../server/auth/setup";
 import { computeFeedbackFingerprint, scrubSecrets } from "../server/feedback";
 import { notificationsApi } from "../server/notifications/api";
@@ -18,12 +27,22 @@ describe("kit core contracts", () => {
     expect(webOnly.targets).toEqual(["web"]);
     expect(webOnly.options.native).toBe(false);
 
-    const mobile = resolveApp({ ...baseProject, platforms: ["web", "ios", "android"], orientation: "portrait" });
+    const mobile = resolveApp({
+      ...baseProject,
+      platforms: ["web", "ios", "android"],
+      orientation: "portrait",
+    });
     expect(mobile.targets).toEqual(["web", "android", "ios"]);
     expect(mobile.options.native && mobile.options.native.app.orientation).toBe("portrait");
-    expect(() => resolveApp({ ...baseProject, platforms: ["web", "ios"], orientation: "invalid" })).toThrow();
+    expect(() =>
+      resolveApp({ ...baseProject, platforms: ["web", "ios"], orientation: "invalid" }),
+    ).toThrow();
 
-    const f = resolveFeatures({ ...baseProject, platforms: ["web", "api"], features: ["payments"] });
+    const f = resolveFeatures({
+      ...baseProject,
+      platforms: ["web", "api"],
+      features: ["payments"],
+    });
     expect(f.paymentsEnabled).toBe(true);
     expect(f.authenticationEnabled).toBe(true);
     expect(f.apiEnabled).toBe(true);
@@ -48,22 +67,38 @@ describe("kit core contracts", () => {
       args: { userId: v.id("users"), id: v.string() },
       returns: v.null(),
     });
-    const ops = extractExposedOperations({ "items/internal": { list: listOp, delete: delOp } }, map);
-    expect(ops.map((o) => `${o.method} ${o.path}`)).toEqual(["DELETE items/delete", "GET items/list"]);
+    const ops = extractExposedOperations(
+      { "items/internal": { list: listOp, delete: delOp } },
+      map,
+    );
+    expect(ops.map((o) => `${o.method} ${o.path}`)).toEqual([
+      "DELETE items/delete",
+      "GET items/list",
+    ]);
     expect(ops[1].inputSchema.properties).not.toHaveProperty("userId");
 
     const base = buildPlatformSpec({ operations: ops, project: baseProject, hasCli: false });
-    const removed = buildPlatformSpec({ operations: [ops[1]], project: baseProject, hasCli: false });
+    const removed = buildPlatformSpec({
+      operations: [ops[1]],
+      project: baseProject,
+      hasCli: false,
+    });
     expect(detectBreakingChanges(base, removed).length).toBeGreaterThan(0);
   });
 
   test("gates disabled email auth and round-trips mobile deep links", async () => {
     const link = mobileAuthDeepLink("reset-password", "tok_42", "focus-tasks");
-    expect(parseMobileAuthDeepLink(link, "focus-tasks")).toEqual({ flow: "reset-password", code: "tok_42" });
+    expect(parseMobileAuthDeepLink(link, "focus-tasks")).toEqual({
+      flow: "reset-password",
+      code: "tok_42",
+    });
     expect(extractEmailCode(link)).toBe("tok_42");
     expect(parseMobileAuthDeepLink(link, "other")).toBeNull();
 
-    const proxy: any = new Proxy({}, { get: (_t, p) => (typeof p === "symbol" ? undefined : proxy) });
+    const proxy: any = new Proxy(
+      {},
+      { get: (_t, p) => (typeof p === "symbol" ? undefined : proxy) },
+    );
     const auth = setupEmailPasswordAuth(
       proxy,
       proxy,
@@ -71,12 +106,17 @@ describe("kit core contracts", () => {
       { enabled: false },
     );
     expect(() =>
-      (auth.signInWithEmailPassword as any)._handler({}, { email: "a@b.com", password: "password123" }),
+      (auth.signInWithEmailPassword as any)._handler(
+        {},
+        { email: "a@b.com", password: "password123" },
+      ),
     ).toThrow(/unavailable/i);
   });
 
   test("scrubs secrets and produces stable feedback dedup fingerprints", async () => {
-    const cleaned = scrubSecrets("Bearer secret_token_1234567890 in /Users/alice/app.ts?key=supersecret");
+    const cleaned = scrubSecrets(
+      "Bearer secret_token_1234567890 in /Users/alice/app.ts?key=supersecret",
+    );
     expect(cleaned).not.toContain("secret_token_1234567890");
     expect(cleaned).not.toContain("alice");
     expect(cleaned).not.toContain("supersecret");
@@ -95,7 +135,10 @@ describe("kit core contracts", () => {
   });
 
   test("buildNotificationsApi preserves Convex anyApi Proxy references and notificationsApi exposes insights", () => {
-    const built = buildNotificationsApi(anyApi.notifications as any, anyApi.pushWorker.webKey as any);
+    const built = buildNotificationsApi(
+      anyApi.notifications as any,
+      anyApi.pushWorker.webKey as any,
+    );
     expect(getFunctionName(built.register)).toBe("notifications:register");
     expect(getFunctionName(built.unregister)).toBe("notifications:unregister");
     expect(getFunctionName(built.registered)).toBe("notifications:registered");

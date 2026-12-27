@@ -12,37 +12,69 @@ export async function sendNative(req: PushRequest, auth: Credential): Promise<Re
   validateContent(c);
   validateReceipt(req.receiptToken, req.receiptUrl);
   const ttl = Math.ceil((expiresAt - Date.now()) / 1000);
-  if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 2419200) return { status: "failed", code: "invalid_ttl" };
-  const body = payload(notificationId, c, e, ttl, auth.platform === "android" ? auth.packageName : undefined, {
-    deliveryId: req.deliveryId, receiptToken: req.receiptToken, receiptUrl: req.receiptUrl,
-  });
+  if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 2419200)
+    return { status: "failed", code: "invalid_ttl" };
+  const body = payload(
+    notificationId,
+    c,
+    e,
+    ttl,
+    auth.platform === "android" ? auth.packageName : undefined,
+    {
+      deliveryId: req.deliveryId,
+      receiptToken: req.receiptToken,
+      receiptUrl: req.receiptUrl,
+    },
+  );
   if (Buffer.byteLength(body) > 4096) return { status: "failed", code: "payload_too_large" };
 
   if (e.platform === "android" && auth.platform === "android") {
-    const res = await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(auth.projectId)}/messages:send`, {
-      method: "POST",
-      headers: { Authorization: "Bearer " + auth.accessToken, "Content-Type": "application/json" },
-      body,
-      redirect: "error",
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await fetch(
+      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(auth.projectId)}/messages:send`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + auth.accessToken,
+          "Content-Type": "application/json",
+        },
+        body,
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+      },
+    );
     const data = (await res.json().catch(() => null)) as {
-      name?: string; error?: { details?: { errorCode?: string }[]; status?: string };
+      name?: string;
+      error?: { details?: { errorCode?: string }[]; status?: string };
     } | null;
-    if (res.ok) return data?.name ? { status: "accepted", code: "fcm", providerId: data.name } : { status: "retry", code: "invalid_fcm_response" };
+    if (res.ok)
+      return data?.name
+        ? { status: "accepted", code: "fcm", providerId: data.name }
+        : { status: "retry", code: "invalid_fcm_response" };
     return classify(
       res.status,
-      data?.error?.details?.find((d) => d.errorCode)?.errorCode ?? data?.error?.status ?? "fcm_" + res.status,
+      data?.error?.details?.find((d) => d.errorCode)?.errorCode ??
+        data?.error?.status ??
+        "fcm_" + res.status,
       res.headers.get("retry-after"),
     );
   }
 
-  if (e.platform !== "ios" || auth.platform !== "ios") return { status: "failed", code: "provider_mismatch" };
-  const client = connect(e.environment === "sandbox" ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com");
+  if (e.platform !== "ios" || auth.platform !== "ios")
+    return { status: "failed", code: "provider_mismatch" };
+  const client = connect(
+    e.environment === "sandbox"
+      ? "https://api.sandbox.push.apple.com"
+      : "https://api.push.apple.com",
+  );
   try {
     return await new Promise<Result>((resolve, reject) => {
       let settled = false;
-      const done = (fn: () => void) => { if (!settled) { settled = true; fn(); } };
+      const done = (fn: () => void) => {
+        if (!settled) {
+          settled = true;
+          fn();
+        }
+      };
       client.on("error", (err) => done(() => reject(err)));
       client.setTimeout(15000, () => done(() => reject(new Error("APNs timeout"))));
       const stream = client.request({
@@ -55,7 +87,10 @@ export async function sendNative(req: PushRequest, auth: Credential): Promise<Re
         "apns-expiration": String(Math.floor(expiresAt / 1000)),
         "apns-collapse-id": c.collapseId ?? req.deliveryId,
       });
-      let status = 0, response = "", providerId = "", retryAfter = "";
+      let status = 0,
+        response = "",
+        providerId = "",
+        retryAfter = "";
       stream.on("error", (err) => done(() => reject(err)));
       stream.on("close", () => done(() => reject(new Error("APNs stream closed"))));
       stream.on("response", (h) => {
@@ -64,11 +99,18 @@ export async function sendNative(req: PushRequest, auth: Credential): Promise<Re
         retryAfter = String(h["retry-after"] ?? "");
       });
       stream.setEncoding("utf8");
-      stream.on("data", (chunk: string) => { response += chunk; });
+      stream.on("data", (chunk: string) => {
+        response += chunk;
+      });
       stream.on("end", () => {
-        if (status === 200) return done(() => resolve({ status: "accepted", code: "apns", providerId }));
+        if (status === 200)
+          return done(() => resolve({ status: "accepted", code: "apns", providerId }));
         let reason = "apns_" + status;
-        try { reason = (JSON.parse(response) as { reason?: string }).reason ?? reason; } catch { /* empty */ }
+        try {
+          reason = (JSON.parse(response) as { reason?: string }).reason ?? reason;
+        } catch {
+          /* empty */
+        }
         done(() => resolve(classify(status || 503, reason, retryAfter)));
       });
       stream.end(body);

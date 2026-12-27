@@ -10,7 +10,10 @@ export function boundedCache<K, V>(max: number, ttlMs?: number) {
     get(key: K): V | undefined {
       const entry = map.get(key);
       if (!entry) return undefined;
-      if (entry.exp !== undefined && entry.exp <= Date.now()) { map.delete(key); return undefined; }
+      if (entry.exp !== undefined && entry.exp <= Date.now()) {
+        map.delete(key);
+        return undefined;
+      }
       return entry.value;
     },
     set(key: K, value: V): V {
@@ -31,8 +34,13 @@ export function createAssetLoader(hosting: StaticHostingLike, { max = 32, ttlMs 
   const resolve = async (ctx: QueryRunner, path: string): Promise<CachedAsset | null> => {
     const cached = metaCache.get(path);
     if (cached) return cached;
-    const resolved = await ctx.runQuery(hosting.lib.resolveAssetForHttp, { path, spaFallback: false });
-    return resolved?.storageUrl ? metaCache.set(path, { etag: resolved.etag, storageUrl: resolved.storageUrl }) : null;
+    const resolved = await ctx.runQuery(hosting.lib.resolveAssetForHttp, {
+      path,
+      spaFallback: false,
+    });
+    return resolved?.storageUrl
+      ? metaCache.set(path, { etag: resolved.etag, storageUrl: resolved.storageUrl })
+      : null;
   };
   const readBody = async (asset: CachedAsset): Promise<string | null> => {
     const cached = asset.etag ? bodyCache.get(asset.etag) : undefined;

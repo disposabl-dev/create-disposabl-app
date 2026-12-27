@@ -56,7 +56,12 @@ for (const [platform, extensions, uploadStatus = 204] of [
       await Bun.write(`${artifacts}/app.${extension}`, `build-${extension}`)
     const bin = existsSync('./node_modules/.bin/disposabl-kit')
       ? ['./node_modules/.bin/disposabl-kit', 'upload-native', platform, server.url.origin]
-      : [process.execPath, 'packages/disposabl-kit/scripts/upload-native.ts', platform, server.url.origin]
+      : [
+          process.execPath,
+          'packages/disposabl-kit/scripts/upload-native.ts',
+          platform,
+          server.url.origin,
+        ]
     const job = Bun.spawn(bin, {
       env: {
         PATH: process.env.PATH,

@@ -7,7 +7,10 @@ on:
   pull_request:
     paths-ignore: ['**/*.md', 'docs/**', 'blog/**']
 
-permissions: { actions: read, contents: read }
+permissions:
+  actions: read
+  contents: read
+
 concurrency: create-disposabl-app-${{ github.ref }}
 
 jobs:
@@ -15,7 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
-      run: { working-directory: packages/create-disposabl-app }
+      run:
+        working-directory: packages/create-disposabl-app
     outputs:
       version: ${{ steps.release.outputs.version }}
       digest: ${{ steps.pack.outputs.digest }}
@@ -23,23 +27,34 @@ jobs:
       kit_changed: ${{ steps.kit.outputs.changed }}
     steps:
       - uses: actions/checkout@v7.0.1
-        with: { fetch-depth: '0', filter: blob:none, persist-credentials: false }
+        with:
+          fetch-depth: '0'
+          filter: blob:none
+          persist-credentials: false
       - uses: actions/setup-node@v6
-        with: { node-version: '24', package-manager-cache: false }
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - uses: oven-sh/setup-bun@v2.2.0
       - name: Cache Bun packages
         uses: actions/cache@v5
-        with: { path: ~/.bun/install/cache, key: "bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}" }
+        with:
+          path: ~/.bun/install/cache
+          key: "bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}"
       - name: Resolve One CLI version
         id: one-version
         shell: bash
-        env: { PINNED_ONE_VERSION: '${{ vars.ONE_VERSION }}' }
+        env:
+          PINNED_ONE_VERSION: '${{ vars.ONE_VERSION }}'
         run: |
           ver="${PINNED_ONE_VERSION:-$(curl -fsSL --max-time 5 https://r2.rnxsim.com/one-cli/channels/latest | tr -d '[:space:]' || true)}"
           echo "version=${ver:-latest}" >> "$GITHUB_OUTPUT"
       - name: Cache One CLI
         uses: actions/cache@v5
-        with: { path: ~/.local/bin/one, key: 'one-cli-${{ runner.os }}-${{ steps.one-version.outputs.version }}', restore-keys: 'one-cli-${{ runner.os }}-' }
+        with:
+          path: ~/.local/bin/one
+          key: 'one-cli-${{ runner.os }}-${{ steps.one-version.outputs.version }}'
+          restore-keys: 'one-cli-${{ runner.os }}-'
       - name: Resolve @disposabl/kit version and pack tarball for smoke test
         id: kit
         working-directory: packages/disposabl-kit
@@ -73,11 +88,14 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Pack the CLI
         id: pack
-        env: { DISPOSABL_KIT_VERSION: '${{ steps.kit.outputs.version }}' }
+        env:
+          DISPOSABL_KIT_VERSION: '${{ steps.kit.outputs.version }}'
         run: npm pack --pack-destination "$RUNNER_TEMP" && digest=$(sha256sum "$RUNNER_TEMP"/create-disposabl-app-*.tgz) && echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
       - name: Generate, check and export packed starter
         working-directory: ${{ runner.temp }}
-        env: { ONE_VERSION: "${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}", DISPOSABL_KIT_SPEC: '${{ runner.temp }}/disposabl-kit.tgz' }
+        env:
+          ONE_VERSION: "${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}"
+          DISPOSABL_KIT_SPEC: '${{ runner.temp }}/disposabl-kit.tgz'
         run: |
           npm exec --yes --offline -- ./create-disposabl-app-*.tgz starter-web --name "2048" --features none --platforms web,
           grep -q '"scheme": "a2048"' starter-web/disposabl.json
@@ -101,18 +119,26 @@ jobs:
     if: github.event_name == 'push' && needs.package.outputs.version
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions: { actions: read, contents: read, id-token: write }
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     defaults:
-      run: { working-directory: packages/create-disposabl-app }
+      run:
+        working-directory: packages/create-disposabl-app
     steps:
       - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
-        with: { node-version: '24', package-manager-cache: false }
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Wait for publish-kit.yml and download published version
         id: wait-kit
         if: needs.package.outputs.kit_changed == 'true' && github.repository == 'disposabl-dev/create-disposabl-app'
-        env: { GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
+        env:
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         shell: bash
         run: |
           status=""; conclusion=""; run_id=""
@@ -130,7 +156,9 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]] || { echo "::error::Invalid @disposabl/kit version '${version}'"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Verify @disposabl/kit version is live on npm
-        env: { KIT_VERSION: '${{ steps.wait-kit.outputs.version || needs.package.outputs.kit_version }}', KIT_CHANGED: '${{ needs.package.outputs.kit_changed }}' }
+        env:
+          KIT_VERSION: '${{ steps.wait-kit.outputs.version || needs.package.outputs.kit_version }}'
+          KIT_CHANGED: '${{ needs.package.outputs.kit_changed }}'
         shell: bash
         run: |
           [[ -n "$KIT_VERSION" && "$KIT_VERSION" != "0.0.0-pending" ]] || { echo "::error::Invalid @disposabl/kit version '${KIT_VERSION}'"; exit 1; }
@@ -146,7 +174,11 @@ jobs:
           done
           echo "::error::@disposabl/kit@${KIT_VERSION} not live on npm after 120s."; exit 1
       - name: Reproduce tested CLI, stamp @disposabl/kit, and publish
-        env: { VERSION: '${{ needs.package.outputs.version }}', DIGEST: '${{ needs.package.outputs.digest }}', TESTED_KIT_VERSION: '${{ needs.package.outputs.kit_version }}', KIT_VERSION: '${{ steps.wait-kit.outputs.version || needs.package.outputs.kit_version }}' }
+        env:
+          VERSION: '${{ needs.package.outputs.version }}'
+          DIGEST: '${{ needs.package.outputs.digest }}'
+          TESTED_KIT_VERSION: '${{ needs.package.outputs.kit_version }}'
+          KIT_VERSION: '${{ steps.wait-kit.outputs.version || needs.package.outputs.kit_version }}'
         shell: bash
         run: |
           node -e 'const fs=require("node:fs"),p=JSON.parse(fs.readFileSync("package.json","utf8"));p.version=process.env.VERSION.replace(/^v/,"");p.gitHead=process.env.GITHUB_SHA;fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")'

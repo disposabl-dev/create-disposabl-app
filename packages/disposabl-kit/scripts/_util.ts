@@ -1,19 +1,40 @@
 import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 export const RUNTIME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 export interface ProjectManifest {
-  name?: string; id?: string; androidId?: string; macosId?: string; version?: string; scheme?: string;
-  icon?: string; iconBackgroundColor?: string; orientation?: string; features?: string[]; platforms?: string[];
+  name?: string;
+  id?: string;
+  androidId?: string;
+  macosId?: string;
+  version?: string;
+  scheme?: string;
+  icon?: string;
+  iconBackgroundColor?: string;
+  orientation?: string;
+  features?: string[];
+  platforms?: string[];
   updates?: { runtimeVersion?: string; retire?: string[] };
 }
 
 export function runGit(cwd: string, args: string[]) {
   const res = spawnSync("git", args, { cwd, encoding: "utf8" });
-  return { ok: !res.error && res.status === 0, stdout: typeof res.stdout === "string" ? res.stdout : "", stderr: typeof res.stderr === "string" ? res.stderr : "", status: res.status ?? 1 };
+  return {
+    ok: !res.error && res.status === 0,
+    stdout: typeof res.stdout === "string" ? res.stdout : "",
+    stderr: typeof res.stderr === "string" ? res.stderr : "",
+    status: res.status ?? 1,
+  };
 }
 
 export function runCmd(cmd: string, args: string[], opts: SpawnSyncOptions = {}): void {
@@ -25,7 +46,10 @@ export function runCmd(cmd: string, args: string[], opts: SpawnSyncOptions = {})
 export function runCapture(cmd: string, args: string[], opts: SpawnSyncOptions = {}): string {
   const res = spawnSync(cmd, args, { encoding: "utf8", ...opts });
   if (res.error) throw res.error;
-  if (res.status !== 0) throw new Error(`${cmd} ${args[0] ?? ""} failed (${res.status}): ${res.stderr || res.stdout || ""}`);
+  if (res.status !== 0)
+    throw new Error(
+      `${cmd} ${args[0] ?? ""} failed (${res.status}): ${res.stderr || res.stdout || ""}`,
+    );
   return String(res.stdout ?? "");
 }
 
@@ -47,10 +71,15 @@ export function writeStaticFile(distDir: string, rel: string, content: string): 
 
 export function readJson<T>(file: string): T | null {
   if (!existsSync(file)) return null;
-  try { return JSON.parse(readFileSync(file, "utf8")) as T; } catch { return null; }
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as T;
+  } catch {
+    return null;
+  }
 }
 
-export const readProjectManifest = (rootDir: string): ProjectManifest => readJson<ProjectManifest>(join(rootDir, "disposabl.json")) ?? {};
+export const readProjectManifest = (rootDir: string): ProjectManifest =>
+  readJson<ProjectManifest>(join(rootDir, "disposabl.json")) ?? {};
 
 export function findRepoRoot(startDir = process.cwd(), maxDepth = 8): string {
   let dir = resolve(startDir);
@@ -63,8 +92,12 @@ export function findRepoRoot(startDir = process.cwd(), maxDepth = 8): string {
   return resolve(startDir);
 }
 
-export function parseArgs(argv: string[], boolFlags: readonly string[] = []): Map<string, string | boolean> {
-  const out = new Map<string, string | boolean>(), bools = new Set(boolFlags);
+export function parseArgs(
+  argv: string[],
+  boolFlags: readonly string[] = [],
+): Map<string, string | boolean> {
+  const out = new Map<string, string | boolean>(),
+    bools = new Set(boolFlags);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (!arg?.startsWith("--")) continue;
@@ -80,11 +113,19 @@ export function parseArgs(argv: string[], boolFlags: readonly string[] = []): Ma
 export function parseListFlag(raw: string | undefined, lower = false): string[] {
   if (!raw?.trim()) return [];
   const norm = (v: unknown) => (lower ? String(v).trim().toLowerCase() : String(v).trim());
-  try { const parsed = JSON.parse(raw) as unknown; if (Array.isArray(parsed)) return parsed.map(norm).filter(Boolean); } catch { /* CSV */ }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) return parsed.map(norm).filter(Boolean);
+  } catch {
+    /* CSV */
+  }
   return raw.split(",").map(norm).filter(Boolean);
 }
 
-export const appendGithubOutput = (filePath: string | undefined, lines: readonly string[]): void => {
+export const appendGithubOutput = (
+  filePath: string | undefined,
+  lines: readonly string[],
+): void => {
   if (filePath) appendFileSync(filePath, `${lines.join("\n")}\n`);
 };
 

@@ -98,13 +98,19 @@ describe("discoverAppExtensions and findEmbeddedFrameworks", () => {
     const dir = makeTempDir("deliver-ios-frameworks-");
     try {
       const extDir = join(dir, "Widget.appex");
-      mkdirSync(join(extDir, "Frameworks", "Outer.framework", "Frameworks", "Inner.framework"), { recursive: true });
+      mkdirSync(join(extDir, "Frameworks", "Outer.framework", "Frameworks", "Inner.framework"), {
+        recursive: true,
+      });
       writeFileSync(join(extDir, "Frameworks", "Outer.framework", "libhelper.dylib"), "bin");
       writeFileSync(join(extDir, "Frameworks", "libroot.dylib"), "bin");
 
       const items = findEmbeddedFrameworks(extDir);
-      const innerIdx = items.indexOf(join(extDir, "Frameworks", "Outer.framework", "Frameworks", "Inner.framework"));
-      const helperIdx = items.indexOf(join(extDir, "Frameworks", "Outer.framework", "libhelper.dylib"));
+      const innerIdx = items.indexOf(
+        join(extDir, "Frameworks", "Outer.framework", "Frameworks", "Inner.framework"),
+      );
+      const helperIdx = items.indexOf(
+        join(extDir, "Frameworks", "Outer.framework", "libhelper.dylib"),
+      );
       const outerIdx = items.indexOf(join(extDir, "Frameworks", "Outer.framework"));
       const rootIdx = items.indexOf(join(extDir, "Frameworks", "libroot.dylib"));
 
@@ -121,8 +127,12 @@ describe("discoverAppExtensions and findEmbeddedFrameworks", () => {
 
 describe("validateExtensionBundleId", () => {
   test("accepts valid prefixed extension bundle IDs and rejects invalid ones", () => {
-    expect(validateExtensionBundleId("com.example.app.widget", "com.example.app", "Widget.appex")).toBe("com.example.app.widget");
-    expect(validateExtensionBundleId("com.example.app.sub.share", "com.example.app")).toBe("com.example.app.sub.share");
+    expect(
+      validateExtensionBundleId("com.example.app.widget", "com.example.app", "Widget.appex"),
+    ).toBe("com.example.app.widget");
+    expect(validateExtensionBundleId("com.example.app.sub.share", "com.example.app")).toBe(
+      "com.example.app.sub.share",
+    );
 
     const invalid = [
       "",
@@ -139,19 +149,28 @@ describe("validateExtensionBundleId", () => {
       "com.example.app.my widget",
     ];
     for (const candidate of invalid) {
-      expect(() => validateExtensionBundleId(candidate, "com.example.app", "Widget.appex")).toThrow();
+      expect(() =>
+        validateExtensionBundleId(candidate, "com.example.app", "Widget.appex"),
+      ).toThrow();
     }
   });
 
   test("rejects duplicate extension bundle IDs when tracking seen set", () => {
     const seen = new Set<string>(["com.example.app.NotificationService"]);
-    expect(validateExtensionBundleId("com.example.app.widget", "com.example.app", "Widget.appex", seen)).toBe("com.example.app.widget");
-    expect(() => validateExtensionBundleId("com.example.app.widget", "com.example.app", "Widget2.appex", seen)).toThrow(
-      /Duplicate embedded app extension bundle ID/,
-    );
-    expect(() => validateExtensionBundleId("com.example.app.NotificationService", "com.example.app", "CustomPush.appex", seen)).toThrow(
-      /Duplicate embedded app extension bundle ID/,
-    );
+    expect(
+      validateExtensionBundleId("com.example.app.widget", "com.example.app", "Widget.appex", seen),
+    ).toBe("com.example.app.widget");
+    expect(() =>
+      validateExtensionBundleId("com.example.app.widget", "com.example.app", "Widget2.appex", seen),
+    ).toThrow(/Duplicate embedded app extension bundle ID/);
+    expect(() =>
+      validateExtensionBundleId(
+        "com.example.app.NotificationService",
+        "com.example.app",
+        "CustomPush.appex",
+        seen,
+      ),
+    ).toThrow(/Duplicate embedded app extension bundle ID/);
   });
 });
 
@@ -167,24 +186,46 @@ describe("parseExtensionProfilesJson", () => {
     const rawShare = Buffer.from("share-extension-profile-content").toString("base64");
     const multilineShare = `${rawShare.slice(0, 12)}\n${rawShare.slice(12)}`;
     const parsed = parseExtensionProfilesJson(
-      JSON.stringify({ "com.example.app.widget": widgetB64, "com.example.app.share": multilineShare }),
+      JSON.stringify({
+        "com.example.app.widget": widgetB64,
+        "com.example.app.share": multilineShare,
+      }),
     );
-    expect(parsed).toEqual({ "com.example.app.widget": widgetB64, "com.example.app.share": multilineShare });
-    expect(Buffer.from(parsed["com.example.app.share"]!, "base64").toString("utf8")).toBe("share-extension-profile-content");
+    expect(parsed).toEqual({
+      "com.example.app.widget": widgetB64,
+      "com.example.app.share": multilineShare,
+    });
+    expect(Buffer.from(parsed["com.example.app.share"]!, "base64").toString("utf8")).toBe(
+      "share-extension-profile-content",
+    );
   });
 
   test("rejects invalid JSON, non-objects, bad base64, and reserved keys", () => {
-    expect(() => parseExtensionProfilesJson("{not valid json")).toThrow(/Invalid IOS_EXTENSION_PROFILES_JSON/);
+    expect(() => parseExtensionProfilesJson("{not valid json")).toThrow(
+      /Invalid IOS_EXTENSION_PROFILES_JSON/,
+    );
     expect(() => parseExtensionProfilesJson("[]")).toThrow(/JSON object/);
     expect(() => parseExtensionProfilesJson('"string"')).toThrow(/JSON object/);
     expect(() => parseExtensionProfilesJson("123")).toThrow(/JSON object/);
     expect(() => parseExtensionProfilesJson("null")).toThrow(/JSON object/);
-    expect(() => parseExtensionProfilesJson(JSON.stringify({ "com.example.app.widget": "" }))).toThrow(/non-empty base64 string/);
-    expect(() => parseExtensionProfilesJson(JSON.stringify({ "com.example.app.widget": 42 }))).toThrow(/non-empty base64 string/);
-    expect(() => parseExtensionProfilesJson(JSON.stringify({ "com.example.app.widget": "not!base64" }))).toThrow(/not valid base64/);
-    expect(() => parseExtensionProfilesJson(JSON.stringify({ "com.example.app.widget": "====" }))).toThrow(/not valid base64/);
-    expect(() => parseExtensionProfilesJson('{"__proto__":"AAAA"}')).toThrow(/Invalid extension bundle ID key/);
-    expect(() => parseExtensionProfilesJson('{"constructor":"AAAA"}')).toThrow(/Invalid extension bundle ID key/);
+    expect(() =>
+      parseExtensionProfilesJson(JSON.stringify({ "com.example.app.widget": "" })),
+    ).toThrow(/non-empty base64 string/);
+    expect(() =>
+      parseExtensionProfilesJson(JSON.stringify({ "com.example.app.widget": 42 })),
+    ).toThrow(/non-empty base64 string/);
+    expect(() =>
+      parseExtensionProfilesJson(JSON.stringify({ "com.example.app.widget": "not!base64" })),
+    ).toThrow(/not valid base64/);
+    expect(() =>
+      parseExtensionProfilesJson(JSON.stringify({ "com.example.app.widget": "====" })),
+    ).toThrow(/not valid base64/);
+    expect(() => parseExtensionProfilesJson('{"__proto__":"AAAA"}')).toThrow(
+      /Invalid extension bundle ID key/,
+    );
+    expect(() => parseExtensionProfilesJson('{"constructor":"AAAA"}')).toThrow(
+      /Invalid extension bundle ID key/,
+    );
   });
 });
 
@@ -196,7 +237,10 @@ describe("validateProvisioningProfile and buildEntitlements", () => {
       {},
       {
         "application-identifier": "TEAM123456.com.example.app.widget",
-        "com.apple.security.application-groups": ["group.com.example.app", "group.com.example.unused"],
+        "com.apple.security.application-groups": [
+          "group.com.example.app",
+          "group.com.example.unused",
+        ],
         "com.apple.developer.associated-domains": "*",
         "aps-environment": "production",
       },
@@ -206,7 +250,10 @@ describe("validateProvisioningProfile and buildEntitlements", () => {
       "com.apple.developer.team-identifier": "OLDTEAM999",
       "get-task-allow": true,
       "keychain-access-groups": ["TEAM123456.com.example.shared", "OLDTEAM999.stale"],
-      "com.apple.security.application-groups": ["group.com.example.app", "group.com.disallowed.other"],
+      "com.apple.security.application-groups": [
+        "group.com.example.app",
+        "group.com.disallowed.other",
+      ],
       "com.apple.developer.associated-domains": ["applinks:example.com"],
       "aps-environment": "development",
       "com.apple.developer.unprovisioned-capability": true,
@@ -243,8 +290,16 @@ describe("validateProvisioningProfile and buildEntitlements", () => {
     };
     const extEnt = buildEntitlements(
       minimalExtProfile,
-      { "beta-reports-active": true, "keychain-access-groups": ["TEAM123456.com.example.app.share"] },
-      { expectedBundleId: "com.example.app.share", expectedTeamId: "TEAM123456", isExtension: true, now: fixedNow },
+      {
+        "beta-reports-active": true,
+        "keychain-access-groups": ["TEAM123456.com.example.app.share"],
+      },
+      {
+        expectedBundleId: "com.example.app.share",
+        expectedTeamId: "TEAM123456",
+        isExtension: true,
+        now: fixedNow,
+      },
     );
     expect(extEnt).toEqual({
       "application-identifier": "TEAM123456.com.example.app.share",
@@ -255,49 +310,107 @@ describe("validateProvisioningProfile and buildEntitlements", () => {
     // Main app requires beta-reports-active=true
     const mainMissingBeta = makeProfile({}, { "beta-reports-active": false });
     expect(() =>
-      validateProvisioningProfile(mainMissingBeta, { expectedBundleId: "com.example.app", isExtension: false, now: fixedNow }),
+      validateProvisioningProfile(mainMissingBeta, {
+        expectedBundleId: "com.example.app",
+        isExtension: false,
+        now: fixedNow,
+      }),
     ).toThrow(/beta-reports-active=true/);
 
     // Main app with push requires aps-environment=production and sets it even if absent in origEntitlements
     const mainNoPush = makeProfile();
     expect(() =>
-      validateProvisioningProfile(mainNoPush, { expectedBundleId: "com.example.app", isExtension: false, requirePush: true, now: fixedNow }),
+      validateProvisioningProfile(mainNoPush, {
+        expectedBundleId: "com.example.app",
+        isExtension: false,
+        requirePush: true,
+        now: fixedNow,
+      }),
     ).toThrow(/needs production push/);
 
     const mainWithPush = makeProfile({}, { "aps-environment": "production" });
-    const pushEnt = buildEntitlements(mainWithPush, {}, { expectedBundleId: "com.example.app", isExtension: false, requirePush: true, now: fixedNow });
+    const pushEnt = buildEntitlements(
+      mainWithPush,
+      {},
+      { expectedBundleId: "com.example.app", isExtension: false, requirePush: true, now: fixedNow },
+    );
     expect(pushEnt["aps-environment"]).toBe("production");
     expect(pushEnt["beta-reports-active"]).toBe(true);
     expect(pushEnt["keychain-access-groups"]).toEqual(["TEAM123456.com.example.app"]);
   });
 
   test("rejects team mismatch, expired profiles, wrong bundle ID, and non-App-Store profiles", () => {
-    const validExt = makeProfile({}, { "application-identifier": "TEAM123456.com.example.app.widget" });
+    const validExt = makeProfile(
+      {},
+      { "application-identifier": "TEAM123456.com.example.app.widget" },
+    );
     expect(() =>
-      validateProvisioningProfile(validExt, { expectedBundleId: "com.example.app.widget", expectedTeamId: "OTHERTEAM9", isExtension: true, now: fixedNow }),
+      validateProvisioningProfile(validExt, {
+        expectedBundleId: "com.example.app.widget",
+        expectedTeamId: "OTHERTEAM9",
+        isExtension: true,
+        now: fixedNow,
+      }),
     ).toThrow(/does not match main app team/);
     expect(() =>
-      validateProvisioningProfile(validExt, { expectedBundleId: "com.example.app.share", expectedTeamId: "TEAM123456", isExtension: true, now: fixedNow }),
+      validateProvisioningProfile(validExt, {
+        expectedBundleId: "com.example.app.share",
+        expectedTeamId: "TEAM123456",
+        isExtension: true,
+        now: fixedNow,
+      }),
     ).toThrow(/App Store profile is for/);
 
-    const expiredExt = makeProfile({ ExpirationDate: "2026-01-01T00:00:00Z" }, { "application-identifier": "TEAM123456.com.example.app.widget" });
+    const expiredExt = makeProfile(
+      { ExpirationDate: "2026-01-01T00:00:00Z" },
+      { "application-identifier": "TEAM123456.com.example.app.widget" },
+    );
     expect(() =>
-      validateProvisioningProfile(expiredExt, { expectedBundleId: "com.example.app.widget", expectedTeamId: "TEAM123456", isExtension: true, now: fixedNow }),
+      validateProvisioningProfile(expiredExt, {
+        expectedBundleId: "com.example.app.widget",
+        expectedTeamId: "TEAM123456",
+        isExtension: true,
+        now: fixedNow,
+      }),
     ).toThrow(/has expired/);
 
-    const adHocExt = makeProfile({ ProvisionedDevices: ["00008120-0011223344556677"] }, { "application-identifier": "TEAM123456.com.example.app.widget" });
+    const adHocExt = makeProfile(
+      { ProvisionedDevices: ["00008120-0011223344556677"] },
+      { "application-identifier": "TEAM123456.com.example.app.widget" },
+    );
     expect(() =>
-      validateProvisioningProfile(adHocExt, { expectedBundleId: "com.example.app.widget", expectedTeamId: "TEAM123456", isExtension: true, now: fixedNow }),
+      validateProvisioningProfile(adHocExt, {
+        expectedBundleId: "com.example.app.widget",
+        expectedTeamId: "TEAM123456",
+        isExtension: true,
+        now: fixedNow,
+      }),
     ).toThrow(/ProvisionedDevices/);
 
-    const enterpriseExt = makeProfile({ ProvisionsAllDevices: true }, { "application-identifier": "TEAM123456.com.example.app.widget" });
+    const enterpriseExt = makeProfile(
+      { ProvisionsAllDevices: true },
+      { "application-identifier": "TEAM123456.com.example.app.widget" },
+    );
     expect(() =>
-      validateProvisioningProfile(enterpriseExt, { expectedBundleId: "com.example.app.widget", expectedTeamId: "TEAM123456", isExtension: true, now: fixedNow }),
+      validateProvisioningProfile(enterpriseExt, {
+        expectedBundleId: "com.example.app.widget",
+        expectedTeamId: "TEAM123456",
+        isExtension: true,
+        now: fixedNow,
+      }),
     ).toThrow(/ProvisionsAllDevices/);
 
-    const debugExt = makeProfile({}, { "application-identifier": "TEAM123456.com.example.app.widget", "get-task-allow": true });
+    const debugExt = makeProfile(
+      {},
+      { "application-identifier": "TEAM123456.com.example.app.widget", "get-task-allow": true },
+    );
     expect(() =>
-      validateProvisioningProfile(debugExt, { expectedBundleId: "com.example.app.widget", expectedTeamId: "TEAM123456", isExtension: true, now: fixedNow }),
+      validateProvisioningProfile(debugExt, {
+        expectedBundleId: "com.example.app.widget",
+        expectedTeamId: "TEAM123456",
+        isExtension: true,
+        now: fixedNow,
+      }),
     ).toThrow(/get-task-allow=true/);
   });
 });
@@ -312,20 +425,26 @@ describe("resolveAppStoreProfile override, ASC lookup/auto-creation, and caching
 
   test("uses explicitBase64 without hitting ASC, caches per bundleId, and ignores main app env var", async () => {
     const prevEnv = process.env.IOS_APP_STORE_PROFILE_BASE64;
-    process.env.IOS_APP_STORE_PROFILE_BASE64 = Buffer.from("wrong-main-app-profile").toString("base64");
+    process.env.IOS_APP_STORE_PROFILE_BASE64 =
+      Buffer.from("wrong-main-app-profile").toString("base64");
     let calls = 0;
     const cache = new Map<string, Buffer>();
     try {
       const expected = Buffer.from("explicit-widget-profile");
-      const resolved = await resolveAppStoreProfile(creds, "com.example.app.widget", "a".repeat(40), {
-        mode: "extension",
-        explicitBase64: expected.toString("base64"),
-        cache,
-        fetchImpl: (async () => {
-          calls++;
-          return new Response("{}", { status: 500 });
-        }) as unknown as typeof fetch,
-      });
+      const resolved = await resolveAppStoreProfile(
+        creds,
+        "com.example.app.widget",
+        "a".repeat(40),
+        {
+          mode: "extension",
+          explicitBase64: expected.toString("base64"),
+          cache,
+          fetchImpl: (async () => {
+            calls++;
+            return new Response("{}", { status: 500 });
+          }) as unknown as typeof fetch,
+        },
+      );
       expect(resolved.equals(expected)).toBe(true);
       expect(calls).toBe(0);
       expect(cache.get("com.example.app.widget")?.equals(expected)).toBe(true);
@@ -343,9 +462,13 @@ describe("resolveAppStoreProfile override, ASC lookup/auto-creation, and caching
 
     const fetchImpl = (async (input: string | URL | Request) => {
       calls++;
-      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
       if (url.pathname === "/v1/bundleIds") {
-        return Response.json({ data: [{ id: "bid_widget", attributes: { identifier: "com.example.app.widget" } }] });
+        return Response.json({
+          data: [{ id: "bid_widget", attributes: { identifier: "com.example.app.widget" } }],
+        });
       }
       if (url.pathname === "/v1/bundleIds/bid_widget/profiles") {
         return Response.json({
@@ -363,7 +486,9 @@ describe("resolveAppStoreProfile override, ASC lookup/auto-creation, and caching
         });
       }
       if (url.pathname === "/v1/certificates") {
-        return Response.json({ data: [{ id: "cert_1", attributes: { certificateContent: certDer.toString("base64") } }] });
+        return Response.json({
+          data: [{ id: "cert_1", attributes: { certificateContent: certDer.toString("base64") } }],
+        });
       }
       if (url.pathname === "/v1/profiles/prof_1/certificates") {
         return Response.json({ data: [{ id: "cert_1" }] });
@@ -372,11 +497,19 @@ describe("resolveAppStoreProfile override, ASC lookup/auto-creation, and caching
     }) as unknown as typeof fetch;
 
     const cache = new Map<string, Buffer>();
-    const first = await resolveAppStoreProfile(creds, "com.example.app.widget", certSha1, { mode: "extension", cache, fetchImpl });
+    const first = await resolveAppStoreProfile(creds, "com.example.app.widget", certSha1, {
+      mode: "extension",
+      cache,
+      fetchImpl,
+    });
     expect(first.equals(profileBytes)).toBe(true);
     expect(calls).toBe(4);
 
-    const second = await resolveAppStoreProfile(creds, "com.example.app.widget", certSha1, { mode: "extension", cache, fetchImpl });
+    const second = await resolveAppStoreProfile(creds, "com.example.app.widget", certSha1, {
+      mode: "extension",
+      cache,
+      fetchImpl,
+    });
     expect(second.equals(profileBytes)).toBe(true);
     expect(calls).toBe(4);
   });
@@ -388,17 +521,25 @@ describe("resolveAppStoreProfile override, ASC lookup/auto-creation, and caching
     let createdBody: unknown = null;
 
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
       if (url.pathname === "/v1/bundleIds") {
-        return Response.json({ data: [{ id: "bid_widget", attributes: { identifier: "com.example.app.widget" } }] });
+        return Response.json({
+          data: [{ id: "bid_widget", attributes: { identifier: "com.example.app.widget" } }],
+        });
       }
       if (url.pathname === "/v1/bundleIds/bid_widget/profiles") return Response.json({ data: [] });
       if (url.pathname === "/v1/certificates") {
-        return Response.json({ data: [{ id: "cert_2", attributes: { certificateContent: certDer.toString("base64") } }] });
+        return Response.json({
+          data: [{ id: "cert_2", attributes: { certificateContent: certDer.toString("base64") } }],
+        });
       }
       if (url.pathname === "/v1/profiles" && init?.method === "POST") {
         createdBody = JSON.parse(String(init.body));
-        return Response.json({ data: { id: "prof_new", attributes: { profileContent: createdBytes.toString("base64") } } });
+        return Response.json({
+          data: { id: "prof_new", attributes: { profileContent: createdBytes.toString("base64") } },
+        });
       }
       return Response.json({}, { status: 404 });
     }) as unknown as typeof fetch;
@@ -465,8 +606,21 @@ describe.if(HAS_PYTHON3)("Info.plist stamping on .app + PlugIns/Widget.appex fix
         BuildMachineOSBuild: "24C101",
       };
 
-      const mainProfile = makeProfile({}, { "application-identifier": "TEAM123456.com.example.app", "aps-environment": "production", "com.apple.security.application-groups": ["group.com.example.app"] });
-      const widgetProfile = makeProfile({}, { "application-identifier": "TEAM123456.com.example.app.widget", "com.apple.security.application-groups": ["group.com.example.app"] });
+      const mainProfile = makeProfile(
+        {},
+        {
+          "application-identifier": "TEAM123456.com.example.app",
+          "aps-environment": "production",
+          "com.apple.security.application-groups": ["group.com.example.app"],
+        },
+      );
+      const widgetProfile = makeProfile(
+        {},
+        {
+          "application-identifier": "TEAM123456.com.example.app.widget",
+          "com.apple.security.application-groups": ["group.com.example.app"],
+        },
+      );
       const mainEntPath = join(dir, "main.entitlements.plist");
       const widgetEntPath = join(dir, "widget.entitlements.plist");
 
@@ -477,7 +631,10 @@ describe.if(HAS_PYTHON3)("Info.plist stamping on .app + PlugIns/Widget.appex fix
         buildNumber: "30042",
         dtMetadata,
         mainProfile,
-        mainOriginalEntitlements: { "get-task-allow": true, "com.apple.security.application-groups": ["group.com.example.app", "group.com.blocked"] },
+        mainOriginalEntitlements: {
+          "get-task-allow": true,
+          "com.apple.security.application-groups": ["group.com.example.app", "group.com.blocked"],
+        },
         mainEntitlementsPath: mainEntPath,
         requirePush: true,
         extensions: [
@@ -485,15 +642,23 @@ describe.if(HAS_PYTHON3)("Info.plist stamping on .app + PlugIns/Widget.appex fix
             appexDir: widgetDir,
             extBundleId: "com.example.app.widget",
             profile: widgetProfile,
-            originalEntitlements: { "get-task-allow": true, "com.apple.security.application-groups": ["group.com.example.app", "group.com.other"], "com.apple.developer.blocked": true },
+            originalEntitlements: {
+              "get-task-allow": true,
+              "com.apple.security.application-groups": ["group.com.example.app", "group.com.other"],
+              "com.apple.developer.blocked": true,
+            },
             entitlementsPath: widgetEntPath,
           },
         ],
         now: new Date("2026-06-01T00:00:00Z"),
       });
 
-      expect(readFileSync(join(appDir, "Info.plist")).subarray(0, 6).toString("ascii")).toBe("bplist");
-      expect(readFileSync(join(widgetDir, "Info.plist")).subarray(0, 6).toString("ascii")).toBe("bplist");
+      expect(readFileSync(join(appDir, "Info.plist")).subarray(0, 6).toString("ascii")).toBe(
+        "bplist",
+      );
+      expect(readFileSync(join(widgetDir, "Info.plist")).subarray(0, 6).toString("ascii")).toBe(
+        "bplist",
+      );
 
       const mainInfo = readPlistFile(join(appDir, "Info.plist"));
       const widgetInfo = readPlistFile(join(widgetDir, "Info.plist"));
@@ -503,7 +668,9 @@ describe.if(HAS_PYTHON3)("Info.plist stamping on .app + PlugIns/Widget.appex fix
 
       expect(widgetInfo.CFBundleShortVersionString).toBe("2.4.1");
       expect(widgetInfo.CFBundleVersion).toBe("30042");
-      expect(widgetInfo.NSExtension).toEqual({ NSExtensionPointIdentifier: "com.apple.widgetkit-extension" });
+      expect(widgetInfo.NSExtension).toEqual({
+        NSExtensionPointIdentifier: "com.apple.widgetkit-extension",
+      });
       expect("ITSAppUsesNonExemptEncryption" in widgetInfo).toBe(false);
 
       for (const key of DT_METADATA_KEYS) {
@@ -530,10 +697,19 @@ describe.if(HAS_PYTHON3)("Info.plist stamping on .app + PlugIns/Widget.appex fix
       });
 
       // Re-stamping for version retry and failing loudly on bundle ID mismatch
-      stampBundleInfoPlist(widgetDir, { expectedBundleId: "com.example.app.widget", version: "2.4.2", buildNumber: "30042", dtMetadata });
+      stampBundleInfoPlist(widgetDir, {
+        expectedBundleId: "com.example.app.widget",
+        version: "2.4.2",
+        buildNumber: "30042",
+        dtMetadata,
+      });
       expect(readPlistFile(join(widgetDir, "Info.plist")).CFBundleShortVersionString).toBe("2.4.2");
       expect(() =>
-        stampBundleInfoPlist(widgetDir, { expectedBundleId: "com.example.app.wrong", version: "2.4.2", buildNumber: "30042" }),
+        stampBundleInfoPlist(widgetDir, {
+          expectedBundleId: "com.example.app.wrong",
+          version: "2.4.2",
+          buildNumber: "30042",
+        }),
       ).toThrow(/Bundle ID/);
 
       // Rejects duplicate extension bundle IDs across multiple extensions
@@ -600,8 +776,12 @@ describe("extractBundleEntitlements", () => {
 
 describe("CLI entrypoint", () => {
   test("requires an IPA or .app path when invoked directly", () => {
-    const res = spawnSync("bun", [join(import.meta.dir, "../scripts/deliver-ios.ts")], { encoding: "utf8" });
+    const res = spawnSync("bun", [join(import.meta.dir, "../scripts/deliver-ios.ts")], {
+      encoding: "utf8",
+    });
     expect(res.status).not.toBe(0);
-    expect(`${res.stdout}\n${res.stderr}`).toContain("Usage: disposabl-kit deliver-ios <path-to-ipa-or-app>");
+    expect(`${res.stdout}\n${res.stderr}`).toContain(
+      "Usage: disposabl-kit deliver-ios <path-to-ipa-or-app>",
+    );
   });
 });

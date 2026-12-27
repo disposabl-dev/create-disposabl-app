@@ -20,9 +20,13 @@ jobs:
       digest: ${{ steps.pack.outputs.digest }}
     steps:
       - uses: actions/checkout@v7.0.1
-        with: { fetch-depth: 0, persist-credentials: false }
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v6
-        with: { node-version: '24', package-manager-cache: false }
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - uses: oven-sh/setup-bun@v2.2.0
       - name: Cache Bun packages
         uses: actions/cache@v5
@@ -51,13 +55,18 @@ jobs:
           printf 'version=%s\nalready_published=%s\n' "$version" "$already_published" >> "$GITHUB_OUTPUT"
       - name: Record already-published @disposabl/kit version
         if: steps.release.outputs.version == '' && steps.release.outputs.already_published != ''
-        env: { VERSION: '${{ steps.release.outputs.already_published }}' }
+        env:
+          VERSION: '${{ steps.release.outputs.already_published }}'
         shell: bash
         run: printf '%s\n' "${VERSION#v}" > "$RUNNER_TEMP/kit-version.txt"
       - name: Upload already-published @disposabl/kit version artifact
         if: steps.release.outputs.version == '' && steps.release.outputs.already_published != ''
         uses: actions/upload-artifact@v7
-        with: { name: kit-version, path: '${{ runner.temp }}/kit-version.txt', if-no-files-found: error, overwrite: true }
+        with:
+          name: kit-version
+          path: '${{ runner.temp }}/kit-version.txt'
+          if-no-files-found: error
+          overwrite: true
       - name: Pack @disposabl/kit
         id: pack
         working-directory: packages/disposabl-kit
@@ -71,14 +80,20 @@ jobs:
     if: needs.package.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: { contents: read, id-token: write }
+    permissions:
+      contents: read
+      id-token: write
     defaults:
-      run: { working-directory: packages/disposabl-kit }
+      run:
+        working-directory: packages/disposabl-kit
     steps:
       - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
-        with: { node-version: '24', package-manager-cache: false }
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Reproduce tested @disposabl/kit tarball and publish
         env:
           VERSION: ${{ needs.package.outputs.version }}
@@ -91,4 +106,8 @@ jobs:
           printf '%s\n' "${VERSION#v}" > "$RUNNER_TEMP/kit-version.txt"
       - name: Upload @disposabl/kit version artifact
         uses: actions/upload-artifact@v7
-        with: { name: kit-version, path: '${{ runner.temp }}/kit-version.txt', if-no-files-found: error, overwrite: true }
+        with:
+          name: kit-version
+          path: '${{ runner.temp }}/kit-version.txt'
+          if-no-files-found: error
+          overwrite: true

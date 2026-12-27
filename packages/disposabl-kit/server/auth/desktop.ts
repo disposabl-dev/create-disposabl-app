@@ -1,12 +1,25 @@
 import { defineMachine } from "@convex-dev/state-machines";
-import { defineSchema, type GenericQueryCtx, type QueryBuilder, type RegisteredMutation } from "convex/server";
-import { ConvexError, v, type GenericValidator, type Infer, type ObjectType, type PropertyValidators } from "convex/values";
+import {
+  defineSchema,
+  type GenericQueryCtx,
+  type QueryBuilder,
+  type RegisteredMutation,
+} from "convex/server";
+import {
+  ConvexError,
+  v,
+  type GenericValidator,
+  type Infer,
+  type ObjectType,
+  type PropertyValidators,
+} from "convex/values";
 import { requireUserId } from "../lib/auth";
 import { sha256Base64, toBase64, toHex } from "../lib/encoding";
 import { authTables } from "./schema";
 
 export const DESKTOP_REQUEST_LIFETIME_MS = 5 * 60_000;
-const id = v.id("desktopRequests"), authSchema = defineSchema(authTables);
+const id = v.id("desktopRequests"),
+  authSchema = defineSchema(authTables);
 
 export function createDesktopRequestMachine(enabled = true) {
   return defineMachine(
@@ -14,97 +27,233 @@ export function createDesktopRequestMachine(enabled = true) {
     {
       name: "desktopRequest",
       table: "desktopRequests",
-      description: "A desktop or CLI sign-in request, from key exchange through browser approval and one-time session collection.",
-      callers: { client: "Desktop sign-in is unavailable.", user: "Sign in to approve a desktop sign-in request." },
-      events: { client: { START: {}, COLLECT: {}, CANCEL: {} }, user: { APPROVE: { userId: v.id("users"), sealed: v.bytes() }, FAIL_ATTEMPT: {} } },
-      guards: { notExpired: "This desktop sign-in request has expired.", attemptsRemain: "Too many incorrect approval codes." },
+      description:
+        "A desktop or CLI sign-in request, from key exchange through browser approval and one-time session collection.",
+      callers: {
+        client: "Desktop sign-in is unavailable.",
+        user: "Sign in to approve a desktop sign-in request.",
+      },
+      events: {
+        client: { START: {}, COLLECT: {}, CANCEL: {} },
+        user: { APPROVE: { userId: v.id("users"), sealed: v.bytes() }, FAIL_ATTEMPT: {} },
+      },
+      guards: {
+        notExpired: "This desktop sign-in request has expired.",
+        attemptsRemain: "Too many incorrect approval codes.",
+      },
       states: {
-        start: { on: { START: { to: "pending", effect: "start", description: "A desktop or CLI client opens a new sign-in request with a temporary public key." } } },
-        pending: {
-          description: "Waiting for a signed-in browser to verify the 8-character code and seal a session.",
-          timers: { EXPIRE: { at: "expiresAt", after: DESKTOP_REQUEST_LIFETIME_MS, description: "Expires an unapproved desktop sign-in request after 5 minutes." } },
+        start: {
           on: {
-            APPROVE: { to: "approved", guard: "notExpired", effect: "approve", description: "The signed-in browser verifies the code and seals a fresh session for the desktop client." },
+            START: {
+              to: "pending",
+              effect: "start",
+              description:
+                "A desktop or CLI client opens a new sign-in request with a temporary public key.",
+            },
+          },
+        },
+        pending: {
+          description:
+            "Waiting for a signed-in browser to verify the 8-character code and seal a session.",
+          timers: {
+            EXPIRE: {
+              at: "expiresAt",
+              after: DESKTOP_REQUEST_LIFETIME_MS,
+              description: "Expires an unapproved desktop sign-in request after 5 minutes.",
+            },
+          },
+          on: {
+            APPROVE: {
+              to: "approved",
+              guard: "notExpired",
+              effect: "approve",
+              description:
+                "The signed-in browser verifies the code and seals a fresh session for the desktop client.",
+            },
             FAIL_ATTEMPT: [
-              { guard: ["notExpired", "attemptsRemain"], effect: "recordFailedAttempt", description: "Counts an incorrect code attempt while keeping the original expiration deadline." },
-              { to: "locked", guard: "notExpired", description: "Locks the request after five incorrect approval code attempts." },
+              {
+                guard: ["notExpired", "attemptsRemain"],
+                effect: "recordFailedAttempt",
+                description:
+                  "Counts an incorrect code attempt while keeping the original expiration deadline.",
+              },
+              {
+                to: "locked",
+                guard: "notExpired",
+                description: "Locks the request after five incorrect approval code attempts.",
+              },
             ],
-            CANCEL: { to: "cancelled", guard: "notExpired", description: "The requesting desktop client cancels the pending sign-in request." },
-            EXPIRE: { to: "expired", description: "Marks the pending request expired once its 5-minute window elapses." },
+            CANCEL: {
+              to: "cancelled",
+              guard: "notExpired",
+              description: "The requesting desktop client cancels the pending sign-in request.",
+            },
+            EXPIRE: {
+              to: "expired",
+              description: "Marks the pending request expired once its 5-minute window elapses.",
+            },
           },
         },
         approved: {
-          description: "Approved in the browser with an encrypted session waiting for one-time desktop collection.",
-          timers: { EXPIRE: { at: "expiresAt", description: "Expires an uncollected approved session once the original 5-minute window elapses." } },
+          description:
+            "Approved in the browser with an encrypted session waiting for one-time desktop collection.",
+          timers: {
+            EXPIRE: {
+              at: "expiresAt",
+              description:
+                "Expires an uncollected approved session once the original 5-minute window elapses.",
+            },
+          },
           on: {
-            COLLECT: { to: "collected", guard: "notExpired", description: "The desktop client proves possession of its secret and collects the encrypted session once." },
-            CANCEL: { to: "cancelled", guard: "notExpired", description: "The desktop client discards the approved session without collecting it." },
-            EXPIRE: { to: "expired", description: "Erases an approved session that was never collected before the deadline." },
+            COLLECT: {
+              to: "collected",
+              guard: "notExpired",
+              description:
+                "The desktop client proves possession of its secret and collects the encrypted session once.",
+            },
+            CANCEL: {
+              to: "cancelled",
+              guard: "notExpired",
+              description:
+                "The desktop client discards the approved session without collecting it.",
+            },
+            EXPIRE: {
+              to: "expired",
+              description:
+                "Erases an approved session that was never collected before the deadline.",
+            },
           },
         },
-        collected: { description: "The desktop client collected the encrypted session and the secret was cleared." },
-        cancelled: { description: "The desktop client cancelled the sign-in request before completion." },
+        collected: {
+          description:
+            "The desktop client collected the encrypted session and the secret was cleared.",
+        },
+        cancelled: {
+          description: "The desktop client cancelled the sign-in request before completion.",
+        },
         locked: { description: "Locked after five incorrect approval code attempts." },
         expired: { description: "Expired after the 5-minute sign-in window elapsed." },
       },
     },
     {
-      callers: { client: () => enabled, user: async (ctx) => enabled && Boolean(await ctx.auth.getUserIdentity()) },
-      guards: { notExpired: (_ctx, { state }) => state.expiresAt > Date.now(), attemptsRemain: (_ctx, { state }) => state.attempts < 4 },
+      callers: {
+        client: () => enabled,
+        user: async (ctx) => enabled && Boolean(await ctx.auth.getUserIdentity()),
+      },
+      guards: {
+        notExpired: (_ctx, { state }) => state.expiresAt > Date.now(),
+        attemptsRemain: (_ctx, { state }) => state.attempts < 4,
+      },
       effects: {
         start: async () => ({ kind: "pending", attempts: 0 }),
-        approve: async (_ctx, { state, event }) => ({ kind: "approved", userId: event.userId, sealed: event.sealed, expiresAt: state.expiresAt }),
-        recordFailedAttempt: async (_ctx, { state }) => ({ ...state, attempts: state.attempts + 1 }),
+        approve: async (_ctx, { state, event }) => ({
+          kind: "approved",
+          userId: event.userId,
+          sealed: event.sealed,
+          expiresAt: state.expiresAt,
+        }),
+        recordFailedAttempt: async (_ctx, { state }) => ({
+          ...state,
+          attempts: state.attempts + 1,
+        }),
       },
     },
   );
 }
 
 export type DesktopRequestMachine = ReturnType<typeof createDesktopRequestMachine>;
-type GuardedMutationBuilder = <Args extends PropertyValidators, Returns extends GenericValidator>(definition: { args: Args; returns: Returns; handler: (ctx: any, args: ObjectType<Args>) => Promise<Infer<Returns>> | Infer<Returns> }) => RegisteredMutation<"public", ObjectType<Args>, Promise<Infer<Returns>>>;
+type GuardedMutationBuilder = <
+  Args extends PropertyValidators,
+  Returns extends GenericValidator,
+>(definition: {
+  args: Args;
+  returns: Returns;
+  handler: (ctx: any, args: ObjectType<Args>) => Promise<Infer<Returns>> | Infer<Returns>;
+}) => RegisteredMutation<"public", ObjectType<Args>, Promise<Infer<Returns>>>;
 
-export function desktopAuth(machine: DesktopRequestMachine, { mutation, query }: { mutation: GuardedMutationBuilder; query: QueryBuilder<any, "public"> }, enabled = true) {
+export function desktopAuth(
+  machine: DesktopRequestMachine,
+  { mutation, query }: { mutation: GuardedMutationBuilder; query: QueryBuilder<any, "public"> },
+  enabled = true,
+) {
   return {
     startDesktop: mutation({
-      args: { publicKey: v.bytes() }, returns: v.object({ id, proof: v.string(), code: v.string(), expiresAt: v.number() }),
+      args: { publicKey: v.bytes() },
+      returns: v.object({ id, proof: v.string(), code: v.string(), expiresAt: v.number() }),
       handler: async (ctx, { publicKey }) => {
-        if (!enabled || publicKey.byteLength !== 294) throw new ConvexError("Invalid desktop request");
-        const proof = toBase64(crypto.getRandomValues(new Uint8Array(32))), code = toHex(crypto.getRandomValues(new Uint8Array(4))).toUpperCase();
-        const created = await machine.create(ctx, { publicKey, proofHash: await sha256Base64(proof), codeHash: await sha256Base64(code) }, { type: "START" });
+        if (!enabled || publicKey.byteLength !== 294)
+          throw new ConvexError("Invalid desktop request");
+        const proof = toBase64(crypto.getRandomValues(new Uint8Array(32))),
+          code = toHex(crypto.getRandomValues(new Uint8Array(4))).toUpperCase();
+        const created = await machine.create(
+          ctx,
+          { publicKey, proofHash: await sha256Base64(proof), codeHash: await sha256Base64(code) },
+          { type: "START" },
+        );
         const row = await ctx.db.get("desktopRequests", created.id);
         if (!row || row.state.kind !== "pending") throw new ConvexError("Invalid desktop request");
         return { id: created.id, proof, code, expiresAt: row.state.expiresAt };
       },
     }),
     desktopStatus: query({
-      args: { request: v.string() }, returns: v.union(v.null(), v.object({ id, publicKey: v.bytes(), approved: v.boolean() })),
+      args: { request: v.string() },
+      returns: v.union(v.null(), v.object({ id, publicKey: v.bytes(), approved: v.boolean() })),
       handler: async (ctx: GenericQueryCtx<any>, { request }: { request: string }) => {
-        const requestId = enabled ? ctx.db.normalizeId("desktopRequests", request) : null, row = requestId && (await ctx.db.get("desktopRequests", requestId));
-        return !row || (row.state.kind !== "pending" && row.state.kind !== "approved") ? null : { id: requestId, publicKey: row.publicKey, approved: row.state.kind === "approved" };
+        const requestId = enabled ? ctx.db.normalizeId("desktopRequests", request) : null,
+          row = requestId && (await ctx.db.get("desktopRequests", requestId));
+        return !row || (row.state.kind !== "pending" && row.state.kind !== "approved")
+          ? null
+          : { id: requestId, publicKey: row.publicKey, approved: row.state.kind === "approved" };
       },
     }),
     approveDesktop: mutation({
-      args: { id, code: v.string(), sealed: v.bytes() }, returns: v.union(v.literal("approved"), v.literal("incorrect"), v.literal("expired")),
+      args: { id, code: v.string(), sealed: v.bytes() },
+      returns: v.union(v.literal("approved"), v.literal("incorrect"), v.literal("expired")),
       handler: async (ctx, { id: requestId, code, sealed }) => {
-        const userId = await requireUserId(ctx), row = await ctx.db.get("desktopRequests", requestId);
-        if (!enabled || !row || row.state.kind !== "pending" || row.state.expiresAt <= Date.now()) return "expired" as const;
+        const userId = await requireUserId(ctx),
+          row = await ctx.db.get("desktopRequests", requestId);
+        if (!enabled || !row || row.state.kind !== "pending" || row.state.expiresAt <= Date.now())
+          return "expired" as const;
         const normalized = code.replace(/[\s-]/g, "").toUpperCase();
-        if (sealed.byteLength !== 256 || normalized.length !== 8 || (await sha256Base64(normalized)) !== row.codeHash) {
+        if (
+          sealed.byteLength !== 256 ||
+          normalized.length !== 8 ||
+          (await sha256Base64(normalized)) !== row.codeHash
+        ) {
           const res = await machine.trySend(ctx, requestId, { type: "FAIL_ATTEMPT" });
-          return res.status !== "done" || res.to === "locked" ? ("expired" as const) : ("incorrect" as const);
+          return res.status !== "done" || res.to === "locked"
+            ? ("expired" as const)
+            : ("incorrect" as const);
         }
-        return (await machine.trySend(ctx, requestId, { type: "APPROVE", userId, sealed })).status === "done" ? ("approved" as const) : ("expired" as const);
+        return (await machine.trySend(ctx, requestId, { type: "APPROVE", userId, sealed }))
+          .status === "done"
+          ? ("approved" as const)
+          : ("expired" as const);
       },
     }),
     takeDesktop: mutation({
-      args: { id, proof: v.string(), cancel: v.boolean() }, returns: v.union(v.null(), v.object({ sealed: v.bytes(), userId: v.id("users") })),
+      args: { id, proof: v.string(), cancel: v.boolean() },
+      returns: v.union(v.null(), v.object({ sealed: v.bytes(), userId: v.id("users") })),
       handler: async (ctx, { id: requestId, proof, cancel }) => {
         const row = await ctx.db.get("desktopRequests", requestId);
-        if (!enabled || !row || (row.state.kind !== "pending" && row.state.kind !== "approved") || row.state.expiresAt <= Date.now() || proof.length !== 44 || (await sha256Base64(proof)) !== row.proofHash) return null;
-        if (cancel) { await machine.trySend(ctx, requestId, { type: "CANCEL" }); return null; }
+        if (
+          !enabled ||
+          !row ||
+          (row.state.kind !== "pending" && row.state.kind !== "approved") ||
+          row.state.expiresAt <= Date.now() ||
+          proof.length !== 44 ||
+          (await sha256Base64(proof)) !== row.proofHash
+        )
+          return null;
+        if (cancel) {
+          await machine.trySend(ctx, requestId, { type: "CANCEL" });
+          return null;
+        }
         if (row.state.kind !== "approved") return null;
         const approval = { sealed: row.state.sealed, userId: row.state.userId };
-        return (await machine.trySend(ctx, requestId, { type: "COLLECT" })).status === "done" ? approval : null;
+        return (await machine.trySend(ctx, requestId, { type: "COLLECT" })).status === "done"
+          ? approval
+          : null;
       },
     }),
   };

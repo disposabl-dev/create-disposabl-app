@@ -1,23 +1,36 @@
-import { DeleteAccountPage, PrivacyPolicy, SupportPage, TermsOfUse } from '../legal/Legal.web'
-import { resolveLegalPage } from '../../routes'
-import type { DisposablFeatures } from '../../features'
-import { usePathname } from 'one'
-import type { ReactNode } from 'react'
-import { ContentHead } from './Topbar.web'
+import { DeleteAccountPage, PrivacyPolicy, SupportPage, TermsOfUse } from "../legal/Legal.web";
+import { resolveLegalPage } from "../../routes";
+import type { DisposablFeatures } from "../../features";
+import { usePathname } from "one";
+import type { ReactNode } from "react";
+import { ContentHead } from "./Topbar.web";
 
-const DEFAULT_LEGAL = { id: 'privacy' as const, title: 'Privacy Policy', description: 'How data is collected, stored, used, and protected.' }
+const DEFAULT_LEGAL = {
+  id: "privacy" as const,
+  title: "Privacy Policy",
+  description: "How data is collected, stored, used, and protected.",
+};
 
 export function LegalRoute({ features, logo }: { features: DisposablFeatures; logo: ReactNode }) {
-  const { developerName, project, supportEmail } = features
-  const pathname = usePathname()
-  const page = resolveLegalPage(pathname) ?? DEFAULT_LEGAL
-  const dataRequest = pathname.includes('privacy-request') || pathname.includes('data-deletion')
-  const title = page.id === 'delete-account' && dataRequest ? 'Data & Account Deletion' : page.title
-  const props = { appName: project.name, developerName, supportEmail, logo }
+  const { developerName, project, supportEmail } = features;
+  const pathname = usePathname();
+  const page = resolveLegalPage(pathname) ?? DEFAULT_LEGAL;
+  const dataRequest = pathname.includes("privacy-request") || pathname.includes("data-deletion");
+  const title =
+    page.id === "delete-account" && dataRequest ? "Data & Account Deletion" : page.title;
+  const props = { appName: project.name, developerName, supportEmail, logo };
   return (
     <>
       <ContentHead title={`${title} · ${project.name}`} description={page.description} />
-      {page.id === 'terms' ? <TermsOfUse {...props} /> : page.id === 'delete-account' ? <DeleteAccountPage {...props} dataRequest={dataRequest} /> : page.id === 'support' ? <SupportPage {...props} /> : <PrivacyPolicy {...props} />}
+      {page.id === "terms" ? (
+        <TermsOfUse {...props} />
+      ) : page.id === "delete-account" ? (
+        <DeleteAccountPage {...props} dataRequest={dataRequest} />
+      ) : page.id === "support" ? (
+        <SupportPage {...props} />
+      ) : (
+        <PrivacyPolicy {...props} />
+      )}
     </>
-  )
+  );
 }

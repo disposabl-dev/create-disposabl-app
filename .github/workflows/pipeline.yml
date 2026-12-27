@@ -8,12 +8,24 @@ on:
     tags: ['macos-v*']
   workflow_dispatch:
     inputs:
-      force_native: { description: 'Force native mobile builds instead of OTA-only', type: boolean, default: true }
-      build_ios_simulator: { description: 'Also build the iOS Simulator .sim.zip artifact', type: boolean, default: false }
+      force_native:
+        description: 'Force native mobile builds instead of OTA-only'
+        type: boolean
+        default: true
+      build_ios_simulator:
+        description: 'Also build the iOS Simulator .sim.zip artifact'
+        type: boolean
+        default: false
 
-env: { DISPOSABL_APNS_ENV: production }
-permissions: { contents: read }
-concurrency: { group: 'pipeline-${{ github.event.pull_request.number || github.ref_name }}', cancel-in-progress: '${{ github.ref != ''refs/heads/main'' }}' }
+env:
+  DISPOSABL_APNS_ENV: production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 'pipeline-${{ github.event.pull_request.number || github.ref_name }}'
+  cancel-in-progress: '${{ github.ref != ''refs/heads/main'' }}'
 
 jobs:
   plan:
@@ -21,12 +33,27 @@ jobs:
     if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/macos-v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    outputs: { has_prod: '${{ steps.plan.outputs.has_prod }}', convex_url: '${{ steps.plan.outputs.convex_url }}', site_url: '${{ steps.plan.outputs.site_url }}', native: '${{ steps.plan.outputs.native }}', mobile: '${{ steps.plan.outputs.mobile }}', runtime: '${{ steps.plan.outputs.runtime }}', public_key: '${{ steps.plan.outputs.public_key }}', native_required: '${{ steps.plan.outputs.native_required }}', ota_platforms: '${{ steps.plan.outputs.ota_platforms }}', android_native_deps_hash: '${{ steps.plan.outputs.android_native_deps_hash }}', ios_native_deps_hash: '${{ steps.plan.outputs.ios_native_deps_hash }}', macos_native_deps_hash: '${{ steps.plan.outputs.macos_native_deps_hash }}' }
+    outputs:
+      has_prod: '${{ steps.plan.outputs.has_prod }}'
+      convex_url: '${{ steps.plan.outputs.convex_url }}'
+      site_url: '${{ steps.plan.outputs.site_url }}'
+      native: '${{ steps.plan.outputs.native }}'
+      mobile: '${{ steps.plan.outputs.mobile }}'
+      runtime: '${{ steps.plan.outputs.runtime }}'
+      public_key: '${{ steps.plan.outputs.public_key }}'
+      native_required: '${{ steps.plan.outputs.native_required }}'
+      ota_platforms: '${{ steps.plan.outputs.ota_platforms }}'
+      android_native_deps_hash: '${{ steps.plan.outputs.android_native_deps_hash }}'
+      ios_native_deps_hash: '${{ steps.plan.outputs.ios_native_deps_hash }}'
+      macos_native_deps_hash: '${{ steps.plan.outputs.macos_native_deps_hash }}'
     steps:
       - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false, fetch-depth: '0' }
+        with:
+          persist-credentials: false
+          fetch-depth: '0'
       - name: Fetch per-platform native baseline refs
-        env: { GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
+        env:
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         run: |
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags origin 'refs/notes/disposabl-native-baseline-*:refs/notes/disposabl-native-baseline-*' 2>/dev/null || true
@@ -34,7 +61,9 @@ jobs:
       - &cache-bun
         name: Cache Bun packages
         uses: actions/cache@v5
-        with: { path: ~/.bun/install/cache, key: "bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}" }
+        with:
+          path: ~/.bun/install/cache
+          key: "bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}"
       - shell: bash
         run: |
           if [[ -f bun.lock ]]; then
@@ -44,7 +73,12 @@ jobs:
           fi
       - name: Plan surface-aware OTA and native delivery
         id: plan
-        env: { CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}', OTA_SIGNING_KEY_PEM: '${{ secrets.OTA_SIGNING_KEY_PEM }}', SIGN_ANDROID: "${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}", FORCE_NATIVE: "${{ github.event_name == 'workflow_dispatch' && inputs.force_native != false }}", FORCE_MACOS_FRONTEND: "${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/macos-v') }}" }
+        env:
+          CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}'
+          OTA_SIGNING_KEY_PEM: '${{ secrets.OTA_SIGNING_KEY_PEM }}'
+          SIGN_ANDROID: "${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}"
+          FORCE_NATIVE: "${{ github.event_name == 'workflow_dispatch' && inputs.force_native != false }}"
+          FORCE_MACOS_FRONTEND: "${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/macos-v') }}"
         run: ./node_modules/.bin/disposabl-kit plan-release
 
   web:
@@ -52,31 +86,45 @@ jobs:
     if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    outputs: { deployed: '${{ steps.deploy.outputs.deployed }}', convex_url: '${{ steps.deploy.outputs.convex_url }}', site_url: '${{ steps.deploy.outputs.site_url }}', preview_url: '${{ steps.deploy.outputs.preview_url }}' }
+    outputs:
+      deployed: '${{ steps.deploy.outputs.deployed }}'
+      convex_url: '${{ steps.deploy.outputs.convex_url }}'
+      site_url: '${{ steps.deploy.outputs.site_url }}'
+      preview_url: '${{ steps.deploy.outputs.preview_url }}'
     steps:
       - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false, fetch-depth: '${{ github.event_name == ''pull_request'' && 2 || 1 }}' }
+        with:
+          persist-credentials: false
+          fetch-depth: '${{ github.event_name == ''pull_request'' && 2 || 1 }}'
       - uses: oven-sh/setup-bun@v2.2.0
       - *cache-bun
       - &resolve-one-version
         name: Resolve One CLI version
         id: one-version
         shell: bash
-        env: { PINNED_ONE_VERSION: '${{ vars.ONE_VERSION }}' }
+        env:
+          PINNED_ONE_VERSION: '${{ vars.ONE_VERSION }}'
         run: |
           ver="${PINNED_ONE_VERSION:-$(curl -fsSL --max-time 5 https://r2.rnxsim.com/one-cli/channels/latest | tr -d '[:space:]' || true)}"
           echo "version=${ver:-latest}" >> "$GITHUB_OUTPUT"
       - &cache-one-cli
         name: Cache One CLI
         uses: actions/cache@v5
-        with: { path: ~/.local/bin/one, key: 'one-cli-${{ runner.os }}-${{ steps.one-version.outputs.version }}', restore-keys: 'one-cli-${{ runner.os }}-' }
+        with:
+          path: ~/.local/bin/one
+          key: 'one-cli-${{ runner.os }}-${{ steps.one-version.outputs.version }}'
+          restore-keys: 'one-cli-${{ runner.os }}-'
       - name: Cache Turborepo
         uses: actions/cache@v5
-        with: { path: .turbo, key: "turbo-${{ runner.os }}-${{ steps.one-version.outputs.version }}-${{ hashFiles('bun.lock') }}-${{ github.sha }}", restore-keys: "turbo-${{ runner.os }}-${{ steps.one-version.outputs.version }}-${{ hashFiles('bun.lock') }}-" }
+        with:
+          path: .turbo
+          key: "turbo-${{ runner.os }}-${{ steps.one-version.outputs.version }}-${{ hashFiles('bun.lock') }}-${{ github.sha }}"
+          restore-keys: "turbo-${{ runner.os }}-${{ steps.one-version.outputs.version }}-${{ hashFiles('bun.lock') }}-"
       - &install-one
         name: Ensure One CLI
         shell: bash
-        env: { ONE_VERSION: "${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}" }
+        env:
+          ONE_VERSION: "${{ steps.one-version.outputs.version != 'latest' && steps.one-version.outputs.version || '' }}"
         run: bun scripts/install-one.ts --strict && echo "$HOME/.local/bin" >> "$GITHUB_PATH" && "$HOME/.local/bin/one" version
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Run check, tests, format, and lint
@@ -95,7 +143,10 @@ jobs:
           bun run lint --filter='!app'
       - name: Check customer changelog
         if: github.event_name == 'pull_request'
-        env: { GITHUB_BASE_REF: '${{ github.base_ref }}', PR_TITLE: '${{ github.event.pull_request.title }}', PR_LABELS: '${{ toJSON(github.event.pull_request.labels.*.name) }}' }
+        env:
+          GITHUB_BASE_REF: '${{ github.base_ref }}'
+          PR_TITLE: '${{ github.event.pull_request.title }}'
+          PR_LABELS: '${{ toJSON(github.event.pull_request.labels.*.name) }}'
         run: ./node_modules/.bin/disposabl-kit check-changelog
       - name: Deploy web preview or production
         id: deploy
@@ -149,19 +200,33 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false, fetch-depth: 1 }
+        with:
+          persist-credentials: false
+          fetch-depth: 1
       - uses: oven-sh/setup-bun@v2.2.0
       - *cache-bun
       - *resolve-one-version
       - *cache-one-cli
       - name: Cache One OTA runtime support
         uses: actions/cache@v5
-        with: { path: ~/.one/native, key: 'one-ota-${{ runner.os }}-${{ steps.one-version.outputs.version }}-v1', restore-keys: 'one-ota-${{ runner.os }}-' }
+        with:
+          path: ~/.one/native
+          key: 'one-ota-${{ runner.os }}-${{ steps.one-version.outputs.version }}-v1'
+          restore-keys: 'one-ota-${{ runner.os }}-'
       - *install-one
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Sign and publish mobile updates (with 1 retry)
         shell: bash
-        env: { PLATFORMS: '${{ needs.plan.outputs.ota_platforms }}', RUNTIME: '${{ needs.plan.outputs.runtime }}', VITE_CONVEX_URL: '${{ needs.web.outputs.convex_url || needs.plan.outputs.convex_url }}', CONVEX_SITE_URL: '${{ needs.web.outputs.site_url || needs.plan.outputs.site_url }}', CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}', ONE_UPDATES_PUBLIC_KEY: '${{ needs.plan.outputs.public_key }}', OTA_SIGNING_KEY_PEM: '${{ secrets.OTA_SIGNING_KEY_PEM }}', ANDROID_DEPS_HASH: '${{ needs.plan.outputs.android_native_deps_hash }}', IOS_DEPS_HASH: '${{ needs.plan.outputs.ios_native_deps_hash }}' }
+        env:
+          PLATFORMS: '${{ needs.plan.outputs.ota_platforms }}'
+          RUNTIME: '${{ needs.plan.outputs.runtime }}'
+          VITE_CONVEX_URL: '${{ needs.web.outputs.convex_url || needs.plan.outputs.convex_url }}'
+          CONVEX_SITE_URL: '${{ needs.web.outputs.site_url || needs.plan.outputs.site_url }}'
+          CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}'
+          ONE_UPDATES_PUBLIC_KEY: '${{ needs.plan.outputs.public_key }}'
+          OTA_SIGNING_KEY_PEM: '${{ secrets.OTA_SIGNING_KEY_PEM }}'
+          ANDROID_DEPS_HASH: '${{ needs.plan.outputs.android_native_deps_hash }}'
+          IOS_DEPS_HASH: '${{ needs.plan.outputs.ios_native_deps_hash }}'
         run: |
           key=$(mktemp "$RUNNER_TEMP/ota.pem.XXXXXX"); trap 'rm -f "$key"' EXIT
           printf '%s' "$OTA_SIGNING_KEY_PEM" > "$key"; unset OTA_SIGNING_KEY_PEM
@@ -184,34 +249,60 @@ jobs:
     name: native-${{ matrix.platform }}
     needs: [plan]
     if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_prod == 'true' && needs.plan.outputs.native_required != '' && needs.plan.outputs.native_required != '[]'"
-    permissions: { contents: write, id-token: write }
-    strategy: { fail-fast: false, matrix: { platform: '${{ fromJSON(needs.plan.outputs.native_required || ''[]'') }}' } }
+    permissions:
+      contents: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: '${{ fromJSON(needs.plan.outputs.native_required || ''[]'') }}'
     runs-on: ${{ matrix.platform == 'android' && 'ubuntu-24.04' || (vars.APPLE_RUNNER || 'xcode-27') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
-        with: { persist-credentials: false, fetch-depth: '0' }
+        with:
+          persist-credentials: false
+          fetch-depth: '0'
       - uses: oven-sh/setup-bun@v2.2.0
       - name: Restore Bun packages cache (restore-only)
         uses: actions/cache/restore@v5
-        with: { path: ~/.bun/install/cache, key: "bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}" }
+        with:
+          path: ~/.bun/install/cache
+          key: "bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}"
       - *resolve-one-version
       - *cache-one-cli
       - name: Cache One native runtime and dex cache
         uses: actions/cache@v5
-        with: { path: "~/.one/native\n~/.one/cache", key: 'one-native-${{ runner.os }}-${{ matrix.platform }}-${{ steps.one-version.outputs.version }}-v1', restore-keys: 'one-native-${{ runner.os }}-${{ matrix.platform }}-' }
+        with:
+          path: |-
+            ~/.one/native
+            ~/.one/cache
+          key: 'one-native-${{ runner.os }}-${{ matrix.platform }}-${{ steps.one-version.outputs.version }}-v1'
+          restore-keys: 'one-native-${{ runner.os }}-${{ matrix.platform }}-'
       - name: Cache macOS Sparkle toolchain
         if: matrix.platform == 'macos'
         uses: actions/cache@v5
-        with: { path: apps/app/.one/sparkle, key: 'sparkle-${{ runner.os }}-2.10.1-v1' }
+        with:
+          path: apps/app/.one/sparkle
+          key: 'sparkle-${{ runner.os }}-2.10.1-v1'
       - name: Cache Android SDK
         if: matrix.platform == 'android'
         uses: actions/cache@v5
-        with: { path: ~/android-sdk, key: 'android-sdk-home-${{ runner.os }}-api37-ndk27-v2' }
+        with:
+          path: ~/android-sdk
+          key: 'android-sdk-home-${{ runner.os }}-api37-ndk27-v2'
       - name: Cache Android Gradle build cache
         if: matrix.platform == 'android'
         uses: actions/cache@v5
-        with: { path: "~/.gradle/caches\n~/.gradle/wrapper\n~/.android/build-cache", key: "android-gradle-${{ runner.os }}-${{ steps.one-version.outputs.version }}-${{ hashFiles('bun.lock', 'apps/app/one.config.ts') }}", restore-keys: "android-gradle-${{ runner.os }}-${{ steps.one-version.outputs.version }}-\nandroid-gradle-${{ runner.os }}-" }
+        with:
+          path: |-
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.android/build-cache
+          key: "android-gradle-${{ runner.os }}-${{ steps.one-version.outputs.version }}-${{ hashFiles('bun.lock', 'apps/app/one.config.ts') }}"
+          restore-keys: |-
+            android-gradle-${{ runner.os }}-${{ steps.one-version.outputs.version }}-
+            android-gradle-${{ runner.os }}-
       - *install-one
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Install Android build tools
@@ -326,7 +417,21 @@ jobs:
           fi
       - name: Upload native builds and deliver store/Sparkle updates in parallel
         shell: bash
-        env: { PLATFORM: '${{ matrix.platform }}', SPARKLE: '${{ steps.build.outputs.sparkle }}', CONVEX_SITE_URL: '${{ needs.plan.outputs.site_url }}', CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}', APP_VERSION: '${{ steps.build.outputs.version }}', APP_BUILD_NUMBER: '${{ steps.build.outputs.build_number }}', APP_STORE_CONNECT_ISSUER_ID: '${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}', APP_STORE_CONNECT_KEY_ID: '${{ secrets.APP_STORE_CONNECT_KEY_ID }}', APP_STORE_CONNECT_PRIVATE_KEY: '${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}', IOS_DISTRIBUTION_P12_BASE64: '${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}', IOS_DISTRIBUTION_P12_PASSWORD: '${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}', IOS_APP_STORE_PROFILE_BASE64: '${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}', IOS_EXTENSION_PROFILES_JSON: '${{ secrets.IOS_EXTENSION_PROFILES_JSON }}', GOOGLE_PLAY_SERVICE_ACCOUNT: '${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT }}' }
+        env:
+          PLATFORM: '${{ matrix.platform }}'
+          SPARKLE: '${{ steps.build.outputs.sparkle }}'
+          CONVEX_SITE_URL: '${{ needs.plan.outputs.site_url }}'
+          CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}'
+          APP_VERSION: '${{ steps.build.outputs.version }}'
+          APP_BUILD_NUMBER: '${{ steps.build.outputs.build_number }}'
+          APP_STORE_CONNECT_ISSUER_ID: '${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}'
+          APP_STORE_CONNECT_KEY_ID: '${{ secrets.APP_STORE_CONNECT_KEY_ID }}'
+          APP_STORE_CONNECT_PRIVATE_KEY: '${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}'
+          IOS_DISTRIBUTION_P12_BASE64: '${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}'
+          IOS_DISTRIBUTION_P12_PASSWORD: '${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}'
+          IOS_APP_STORE_PROFILE_BASE64: '${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}'
+          IOS_EXTENSION_PROFILES_JSON: '${{ secrets.IOS_EXTENSION_PROFILES_JSON }}'
+          GOOGLE_PLAY_SERVICE_ACCOUNT: '${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT }}'
         run: |
           ./node_modules/.bin/disposabl-kit upload-native "$PLATFORM" & pid_b2=$!; pid_store=""
           if [[ "$PLATFORM" == ios && "$GITHUB_REF" == refs/heads/main ]]; then
@@ -352,7 +457,9 @@ jobs:
           exit "$rc"
       - name: Record per-platform native baseline
         if: github.ref == 'refs/heads/main' || (matrix.platform == 'macos' && startsWith(github.ref, 'refs/tags/macos-v'))
-        env: { PLATFORM: '${{ matrix.platform }}', GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
+        env:
+          PLATFORM: '${{ matrix.platform }}'
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         run: |
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" push --force origin "${GITHUB_SHA}:refs/notes/disposabl-native-baseline-${PLATFORM}" || echo "::warning::Could not update native baseline ref for ${PLATFORM}."

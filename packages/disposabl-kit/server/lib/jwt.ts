@@ -17,7 +17,11 @@ export type SignPkcs8JwtOptions = {
 
 export async function signPkcs8Jwt(opts: SignPkcs8JwtOptions): Promise<string> {
   const jwt = new SignJWT(opts.claims ?? {})
-    .setProtectedHeader({ alg: opts.alg, ...(opts.kid ? { kid: opts.kid } : {}), ...(opts.typ ? { typ: opts.typ } : {}) })
+    .setProtectedHeader({
+      alg: opts.alg,
+      ...(opts.kid ? { kid: opts.kid } : {}),
+      ...(opts.typ ? { typ: opts.typ } : {}),
+    })
     .setIssuer(opts.iss)
     .setIssuedAt(opts.iat);
   if (opts.aud !== undefined) jwt.setAudience(opts.aud);
@@ -31,16 +35,25 @@ export async function googleOAuthToken(
   timeoutMs = 10_000,
 ): Promise<string> {
   const assertion = await signPkcs8Jwt({
-    privateKey: creds.private_key, alg: "RS256", iss: creds.client_email, aud: GOOGLE_TOKEN_URL, exp: "10m", claims: { scope },
+    privateKey: creds.private_key,
+    alg: "RS256",
+    iss: creds.client_email,
+    aud: GOOGLE_TOKEN_URL,
+    exp: "10m",
+    claims: { scope },
   });
   const res = await fetch(GOOGLE_TOKEN_URL, {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(timeoutMs),
-    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }),
   });
   if (!res.ok) throw new Error(`Google OAuth token failed (${res.status})`);
   const data = (await res.json()) as { access_token?: unknown };
-  if (typeof data?.access_token !== "string" || !data.access_token) throw new Error("Google OAuth token missing access_token");
+  if (typeof data?.access_token !== "string" || !data.access_token)
+    throw new Error("Google OAuth token missing access_token");
   return data.access_token;
 }

@@ -20,16 +20,28 @@ function findPackageDir(startDir) {
 }
 
 export async function runCliMain(entryUrl, options = {}) {
-  const resolvedEntry = options.entryPath ?? (entryUrl.startsWith("file:") ? fileURLToPath(entryUrl) : entryUrl);
+  const resolvedEntry =
+    options.entryPath ?? (entryUrl.startsWith("file:") ? fileURLToPath(entryUrl) : entryUrl);
   const pkgDir = options.pkgDir ?? findPackageDir(dirname(resolvedEntry));
   const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
-  const manifest = loadManifest(pkgDir), argv = options.argv ?? process.argv.slice(2);
+  const manifest = loadManifest(pkgDir),
+    argv = options.argv ?? process.argv.slice(2);
   try {
     const flags = extractGlobalFlags(argv);
     if (!flags.version && !flags.help && flags.rest[0] !== "update" && flags.rest[0] !== "help") {
-      const u = await maybeSelfUpdate({ pkg, pkgDir, entryPath: resolvedEntry, bin: manifest.bin, argv, flags });
+      const u = await maybeSelfUpdate({
+        pkg,
+        pkgDir,
+        entryPath: resolvedEntry,
+        bin: manifest.bin,
+        argv,
+        flags,
+      });
       if (u.updated) process.exit(u.exitCode ?? 0);
     }
     await runCli({ ...options, manifest, pkg, pkgDir, entryPath: resolvedEntry, argv });
-  } catch (err) { console.error(err instanceof Error ? err.message : String(err)); process.exitCode = 1; }
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  }
 }

@@ -3,7 +3,12 @@ import { v } from "convex/values";
 
 export const desktopRequestState = v.union(
   v.object({ kind: v.literal("pending"), attempts: v.number(), expiresAt: v.number() }),
-  v.object({ kind: v.literal("approved"), userId: v.id("users"), sealed: v.bytes(), expiresAt: v.number() }),
+  v.object({
+    kind: v.literal("approved"),
+    userId: v.id("users"),
+    sealed: v.bytes(),
+    expiresAt: v.number(),
+  }),
   v.object({ kind: v.literal("collected") }),
   v.object({ kind: v.literal("cancelled") }),
   v.object({ kind: v.literal("locked") }),

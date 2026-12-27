@@ -1,4 +1,4 @@
-import { MetaTheme, SchemeProvider, Slot } from 'one'
+import { MetaTheme, SchemeProvider, Slot } from "one";
 
 export function RootShell() {
   return (
@@ -16,5 +16,5 @@ export function RootShell() {
         </SchemeProvider>
       </body>
     </html>
-  )
+  );
 }
