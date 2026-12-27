@@ -13,10 +13,25 @@ function parseLabels(raw: string | undefined): string[] {
   return raw.split(",").map((v) => v.trim().toLowerCase()).filter(Boolean);
 }
 
-function getChangedFiles(baseRef: string): string[] {
+function getChangedFiles(baseRef: string): Array<{ status: string; path: string }> {
   for (const range of [`origin/${baseRef}...HEAD`, `${baseRef}...HEAD`, "HEAD~1...HEAD"]) {
-    const res = Bun.spawnSync(["git", "diff", "--name-only", range], { cwd: rootDir, stdout: "pipe", stderr: "ignore" });
-    if (res.exitCode === 0) return res.stdout.toString().split("\n").map((l) => l.trim()).filter(Boolean);
+    const res = Bun.spawnSync(["git", "diff", "--name-status", "--no-renames", range], {
+      cwd: rootDir,
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    if (res.exitCode === 0) {
+      return res.stdout
+        .toString()
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [status, ...rest] = line.split("\t");
+          return { status: status ?? "", path: rest.join("\t").trim() };
+        })
+        .filter((entry) => entry.path.length > 0);
+    }
   }
   return [];
 }
@@ -34,10 +49,16 @@ if (prTitle && INTERNAL_TITLE.test(prTitle)) process.exit(0);
 
 const changed = getChangedFiles(baseRef);
 if (!changed.length) process.exit(0);
-if (changed.some((f) => f === "CHANGELOG.md" || (f.startsWith(".changelog/") && f.endsWith(".md") && !f.endsWith("/README.md")))) {
+if (
+  changed.some(
+    ({ status, path: f }) =>
+      !status.startsWith("D") &&
+      (f === "CHANGELOG.md" || (f.startsWith(".changelog/") && f.endsWith(".md") && !f.endsWith("/README.md"))),
+  )
+) {
   process.exit(0);
 }
-if (!changed.some(isUserFacingAppFile)) process.exit(0);
+if (!changed.some(({ path: f }) => isUserFacingAppFile(f))) process.exit(0);
 
 console.error(
   "This PR modifies user-facing app files without updating `CHANGELOG.md`.\n" +

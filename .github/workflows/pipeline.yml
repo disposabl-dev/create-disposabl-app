@@ -61,6 +61,8 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
       - name: Install dependencies
         shell: bash
         run: |
@@ -170,15 +172,19 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/one" version
       - run: bun install --frozen-lockfile --ignore-scripts
-      - run: bun run check
-      - run: bun run lint --filter='!app'
-      - name: Run unit tests
+      - name: Run check, tests, format, and lint
+        shell: bash
         run: |
+          bun run check & pid_check=$!
+          bun run --cwd apps/app format --check & pid_fmt=$!
+          pid_kit=""
           if [[ -d packages/disposabl-kit/tests ]]; then
-            bun test packages/disposabl-kit/tests
+            bun test packages/disposabl-kit/tests & pid_kit=$!
           fi
-      - name: Check formatting
-        run: bun run --cwd apps/app format --check
+          wait "$pid_check"
+          wait "$pid_fmt"
+          if [[ -n "$pid_kit" ]]; then wait "$pid_kit"; fi
+          bun run lint --filter='!app'
       - name: Check customer changelog
         if: github.event_name == 'pull_request'
         env:
@@ -280,6 +286,8 @@ jobs:
         with:
           path: ~/.one/native
           key: one-ota-${{ runner.os }}-${{ steps.one-version.outputs.version }}-v1
+          restore-keys: |
+            one-ota-${{ runner.os }}-
       - *install-one
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Sign mobile updates
@@ -341,7 +349,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: '0'
-          filter: blob:none
       - uses: oven-sh/setup-bun@v2.2.0
       - *cache-bun
       - *resolve-one-version
@@ -353,6 +360,8 @@ jobs:
             ~/.one/native
             ~/.one/cache
           key: one-native-${{ runner.os }}-${{ matrix.platform }}-${{ steps.one-version.outputs.version }}-v1
+          restore-keys: |
+            one-native-${{ runner.os }}-${{ matrix.platform }}-
       - name: Cache macOS Sparkle toolchain
         if: matrix.platform == 'macos'
         uses: actions/cache@v5
@@ -363,13 +372,10 @@ jobs:
         if: matrix.platform == 'android'
         uses: actions/cache@v5
         with:
-          path: |
-            ~/android-sdk
-            /usr/local/lib/android/sdk/cmdline-tools/22.0
-            /usr/local/lib/android/sdk/platforms/android-37.0
-            /usr/local/lib/android/sdk/build-tools/37.0.0
-            /usr/local/lib/android/sdk/ndk/27.1.12297006
-          key: android-sdk-${{ runner.os }}-api37-ndk27-v1
+          path: ~/android-sdk
+          key: android-sdk-${{ runner.os }}-api37-ndk27-v2
+          restore-keys: |
+            android-sdk-${{ runner.os }}-
       - name: Cache Android Gradle build cache
         if: matrix.platform == 'android'
         uses: actions/cache@v5
@@ -391,26 +397,24 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq openjdk-21-jdk-headless zip unzip >/dev/null
           fi
-          if [[ -z "${ANDROID_HOME:-}" || ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]]; then
-            export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
-            if [[ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]]; then
-              export ANDROID_HOME="$HOME/android-sdk"
-              mkdir -p "$ANDROID_HOME/cmdline-tools"
-              tmpzip=$(mktemp)
-              curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$tmpzip"
-              unzip -q -o "$tmpzip" -d "$ANDROID_HOME/cmdline-tools"
-              rm -f "$tmpzip"
-              rm -rf "$ANDROID_HOME/cmdline-tools/latest"
-              mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-            fi
-            echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-            echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          export ANDROID_HOME="$HOME/android-sdk"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          if [[ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            tmpzip=$(mktemp)
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$tmpzip"
+            unzip -q -o "$tmpzip" -d "$ANDROID_HOME/cmdline-tools"
+            rm -f "$tmpzip"
+            rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
           fi
           missing=()
           [[ -f "$ANDROID_HOME/cmdline-tools/22.0/lib/build-system/manifest-merger/tools.manifest-merger.jar" ]] || missing+=("cmdline-tools;22.0")
           [[ -d "$ANDROID_HOME/platforms/android-37.0" ]] || missing+=("platforms;android-37.0")
           [[ -d "$ANDROID_HOME/build-tools/37.0.0" ]] || missing+=("build-tools;37.0.0")
-          ndk="${ANDROID_NDK_ROOT:-$ANDROID_HOME/ndk/27.1.12297006}"
+          ndk="$ANDROID_HOME/ndk/27.1.12297006"
+          echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
           [[ -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" ]] || missing+=("ndk;27.1.12297006")
           if (( ${#missing[@]} )); then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
@@ -448,7 +452,7 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
           BUILD_IOS_SIMULATOR: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_ios_simulator == true) || vars.BUILD_IOS_SIMULATOR == 'true' }}
-          GRADLE_OPTS: -Dorg.gradle.caching=true -Dorg.gradle.parallel=true
+          GRADLE_OPTS: -Dorg.gradle.caching=true -Dorg.gradle.parallel=true -Dorg.gradle.workers.max=8 -Xmx4g
           OTA_SIGNING_KEY_PEM: ${{ matrix.platform == 'macos' && needs.plan.outputs.site_url != '' && secrets.OTA_SIGNING_KEY_PEM || '' }}
           VITE_CONVEX_URL: ${{ needs.plan.outputs.convex_url }}
           CONVEX_SITE_URL: ${{ needs.plan.outputs.site_url }}

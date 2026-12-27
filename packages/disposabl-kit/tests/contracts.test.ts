@@ -1,0 +1,93 @@
+import { describe, expect, test } from "bun:test";
+import { v } from "convex/values";
+import { extractEmailCode, mobileAuthDeepLink, parseMobileAuthDeepLink } from "../client/auth/client";
+import { resolveFeatures } from "../features";
+import { resolveApp } from "../one";
+import { buildPlatformSpec, detectBreakingChanges, extractExposedOperations, type ExposedDefinition } from "../scripts/platform-contract";
+import { setupEmailPasswordAuth } from "../server/auth/setup";
+import { computeFeedbackFingerprint, scrubSecrets } from "../server/feedback";
+
+const baseProject = { name: "Focus Tasks", id: "dev.example.focustasks", scheme: "focus-tasks" };
+
+describe("kit core contracts", () => {
+  test("resolveApp and resolveFeatures enforce platforms and orientation", () => {
+    const webOnly = resolveApp({ ...baseProject, platforms: ["web"] });
+    expect(webOnly.targets).toEqual(["web"]);
+    expect(webOnly.options.native).toBe(false);
+
+    const mobile = resolveApp({ ...baseProject, platforms: ["web", "ios", "android"], orientation: "portrait" });
+    expect(mobile.targets).toEqual(["web", "android", "ios"]);
+    expect(mobile.options.native && mobile.options.native.app.orientation).toBe("portrait");
+    expect(() => resolveApp({ ...baseProject, platforms: ["web", "ios"], orientation: "invalid" })).toThrow();
+
+    const f = resolveFeatures({ ...baseProject, platforms: ["web", "api"], features: ["payments"] });
+    expect(f.paymentsEnabled).toBe(true);
+    expect(f.authenticationEnabled).toBe(true);
+    expect(f.apiEnabled).toBe(true);
+  });
+
+  test("platform spec extracts exposed operations and flags breaking changes", () => {
+    const map = new WeakMap<object, ExposedDefinition>();
+    const listOp = { _fn: "list" };
+    const delOp = { _fn: "del" };
+    map.set(listOp, {
+      kind: "query",
+      platforms: true,
+      description: "List.",
+      args: { userId: v.id("users"), limit: v.optional(v.number()) },
+      returns: v.array(v.string()),
+    });
+    map.set(delOp, {
+      kind: "mutation",
+      platforms: { api: true, mcp: false },
+      destructive: true,
+      description: "Delete.",
+      args: { userId: v.id("users"), id: v.string() },
+      returns: v.null(),
+    });
+    const ops = extractExposedOperations({ "items/internal": { list: listOp, delete: delOp } }, map);
+    expect(ops.map((o) => `${o.method} ${o.path}`)).toEqual(["DELETE items/delete", "GET items/list"]);
+    expect(ops[1].inputSchema.properties).not.toHaveProperty("userId");
+
+    const base = buildPlatformSpec({ operations: ops, project: baseProject, hasCli: false });
+    const removed = buildPlatformSpec({ operations: [ops[1]], project: baseProject, hasCli: false });
+    expect(detectBreakingChanges(base, removed).length).toBeGreaterThan(0);
+  });
+
+  test("gates disabled email auth and round-trips mobile deep links", async () => {
+    const link = mobileAuthDeepLink("reset-password", "tok_42", "focus-tasks");
+    expect(parseMobileAuthDeepLink(link, "focus-tasks")).toEqual({ flow: "reset-password", code: "tok_42" });
+    expect(extractEmailCode(link)).toBe("tok_42");
+    expect(parseMobileAuthDeepLink(link, "other")).toBeNull();
+
+    const proxy: any = new Proxy({}, { get: (_t, p) => (typeof p === "symbol" ? undefined : proxy) });
+    const auth = setupEmailPasswordAuth(
+      proxy,
+      proxy,
+      { CONVEX_SITE_URL: "https://example.convex.site" },
+      { enabled: false },
+    );
+    expect(() =>
+      (auth.signInWithEmailPassword as any)._handler({}, { email: "a@b.com", password: "password123" }),
+    ).toThrow(/unavailable/i);
+  });
+
+  test("scrubs secrets and produces stable feedback dedup fingerprints", async () => {
+    const cleaned = scrubSecrets("Bearer secret_token_1234567890 in /Users/alice/app.ts?key=supersecret");
+    expect(cleaned).not.toContain("secret_token_1234567890");
+    expect(cleaned).not.toContain("alice");
+    expect(cleaned).not.toContain("supersecret");
+
+    const fp1 = await computeFeedbackFingerprint({
+      kind: "bug",
+      platform: "ios",
+      message: "Crash 550e8400-e29b-41d4-a716-446655440000 at app.js:42:19",
+    });
+    const fp2 = await computeFeedbackFingerprint({
+      kind: "bug",
+      platform: "ios",
+      message: "Crash 11111111-2222-3333-4444-555555555555 at app.js:99:4",
+    });
+    expect(fp1).toBe(fp2);
+  });
+});
