@@ -4,6 +4,11 @@
 
 ## 2026-12-27
 
+### Scheduled notifications with images and links
+Platforms: iOS, Android, Web
+
+Apps can now offer push notifications with images and links to specific screens. Developers can schedule alerts, cancel pending sends and see which messages a push provider accepted or rejected.
+
 ### Built-in charts, smooth expanding sections, and cleaner component styling rules
 Platforms: iOS, Android, Mac, Web
 

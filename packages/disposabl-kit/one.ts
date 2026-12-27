@@ -50,6 +50,7 @@ export function resolveApp(
     iconBackgroundColor = "#F8F5EF",
     orientation = "default",
     platforms = [],
+    features,
     updates,
   }: Project,
   extras?: ResolveAppExtras,
@@ -75,6 +76,8 @@ export function resolveApp(
   const desktop =
     process.env.DISPOSABL_MACOS_BUILD === "1" || process.env.ONE_PLATFORM === "macos";
   const mobile = android || targets.includes("ios");
+  const notifications = features?.includes("notifications") && mobile && !desktop;
+  const googleServicesFile = process.env.DISPOSABL_GOOGLE_SERVICES_FILE;
   const site = process.env.CONVEX_SITE_URL;
   if (updates && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(updates.runtimeVersion ?? "")) {
     throw new Error("disposabl.json: invalid updates.runtimeVersion");
@@ -106,9 +109,10 @@ export function resolveApp(
               reactNative: false,
               app: {
                 orientation: resolvedOrientation,
+                ...(notifications && { notifications: { push: true, apsEnvironment: process.env.DISPOSABL_APNS_ENV === "production" ? "production" as const : "development" as const } }),
                 ...(ota && { updates: ota }),
                 ...(apple && { ios: { bundleId: desktop ? macosId : id } }),
-                ...(android && { android: { applicationId: androidId } }),
+                ...(android && { android: { applicationId: androidId, ...(notifications && googleServicesFile && { googleServicesFile }) } }),
               },
             }
           : false,
@@ -130,6 +134,7 @@ export function configurePayments(project: Project, config: ImportMeta): Resolve
     writeFileSync(tmp, content);
     renameSync(tmp, path);
   };
+  sync(join(dir, "push.ts"), 'export const environment = "' + (process.env.DISPOSABL_APNS_ENV === "production" ? "production" : "sandbox") + '" as const\n');
   const base = 'export { createStore } from "@disposabl/kit/client/payments"\n';
   sync(join(dir, "store.ts"), base);
   // Remove legacy root-level PlayBilling files left over from older kit versions.

@@ -9,6 +9,8 @@ import { useConvex } from 'convex/react'
 import { useEffect, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { FeedbackDialog } from '../components/FeedbackDialog'
+import { NotificationControl } from '../components/NotificationControl'
+import { features } from '../lib/features'
 import Home from '../components/Home'
 import { SettingsSheet } from '../components/SettingsSheet'
 import { NativeAuthDialog } from '../components/auth/NativeAuthDialog'
@@ -42,6 +44,9 @@ function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & {
         onOpenSettings={isMobilePlatform ? openSettings : auth && openAccount}
         actions={
           <div className="flex flex-wrap items-center justify-center gap-2">
+            {features.notificationsEnabled && feedback && isMobilePlatform && (
+              <NotificationControl signedIn={!!auth?.isAuthenticated} />
+            )}
             {auth && (
               <Button size="lg" onClick={openAccount}>
                 {auth.isAuthenticated ? 'Account' : 'Sign in'}

@@ -15,6 +15,9 @@ on:
         type: boolean
         default: false
 
+env:
+  DISPOSABL_APNS_ENV: production
+
 permissions:
   contents: read
 
@@ -451,6 +454,7 @@ jobs:
           CONVEX_SITE_URL: ${{ needs.plan.outputs.site_url }}
           ONE_UPDATES_PUBLIC_KEY: ${{ contains(needs.plan.outputs.mobile, matrix.platform) && needs.plan.outputs.public_key || '' }}
           ANDROID_KEYSTORE_BASE64: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          GOOGLE_SERVICES_JSON: ${{ github.ref == 'refs/heads/main' && matrix.platform == 'android' && secrets.GOOGLE_SERVICES_JSON || '' }}
           ONE_ANDROID_KEY_ALIAS: ${{ matrix.platform == 'android' && secrets.ANDROID_KEY_ALIAS || '' }}
           ONE_ANDROID_KEYSTORE_PASSWORD: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ github.ref == 'refs/heads/main' && matrix.platform == 'ios' && secrets.APP_STORE_CONNECT_ISSUER_ID || '' }}
@@ -466,6 +470,16 @@ jobs:
               echo "sparkle=true" >> "$GITHUB_OUTPUT"
             fi
           elif [[ "$PLATFORM" == android ]]; then
+            if jq -e '(.features // []) | index("notifications") != null' ../../disposabl.json >/dev/null; then
+              if [[ -z "$GOOGLE_SERVICES_JSON" ]]; then
+                echo "::error::Enable Android notifications in Disposabl or configure GOOGLE_SERVICES_JSON before building."
+                exit 1
+              fi
+              export DISPOSABL_GOOGLE_SERVICES_FILE="$RUNNER_TEMP/google-services.json"
+              printf '%s' "$GOOGLE_SERVICES_JSON" > "$DISPOSABL_GOOGLE_SERVICES_FILE"
+              jq -e --arg id "$(jq -r '.androidId // .id' ../../disposabl.json)" 'any(.client[]; .client_info.android_client_info.package_name == $id)' "$DISPOSABL_GOOGLE_SERVICES_FILE" >/dev/null
+              unset GOOGLE_SERVICES_JSON
+            fi
             floor_version=$(jq -r '.version // "1.0.0"' ../../disposabl.json)
             base_build_number="$GITHUB_RUN_NUMBER"
             app_version="$floor_version"

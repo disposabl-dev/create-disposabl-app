@@ -28,6 +28,11 @@ import type { DataModel } from "./dataModel.js";
  * `convex.config.ts`.
  */
 type Env = {
+  readonly PUSH_APNS_TEAM_ID: string | undefined;
+  readonly PUSH_APNS_KEY_ID: string | undefined;
+  readonly PUSH_APNS_PRIVATE_KEY: string | undefined;
+  readonly PUSH_APNS_ENVIRONMENT: string | undefined;
+  readonly PUSH_FCM_SERVICE_ACCOUNT: string | undefined;
   readonly CONVEX_CLOUD_URL: string;
   readonly CONVEX_SITE_URL: string;
   readonly APP_STORE_ISSUER_ID: string | undefined;

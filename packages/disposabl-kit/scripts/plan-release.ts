@@ -213,6 +213,10 @@ export function detectNativeChanges(options: {
   };
 
   for (const file of changedFiles) {
+    if (platform === "ios" && [".github/scripts/NotificationService.swift", ".github/scripts/notification-extension.mjs", ".github/scripts/deliver-testflight.mjs"].includes(file)) {
+      add(file);
+      continue;
+    }
     if (file.startsWith("apps/app/native/") || (file.startsWith("packages/disposabl-kit/client/") && ANDROID_NATIVE_EXT_RE.test(file))) {
       if (nativeSourcePlatforms(file, readFile).includes(platform)) add(file);
       continue;
@@ -267,6 +271,7 @@ export function detectNativeChanges(options: {
           if ((base.orientation ?? "default") !== (headProject.orientation ?? "default")) {
             add("disposabl.json (orientation)");
           }
+          if (Boolean(base.features?.includes("notifications")) !== Boolean(headProject.features?.includes("notifications"))) add("disposabl.json (features.notifications)");
           const basePayments = Array.isArray(base.features) && base.features.includes("payments");
           const headPayments = Array.isArray(headProject.features) && headProject.features.includes("payments");
           if (basePayments !== headPayments) add("disposabl.json (features.payments)");

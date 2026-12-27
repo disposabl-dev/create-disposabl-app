@@ -2,6 +2,14 @@
 
 Generated from `convex/machines.ts` by `bun run diagrams`. Do not edit by hand.
 
+## Overview
+
+```mermaid
+flowchart LR
+  desktopRequest["desktopRequest<br/>desktopRequests.state"]
+  notificationDelivery["notificationDelivery<br/>notificationDeliveries.state"]
+```
+
 ## desktopRequest
 
 A desktop or CLI sign-in request, from key exchange through browser approval and one-time session collection.
@@ -78,3 +86,61 @@ From `approved`:
 - `COLLECT (client)` [notExpired] → `collected`. The desktop client proves possession of its secret and collects the encrypted session once.
 - `CANCEL (client)` [notExpired] → `cancelled`. The desktop client discards the approved session without collecting it.
 - `EXPIRE at expiresAt` → `expired`. Erases an approved session that was never collected before the deadline.
+
+## notificationDelivery
+
+Deliver a single message to one installation with a bounded retry budget.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  state "queued" as queued
+  queued : dueAt, attempt, code
+  note right of queued
+Waiting until the requested send time or
+retry deadline.
+  end note
+  state "sending" as sending
+  sending : deadlineAt, attempt
+  note right of sending
+Waiting for a response from the push
+service.
+  end note
+  state "accepted" as accepted
+  accepted : at, attempt, code, providerId?
+  note right of accepted
+The provider accepted the push.
+  end note
+  state "failed" as failed
+  failed : at, attempt, code
+  note right of failed
+Delivery stopped with a diagnostic code.
+  end note
+  [*] --> queued : QUEUE(dueAt) (server) / queue
+  queued --> sending : SEND at dueAt / start, starts job dispatch
+  sending --> accepted : RESULT(attempt, result) (server) [1. current, accepted] / accept
+  sending --> queued : RESULT(attempt, result) (server) [2. current, retry, budget] / backoff
+  sending --> failed : RESULT(attempt, result) (server) [3. current] / fail
+  sending --> queued : TIMEOUT after 90 seconds [1. budget] / recover
+  sending --> failed : TIMEOUT after 90 seconds [else] / timeout
+  accepted --> [*]
+  failed --> [*]
+```
+
+How a row is born:
+
+- `QUEUE(dueAt) (server)` → `queued`. Schedule this installation for delivery.
+
+From `queued`:
+
+- The clock sends `SEND` at dueAt. Wake the worker when this delivery is due.
+- `SEND at dueAt` → `sending`. Reserve a numbered attempt and dispatch it.
+
+From `sending`:
+
+- The clock sends `TIMEOUT` after 90 seconds. Recover an abandoned worker after ninety seconds.
+- `RESULT(attempt, result) (server)` [1. current, accepted] → `accepted`. Record provider acceptance separately from opens.
+- `RESULT(attempt, result) (server)` [2. current, retry, budget] → `queued`. Respect provider backoff and retry transient errors.
+- `RESULT(attempt, result) (server)` [3. current] → `failed`. Stop on permanent errors or exhaustion.
+- `TIMEOUT after 90 seconds` [1. budget] → `queued`. Retry after an interrupted attempt.
+- `TIMEOUT after 90 seconds` [else] → `failed`. Stop after repeated timeouts.
