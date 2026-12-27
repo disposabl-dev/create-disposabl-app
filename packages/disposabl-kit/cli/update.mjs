@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { compareSemver as rawCompare, parseSemver } from "../scripts/semver.mjs";
+import { compareSemver as rawCompare, parseSemver } from "../scripts/_semver.mjs";
 import { isWorkspaceCheckout } from "./auth.mjs";
 
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
@@ -10,15 +10,15 @@ const cachePath = (n, env = process.env) => join(env.XDG_CACHE_HOME || join(home
 const resolveRegistry = (env = process.env) => (env.DISPOSABL_UPDATE_REGISTRY || env.npm_config_registry || "https://registry.npmjs.org").replace(/\/+$/, "");
 const runInstaller = (inst, spec, env, spawnImpl) => { const [cmd, ...args] = env.DISPOSABL_UPDATE_COMMAND ? JSON.parse(env.DISPOSABL_UPDATE_COMMAND) : [inst.command, ...inst.installArgs(spec)]; return spawnImpl(cmd, env.DISPOSABL_UPDATE_COMMAND ? [...args, spec] : args, { env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }); };
 export const compareSemver = (a, b) => (parseSemver(a) && parseSemver(b) ? rawCompare(a, b) : 0);
-export const shouldAutoUpdate = ({ pkg, pkgDir, env = process.env, flags = {} }) => !(pkg.private || flags.noUpdate || env.DISPOSABL_UPDATED === "1" || env.DISPOSABL_NO_AUTO_UPDATE === "1" || env.DISPOSABL_NO_AUTO_UPDATE === "true" || env.CI === "1" || env.CI === "true") && Boolean(env.DISPOSABL_FORCE_AUTO_UPDATE || !isWorkspaceCheckout(pkgDir));
-function readCache(name, version, registry, env) {
+export const shouldAutoUpdate = ({ pkg, pkgDir, env = process.env, flags = {} }) => !(pkg.private || flags.noUpdate || env.DISPOSABL_UPDATED === "1" || ["1", "true"].includes(env.DISPOSABL_NO_AUTO_UPDATE) || ["1", "true"].includes(env.CI)) && Boolean(env.DISPOSABL_FORCE_AUTO_UPDATE || !isWorkspaceCheckout(pkgDir));
+const readCache = (name, version, registry, env) => {
   if (env.DISPOSABL_UPDATE_COMMAND || env.DISPOSABL_FORCE_AUTO_UPDATE) return undefined;
   try { const d = JSON.parse(readFileSync(cachePath(name, env), "utf8")); if (d?.version === version && d.registry === registry && typeof d.checkedAt === "number" && Date.now() - d.checkedAt < CACHE_TTL_MS) return typeof d.latest === "string" ? d.latest : null; } catch {}
-}
-function writeCache(name, version, registry, latest, env) {
+};
+const writeCache = (name, version, registry, latest, env) => {
   if (env.DISPOSABL_UPDATE_COMMAND || env.DISPOSABL_FORCE_AUTO_UPDATE) return;
   try { const f = cachePath(name, env); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, JSON.stringify({ version, registry, latest, checkedAt: Date.now() })); } catch {}
-}
+};
 export async function fetchLatestVersion(pkgName, { env = process.env, timeoutMs = 2_000, fetchImpl = globalThis.fetch } = {}) {
   try { const res = await fetchImpl(`${resolveRegistry(env)}/${encodeURIComponent(pkgName)}/latest`, { headers: { Accept: "application/vnd.npm.install-v1+json, application/json" }, signal: AbortSignal.timeout(timeoutMs) }); const data = res.ok ? await res.json() : null; return typeof data?.version === "string" ? data.version : null; } catch { return null; }
 }

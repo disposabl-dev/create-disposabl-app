@@ -6,10 +6,8 @@ import { useState } from 'react'
 import { pickFiles, type PickedFile } from './picker'
 
 export { pickFiles, type PickedFile }
-export const MAX_FEEDBACK_FILES = 5
-export const MAX_FEEDBACK_MESSAGE_LENGTH = 16_000
+export const MAX_FEEDBACK_FILES = 5, MAX_FEEDBACK_MESSAGE_LENGTH = 16_000
 export type FeedbackKind = 'bug' | 'feedback'
-
 export type FeedbackApi = {
   uploadUrl: FunctionReference<'mutation', 'public', Record<string, never>, { uploadUrl: string; maxBytes: number }>
   submit: FunctionReference<'mutation', 'public', Record<string, unknown>, { accepted: true; reportId: string }>
@@ -17,20 +15,16 @@ export type FeedbackApi = {
 
 export function useFeedbackForm(api: FeedbackApi) {
   const route = usePathname(), getUploadUrl = useMutation(api.uploadUrl), submitReport = useMutation(api.submit)
-  const [kind, setKind] = useState<FeedbackKind>('bug'), [message, setMessage] = useState('')
-  const [files, setFiles] = useState<PickedFile[]>([]), [busy, setBusy] = useState(false)
-  const [reportId, setReportId] = useState(''), [error, setError] = useState('')
+  const [kind, setKind] = useState<FeedbackKind>('bug'), [message, setMessage] = useState(''), [files, setFiles] = useState<PickedFile[]>([])
+  const [busy, setBusy] = useState(false), [reportId, setReportId] = useState(''), [error, setError] = useState('')
   const trimmed = message.trim(), canSubmit = !busy && trimmed.length > 0 && trimmed.length <= MAX_FEEDBACK_MESSAGE_LENGTH
 
   async function attach() {
     if (busy || files.length >= MAX_FEEDBACK_FILES) return
     setError('')
-    try {
-      const picked = await pickFiles()
-      setFiles((prev) => [...prev, ...picked.filter((f) => !prev.some((p) => p.id === f.id))].slice(0, MAX_FEEDBACK_FILES))
-    } catch { setError('Couldn’t attach files.') }
+    try { const picked = await pickFiles(); setFiles((prev) => [...prev, ...picked.filter((f) => !prev.some((p) => p.id === f.id))].slice(0, MAX_FEEDBACK_FILES)) }
+    catch { setError('Couldn’t attach files.') }
   }
-
   async function submit() {
     if (!canSubmit) return
     setBusy(true); setError('')
@@ -46,16 +40,12 @@ export function useFeedbackForm(api: FeedbackApi) {
       const platform = onePlatform ?? 'web'
       const res = await submitReport({ kind, message: trimmed, source: 'human', platform, context: JSON.stringify({ route, platform }), ...(attachments.length ? { attachments } : {}) })
       setReportId(res.reportId)
-    } catch (err) {
-      setError(err instanceof ConvexError && typeof err.data === 'string' ? err.data : err instanceof Error && err.message ? err.message : 'Couldn’t send report.')
-    } finally { setBusy(false) }
+    } catch (err) { setError(err instanceof ConvexError && typeof err.data === 'string' ? err.data : err instanceof Error && err.message ? err.message : 'Couldn’t send report.') }
+    finally { setBusy(false) }
   }
-
   return {
-    kind, setKind, message, setMessage, files, attach,
-    removeFile: (id: string) => setFiles((prev) => prev.filter((item) => item.id !== id)),
-    busy, reportId, error, canSubmit, submit,
+    kind, setKind, message, setMessage, files, attach, removeFile: (id: string) => setFiles((prev) => prev.filter((item) => item.id !== id)),
+    busy, reportId, error, canSubmit, submit, maxFiles: MAX_FEEDBACK_FILES, maxLength: MAX_FEEDBACK_MESSAGE_LENGTH,
     reset: () => { setKind('bug'); setMessage(''); setFiles([]); setBusy(false); setReportId(''); setError('') },
-    maxFiles: MAX_FEEDBACK_FILES, maxLength: MAX_FEEDBACK_MESSAGE_LENGTH,
   }
 }

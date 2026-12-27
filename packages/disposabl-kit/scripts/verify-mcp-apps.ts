@@ -17,27 +17,24 @@ function resolveUiEntries(backendDir: string, entries: readonly RawUiEntry[]): {
   const appDir = resolve(backendDir, "../../apps/app");
   if (!existsSync(appDir)) return { sources: [], errors: [] };
   const bySlug = new Map<string, ResolvedUiSource>(), errors: string[] = [];
-
-  for (const entry of entries) {
-    let normalized: { slug: string; target: string };
-    try { normalized = normalizeUiTarget(entry.rawTarget); }
-    catch (err) { errors.push(`MCP tool "${entry.toolName}": ${err instanceof Error ? err.message : String(err)}`); continue; }
-
-    const validationErrors = validateMcpUiTarget({ appDir, rawTarget: entry.rawTarget, exportName: entry.exportName });
-    if (validationErrors.length) { for (const msg of validationErrors) errors.push(`MCP tool "${entry.toolName}": ${msg}`); continue; }
-
-    const resolved = resolveMcpUiFile(appDir, normalized.target, normalized.slug);
+  for (const e of entries) {
+    let norm: { slug: string; target: string };
+    try { norm = normalizeUiTarget(e.rawTarget); }
+    catch (err) { errors.push(`MCP tool "${e.toolName}": ${err instanceof Error ? err.message : String(err)}`); continue; }
+    const errs = validateMcpUiTarget({ appDir, rawTarget: e.rawTarget, exportName: e.exportName });
+    if (errs.length) { errors.push(...errs.map((m) => `MCP tool "${e.toolName}": ${m}`)); continue; }
+    const resolved = resolveMcpUiFile(appDir, norm.target, norm.slug);
     if (!resolved) continue;
-    const existing = bySlug.get(normalized.slug);
+    const existing = bySlug.get(norm.slug);
     if (existing) {
-      if (entry.title) existing.title = entry.title;
-      if (entry.exportName) existing.exportName = entry.exportName;
-      if (entry.kind === "query" && entry.toolName.endsWith("_list")) existing.primaryTool = entry.toolName;
+      if (e.title) existing.title = e.title;
+      if (e.exportName) existing.exportName = e.exportName;
+      if (e.kind === "query" && e.toolName.endsWith("_list")) existing.primaryTool = e.toolName;
     } else {
-      bySlug.set(normalized.slug, {
-        slug: normalized.slug, target: normalized.target, filePath: resolved.filePath, mode: resolved.mode,
+      bySlug.set(norm.slug, {
+        slug: norm.slug, target: norm.target, filePath: resolved.filePath, mode: resolved.mode,
         defaultExportHint: basename(resolved.filePath).replace(/(\.web)?\.tsx?$/i, ""),
-        ...(entry.exportName ? { exportName: entry.exportName } : {}), ...(entry.title ? { title: entry.title } : {}), primaryTool: entry.toolName,
+        ...(e.exportName ? { exportName: e.exportName } : {}), ...(e.title ? { title: e.title } : {}), primaryTool: e.toolName,
       });
     }
   }
@@ -48,8 +45,7 @@ export function collectMcpUiSources(backendDir: string, modules: Record<string, 
   const entries: RawUiEntry[] = [];
   for (const [mod, exports] of Object.entries(modules)) {
     for (const [exportName, fn] of Object.entries(exports)) {
-      if (!fn || (typeof fn !== "object" && typeof fn !== "function")) continue;
-      const def = exposed.get(fn as object);
+      const def = fn && (typeof fn === "object" || typeof fn === "function") ? exposed.get(fn as object) : undefined;
       if (!def?.platforms || !def.ui || (def.platforms !== true && def.platforms.mcp !== true)) continue;
       const cfg = typeof def.ui === "string" ? { component: def.ui } : def.ui;
       const path = [mod.replace(/(^|\/)internal$/, ""), exportName].filter(Boolean).join("/");
@@ -60,10 +56,7 @@ export function collectMcpUiSources(backendDir: string, modules: Record<string, 
 }
 
 export const collectMcpUiSourcesFromSpec = (backendDir: string, spec: Pick<PlatformSpec, "operations">) =>
-  resolveUiEntries(
-    backendDir,
-    spec.operations.flatMap((op) => (op.platforms.mcp && op.ui ? [{ toolName: op.name, kind: op.kind, rawTarget: op.ui.target, exportName: op.ui.exportName, title: op.ui.title }] : [])),
-  );
+  resolveUiEntries(backendDir, spec.operations.flatMap((op) => (op.platforms.mcp && op.ui ? [{ toolName: op.name, kind: op.kind, rawTarget: op.ui.target, exportName: op.ui.exportName, title: op.ui.title }] : [])));
 
 export const verifyMcpUiEntries = (backendDir: string, modules: Record<string, Record<string, unknown>>): string[] =>
   collectMcpUiSources(backendDir, modules).errors;

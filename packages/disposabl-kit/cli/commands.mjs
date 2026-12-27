@@ -9,6 +9,7 @@ const toKebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+
 export const WHOAMI_OPERATION_PATHS = ["users/profile", "users/me"];
 export const BUILTIN_COMMANDS = new Set(["login", "logout", "whoami", "keys", "update", "help"]);
 export const findWhoamiOperation = (ops) => { const list = Array.isArray(ops) ? ops : []; for (const p of WHOAMI_OPERATION_PATHS) { const m = list.find((o) => o?.path === p); if (m) return m; } };
+
 export function normalizeManifest(raw) {
   if (!raw || typeof raw !== "object") throw new Error("Invalid platforms manifest.");
   const operations = (raw.operations || []).filter((op) => !op.platforms || op.platforms.api !== false);
@@ -21,6 +22,7 @@ export function resolveManifestPath(pkgDir) {
   throw new Error("Missing platforms.generated.json. Run `bun run --cwd packages/backend generate:platforms`.");
 }
 export const loadManifest = (pkgDir) => normalizeManifest(JSON.parse(readFileSync(resolveManifestPath(pkgDir), "utf8")));
+
 export function extractGlobalFlags(argv) {
   let origin, noUpdate = false, help = false, version = false; const rest = [];
   for (let i = 0; i < argv.length; i++) {
@@ -35,10 +37,11 @@ export function extractGlobalFlags(argv) {
   }
   return { origin, noUpdate, help, version, rest };
 }
+
 function buildTree(operations) {
   const root = { children: new Map(), aliases: new Map(), op: null };
   for (const op of operations) {
-    if (op.platforms && op.platforms.api === false) continue;
+    if (op.platforms?.api === false) continue;
     let node = root; const raw = op.path.split("/"), segs = op.command || raw.map(toKebab), aliases = op.aliases || raw.map((s, i) => (s === segs[i] ? "" : s));
     for (let i = 0; i < segs.length; i++) {
       if (!node.children.has(segs[i])) node.children.set(segs[i], { name: segs[i], children: new Map(), aliases: new Map(), op: null });
@@ -49,11 +52,13 @@ function buildTree(operations) {
   }
   return root;
 }
-export const isStringUnion = (s) => { const b = Array.isArray(s?.anyOf) ? s.anyOf : Array.isArray(s?.oneOf) ? s.oneOf : null; return Boolean(b?.length && b.every((x) => x && x.type === "string")); };
+
+export const isStringUnion = (s) => { const b = Array.isArray(s?.anyOf) ? s.anyOf : Array.isArray(s?.oneOf) ? s.oneOf : null; return Boolean(b?.length && b.every((x) => x?.type === "string")); };
 const schemaTypeLabel = (s) => !s || typeof s !== "object" ? "json" : s.const !== undefined ? JSON.stringify(s.const) : Array.isArray(s.enum) ? s.enum.join("|") : isStringUnion(s) ? "string" : s.type === "array" ? `${schemaTypeLabel(s.items)}[]` : s.type || "json";
 const listChildren = (node, pad, ex) => [...node.children.entries()].filter(([n]) => !ex?.has(n)).sort((a, b) => a[0].localeCompare(b[0])).map(([n, c]) => `  ${n.padEnd(pad)} ${c.op ? c.op.description : [...c.children.keys()].sort().join(", ")}`);
 const formatGroupHelp = (m, p, n) => [`Usage: ${m.bin} ${p.join(" ")} <subcommand> [options]`, "", "Subcommands:", ...listChildren(n, 26)].join("\n");
-function formatRootHelp(m, pkg, tree, cmds, pwAuth) {
+
+const formatRootHelp = (m, pkg, tree, cmds, pwAuth) => {
   const app = listChildren(tree, 22, new Set([...BUILTIN_COMMANDS, ...Object.keys(cmds)])), custom = Object.entries(cmds).map(([n, c]) => `  ${(c.usage || n).padEnd(22)} ${c.summary || ""}`.trimEnd());
   return [
     `${m.name} CLI (${pkg.version})`, "", `Usage: ${m.bin} <command> [options]`, "", "Built-in commands:", ...custom,
@@ -63,15 +68,17 @@ function formatRootHelp(m, pkg, tree, cmds, pwAuth) {
     "  help [command...]      Show help for a command", ...(app.length ? ["", "App commands:", ...app] : []),
     "", "Global options:", "  --origin <url>         Override the API origin URL", "  --no-update            Skip automatic update check", "  -v, --version          Print CLI version", "  -h, --help             Show help",
   ].join("\n");
-}
-function formatOperationHelp(m, pathParts, op) {
+};
+
+const formatOperationHelp = (m, pathParts, op) => {
   const props = op.inputSchema?.properties || {}, req = new Set(op.inputSchema?.required || []), entries = Object.entries(props);
   return [
     op.description, "", `Usage: ${m.bin} ${pathParts.join(" ")} [options]`, `Endpoint: ${op.method} /api/${op.path}`,
     ...(entries.length || op.destructive ? ["", "Options:", ...entries.map(([k, s]) => `  ${`--${toKebab(k)} <${schemaTypeLabel(s)}>`.padEnd(32)}${req.has(k) ? " (required)" : ""}${s?.description ? ` ${s.description}` : ""}`.trimEnd()), ...(op.destructive ? [`  ${"--yes".padEnd(32)} Confirm destructive operation (required)`] : [])] : []),
     "", "Input options:", `  ${"--json <object>".padEnd(32)} Pass JSON arguments directly`, `  ${"--input <json|->".padEnd(32)} Pass JSON arguments or '-' to read stdin`,
   ].join("\n");
-}
+};
+
 function coerceScalar(raw, schema, flag) {
   if (!schema || typeof schema !== "object") { try { return JSON.parse(raw); } catch { return raw; } }
   if (schema.const !== undefined) { const v = typeof schema.const === "string" ? raw : JSON.parse(raw); if (v !== schema.const) throw new Error(`Invalid value for ${flag}: expected ${JSON.stringify(schema.const)}.`); return v; }
@@ -87,6 +94,7 @@ function coerceScalar(raw, schema, flag) {
   }
   try { return JSON.parse(raw); } catch { throw new Error(`Expected valid JSON for ${flag}.`); }
 }
+
 async function parseOperationArgs(op, tokens) {
   const props = op.inputSchema?.properties || {}, map = new Map(Object.keys(props).flatMap((k) => [[`--${toKebab(k)}`, k], [`--${k}`, k]])), flags = {};
   let baseJson = {}, confirmed = false;
@@ -112,6 +120,7 @@ async function parseOperationArgs(op, tokens) {
   if (op.destructive && !confirmed) throw new Error("This operation is destructive. Re-run with --yes to confirm.");
   return merged;
 }
+
 export async function callOperation(origin, op, args, authOpts, timeoutMs = 60_000) {
   let { apiKey, managed } = await resolveApiKey(origin, authOpts);
   const send = async (token) => {
@@ -128,6 +137,7 @@ export async function callOperation(origin, op, args, authOpts, timeoutMs = 60_0
   if (!response.ok || body === undefined) throw new Error(typeof body?.error === "string" ? body.error : `Request to /api/${op.path} failed (HTTP ${response.status}).`);
   return body;
 }
+
 export function parseSimpleFlags(tokens, allowed) {
   const out = {};
   for (let i = 0; i < tokens.length; i++) {
@@ -138,6 +148,7 @@ export function parseSimpleFlags(tokens, allowed) {
   }
   return out;
 }
+
 export async function runCli({ manifest: rawManifest, pkg, pkgDir, entryPath, argv, env = process.env, commands = {}, passwordAuth = "username" }) {
   const m = normalizeManifest(rawManifest), { origin: flagOrigin, help, version, rest } = extractGlobalFlags(argv), tree = buildTree(m.operations || []);
   const getOrigin = () => resolveOrigin({ flagOrigin, manifest: m, pkg, pkgDir, env });
@@ -145,7 +156,7 @@ export async function runCli({ manifest: rawManifest, pkg, pkgDir, entryPath, ar
   if (version) return console.log(pkg.version);
   if (!rest.length || (rest[0] === "help" && rest.length === 1)) return console.log(formatRootHelp(m, pkg, tree, commands, passwordAuth));
   const tokens = rest[0] === "help" ? rest.slice(1) : rest, showHelp = help || rest[0] === "help", [first, ...tail] = tokens;
-  if (Object.prototype.hasOwnProperty.call(commands, first)) {
+  if (Object.hasOwn(commands, first)) {
     const callApi = (path, method, args, timeoutMs = 150_000) => { const origin = getOrigin(); return callOperation(origin, { path, method }, args, getAuthOpts(origin), timeoutMs); };
     return commands[first].run({ bin: m.bin, tail, showHelp, callApi, callOperation, getOrigin, getAuthOpts, output, manifest: m, env });
   }

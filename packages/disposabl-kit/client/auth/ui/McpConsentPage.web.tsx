@@ -3,6 +3,7 @@ import { useRouter } from 'one'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useMcpConsent, type McpConsentApi } from '../../mcp-consent'
 import { Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Separator, Spinner } from '../../ui'
+import { UserBadge } from '../../ui/_shared'
 import type { AuthApi } from '../client'
 import { usePageParams, useWebAuth } from '../web'
 import { AuthAlert } from './AccountActions'
@@ -10,30 +11,18 @@ import { AuthShell } from './AuthPage.web'
 
 function SignedInBadge({ api }: { api: AuthApi }) {
   const account = useQuery(api.account)
-  if (!account) return null
-  return (
-    <div className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
-      <span>Signed in as</span>
-      <span className="font-medium text-foreground">{account.label}</span>
-    </div>
-  )
+  return account ? <UserBadge inline label={account.label} subtitle="Signed in as" /> : null
 }
 
 function RedirectToLogin({ requestId }: { requestId: string }) {
   const router = useRouter()
-  useEffect(() => {
-    router.replace(`/login?redirectTo=${encodeURIComponent(`/connect?request=${encodeURIComponent(requestId)}`)}`)
-  }, [router, requestId])
+  useEffect(() => { router.replace(`/login?redirectTo=${encodeURIComponent(`/connect?request=${encodeURIComponent(requestId)}`)}`) }, [router, requestId])
   return <div className="flex justify-center py-6" role="status" aria-busy="true"><Spinner aria-label="Redirecting to sign in" /></div>
 }
 
 function ConsentCardBody({ api, authApi, appName, requestId }: { api: McpConsentApi; authApi: AuthApi; appName: string; requestId: string }) {
-  const consent = useMcpConsent({ api, requestId })
-  const [scopesOpen, setScopesOpen] = useState(false)
-
-  if (consent.status === 'loading' || consent.status === 'submitting') {
-    return <div className="flex justify-center py-8" role="status" aria-busy="true"><Spinner aria-label="Loading connection request" /></div>
-  }
+  const consent = useMcpConsent({ api, requestId }), [scopesOpen, setScopesOpen] = useState(false)
+  if (consent.status === 'loading' || consent.status === 'submitting') return <div className="flex justify-center py-8" role="status" aria-busy="true"><Spinner aria-label="Loading connection request" /></div>
   if (consent.status === 'complete') return <p role="status" className="m-0 text-center text-sm text-muted-foreground">Return to your agent to continue.</p>
   if (consent.status === 'expired') {
     return (
@@ -53,16 +42,13 @@ function ConsentCardBody({ api, authApi, appName, requestId }: { api: McpConsent
           Allow <strong className="font-semibold text-foreground"><bdi>{consent.clientName}</bdi></strong> (unverified client) to access your account.
         </p>
       </div>
-
       <SignedInBadge api={authApi} />
-
       {consent.userCode && (
         <div className="rounded-xl bg-muted/60 px-4 py-3 text-center">
           <p className="m-0 mb-1 text-xs text-muted-foreground">Only approve if your agent shows this code.</p>
           <strong className="block font-mono text-xl font-semibold tracking-[0.18em] text-foreground tabular-nums">{consent.userCode}</strong>
         </div>
       )}
-
       {consent.scopes.length > 0 && (
         <div className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5">
           <Collapsible open={scopesOpen} onOpenChange={setScopesOpen}>
@@ -81,23 +67,17 @@ function ConsentCardBody({ api, authApi, appName, requestId }: { api: McpConsent
           </Collapsible>
         </div>
       )}
-
       {consent.error && <AuthAlert>{consent.error}</AuthAlert>}
-
       <div className="flex gap-2.5 pt-1">
         <Button variant="outline" size="lg" className="flex-1" onClick={() => void consent.deny()}>Cancel</Button>
-        <Button size="lg" className="flex-1" onClick={() => void consent.approve(consent.userCode)}>
-          {consent.userCode ? 'Code matches · Allow' : 'Allow'}
-        </Button>
+        <Button size="lg" className="flex-1" onClick={() => void consent.approve(consent.userCode)}>{consent.userCode ? 'Code matches · Allow' : 'Allow'}</Button>
       </div>
     </div>
   )
 }
 
 export function McpConsentPage({ api, appName, logo }: { api: McpConsentApi; appName: string; logo?: ReactNode }) {
-  const requestId = usePageParams()?.get('request')
-  const connection = useWebAuth()
-
+  const requestId = usePageParams()?.get('request'), connection = useWebAuth()
   return (
     <AuthShell appName={appName} logo={logo} maxWidthClass="max-w-[420px]" showLegalFooter={false}>
       {requestId === undefined ? (

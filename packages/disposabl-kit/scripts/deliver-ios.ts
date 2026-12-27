@@ -47,7 +47,7 @@ async function resolveAppStoreProfile(creds: AppleCredentials, bundleId: string,
   const bundleRes = await ascRequest(creds, `/v1/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&limit=10`);
   let bundleRecord = (bundleRes?.data ?? []).find((i: any) => i?.attributes?.identifier === bundleId);
   if (!bundleRecord && mode === "extension") {
-    bundleRecord = (await ascRequest(creds, "/v1/bundleIds", { data: { type: "bundleIds", attributes: { platform: "IOS", identifier: bundleId, name: (`Notification Service ${bundleId}`).replace(/[^A-Za-z0-9 ]+/g, " ").trim() } } })).data;
+    bundleRecord = (await ascRequest(creds, "/v1/bundleIds", { data: { type: "bundleIds", attributes: { platform: "IOS", identifier: bundleId, name: `Notification Service ${bundleId}`.replace(/[^A-Za-z0-9 ]+/g, " ").trim() } } })).data;
   }
   if (!bundleRecord) throw new Error(`Bundle ID ${bundleId} not found in App Store Connect.`);
   if (mode === "push") {
@@ -58,29 +58,19 @@ async function resolveAppStoreProfile(creds: AppleCredentials, bundleId: string,
   }
   const [profilesRes, certsRes] = await Promise.all([
     ascRequest(creds, `/v1/bundleIds/${bundleRecord.id}/profiles?limit=50`),
-    ascRequest(creds, `/v1/certificates?filter[certificateType]=DISTRIBUTION,IOS_DISTRIBUTION&limit=50`),
+    ascRequest(creds, "/v1/certificates?filter[certificateType]=DISTRIBUTION,IOS_DISTRIBUTION&limit=50"),
   ]);
   const matchedCertId = (certsRes?.data ?? []).find((c: any) => typeof c?.attributes?.certificateContent === "string" && createHash("sha1").update(Buffer.from(c.attributes.certificateContent, "base64")).digest("hex").toLowerCase() === certSha1Hex.toLowerCase())?.id ?? null;
-  const now = Date.now();
   for (const profile of profilesRes?.data ?? []) {
     const attr = profile?.attributes;
-    if (attr?.profileType !== "IOS_APP_STORE" || attr?.profileState !== "ACTIVE" || typeof attr?.profileContent !== "string" || Date.parse(attr.expirationDate) <= now) continue;
-    if (matchedCertId) {
-      const pCerts = await ascRequest(creds, `/v1/profiles/${profile.id}/certificates?limit=20`).catch(() => null);
-      if (!(pCerts?.data ?? []).some((c: any) => c?.id === matchedCertId)) continue;
-    }
+    if (attr?.profileType !== "IOS_APP_STORE" || attr?.profileState !== "ACTIVE" || typeof attr?.profileContent !== "string" || Date.parse(attr.expirationDate) <= Date.now()) continue;
+    if (matchedCertId && !((await ascRequest(creds, `/v1/profiles/${profile.id}/certificates?limit=20`).catch(() => null))?.data ?? []).some((c: any) => c?.id === matchedCertId)) continue;
     const bytes = Buffer.from(attr.profileContent, "base64");
-    if (mode === "push") {
-      const xml = runCapture("security", ["cms", "-D"], { input: bytes });
-      if (spawnSync("plutil", ["-extract", "Entitlements.aps-environment", "raw", "-"], { input: xml, encoding: "utf8" }).stdout?.trim() !== "production") continue;
-    }
+    if (mode === "push" && spawnSync("plutil", ["-extract", "Entitlements.aps-environment", "raw", "-"], { input: runCapture("security", ["cms", "-D"], { input: bytes }), encoding: "utf8" }).stdout?.trim() !== "production") continue;
     return bytes;
   }
   if (!matchedCertId) throw new Error(`No active App Store profile found for ${bundleId}, and the uploaded P12 certificate (${certSha1Hex}) was not found in App Store Connect.`);
-  const created = await ascRequest(creds, "/v1/profiles", {
-    data: { type: "profiles", attributes: { name: `Disposabl AppStore ${bundleId} ${Date.now()}`, profileType: "IOS_APP_STORE" }, relationships: { bundleId: { data: { type: "bundleIds", id: bundleRecord.id } }, certificates: { data: [{ type: "certificates", id: matchedCertId }] } } },
-  });
-  const content = created?.data?.attributes?.profileContent;
+  const content = (await ascRequest(creds, "/v1/profiles", { data: { type: "profiles", attributes: { name: `Disposabl AppStore ${bundleId} ${Date.now()}`, profileType: "IOS_APP_STORE" }, relationships: { bundleId: { data: { type: "bundleIds", id: bundleRecord.id } }, certificates: { data: [{ type: "certificates", id: matchedCertId }] } } } }))?.data?.attributes?.profileContent;
   if (typeof content !== "string" || !content) throw new Error("App Store Connect did not return profile content.");
   return Buffer.from(content, "base64");
 }
@@ -89,10 +79,8 @@ export async function deliverIos(ipaArg: string): Promise<void> {
   const ipaPath = resolve(ipaArg);
   if (!existsSync(ipaPath)) throw new Error(`Missing IPA at ${ipaPath}`);
   const envVars = {
-    APP_STORE_CONNECT_ISSUER_ID: process.env.APP_STORE_CONNECT_ISSUER_ID?.trim(),
-    APP_STORE_CONNECT_KEY_ID: process.env.APP_STORE_CONNECT_KEY_ID?.trim(),
-    APP_STORE_CONNECT_PRIVATE_KEY: process.env.APP_STORE_CONNECT_PRIVATE_KEY?.trim(),
-    IOS_DISTRIBUTION_P12_BASE64: process.env.IOS_DISTRIBUTION_P12_BASE64?.trim(),
+    APP_STORE_CONNECT_ISSUER_ID: process.env.APP_STORE_CONNECT_ISSUER_ID?.trim(), APP_STORE_CONNECT_KEY_ID: process.env.APP_STORE_CONNECT_KEY_ID?.trim(),
+    APP_STORE_CONNECT_PRIVATE_KEY: process.env.APP_STORE_CONNECT_PRIVATE_KEY?.trim(), IOS_DISTRIBUTION_P12_BASE64: process.env.IOS_DISTRIBUTION_P12_BASE64?.trim(),
     IOS_DISTRIBUTION_P12_PASSWORD: process.env.IOS_DISTRIBUTION_P12_PASSWORD,
   };
   const missing = Object.entries(envVars).filter(([, v]) => !v).map(([k]) => k);
@@ -113,10 +101,7 @@ export async function deliverIos(ipaArg: string): Promise<void> {
   try {
     const p12Path = join(scratch, "distribution.p12");
     writeFileSync(p12Path, Buffer.from(envVars.IOS_DISTRIBUTION_P12_BASE64!, "base64"), { mode: 0o600 });
-    runCmd("security", ["create-keychain", "-p", keychainPassword, keychain]);
-    runCmd("security", ["unlock-keychain", "-p", keychainPassword, keychain]);
-    runCmd("security", ["import", p12Path, "-P", envVars.IOS_DISTRIBUTION_P12_PASSWORD!, "-k", keychain, "-T", "/usr/bin/codesign"]);
-    runCmd("security", ["set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", keychainPassword, keychain]);
+    for (const args of [["create-keychain", "-p", keychainPassword, keychain], ["unlock-keychain", "-p", keychainPassword, keychain], ["import", p12Path, "-P", envVars.IOS_DISTRIBUTION_P12_PASSWORD!, "-k", keychain, "-T", "/usr/bin/codesign"], ["set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", keychainPassword, keychain]]) runCmd("security", args);
     const identitySha1 = runCapture("security", ["find-identity", "-v", "-p", "codesigning", keychain]).match(/([A-Fa-f0-9]{40})\s+"Apple Distribution:[^"]+"/)?.[1];
     if (!identitySha1) throw new Error("Could not find a valid Apple Distribution signing identity inside IOS_DISTRIBUTION_P12_BASE64.");
 
@@ -140,18 +125,16 @@ export async function deliverIos(ipaArg: string): Promise<void> {
     const origEnt = spawnSync("codesign", ["--display", "--entitlements", "-", "--xml", appDir], { encoding: "utf8" });
     writeFileSync(join(scratch, "original-entitlements.plist"), origEnt.status === 0 ? origEnt.stdout : "", { mode: 0o600 });
 
-    const entitlementsPath = join(scratch, "entitlements.plist");
+    const entitlementsPath = join(scratch, "entitlements.plist"), signBase = ["--force", "--sign", identitySha1, "--keychain", keychain];
     const stampAndSign = (targetVersion: string) => {
       runCmd("python3", ["-c", STAMP_PY, appDir, scratch, bundleId, targetVersion, buildNumber, push ? "push" : "app"]);
       writeFileSync(join(appDir, "embedded.mobileprovision"), profileBytes);
       if (extension) embedNotificationService({ run: runCmd, runCapture, appDir, scratch, bundleId: extensionId, profile: extension, identity: identitySha1, keychain });
       const frameworksDir = join(appDir, "Frameworks");
       if (existsSync(frameworksDir)) {
-        for (const item of runCapture("find", [frameworksDir, "-depth", "(", "-type", "f", "-name", "*.dylib", "-o", "-type", "d", "-name", "*.framework", ")"]).trim().split("\n").filter(Boolean)) {
-          runCmd("codesign", ["--force", "--sign", identitySha1, "--keychain", keychain, item]);
-        }
+        for (const item of runCapture("find", [frameworksDir, "-depth", "(", "-type", "f", "-name", "*.dylib", "-o", "-type", "d", "-name", "*.framework", ")"]).trim().split("\n").filter(Boolean)) runCmd("codesign", [...signBase, item]);
       }
-      runCmd("codesign", ["--force", "--sign", identitySha1, "--keychain", keychain, "--entitlements", entitlementsPath, appDir]);
+      runCmd("codesign", [...signBase, "--entitlements", entitlementsPath, appDir]);
       runCmd("codesign", ["--verify", "--deep", "--strict", appDir]);
       if (push && runCapture("plutil", ["-extract", "aps-environment", "raw", "-"], { input: runCapture("codesign", ["--display", "--entitlements", "-", "--xml", appDir]) }).trim() !== "production") {
         throw new Error("Missing production push entitlement on signed TestFlight app");
@@ -177,8 +160,7 @@ export async function deliverIos(ipaArg: string): Promise<void> {
         const rejectedFloor = parseAppleRejectedVersion(combined), nextVersion = bumpSemver(maxSemver(version, rejectedFloor), "patch");
         console.log(`::notice::Apple rejected ${version} as already approved (${rejectedFloor ?? "unknown"}); retrying TestFlight upload as ${nextVersion}.`);
         versionNote = `[retry-90062] bumped ${version} -> ${nextVersion} after Apple rejected ${rejectedFloor ?? version}`;
-        version = nextVersion;
-        continue;
+        version = nextVersion; continue;
       }
       throw new Error(`xcrun --upload-app exited with status ${res.status}`);
     }

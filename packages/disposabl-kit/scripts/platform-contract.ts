@@ -23,35 +23,33 @@ const ID_DESC = /^ID of a document in "(.+)"$/;
 
 export function isBreakingOverrideEnabled(argv: readonly string[] = process.argv.slice(2), env: Record<string, string | undefined> = process.env): boolean {
   if (argv.includes("--allow-breaking") || argv.includes("--override-breaking")) return true;
-  const raw = (env.ALLOW_BREAKING_CHANGES ?? env.DISPOSABL_ALLOW_BREAKING_CHANGES)?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes";
+  return /^(1|true|yes)$/.test((env.ALLOW_BREAKING_CHANGES ?? env.DISPOSABL_ALLOW_BREAKING_CHANGES ?? "").trim().toLowerCase());
 }
 
 function normalizeUiBinding(ui: string | McpUiMeta | undefined): PlatformUiBinding | undefined {
   if (!ui) return undefined;
   const cfg = typeof ui === "string" ? { component: ui } : ui;
-  const rawTarget = cfg.component ?? cfg.resource;
-  if (!rawTarget) return undefined;
-  const { slug, target } = normalizeUiTarget(rawTarget);
-  return {
-    slug, target,
-    ...(cfg.export ? { exportName: cfg.export } : {}), ...(cfg.title ? { title: cfg.title } : {}),
-    ...(cfg.description ? { description: cfg.description } : {}), ...(cfg.visibility?.length ? { visibility: cfg.visibility } : {}),
-    ...(cfg.csp ? { csp: cfg.csp } : {}), ...(cfg.prefersBorder !== undefined ? { prefersBorder: cfg.prefersBorder } : {}),
-  };
+  const raw = cfg.component ?? cfg.resource;
+  if (!raw) return undefined;
+  const out: PlatformUiBinding = normalizeUiTarget(raw);
+  if (cfg.export) out.exportName = cfg.export;
+  if (cfg.title) out.title = cfg.title;
+  if (cfg.description) out.description = cfg.description;
+  if (cfg.visibility?.length) out.visibility = cfg.visibility;
+  if (cfg.csp) out.csp = cfg.csp;
+  if (cfg.prefersBorder !== undefined) out.prefersBorder = cfg.prefersBorder;
+  return out;
 }
 
 export function extractExposedOperations(modules: Record<string, Record<string, unknown>>, exposedMap: WeakMap<object, ExposedDefinition>): PlatformOperation[] {
   const ops: PlatformOperation[] = [];
   for (const [mod, exports] of Object.entries(modules)) {
     for (const [exportName, fn] of Object.entries(exports)) {
-      if (!fn || (typeof fn !== "object" && typeof fn !== "function")) continue;
-      const def = exposedMap.get(fn as object);
+      const def = fn && (typeof fn === "object" || typeof fn === "function") ? exposedMap.get(fn as object) : undefined;
       if (!def?.platforms) continue;
       const api = def.platforms === true || def.platforms.api === true, mcp = def.platforms === true || def.platforms.mcp === true;
       if (!api && !mcp) continue;
-      const { userId: _u, ...args } = def.args;
-      const path = [mod.replace(/(^|\/)internal$/, ""), exportName].filter(Boolean).join("/");
+      const { userId: _u, ...args } = def.args, path = [mod.replace(/(^|\/)internal$/, ""), exportName].filter(Boolean).join("/");
       const destructive = Boolean(def.destructive), ui = mcp ? normalizeUiBinding(def.ui) : undefined;
       ops.push({
         path, name: path.replaceAll("/", "_"), kind: def.kind, method: destructive ? "DELETE" : def.kind === "query" ? "GET" : "POST",
@@ -66,9 +64,7 @@ export function extractExposedOperations(modules: Record<string, Record<string, 
 
 export function buildPlatformSpec(options: { operations: readonly PlatformOperation[]; project?: ProjectConfigInput; cliPkg?: CliPackageInput | null; hasCli: boolean }): PlatformSpec {
   const name = options.project?.name?.trim() || "App", version = options.project?.version?.trim() || "1.0.0", pkg = options.cliPkg ?? {};
-  const bin = typeof pkg.bin === "string"
-    ? pkg.name?.replace(/^@[^/]+\//, "") || options.project?.scheme || "app"
-    : (pkg.bin && Object.keys(pkg.bin)[0]) || options.project?.scheme || "app";
+  const bin = (typeof pkg.bin === "string" ? pkg.name?.replace(/^@[^/]+\//, "") : pkg.bin && Object.keys(pkg.bin)[0]) || options.project?.scheme || "app";
   const scheme = options.project?.scheme?.trim() || bin;
   return {
     version: 1, app: { name, version, scheme },
@@ -103,9 +99,8 @@ function fmt(s: JsonSchema): string {
   if (s.type === "array") return `${fmt(s.items ?? {})}[]`;
   if (isRec(s)) return `Record<string, ${fmt(s.additionalProperties)}>`;
   if (isObj(s)) {
-    const discs = discriminators(s);
+    const discs = discriminators(s), keys = Object.keys(s.properties ?? {});
     if (discs.length) return `{ ${discs.map(([k, val]) => `${k}: ${JSON.stringify(val)}`).join(", ")}, ... }`;
-    const keys = Object.keys(s.properties ?? {});
     return keys.length ? `{ ${keys.slice(0, 3).join(", ")}${keys.length > 3 ? ", ..." : ""} }` : "{}";
   }
   return s.type ?? "unknown";
@@ -114,8 +109,7 @@ function fmt(s: JsonSchema): string {
 function matchObjectVariant(target: JsonSchema, candidates: readonly JsonSchema[]): { schema: JsonSchema; pathSuffix: string } | null {
   const objs = isObj(target) ? candidates.filter(isObj) : [];
   if (!objs.length) return null;
-  const discs = discriminators(target);
-  const pathSuffix = discs.length ? `[${discs.map(([k, val]) => `${k}=${JSON.stringify(val)}`).join(",")}]` : "";
+  const discs = discriminators(target), pathSuffix = discs.length ? `[${discs.map(([k, val]) => `${k}=${JSON.stringify(val)}`).join(",")}]` : "";
   for (const cand of discs.length ? objs : []) {
     const cMap = new Map(discriminators(cand)), shared = discs.filter(([k]) => cMap.has(k));
     if (shared.length && shared.every(([k, val]) => eq(cMap.get(k), val))) return { schema: cand, pathSuffix };
@@ -126,34 +120,29 @@ function matchObjectVariant(target: JsonSchema, candidates: readonly JsonSchema[
 type Diff = { path: string; message: string };
 
 function diffSchema(prev: JsonSchema, next: JsonSchema, dir: "in" | "out", path: string): Diff[] {
-  const [sub, sup] = dir === "in" ? [prev, next] : [next, prev];
-  const order = (a: JsonSchema, b: JsonSchema): [JsonSchema, JsonSchema] => (dir === "in" ? [a, b] : [b, a]);
-  const typeDiff = (verb = "changed"): Diff[] => [{ path, message: `${verb} ${dir === "in" ? "argument" : "return"} type from ${fmt(prev)} to ${fmt(next)}` }];
-  const litMsg = (val: unknown) => (dir === "in" ? `removed allowed value ${JSON.stringify(val)}` : `added return enum value ${JSON.stringify(val)}`);
+  const isIn = dir === "in", [sub, sup] = isIn ? [prev, next] : [next, prev];
+  const order = (a: JsonSchema, b: JsonSchema): [JsonSchema, JsonSchema] => (isIn ? [a, b] : [b, a]);
+  const typeDiff = (verb = "changed"): Diff[] => [{ path, message: `${verb} ${isIn ? "argument" : "return"} type from ${fmt(prev)} to ${fmt(next)}` }];
+  const litMsg = (val: unknown) => (isIn ? `removed allowed value ${JSON.stringify(val)}` : `added return enum value ${JSON.stringify(val)}`);
 
   if (isAny(sup)) return [];
-  if (isAny(sub)) return typeDiff(dir === "in" ? "narrowed" : "widened");
+  if (isAny(sub)) return typeDiff(isIn ? "narrowed" : "widened");
 
-  if (Array.isArray(sub.anyOf) || (Array.isArray(sup.anyOf) && Array.isArray(sub.enum))) {
-    const supMembers = flatten(sup);
-    return flatten(sub).flatMap((m) => {
+  if (Array.isArray(sub.anyOf) || Array.isArray(sup.anyOf)) {
+    const supMembers = flatten(sup), subMembers = Array.isArray(sub.anyOf) || Array.isArray(sub.enum) ? flatten(sub) : [sub];
+    const single = subMembers.length === 1 && !Array.isArray(sub.anyOf) && !Array.isArray(sub.enum);
+    return subMembers.flatMap((m) => {
       if (supMembers.some((c) => diffSchema(...order(m, c), dir, path).length === 0)) return [];
       const matched = matchObjectVariant(m, supMembers);
       if (matched) return diffSchema(...order(m, matched.schema), dir, `${path}${matched.pathSuffix}`);
-      return [{ path, message: m.const !== undefined ? litMsg(m.const) : dir === "in" ? `removed union variant ${fmt(m)}` : `added return union variant ${fmt(m)}` }];
+      return single ? typeDiff() : [{ path, message: m.const !== undefined ? litMsg(m.const) : `${isIn ? "removed" : "added return"} union variant ${fmt(m)}` }];
     });
-  }
-  if (Array.isArray(sup.anyOf)) {
-    const supMembers = flatten(sup);
-    if (supMembers.some((c) => diffSchema(...order(sub, c), dir, path).length === 0)) return [];
-    const matched = matchObjectVariant(sub, supMembers);
-    return matched ? diffSchema(...order(sub, matched.schema), dir, `${path}${matched.pathSuffix}`) : typeDiff();
   }
 
   const subLits = literals(sub), supLits = literals(sup);
   if (subLits && supLits) return subLits.filter((val) => !supLits.some((c) => eq(val, c))).map((val) => ({ path, message: litMsg(val) }));
   if (subLits) return subLits.every((val) => matchesPrimitive(val, sup)) ? [] : typeDiff();
-  if (supLits) return typeDiff(dir === "in" ? "narrowed" : "widened");
+  if (supLits) return typeDiff(isIn ? "narrowed" : "widened");
   if (prev.type === "string" && next.type === "string") { const [a, b] = [strKind(sub), strKind(sup)]; return a === b || (a.startsWith("id:") && b === "string") ? [] : typeDiff(); }
   if (prev.type === "array" && next.type === "array") return diffSchema(prev.items ?? {}, next.items ?? {}, dir, `${path}[]`);
 
@@ -162,12 +151,12 @@ function diffSchema(prev: JsonSchema, next: JsonSchema, dir: "in" | "out", path:
     const prevReq = new Set(prev.required ?? []), nextReq = new Set(next.required ?? []), diffs: Diff[] = [];
     for (const [k, prevProp] of Object.entries(prevProps)) {
       const fp = `${path}.${k}`;
-      if (!Object.hasOwn(nextProps, k)) { diffs.push({ path: fp, message: `removed ${dir === "in" ? "argument" : "return field"} "${k}"` }); continue; }
-      if (dir === "in" && !prevReq.has(k) && nextReq.has(k)) diffs.push({ path: fp, message: `argument "${k}" changed from optional to required` });
-      if (dir === "out" && prevReq.has(k) && !nextReq.has(k)) diffs.push({ path: fp, message: `return field "${k}" changed from required to optional` });
+      if (!Object.hasOwn(nextProps, k)) { diffs.push({ path: fp, message: `removed ${isIn ? "argument" : "return field"} "${k}"` }); continue; }
+      if (isIn && !prevReq.has(k) && nextReq.has(k)) diffs.push({ path: fp, message: `argument "${k}" changed from optional to required` });
+      if (!isIn && prevReq.has(k) && !nextReq.has(k)) diffs.push({ path: fp, message: `return field "${k}" changed from required to optional` });
       diffs.push(...diffSchema(prevProp, nextProps[k]!, dir, fp));
     }
-    if (dir === "in") for (const k of Object.keys(nextProps)) if (!Object.hasOwn(prevProps, k) && nextReq.has(k)) diffs.push({ path: `${path}.${k}`, message: `added required argument "${k}"` });
+    if (isIn) for (const k of Object.keys(nextProps)) if (!Object.hasOwn(prevProps, k) && nextReq.has(k)) diffs.push({ path: `${path}.${k}`, message: `added required argument "${k}"` });
     return diffs;
   }
   if (isRec(prev) && isRec(next)) return diffSchema(prev.additionalProperties, next.additionalProperties, dir, `${path}[*]`);
@@ -177,14 +166,15 @@ function diffSchema(prev: JsonSchema, next: JsonSchema, dir: "in" | "out", path:
 
 export function detectBreakingChanges(baseline: Pick<PlatformContract, "operations">, next: Pick<PlatformContract, "operations">, hasCli = false): BreakingChange[] {
   const nextByPath = new Map(next.operations.map((op) => [op.path, op])), changes: BreakingChange[] = [];
+  const apiTargets = hasCli ? ["api", "cli"] : ["api"];
   for (const prev of baseline.operations) {
-    const platforms = [...(prev.platforms.api ? ["api"] : []), ...(prev.platforms.mcp ? ["mcp"] : []), ...(prev.platforms.api && hasCli ? ["cli"] : [])];
+    const platforms = [...(prev.platforms.api ? apiTargets : []), ...(prev.platforms.mcp ? ["mcp"] : [])];
     const add = (path: string, message: string, target = platforms) => changes.push({ operation: prev.path, platforms: target, path, message });
     const curr = nextByPath.get(prev.path);
     if (!curr) { add("", `operation removed or unexposed (was on ${platforms.join(", ")})`); continue; }
-    if (prev.platforms.api && !curr.platforms.api) add("", hasCli ? "removed from HTTP API and CLI" : "removed from HTTP API", hasCli ? ["api", "cli"] : ["api"]);
+    if (prev.platforms.api && !curr.platforms.api) add("", hasCli ? "removed from HTTP API and CLI" : "removed from HTTP API", apiTargets);
     if (prev.platforms.mcp && !curr.platforms.mcp) add("", "removed from MCP", ["mcp"]);
-    if (prev.platforms.api && curr.platforms.api && prev.method !== curr.method) add("", `HTTP method changed from ${prev.method} to ${curr.method}`, hasCli ? ["api", "cli"] : ["api"]);
+    if (prev.platforms.api && curr.platforms.api && prev.method !== curr.method) add("", `HTTP method changed from ${prev.method} to ${curr.method}`, apiTargets);
     if (!prev.destructive && curr.destructive) add("", hasCli ? "marked destructive (now requires `--yes` in CLI)" : "marked destructive");
     if ((prev.kind === "query") !== (curr.kind === "query")) add("", `operation kind changed from ${prev.kind} to ${curr.kind}`);
     for (const d of diffSchema(prev.inputSchema, curr.inputSchema, "in", "input")) add(d.path, d.message);
@@ -195,22 +185,17 @@ export function detectBreakingChanges(baseline: Pick<PlatformContract, "operatio
 
 export function formatBreakingReport(changes: readonly BreakingChange[], override: boolean): string {
   const count = `${changes.length} issue${changes.length === 1 ? "" : "s"}`;
-  if (override) {
-    return [`⚠ Overriding ${count} in exposed platform operations (updating packages/backend/${PLATFORM_SPEC_FILE}):`, ...changes.map((c) => `  • ${c.operation}: ${c.path ? `${c.path}: ` : ""}${c.message}`)].join("\n");
-  }
+  if (override) return [`⚠ Overriding ${count} in exposed platform operations (updating packages/backend/${PLATFORM_SPEC_FILE}):`, ...changes.map((c) => `  • ${c.operation}: ${c.path ? `${c.path}: ` : ""}${c.message}`)].join("\n");
   const grouped = new Map<string, BreakingChange[]>();
   for (const c of changes) grouped.set(c.operation, [...(grouped.get(c.operation) ?? []), c]);
-  const lines = ["", `✖ Breaking changes detected in exposed platform operations (${count}):`, ""];
-  for (const [op, items] of grouped) {
-    lines.push(`  • ${op} [${[...new Set(items.flatMap((i) => i.platforms))].join(", ")}]`, ...items.map((i) => `    - ${i.path ? `${i.path}: ` : ""}${i.message}`), "");
-  }
-  lines.push(
+  return [
+    "", `✖ Breaking changes detected in exposed platform operations (${count}):`, "",
+    ...[...grouped].flatMap(([op, items]) => [`  • ${op} [${[...new Set(items.flatMap((i) => i.platforms))].join(", ")}]`, ...items.map((i) => `    - ${i.path ? `${i.path}: ` : ""}${i.message}`), ""]),
     "Action required:",
     "  1. Prefer a backwards-compatible change (keep existing fields/arguments, add new arguments as optional).",
     "  2. If you are an agent: STOP and evaluate impact or ask the user before overriding.",
     `  3. To override and update packages/backend/${PLATFORM_SPEC_FILE}, re-run with:`,
     "     bun run --cwd packages/backend generate:platforms --allow-breaking",
     "     (or ALLOW_BREAKING_CHANGES=1 bun run --cwd packages/backend generate:platforms)", "",
-  );
-  return lines.join("\n");
+  ].join("\n");
 }

@@ -256,7 +256,7 @@ describe("plan-release regressions & fixes", () => {
     }
   });
 
-  test("H25/H32: web-only changes skip mobile/macos and macOS batches shared frontend", async () => {
+  test("web-only changes skip mobile/macos and macOS batches shared frontend", async () => {
     const repo = makeRepo({
       "disposabl.json": JSON.stringify(baseProject, null, 2),
       "apps/app/routes/index.tsx": "export default () => 1\n",

@@ -1,23 +1,11 @@
 import type { ReactNode } from 'react'
 import { Button } from '../../ui'
+import { AlertBanner } from '../../ui/_shared'
 import type { AuthApi } from '../client'
 import { useAccount } from '../hooks'
 
-export function AuthAlert({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="m-0 rounded-lg border border-destructive/25 bg-destructive/10 px-3 py-2 text-xs leading-relaxed text-destructive">
-      {children}
-    </p>
-  )
-}
-
-export function AuthStatus({ children }: { children: ReactNode }) {
-  return (
-    <p role="status" className="m-0 rounded-lg border border-border bg-muted px-3 py-2 text-xs leading-relaxed text-foreground">
-      {children}
-    </p>
-  )
-}
+export const AuthAlert = ({ children }: { children: ReactNode }) => <AlertBanner tone="destructive">{children}</AlertBanner>
+export const AuthStatus = ({ children }: { children: ReactNode }) => <AlertBanner tone="status">{children}</AlertBanner>
 
 export function AccountActions({ api, onSignedOut }: { api: AuthApi; onSignedOut: () => void }) {
   const state = useAccount(api)
@@ -38,9 +26,7 @@ export function SessionActions({ state, onSignedOut, children }: { state: Return
         </p>
         <div className="flex gap-2">
           <Button variant="outline" className="flex-1" disabled={state.pending} onClick={state.cancelDeleteAccount}>Cancel</Button>
-          <Button variant="destructive" className="flex-1" disabled={state.pending} onClick={() => void state.deleteAccount(onSignedOut)}>
-            {state.deletingAccount ? 'Deleting…' : 'Delete account'}
-          </Button>
+          <Button variant="destructive" className="flex-1" disabled={state.pending} onClick={() => void state.deleteAccount(onSignedOut)}>{state.deletingAccount ? 'Deleting…' : 'Delete account'}</Button>
         </div>
       </div>
     )
@@ -52,9 +38,7 @@ export function SessionActions({ state, onSignedOut, children }: { state: Return
         {state.pending && !state.deletingAccount ? 'Signing out…' : 'Sign out'}
       </Button>
       {state.canDeleteAccount && (
-        <Button variant="ghost" size="sm" className="w-full text-destructive hover:text-destructive" disabled={state.pending} onClick={state.startDeleteAccount}>
-          Delete account
-        </Button>
+        <Button variant="ghost" size="sm" className="w-full text-destructive hover:text-destructive" disabled={state.pending} onClick={state.startDeleteAccount}>Delete account</Button>
       )}
     </div>
   )

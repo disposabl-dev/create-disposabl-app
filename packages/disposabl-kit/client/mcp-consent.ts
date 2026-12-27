@@ -14,16 +14,13 @@ function resolveOAuthRedirectUrl(redirectUrl: string): string {
       url.searchParams.set('iss', window.location.origin)
       return url.toString()
     }
-  } catch { /* leave non-standard redirect URLs untouched */ }
+  } catch { /* leave untouched */ }
   return redirectUrl
 }
 
 export function useMcpConsent({ api, requestId }: { api: McpConsentApi; requestId: string }) {
-  const request = useQuery(api.getAuthRequest, { requestId })
-  const authorize = useAction(api.authorize)
-  const { isAuthenticated, isLoading } = useConvexAuth()
+  const request = useQuery(api.getAuthRequest, { requestId }), authorize = useAction(api.authorize), { isAuthenticated, isLoading } = useConvexAuth()
   const [submission, setSubmission] = useState<'idle' | 'pending' | 'failed' | 'complete'>('idle')
-
   async function decide(approve: boolean, userCode?: string) {
     setSubmission('pending')
     try {
@@ -32,22 +29,10 @@ export function useMcpConsent({ api, requestId }: { api: McpConsentApi; requestI
       window.location.assign(resolveOAuthRedirectUrl(redirectUrl))
     } catch { setSubmission('failed') }
   }
-
-  const status: McpConsentStatus =
-    submission === 'complete' ? 'complete'
-      : submission === 'pending' ? 'submitting'
-        : request === undefined ? 'loading'
-          : !request || request.status !== 'pending' ? 'expired'
-            : isLoading ? 'loading'
-              : !isAuthenticated ? 'signed-out' : 'ready'
-
+  const status: McpConsentStatus = submission === 'complete' ? 'complete' : submission === 'pending' ? 'submitting' : request === undefined ? 'loading' : !request || request.status !== 'pending' ? 'expired' : isLoading ? 'loading' : !isAuthenticated ? 'signed-out' : 'ready'
   return {
-    status,
-    clientName: request?.clientName || 'This app',
-    scopes: request?.scopes.map((s) => s.description || s.name) ?? [],
-    userCode: request?.userCode,
+    status, clientName: request?.clientName || 'This app', scopes: request?.scopes.map((s) => s.description || s.name) ?? [], userCode: request?.userCode,
     error: submission === 'failed' ? 'Couldn’t complete this request. Try again.' : undefined,
-    approve: (confirmedCode?: string) => decide(true, confirmedCode),
-    deny: () => decide(false),
+    approve: (confirmedCode?: string) => decide(true, confirmedCode), deny: () => decide(false),
   }
 }

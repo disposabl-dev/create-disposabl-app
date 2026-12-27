@@ -11,23 +11,15 @@ export const MCP_APP_LEGACY_URI_KEY = "ui/resourceUri";
 export const MCP_APP_ASSET_PREFIX = "/_mcp-apps/";
 export const GATEWAY_ORIGIN_HEADER = "x-disposabl-origin";
 export const GATEWAY_ORIGIN_SIG_HEADER = "x-disposabl-origin-sig";
-export const GATEWAY_ORIGIN_PUBLIC_KEY =
-  "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8Hb3ik1tmOcAtI4TlNMXNpncQStV2KcHfc42SwTMRltJ058Dj94B4+Mct4f8A7wMBY/zOXFLJJDpIMb5iK8WyA==";
+export const GATEWAY_ORIGIN_PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8Hb3ik1tmOcAtI4TlNMXNpncQStV2KcHfc42SwTMRltJ058Dj94B4+Mct4f8A7wMBY/zOXFLJJDpIMb5iK8WyA==";
 
 const META_PREFIX = "io.modelcontextprotocol/";
 const TARGET_PATH_RE = /^[a-z0-9][a-z0-9/_-]*$/i;
 const CONVEX_SITE_OR_CLOUD_RE = /\.(?:convex\.site|convex\.cloud)$/i;
-const PUBLIC_OAUTH_CORS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version",
-};
+const PUBLIC_OAUTH_CORS: Record<string, string> = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version" };
 
 export type ResolvedMcpUiToolMeta = { resourceUri: string; visibility?: Array<"model" | "app"> };
-export type ResolvedMcpUiResource = {
-  name: string; target: string; exportName?: string; primaryTool: string; uri: string;
-  assetPath: string; title: string; description: string; scopes: string[]; csp?: McpUiCsp; prefersBorder?: boolean;
-};
+export type ResolvedMcpUiResource = { name: string; target: string; exportName?: string; primaryTool: string; uri: string; assetPath: string; title: string; description: string; scopes: string[]; csp?: McpUiCsp; prefersBorder?: boolean };
 export type McpUiHtmlLoader = (ctx: ToolCtx, resource: ResolvedMcpUiResource) => Promise<string | null>;
 
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "app";
@@ -35,19 +27,14 @@ const humanize = (s: string) => s.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) =>
 const toKebab = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2").replace(/_+/g, "-").toLowerCase();
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isId = (v: unknown): v is string | number => typeof v === "string" || typeof v === "number";
-const isResourceMethod = (v: unknown): v is Record<string, unknown> =>
-  isObj(v) && v.jsonrpc === "2.0" && (v.method === "resources/list" || v.method === "resources/read");
+const isResourceMethod = (v: unknown): v is Record<string, unknown> => isObj(v) && v.jsonrpc === "2.0" && (v.method === "resources/list" || v.method === "resources/read");
 const metaOf = (msg: Record<string, unknown>) => (isObj(msg.params) && isObj(msg.params._meta) ? msg.params._meta : undefined);
-const jsonRes = (body: unknown, status: number, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
-const rpcErr = (id: unknown, code: number, message: string, status = 400) =>
-  jsonRes({ jsonrpc: "2.0", id: isId(id) ? id : null, error: { code, message } }, status);
+const jsonRes = (body: unknown, status: number, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+const rpcErr = (id: unknown, code: number, message: string, status = 400) => jsonRes({ jsonrpc: "2.0", id: isId(id) ? id : null, error: { code, message } }, status);
 
 export function normalizeUiTarget(raw: string): { slug: string; target: string } {
   const target = raw.trim().replace(/^\.\//, "").replace(/^\/+|\/+$/g, "").replace(/(\.web)?\.(tsx|ts|jsx|js|html)$/i, "");
-  if (!target || target.includes("..") || !TARGET_PATH_RE.test(target)) {
-    throw new Error(`Invalid MCP App UI target "${raw}". Use a relative component path under apps/app/ (e.g. "components/apps/AppsListView").`);
-  }
+  if (!target || target.includes("..") || !TARGET_PATH_RE.test(target)) throw new Error(`Invalid MCP App UI target "${raw}". Use a relative component path under apps/app/ (e.g. "components/apps/AppsListView").`);
   const deduped: string[] = [];
   for (const part of target.replace(/^components\//i, "").split("/").filter(Boolean).map(toKebab)) {
     const prev = deduped.at(-1);
@@ -68,19 +55,12 @@ function mergeCsp(a?: McpUiCsp, b?: McpUiCsp): McpUiCsp | undefined {
   return out;
 }
 
-export function buildMcpAppRegistry(
-  serverName: string,
-  bindings: ReadonlyArray<{ toolName: string; scope: string; description: string; ui: string | McpUiMeta }>,
-) {
-  const host = slugify(serverName);
-  const toolMeta = new Map<string, ResolvedMcpUiToolMeta>();
-  const resources = new Map<string, ResolvedMcpUiResource>();
+export function buildMcpAppRegistry(serverName: string, bindings: ReadonlyArray<{ toolName: string; scope: string; description: string; ui: string | McpUiMeta }>) {
+  const host = slugify(serverName), toolMeta = new Map<string, ResolvedMcpUiToolMeta>(), resources = new Map<string, ResolvedMcpUiResource>();
   for (const b of bindings) {
-    const cfg: McpUiMeta = typeof b.ui === "string" ? { component: b.ui } : b.ui;
-    const rawTarget = cfg.component ?? cfg.resource;
+    const cfg: McpUiMeta = typeof b.ui === "string" ? { component: b.ui } : b.ui, rawTarget = cfg.component ?? cfg.resource;
     if (!rawTarget) throw new Error(`MCP tool "${b.toolName}" has ui metadata without a component path.`);
-    const { slug: name, target } = normalizeUiTarget(rawTarget);
-    const uri = `ui://${host}/${name}.html`;
+    const { slug: name, target } = normalizeUiTarget(rawTarget), uri = `ui://${host}/${name}.html`;
     toolMeta.set(b.toolName, { resourceUri: uri, ...(cfg.visibility?.length ? { visibility: cfg.visibility } : {}) });
     const existing = resources.get(uri);
     if (existing) {
@@ -92,9 +72,8 @@ export function buildMcpAppRegistry(
       if (cfg.prefersBorder !== undefined) existing.prefersBorder = cfg.prefersBorder;
     } else {
       resources.set(uri, {
-        name, target, ...(cfg.export ? { exportName: cfg.export } : {}), primaryTool: b.toolName,
-        uri, assetPath: `${MCP_APP_ASSET_PREFIX}${name}.html`, title: cfg.title ?? humanize(name),
-        description: cfg.description ?? b.description, scopes: [b.scope],
+        name, target, ...(cfg.export ? { exportName: cfg.export } : {}), primaryTool: b.toolName, uri, assetPath: `${MCP_APP_ASSET_PREFIX}${name}.html`,
+        title: cfg.title ?? humanize(name), description: cfg.description ?? b.description, scopes: [b.scope],
         ...(cfg.csp ? { csp: cfg.csp } : {}), ...(cfg.prefersBorder !== undefined ? { prefersBorder: cfg.prefersBorder } : {}),
       });
     }
@@ -107,36 +86,34 @@ export function createStaticHostingUiLoader(hosting: StaticHostingLike): McpUiHt
   return (ctx, resource) => assets.readText(ctx, resource.assetPath);
 }
 
-function decodeHeaderValue(value: string | null): string | null {
+const decodeHeaderValue = (value: string | null) => {
   const m = value?.match(/^=\?base64\?(.*)\?=$/);
   if (!m) return value;
   try { return decodeBase64Utf8(m[1], true); } catch { return null; }
-}
+};
 
 function applyMcpCors(server: McpServer, request: Request, response: Response): Response {
   const origin = request.headers.get("Origin");
   if (origin && server.options.allowedOrigins?.includes(origin)) {
-    response.headers.set("Access-Control-Allow-Origin", origin);
-    response.headers.set("Vary", "Origin");
-    response.headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
-    response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Last-Event-ID");
-    response.headers.set("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id");
+    for (const [k, v] of [
+      ["Access-Control-Allow-Origin", origin], ["Vary", "Origin"], ["Access-Control-Allow-Methods", "POST, OPTIONS"],
+      ["Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Last-Event-ID"],
+      ["Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id"],
+    ]) response.headers.set(k, v);
   }
   return response;
 }
 
 function unauthorizedResponse(server: McpServer, request: Request): Response {
   const hasAuth = Boolean(request.headers.get("Authorization"));
-  const resourceMetadataUrl = `${server.siteUrl}/.well-known/oauth-protected-resource${server.path}`;
-  const authServerMetadataUrl = `${server.siteUrl}/.well-known/oauth-authorization-server`;
+  const resourceMetadataUrl = `${server.siteUrl}/.well-known/oauth-protected-resource${server.path}`, authServerMetadataUrl = `${server.siteUrl}/.well-known/oauth-authorization-server`;
   const params = [`resource_metadata="${resourceMetadataUrl}"`, ...(hasAuth ? ['error="invalid_token"'] : [])];
   return applyMcpCors(server, request, jsonRes({
     error: hasAuth ? "invalid_token" : "unauthorized",
     error_description: hasAuth
       ? `Access token is invalid or expired. Re-authenticate via OAuth using ${resourceMetadataUrl} or manage connections at ${server.options.consentUrl}.`
       : `Authentication required. Connect via OAuth using ${resourceMetadataUrl} (authorization server: ${authServerMetadataUrl}, consent page: ${server.options.consentUrl}).`,
-    resource_metadata: resourceMetadataUrl,
-    authorization_server: authServerMetadataUrl,
+    resource_metadata: resourceMetadataUrl, authorization_server: authServerMetadataUrl,
   }, 401, { "WWW-Authenticate": `Bearer ${params.join(", ")}` }));
 }
 
@@ -151,8 +128,7 @@ function enrichRpcPayload(payload: unknown, methodsById: Map<string | number, st
   if (!isObj(payload) || !isObj(payload.result)) return payload;
   const method = isId(payload.id) ? methodsById.get(payload.id) : undefined;
   if (method === "initialize" || method === "server/discover") {
-    const caps = isObj(payload.result.capabilities) ? payload.result.capabilities : {};
-    const extensions = isObj(caps.extensions) ? caps.extensions : {};
+    const caps = isObj(payload.result.capabilities) ? payload.result.capabilities : {}, extensions = isObj(caps.extensions) ? caps.extensions : {};
     return { ...payload, result: { ...payload.result, capabilities: { ...caps, resources: { listChanged: false }, extensions: { ...extensions, [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } } } } };
   }
   if (method === "tools/list" && Array.isArray(payload.result.tools)) {
@@ -162,9 +138,7 @@ function enrichRpcPayload(payload: unknown, methodsById: Map<string | number, st
         ...payload.result,
         tools: payload.result.tools.map((entry) => {
           const ui = isObj(entry) && typeof entry.name === "string" ? toolMeta.get(entry.name) : undefined;
-          return ui
-            ? { ...entry, _meta: { ...(isObj(entry._meta) ? entry._meta : {}), [MCP_APP_LEGACY_URI_KEY]: ui.resourceUri, ui: { resourceUri: ui.resourceUri, ...(ui.visibility ? { visibility: ui.visibility } : {}) } } }
-            : entry;
+          return ui ? { ...entry, _meta: { ...(isObj(entry._meta) ? entry._meta : {}), [MCP_APP_LEGACY_URI_KEY]: ui.resourceUri, ui: { resourceUri: ui.resourceUri, ...(ui.visibility ? { visibility: ui.visibility } : {}) } } } : entry;
         }),
       },
     };
@@ -174,22 +148,17 @@ function enrichRpcPayload(payload: unknown, methodsById: Map<string | number, st
 
 const publicKeyCache = boundedCache<string, Promise<CryptoKey>>(16);
 const getGatewayVerifyKey = (spkiBase64: string) =>
-  publicKeyCache.get(spkiBase64) ??
-  publicKeyCache.set(spkiBase64, crypto.subtle.importKey("spki", decodeBase64(spkiBase64), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]));
+  publicKeyCache.get(spkiBase64) ?? publicKeyCache.set(spkiBase64, crypto.subtle.importKey("spki", decodeBase64(spkiBase64), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]));
 
 export async function verifyGatewayOrigin(request: Request, publicKeyBase64 = GATEWAY_ORIGIN_PUBLIC_KEY): Promise<string | null> {
-  const claimedRaw = request.headers.get(GATEWAY_ORIGIN_HEADER)?.trim();
-  const sigRaw = request.headers.get(GATEWAY_ORIGIN_SIG_HEADER)?.trim();
+  const claimedRaw = request.headers.get(GATEWAY_ORIGIN_HEADER)?.trim(), sigRaw = request.headers.get(GATEWAY_ORIGIN_SIG_HEADER)?.trim();
   if (!claimedRaw || !sigRaw) return null;
   let claimed: URL, upstreamOrigin: string;
   try { claimed = new URL(claimedRaw); upstreamOrigin = new URL(request.url).origin; } catch { return null; }
-  if (claimed.protocol !== "https:" || claimed.origin !== claimedRaw || CONVEX_SITE_OR_CLOUD_RE.test(claimed.hostname)) return null;
-  const sig = decodeBase64Url(sigRaw);
+  const sig = claimed.protocol === "https:" && claimed.origin === claimedRaw && !CONVEX_SITE_OR_CLOUD_RE.test(claimed.hostname) ? decodeBase64Url(sigRaw) : null;
   if (!sig) return null;
-  try {
-    const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, await getGatewayVerifyKey(publicKeyBase64), sig, enc.encode(`${upstreamOrigin}\n${claimed.origin}`));
-    return ok ? claimed.origin : null;
-  } catch { return null; }
+  try { return (await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, await getGatewayVerifyKey(publicKeyBase64), sig, enc.encode(`${upstreamOrigin}\n${claimed.origin}`))) ? claimed.origin : null; }
+  catch { return null; }
 }
 
 type HttpActionInvoker = (request: Request) => Promise<Response>;
@@ -212,81 +181,54 @@ function getServerRouteInvoker(activeServer: McpServer, method: string, path: st
 
 const collectMethods = (items: unknown[], filter?: (m: string) => boolean) => {
   const map = new Map<string | number, string>();
-  for (const msg of items) {
-    if (isObj(msg) && typeof msg.method === "string" && isId(msg.id) && (!filter || filter(msg.method))) map.set(msg.id, msg.method);
-  }
+  for (const msg of items) if (isObj(msg) && typeof msg.method === "string" && isId(msg.id) && (!filter || filter(msg.method))) map.set(msg.id, msg.method);
   return map;
 };
 
 export function registerMcpRoutesWithApps(
-  http: HttpRouter,
-  server: McpServer,
-  config: {
-    toolMeta: Map<string, ResolvedMcpUiToolMeta>;
-    resources: Map<string, ResolvedMcpUiResource>;
-    readHtml?: McpUiHtmlLoader;
-    resolveServer?: (request: Request) => Promise<McpServer>;
-  },
+  http: HttpRouter, server: McpServer,
+  config: { toolMeta: Map<string, ResolvedMcpUiToolMeta>; resources: Map<string, ResolvedMcpUiResource>; readHtml?: McpUiHtmlLoader; resolveServer?: (request: Request) => Promise<McpServer> },
 ) {
-  const hasApps = config.resources.size > 0;
-  const resolveServer = config.resolveServer ?? (async () => server);
+  const hasApps = config.resources.size > 0, resolveServer = config.resolveServer ?? (async () => server);
   const serverInfo = { name: server.options.name, version: server.options.version, ...(server.options.title ? { title: server.options.title } : {}) };
 
-  const handleResourceRequest = async (
-    ctx: ToolCtx, activeServer: McpServer, request: Request, body: Record<string, unknown>, user: McpUser, isModern: boolean,
-  ): Promise<Response> => {
+  const handleResourceRequest = async (ctx: ToolCtx, activeServer: McpServer, request: Request, body: Record<string, unknown>, user: McpUser, isModern: boolean): Promise<Response> => {
     const method = body.method as string, id = body.id;
     if (id === undefined) return new Response(null, { status: 202 });
     if (!isId(id)) return rpcErr(null, -32600, "Invalid Request");
     const params = isObj(body.params) ? body.params : {};
     if (isModern) {
       const meta = metaOf(body) ?? {}, version = meta[`${META_PREFIX}protocolVersion`];
-      if (typeof version !== "string" || !isObj(meta[`${META_PREFIX}clientCapabilities`])) {
-        return rpcErr(id, -32602, `Missing _meta["${META_PREFIX}protocolVersion"] or _meta["${META_PREFIX}clientCapabilities"]`);
-      }
+      if (typeof version !== "string" || !isObj(meta[`${META_PREFIX}clientCapabilities`])) return rpcErr(id, -32602, `Missing _meta["${META_PREFIX}protocolVersion"] or _meta["${META_PREFIX}clientCapabilities"]`);
       if (!MODERN_PROTOCOL_VERSIONS.includes(version)) return rpcErr(id, -32022, "Unsupported protocol version");
       if (request.headers.get("MCP-Protocol-Version") !== version) return rpcErr(id, -32020, "Header mismatch: MCP-Protocol-Version mismatch");
       if (request.headers.get("Mcp-Method") !== method) return rpcErr(id, -32020, "Header mismatch: Mcp-Method mismatch");
-      if (method === "resources/read" && decodeHeaderValue(request.headers.get("Mcp-Name")) !== params.uri) {
-        return rpcErr(id, -32020, "Header mismatch: Mcp-Name does not match the request body");
-      }
+      if (method === "resources/read" && decodeHeaderValue(request.headers.get("Mcp-Name")) !== params.uri) return rpcErr(id, -32020, "Header mismatch: Mcp-Name does not match the request body");
     }
-    const ok = (value: Record<string, unknown>) =>
-      jsonRes({ jsonrpc: "2.0", id, result: isModern ? { resultType: "complete", ...value, _meta: { [`${META_PREFIX}serverInfo`]: serverInfo } } : value }, 200);
+    const ok = (value: Record<string, unknown>) => jsonRes({ jsonrpc: "2.0", id, result: isModern ? { resultType: "complete", ...value, _meta: { [`${META_PREFIX}serverInfo`]: serverInfo } } : value }, 200);
     if (method === "resources/list") {
-      const resources = [...config.resources.values()]
-        .filter((r) => resourceVisible(r, user))
-        .map((r) => ({ uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME_TYPE, ...(resourceUiMeta(r) ? { _meta: resourceUiMeta(r) } : {}) }));
+      const resources = [...config.resources.values()].filter((r) => resourceVisible(r, user)).map((r) => {
+        const meta = resourceUiMeta(r);
+        return { uri: r.uri, name: r.name, title: r.title, description: r.description, mimeType: MCP_APP_MIME_TYPE, ...(meta ? { _meta: meta } : {}) };
+      });
       return ok(isModern ? { resources, ttlMs: 300_000, cacheScope: "private" } : { resources });
     }
-    const uri = typeof params.uri === "string" ? params.uri : "";
-    const resource = config.resources.get(uri);
+    const uri = typeof params.uri === "string" ? params.uri : "", resource = config.resources.get(uri);
     if (!resource) return rpcErr(id, -32002, `Resource not found: ${uri}`, 200);
-    if (!resourceVisible(resource, user)) {
-      return jsonRes({ error: "insufficient_scope" }, 403, {
-        "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${resource.scopes[0] ?? ""}", resource_metadata="${activeServer.siteUrl}/.well-known/oauth-protected-resource${activeServer.path}"`,
-      });
-    }
+    if (!resourceVisible(resource, user)) return jsonRes({ error: "insufficient_scope" }, 403, { "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${resource.scopes[0] ?? ""}", resource_metadata="${activeServer.siteUrl}/.well-known/oauth-protected-resource${activeServer.path}"` });
     const html = config.readHtml ? await config.readHtml(ctx, resource) : null;
-    if (!html) {
-      return rpcErr(id, -32002, config.readHtml
-        ? `UI bundle not built or deployed yet for ${uri} (${resource.assetPath}).`
-        : `MCP App UI hosting is not configured for ${uri}. Pass \`hosting: components.staticHosting\` to createPlatforms.`, 200);
-    }
+    if (!html) return rpcErr(id, -32002, config.readHtml ? `UI bundle not built or deployed yet for ${uri} (${resource.assetPath}).` : `MCP App UI hosting is not configured for ${uri}. Pass \`hosting: components.staticHosting\` to createPlatforms.`, 200);
     const meta = resourceUiMeta(resource);
     return ok({ contents: [{ uri: resource.uri, mimeType: MCP_APP_MIME_TYPE, text: html, ...(meta ? { _meta: meta } : {}) }] });
   };
 
   const wrappedPostHandler = httpActionGeneric(async (ctx, request) => {
-    const activeServer = await resolveServer(request);
-    const rawBody = await request.text();
+    const activeServer = await resolveServer(request), rawBody = await request.text();
     const forward = async (bodyText = rawBody) => {
       const res = await activeServer.handleMcp(ctx, new Request(request.url, { method: request.method, headers: request.headers, body: bodyText }));
       return res.status === 401 ? unauthorizedResponse(activeServer, request) : res;
     };
-    if (!hasApps || (!rawBody.includes("resources/") && !rawBody.includes("initialize") && !rawBody.includes("server/discover") && !rawBody.includes("tools/list"))) {
-      return forward();
-    }
+    if (!hasApps || (!rawBody.includes("resources/") && !rawBody.includes("initialize") && !rawBody.includes("server/discover") && !rawBody.includes("tools/list"))) return forward();
     let parsed: unknown;
     try { parsed = JSON.parse(rawBody); } catch { return forward(); }
 
@@ -298,12 +240,12 @@ export function registerMcpRoutesWithApps(
       return (await activeServer.authenticate(ctx, request)) ?? unauthorizedResponse(activeServer, request);
     };
 
-    if (Array.isArray(parsed) && parsed.some(isResourceMethod)) {
-      if (headerVersion && headerVersion !== "2025-03-26") return forward();
+    if ((Array.isArray(parsed) && parsed.some(isResourceMethod)) || isResourceMethod(parsed)) {
+      if (Array.isArray(parsed) && headerVersion && headerVersion !== "2025-03-26") return forward();
       const userOrErr = await authResource();
       if (userOrErr instanceof Response) return userOrErr;
-      const nonResource: Array<{ idx: number; item: unknown }> = [];
-      const results = new Map<number, unknown>();
+      if (!Array.isArray(parsed)) return applyMcpCors(activeServer, request, await handleResourceRequest(ctx, activeServer, request, parsed, userOrErr, isModern));
+      const nonResource: Array<{ idx: number; item: unknown }> = [], results = new Map<number, unknown>();
       for (const [idx, item] of parsed.entries()) {
         if (isResourceMethod(item)) {
           const res = await handleResourceRequest(ctx, activeServer, request, item, userOrErr, false);
@@ -311,7 +253,7 @@ export function registerMcpRoutesWithApps(
           if (res.status !== 202) results.set(idx, await res.json());
         } else nonResource.push({ idx, item });
       }
-      if (nonResource.length > 0) {
+      if (nonResource.length) {
         const batchRes = await forward(JSON.stringify(nonResource.map((x) => x.item)));
         if (batchRes.status !== 200) return batchRes;
         const enriched = enrichRpcPayload(await batchRes.json(), collectMethods(nonResource.map((x) => x.item)), config.toolMeta);
@@ -327,44 +269,25 @@ export function registerMcpRoutesWithApps(
       return applyMcpCors(activeServer, request, ordered.length ? jsonRes(ordered, 200) : new Response(null, { status: 202 }));
     }
 
-    if (isResourceMethod(parsed)) {
-      const userOrErr = await authResource();
-      if (userOrErr instanceof Response) return userOrErr;
-      return applyMcpCors(activeServer, request, await handleResourceRequest(ctx, activeServer, request, parsed, userOrErr, isModern));
-    }
-
     const methodsById = collectMethods(Array.isArray(parsed) ? parsed : [parsed], (m) => m === "initialize" || m === "server/discover" || m === "tools/list");
     const response = await forward();
     if (!methodsById.size || response.status !== 200 || !(response.headers.get("Content-Type") ?? "").includes("application/json")) return response;
-    try {
-      return new Response(JSON.stringify(enrichRpcPayload(await response.json(), methodsById, config.toolMeta)), { status: response.status, headers: response.headers });
-    } catch { return response; }
+    try { return new Response(JSON.stringify(enrichRpcPayload(await response.json(), methodsById, config.toolMeta)), { status: response.status, headers: response.headers }); }
+    catch { return response; }
   });
 
   const asmHandler = httpActionGeneric(async (_ctx, req) => jsonRes((await resolveServer(req)).authorizationServerMetadata(), 200, PUBLIC_OAUTH_CORS));
   const prmHandler = httpActionGeneric(async (_ctx, req) => jsonRes((await resolveServer(req)).protectedResourceMetadata(), 200, PUBLIC_OAUTH_CORS));
   const proxyHttp = Object.create(http) as HttpRouter;
   proxyHttp.route = (spec: Parameters<HttpRouter["route"]>[0]) => {
-    if ("path" in spec && spec.path === server.path && spec.method === "POST") {
-      return http.route({ path: spec.path, method: "POST", handler: wrappedPostHandler });
-    }
+    if ("path" in spec && spec.path === server.path && spec.method === "POST") return http.route({ path: spec.path, method: "POST", handler: wrappedPostHandler });
     if ("path" in spec && config.resolveServer) {
       const { path, method } = spec;
-      if (method === "GET" && (path === `/.well-known/oauth-protected-resource${server.path}` || path === "/.well-known/oauth-protected-resource")) {
-        return http.route({ path, method, handler: prmHandler });
-      }
-      if (method === "GET" && path === "/.well-known/oauth-authorization-server") {
-        return http.route({ path, method, handler: asmHandler });
-      }
+      if (method === "GET" && (path === `/.well-known/oauth-protected-resource${server.path}` || path === "/.well-known/oauth-protected-resource")) return http.route({ path, method, handler: prmHandler });
+      if (method === "GET" && path === "/.well-known/oauth-authorization-server") return http.route({ path, method, handler: asmHandler });
       const fallback = (spec.handler as unknown as { invokeHttpAction?: HttpActionInvoker }).invokeHttpAction;
       if (fallback) {
-        return http.route({
-          path, method,
-          handler: httpActionGeneric(async (_ctx, req) => {
-            const active = await resolveServer(req);
-            return (active === server ? fallback : getServerRouteInvoker(active, method, path) ?? fallback)(req);
-          }),
-        });
+        return http.route({ path, method, handler: httpActionGeneric(async (_ctx, req) => { const active = await resolveServer(req); return (active === server ? fallback : getServerRouteInvoker(active, method, path) ?? fallback)(req); }) });
       }
     }
     http.route(spec);

@@ -23,59 +23,37 @@ async function compileGlobalsCss(appDir: string): Promise<string> {
   return source;
 }
 
-function createMcpAppPlugins(opts: { appDir: string; kitDir: string; virtualEntryId?: string; virtualEntryCode?: string }): BunPlugin[] {
-  const shimPath = join(opts.kitDir, "client/one-mcp-shim.web.tsx");
-  const plugins: BunPlugin[] = [
-    { name: "mcp-apps-single-react", setup(b) { b.onResolve({ filter: /^(react|react-dom)(\/.*)?$/ }, ({ path }) => ({ path: Bun.resolveSync(path, opts.appDir) })); } },
-    {
-      name: "mcp-apps-one-shim",
-      setup(b) {
-        b.onResolve({ filter: /^one(\/ui)?$/ }, () => ({ path: shimPath }));
-        b.onResolve({ filter: /^one\/jsx(-dev)?-runtime$/ }, ({ path }) => ({ path: Bun.resolveSync(path.replace(/^one\//, "react/"), opts.appDir) }));
-      },
-    },
+function createMcpAppPlugins({ appDir, kitDir, virtualEntryId: id, virtualEntryCode: code }: { appDir: string; kitDir: string; virtualEntryId?: string; virtualEntryCode?: string }): BunPlugin[] {
+  const shimPath = join(kitDir, "client/one-mcp-shim.web.tsx");
+  return [
+    ...(id && code ? [{ name: "mcp-apps-virtual-entry", setup(b: any) { b.onResolve({ filter: new RegExp(`^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }, () => ({ path: id, namespace: "mcp-app-entry" })); b.onLoad({ filter: /.*/, namespace: "mcp-app-entry" }, () => ({ contents: code, loader: "tsx", resolveDir: appDir })); } }] : []),
+    { name: "mcp-apps-single-react", setup(b) { b.onResolve({ filter: /^(react|react-dom)(\/.*)?$/ }, ({ path }) => ({ path: Bun.resolveSync(path, appDir) })); } },
+    { name: "mcp-apps-one-shim", setup(b) { b.onResolve({ filter: /^one(\/ui)?$/ }, () => ({ path: shimPath })); b.onResolve({ filter: /^one\/jsx(-dev)?-runtime$/ }, ({ path }) => ({ path: Bun.resolveSync(path.replace(/^one\//, "react/"), appDir) })); } },
   ];
-  if (opts.virtualEntryId && opts.virtualEntryCode) {
-    const { virtualEntryId: id, virtualEntryCode: code } = opts;
-    plugins.unshift({
-      name: "mcp-apps-virtual-entry",
-      setup(b) {
-        b.onResolve({ filter: new RegExp(`^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }, () => ({ path: id, namespace: "mcp-app-entry" }));
-        b.onLoad({ filter: /.*/, namespace: "mcp-app-entry" }, () => ({ contents: code, loader: "tsx", resolveDir: opts.appDir }));
-      },
-    });
-  }
-  return plugins;
 }
 
 export type BuiltMcpApp = { name: string; entryPath: string; outputPath: string; bytes: number };
 
 async function discoverAutoSources(appDir: string, refresh: boolean): Promise<ResolvedUiSource[]> {
-  const backendDir = join(findRepoRoot(appDir), "packages/backend");
-  const specPath = join(backendDir, PLATFORM_SPEC_FILE), platformsScript = join(import.meta.dir, "platforms.ts");
+  const backendDir = join(findRepoRoot(appDir), "packages/backend"), specPath = join(backendDir, PLATFORM_SPEC_FILE), platformsScript = join(import.meta.dir, "platforms.ts");
   if (refresh && existsSync(join(backendDir, "convex")) && existsSync(join(backendDir, "package.json")) && existsSync(platformsScript)) {
     const res = Bun.spawnSync([process.execPath, platformsScript], { cwd: backendDir, stdout: "inherit", stderr: "inherit" });
     if (res.exitCode !== 0) throw new Error(`Failed to refresh ${PLATFORM_SPEC_FILE} before building MCP Apps (exit ${res.exitCode}).`);
   }
-  if (existsSync(specPath)) {
-    const { sources, errors } = collectMcpUiSourcesFromSpec(backendDir, JSON.parse(readFileSync(specPath, "utf8")) as PlatformSpec);
-    if (errors.length) throw new Error(errors.join("\n"));
-    return sources;
-  }
-  const platformsPath = join(backendDir, "platforms.generated.ts");
-  if (!existsSync(platformsPath)) return [];
-  const imported = (await import(pathToFileURL(platformsPath).href)) as { default?: Record<string, Record<string, unknown>> };
-  const { sources, errors } = collectMcpUiSources(backendDir, imported.default ?? {});
-  if (errors.length) throw new Error(errors.join("\n"));
-  return sources;
+  const result = existsSync(specPath)
+    ? collectMcpUiSourcesFromSpec(backendDir, JSON.parse(readFileSync(specPath, "utf8")) as PlatformSpec)
+    : existsSync(join(backendDir, "platforms.generated.ts"))
+      ? collectMcpUiSources(backendDir, ((await import(pathToFileURL(join(backendDir, "platforms.generated.ts")).href)) as { default?: Record<string, Record<string, unknown>> }).default ?? {})
+      : null;
+  if (!result) return [];
+  if (result.errors.length) throw new Error(result.errors.join("\n"));
+  return result.sources;
 }
 
 export async function buildMcpApps(options?: { appDir?: string; outDir?: string; refresh?: boolean }): Promise<BuiltMcpApp[]> {
   const appDir = resolve(options?.appDir ?? process.cwd()), kitDir = resolve(import.meta.dir, "..");
   const outDir = resolve(options?.outDir ?? join(appDir, "dist/static/_mcp-apps")), hostModulePath = join(kitDir, "client/mcp-app-host.web.tsx");
-  const targets = new Map<string, ResolvedUiSource>();
-  for (const s of await discoverAutoSources(appDir, options?.refresh ?? true)) targets.set(s.slug, s);
-
+  const targets = new Map<string, ResolvedUiSource>((await discoverAutoSources(appDir, options?.refresh ?? true)).map((s) => [s.slug, s]));
   const customDir = join(appDir, "mcp-apps");
   if (existsSync(customDir)) {
     for (const file of [...CUSTOM_ENTRY_GLOB.scanSync({ cwd: customDir })].sort()) {
@@ -83,7 +61,6 @@ export async function buildMcpApps(options?: { appDir?: string; outDir?: string;
       if (!targets.has(slug)) targets.set(slug, { slug, target: `mcp-apps/${slug}`, filePath: join(customDir, file), mode: "custom-entry", defaultExportHint: slug, primaryTool: slug });
     }
   }
-
   rmSync(outDir, { recursive: true, force: true });
   if (!targets.size) return [];
   mkdirSync(outDir, { recursive: true });
@@ -91,22 +68,17 @@ export async function buildMcpApps(options?: { appDir?: string; outDir?: string;
 
   return Promise.all([...targets.values()].map(async (target) => {
     const title = target.title ?? humanizeTitle(target.slug);
-    let entrypoint = target.filePath, virtualEntryId: string | undefined, virtualEntryCode: string | undefined;
-    if (target.mode === "auto-component") {
-      virtualEntryId = `__mcp_app_entry_${target.slug.replace(/[^a-z0-9]/gi, "_")}.tsx`;
-      entrypoint = virtualEntryId;
-      const exportName = target.exportName ?? target.defaultExportHint;
-      virtualEntryCode = [
-        `import { mountAutoMcpApp } from ${JSON.stringify(hostModulePath)};`,
-        `import * as TargetMod from ${JSON.stringify(target.filePath)};`,
-        `const Component = TargetMod[${JSON.stringify(exportName)}] ?? TargetMod.default ?? Object.values(TargetMod).find((v) => typeof v === "function");`,
-        `if (!Component) throw new Error(${JSON.stringify(`No React component export found in ${target.filePath}`)});`,
-        `mountAutoMcpApp({ Component, appName: ${JSON.stringify(title)}, primaryTool: ${JSON.stringify(target.primaryTool)} });`,
-      ].join("\n");
-    }
+    const virtualEntryId = target.mode === "auto-component" ? `__mcp_app_entry_${target.slug.replace(/[^a-z0-9]/gi, "_")}.tsx` : undefined;
+    const virtualEntryCode = virtualEntryId ? [
+      `import { mountAutoMcpApp } from ${JSON.stringify(hostModulePath)};`,
+      `import * as TargetMod from ${JSON.stringify(target.filePath)};`,
+      `const Component = TargetMod[${JSON.stringify(target.exportName ?? target.defaultExportHint)}] ?? TargetMod.default ?? Object.values(TargetMod).find((v) => typeof v === "function");`,
+      `if (!Component) throw new Error(${JSON.stringify(`No React component export found in ${target.filePath}`)});`,
+      `mountAutoMcpApp({ Component, appName: ${JSON.stringify(title)}, primaryTool: ${JSON.stringify(target.primaryTool)} });`,
+    ].join("\n") : undefined;
 
     const result = await Bun.build({
-      entrypoints: [entrypoint], target: "browser", format: "esm", minify: true, splitting: false, loader: DATAURL_LOADERS,
+      entrypoints: [virtualEntryId ?? target.filePath], target: "browser", format: "esm", minify: true, splitting: false, loader: DATAURL_LOADERS,
       plugins: createMcpAppPlugins({ appDir, kitDir, virtualEntryId, virtualEntryCode }),
       define: { "process.env.NODE_ENV": JSON.stringify("production") },
     });

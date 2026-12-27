@@ -5,7 +5,8 @@ import { useAppScheme, useAppVersion, useExternalLegal, usePurchases, type Schem
 import { AccountActions } from '../auth/ui/AccountActions'
 import type { FeedbackApi } from '../feedback/index'
 import { FeedbackForm } from '../feedback/ui/FeedbackDialog'
-import { Avatar, AvatarFallback, Badge, Button, Card, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger, Separator, Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui'
+import { Badge, Button, Card, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger, Separator, Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui'
+import { AlertBanner, UserBadge } from '../ui/_shared'
 
 const APPEARANCE_LABELS: Record<SchemeSetting, string> = { system: 'System', light: 'Light', dark: 'Dark' }
 
@@ -19,18 +20,10 @@ function SettingsRow({ label, trailing, disabled, onClick }: { label: string; tr
 }
 
 function ProfileCard({ label: accountLabel, signedIn, onOpen }: { label?: string; signedIn?: boolean; onOpen: () => void }) {
-  const label = signedIn ? (accountLabel ?? 'Account') : 'Sign in or create account'
-  const initials = accountLabel ? accountLabel.slice(0, 2).toUpperCase() : '?'
   return (
     <Card className="p-0">
       <Button variant="ghost" className="flex min-h-[72px] w-full items-center justify-between gap-3.5 rounded-xl px-4 py-3 text-left sm:min-h-[72px]" onClick={onOpen}>
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <Avatar><AvatarFallback className="bg-primary font-semibold text-primary-foreground">{initials}</AvatarFallback></Avatar>
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate text-sm font-semibold text-foreground">{label}</span>
-            <span className="text-xs text-muted-foreground">{signedIn ? 'Manage your account' : 'Sync your data across devices'}</span>
-          </div>
-        </div>
+        <UserBadge className="flex-1" label={signedIn ? (accountLabel ?? 'Account') : 'Sign in or create account'} subtitle={signedIn ? 'Manage your account' : 'Sync your data across devices'} initialsSource={accountLabel ?? ''} />
         <span aria-hidden="true" className="text-base text-muted-foreground">›</span>
       </Button>
     </Card>
@@ -42,85 +35,41 @@ function PurchasesSection({ billingEnabled }: { billingEnabled?: boolean }) {
   if (!purchases.enabled) return null
   return (
     <Card className="gap-0 overflow-hidden p-0">
-      <SettingsRow
-        label="Subscription"
-        disabled={purchases.pending}
-        onClick={() => void purchases.manageSubscriptions()}
-        trailing={<div className="flex items-center gap-2"><Badge variant="secondary">{purchases.plan}</Badge><span aria-hidden="true" className="text-muted-foreground">›</span></div>}
-      />
+      <SettingsRow label="Subscription" disabled={purchases.pending} onClick={() => void purchases.manageSubscriptions()} trailing={<div className="flex items-center gap-2"><Badge variant="secondary">{purchases.plan}</Badge><span aria-hidden="true" className="text-muted-foreground">›</span></div>} />
       <Separator />
       <SettingsRow label="Restore purchases" disabled={purchases.pending} onClick={() => void purchases.restore()} />
-      {purchases.notice && (
-        <>
-          <Separator />
-          <p role="status" className="m-0 px-4 py-2.5 text-xs text-muted-foreground">{purchases.notice}</p>
-        </>
-      )}
+      {purchases.notice && <><Separator /><p role="status" className="m-0 px-4 py-2.5 text-xs text-muted-foreground">{purchases.notice}</p></>}
     </Card>
   )
 }
 
 export type SettingsSheetProps = {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  accountLabel?: string
-  api?: AuthApi
-  feedback?: FeedbackApi
-  site?: string
-  signedIn?: boolean
-  /** When true, full payments live in AccountPanel/PaymentsPanel instead of the legacy iOS billing section. */
-  paymentsEnabled?: boolean
-  billingEnabled?: boolean
-  onOpenLogin?: () => void
+  open: boolean; onOpenChange: (open: boolean) => void; accountLabel?: string; api?: AuthApi; feedback?: FeedbackApi; site?: string
+  signedIn?: boolean; /** When true, full payments live in AccountPanel/PaymentsPanel instead of the legacy iOS billing section. */
+  paymentsEnabled?: boolean; billingEnabled?: boolean; onOpenLogin?: () => void
 }
 
 export function SettingsSheet({ open, onOpenChange, api, accountLabel, feedback, site, signedIn, paymentsEnabled = false, billingEnabled, onOpenLogin }: SettingsSheetProps) {
-  const scheme = useAppScheme()
-  const versionText = useAppVersion()
-  const legal = useExternalLegal(site)
-  const authConfig = useAuthClientConfig()
-  const [reporting, setReporting] = useState(false)
-  const [copiedVersion, setCopiedVersion] = useState(false)
-
-  // Apps with full "payments" manage subscriptions in AccountPanel/PaymentsPanel;
-  // only legacy iOS "billing"-only apps mount the StoreKit manage/restore section here.
+  const scheme = useAppScheme(), versionText = useAppVersion(), legal = useExternalLegal(site), authConfig = useAuthClientConfig()
+  const [reporting, setReporting] = useState(false), [copiedVersion, setCopiedVersion] = useState(false)
   const showLegacyPurchases = open && (billingEnabled ?? authConfig.billingEnabled) && !paymentsEnabled
-
-  function handleOpenChange(next: boolean) {
-    if (!next) { setReporting(false); setCopiedVersion(false) }
-    onOpenChange(next)
-  }
+  const handleOpenChange = (next: boolean) => { if (!next) { setReporting(false); setCopiedVersion(false) }; onOpenChange(next) }
 
   return (
     <Sheet open={open} onOpenChange={handleOpenChange} snapPoints={[0.9]}>
       <SheetContent className={`h-[88dvh] bg-muted px-4 pt-3 ${scheme.value === 'dark' ? 'scheme-dark' : 'scheme-light'}`}>
-        <SheetHeader className="px-1">
-          <SheetTitle>{reporting ? 'Report a bug or feedback' : 'Settings'}</SheetTitle>
-        </SheetHeader>
-
+        <SheetHeader className="px-1"><SheetTitle>{reporting ? 'Report a bug or feedback' : 'Settings'}</SheetTitle></SheetHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pb-6">
           {reporting && feedback ? (
             <Card className="p-4"><FeedbackForm api={feedback} onClose={() => setReporting(false)} /></Card>
           ) : (
             <>
-              {legal.error && (
-                <p role="alert" className="m-0 rounded-lg border border-destructive/25 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                  {legal.error}
-                </p>
-              )}
-
-              {api && onOpenLogin && (
-                <ProfileCard label={accountLabel} signedIn={signedIn} onOpen={() => { handleOpenChange(false); setTimeout(onOpenLogin, 120) }} />
-              )}
-
+              {legal.error && <AlertBanner>{legal.error}</AlertBanner>}
+              {api && onOpenLogin && <ProfileCard label={accountLabel} signedIn={signedIn} onOpen={() => { handleOpenChange(false); setTimeout(onOpenLogin, 120) }} />}
               {showLegacyPurchases && <PurchasesSection billingEnabled={billingEnabled} />}
-
               <Card className="gap-0 overflow-hidden p-0">
                 <DropdownMenu>
-                  <DropdownMenuTrigger
-                    className="flex min-h-12 w-full cursor-pointer items-center justify-between border-0 bg-transparent px-4 text-left text-sm font-medium text-foreground hover:bg-accent"
-                    aria-label={`Appearance, ${APPEARANCE_LABELS[scheme.setting]}`}
-                  >
+                  <DropdownMenuTrigger className="flex min-h-12 w-full cursor-pointer items-center justify-between border-0 bg-transparent px-4 text-left text-sm font-medium text-foreground hover:bg-accent" aria-label={`Appearance, ${APPEARANCE_LABELS[scheme.setting]}`}>
                     <span>Appearance</span>
                     <span className="text-sm text-muted-foreground">{APPEARANCE_LABELS[scheme.setting]} ⌵</span>
                   </DropdownMenuTrigger>
@@ -132,15 +81,8 @@ export function SettingsSheet({ open, onOpenChange, api, accountLabel, feedback,
                     </DropdownMenuRadioGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
-
-                {feedback && (
-                  <>
-                    <Separator />
-                    <SettingsRow label="Report bug or feedback" trailing={<span aria-hidden="true" className="text-muted-foreground">›</span>} onClick={() => setReporting(true)} />
-                  </>
-                )}
+                {feedback && <><Separator /><SettingsRow label="Report bug or feedback" trailing={<span aria-hidden="true" className="text-muted-foreground">›</span>} onClick={() => setReporting(true)} /></>}
               </Card>
-
               <Card className="gap-0 overflow-hidden p-0">
                 {legal.canOpen && (
                   <>
@@ -151,12 +93,10 @@ export function SettingsSheet({ open, onOpenChange, api, accountLabel, feedback,
                   </>
                 )}
                 <SettingsRow
-                  label="Version"
-                  trailing={<span className="font-mono text-xs text-muted-foreground">{copiedVersion ? 'Copied' : versionText}</span>}
+                  label="Version" trailing={<span className="font-mono text-xs text-muted-foreground">{copiedVersion ? 'Copied' : versionText}</span>}
                   onClick={() => void One.Clipboard.setString(versionText).then((ok) => { if (ok) setCopiedVersion(true) }).catch(() => {})}
                 />
               </Card>
-
               {api && signedIn && open && <AccountActions api={api} onSignedOut={() => handleOpenChange(false)} />}
             </>
           )}

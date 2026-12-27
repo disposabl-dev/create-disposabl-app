@@ -7,10 +7,7 @@ import { ConvexProvider, useConvexAuth, useMutation, useQuery } from 'convex/rea
 import { useRouteValues, useSearchParams } from 'one'
 import { useCurrent, useDerive } from 'one/values'
 import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
-import {
-  AccountDeletionContext, AuthClientConfigContext, ConvexAvailableContext, useAppClient, useCancel,
-  type AuthApi, type AuthClientConfig, type DeleteAccountMutation, type Social,
-} from './client'
+import { AccountDeletionContext, AuthClientConfigContext, ConvexAvailableContext, useAppClient, useCancel, type AuthApi, type AuthClientConfig, type DeleteAccountMutation, type Social } from './client'
 import { sealSession } from './transfer'
 
 function desktopStorage() {
@@ -18,10 +15,9 @@ function desktopStorage() {
   let refresh: string | null = null
   const store = (key: string) => (key.startsWith(JWT_STORAGE_KEY) || key.startsWith(REFRESH_TOKEN_STORAGE_KEY) ? memory : window.sessionStorage)
   return {
-    token: () => refresh,
-    getItem: (key: string) => store(key).getItem(key),
-    setItem(key: string, value: string) { if (key.startsWith(REFRESH_TOKEN_STORAGE_KEY)) refresh = value; store(key).setItem(key, value) },
-    removeItem(key: string) { if (key.startsWith(REFRESH_TOKEN_STORAGE_KEY)) refresh = null; store(key).removeItem(key) },
+    token: () => refresh, getItem: (k: string) => store(k).getItem(k),
+    setItem(k: string, v: string) { if (k.startsWith(REFRESH_TOKEN_STORAGE_KEY)) refresh = v; store(k).setItem(k, v) },
+    removeItem(k: string) { if (k.startsWith(REFRESH_TOKEN_STORAGE_KEY)) refresh = null; store(k).removeItem(k) },
   }
 }
 
@@ -29,72 +25,43 @@ export type WebAuthConnection = { api: AuthApi; storage?: ReturnType<typeof desk
 const Connection = createContext<WebAuthConnection | null>(null)
 export const useWebAuth = () => useContext(Connection)
 
-export function WebAuthProvider({ api, deleteAccount, features, children }: {
-  api: AuthApi; deleteAccount?: DeleteAccountMutation; features: AuthClientConfig; children: ReactNode
-}) {
-  const client = useAppClient()
-  const { pathname, params } = useRouteValues()
+export function WebAuthProvider({ api, deleteAccount, features, children }: { api: AuthApi; deleteAccount?: DeleteAccountMutation; features: AuthClientConfig; children: ReactNode }) {
+  const client = useAppClient(), { pathname, params } = useRouteValues()
   const device = useCurrent(useDerive(() => {
     if (pathname.get() !== '/device') return null
     const req = params.get().request
     return typeof req === 'string' && req ? req : null
   }, [pathname, params]))
-  const storage = useMemo(() => (device ? desktopStorage() : undefined), [device])
-  const value = useMemo(() => ({ api, storage }), [api, storage])
-  const wrapped = (
-    <AuthClientConfigContext.Provider value={features}>
-      <AccountDeletionContext.Provider value={deleteAccount ?? null}>{children}</AccountDeletionContext.Provider>
-    </AuthClientConfigContext.Provider>
-  )
+  const storage = useMemo(() => (device ? desktopStorage() : undefined), [device]), value = useMemo(() => ({ api, storage }), [api, storage])
+  const wrapped = <AuthClientConfigContext.Provider value={features}><AccountDeletionContext.Provider value={deleteAccount ?? null}>{children}</AccountDeletionContext.Provider></AuthClientConfigContext.Provider>
   if (!client || (typeof window !== 'undefined' && window.top !== window.self)) return wrapped
   const connected = <ConvexAvailableContext.Provider value={true}>{wrapped}</ConvexAvailableContext.Provider>
   if (!features.authenticationEnabled) return <ConvexProvider client={client}>{connected}</ConvexProvider>
-  return (
-    <ConvexAuthProvider key={device ?? 'web'} api={api} client={client} storage={storage} storageNamespace={device ? client.url + device : undefined}>
-      <Connection.Provider value={value}>{connected}</Connection.Provider>
-    </ConvexAuthProvider>
-  )
+  return <ConvexAuthProvider key={device ?? 'web'} api={api} client={client} storage={storage} storageNamespace={device ? client.url + device : undefined}><Connection.Provider value={value}>{connected}</Connection.Provider></ConvexAuthProvider>
 }
 
 const subscribe = () => () => {}
-export function usePageParams() {
-  const params = useSearchParams()
-  return useSyncExternalStore(subscribe, () => true, () => false) ? params : null
-}
+export function usePageParams() { const params = useSearchParams(); return useSyncExternalStore(subscribe, () => true, () => false) ? params : null }
 
 export function useWebSocialAuth(api: AuthApi): { waiting: boolean; unavailable?: string; social: Social } {
-  const methods = useQuery(api.providers)
-  const google = useSignInWithGoogle(api), apple = useSignInWithApple(api)
-  const { flowError } = useOauth()
+  const methods = useQuery(api.providers), google = useSignInWithGoogle(api), apple = useSignInWithApple(api), { flowError } = useOauth()
   const supported = !!methods?.enabled && typeof window !== 'undefined' && window.isSecureContext && !!window.crypto?.subtle && methods.site === window.location.origin
   return {
-    waiting: methods === undefined,
-    unavailable: methods?.enabled === false ? 'Sign-in is unavailable.' : undefined,
+    waiting: methods === undefined, unavailable: methods?.enabled === false ? 'Sign-in is unavailable.' : undefined,
     social: {
-      google: supported && methods.google,
-      apple: supported && methods.apple,
-      async signIn(provider) {
-        if ((await (provider === 'google' ? google : apple).signIn()).status !== 'redirect') throw new Error('Provider unavailable')
-      },
+      google: supported && methods.google, apple: supported && methods.apple,
+      async signIn(provider) { if ((await (provider === 'google' ? google : apple).signIn()).status !== 'redirect') throw new Error('Provider unavailable') },
       error: flowError ? (flowError.error === 'ACCESS_DENIED' ? 'Sign-in was cancelled.' : 'Sign-in expired or failed. Please try again.') : undefined,
     },
   }
 }
 
 export function useDesktopApproval({ api, request, token }: { api: AuthApi; request: string; token: () => string | null }) {
-  const status = useQuery(api.desktopStatus, { request })
-  const { isAuthenticated, isLoading } = useConvexAuth()
-  const account = useQuery(api.account, isAuthenticated ? {} : 'skip')
-  const approve = useMutation(api.approveDesktop)
-  const { signOut } = useAuthActions()
+  const status = useQuery(api.desktopStatus, { request }), { isAuthenticated, isLoading } = useConvexAuth()
+  const account = useQuery(api.account, isAuthenticated ? {} : 'skip'), approve = useMutation(api.approveDesktop), { signOut } = useAuthActions()
   const [code, setCode] = useState(''), [error, setError] = useState<string>(), [pending, setPending] = useState(false)
   const ready = !!account && !pending && /^[A-F0-9]{8}$/.test(code)
-
-  useCancel(isAuthenticated && status && !status.approved ? (close) => {
-    if (pending) return
-    setPending(true)
-    void signOut().then(close, close)
-  } : undefined)
+  useCancel(isAuthenticated && status && !status.approved ? (close) => { if (pending) return; setPending(true); void signOut().then(close, close) } : undefined)
 
   async function submit() {
     if (!ready || !status) return
@@ -108,9 +75,5 @@ export function useDesktopApproval({ api, request, token }: { api: AuthApi; requ
     } catch { setError('Couldn’t authorize this computer. Try again.') }
     setPending(false)
   }
-
-  return {
-    loading: status === undefined || isLoading, expired: !status || status.approved, isAuthenticated, account, code,
-    setCode: (v: string) => setCode(v.replace(/\s/g, '').toUpperCase()), error, pending, ready, submit,
-  }
+  return { loading: status === undefined || isLoading, expired: !status || status.approved, isAuthenticated, account, code, setCode: (v: string) => setCode(v.replace(/\s/g, '').toUpperCase()), error, pending, ready, submit }
 }
