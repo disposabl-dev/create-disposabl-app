@@ -311,7 +311,7 @@ describe("Configurable billing catalog and Autumn billing client", () => {
     expect(roundCredits(0.5)).toBe(1);
     expect(roundCredits(-5)).toBe(0);
     expect(roundCredits(Number.NaN)).toBe(0);
-    expect(formatCredits(9999.789123)).toBe("10,000");
+    expect(formatCredits(9999.789123)).toBe((10_000).toLocaleString());
   });
 
   it("rounds status credits to whole integers while preserving exact checkCredits gating", async () => {

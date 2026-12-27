@@ -13,7 +13,7 @@ git fetch origin main && \
   if [ -f bun.lock ]; then bun install --frozen-lockfile; else bun install; fi
 ```
 
-- **Brand-new apps (provision immediately after scaffolding):** Scaffold with `bunx create-disposabl-app@latest`, lock `platforms` and identity in `disposabl.json`, and **immediately** run `disposabl apps create --no-update` back-to-back before writing backend or UI code so the hosted app, GitHub remote, and Convex deployment are provisioned and visible to the user right away. Only stay local-only when the `disposabl` CLI is absent or signed out.
+- **Brand-new apps (provision immediately after scaffolding):** Scaffold with `bunx create-disposabl-app@latest <dir>`, lock `platforms` and identity in `disposabl.json`, and **immediately** run `disposabl apps create --no-update` back-to-back before writing backend or UI code so the hosted app, GitHub remote, and Convex deployment are provisioned and visible to the user right away. Only stay local-only when the `disposabl` CLI is absent or signed out.
 - **Testing `@disposabl/kit` changes locally before publishing:** Use `bun patch @disposabl/kit` inside a worktree, test Before vs. After (and browse `<preview-url>/docs/agent` if symlinked), then upstream the proven patch to `create-disposabl-app` and remove the patch entry once published.
 
 Keep each branch focused on one clear change. When fixing a tracked GitHub issue, include `Fixes #<number>` in the PR body.
