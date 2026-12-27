@@ -634,7 +634,7 @@ describe('app-owned Tailwind + one/ui components', () => {
 
     // Indeterminate progress variant compiles with animation and nested prefers-reduced-motion override
     expect(css).toMatch(
-      /\.data-\\\[indeterminate\\\]\\:animate-progress-indeterminate\[data-indeterminate\]\s*\{[\s\S]*?animation:\s*progress-indeterminate\s+1\.2s[\s\S]*?@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?animation:\s*none/,
+      /\.data-\\\[indeterminate\\\]\\:animate-progress-indeterminate\[data-indeterminate\]\s*\{[^{}]*animation:\s*progress-indeterminate\s+1\.2s[^{}]*@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^{}]*animation:\s*none/,
     )
     expect(css).toContain('@keyframes progress-indeterminate')
 
