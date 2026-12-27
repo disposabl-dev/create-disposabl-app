@@ -9,6 +9,7 @@ import { track as autumnTrack } from "autumn-js/funcs/track";
 import { ConvexError } from "convex/values";
 import {
   isSubscription,
+  roundCredits,
   type PaymentsCatalog,
   type Store,
   type StoreProduct,
@@ -273,7 +274,7 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
       const state = await customer();
       const sub = active(state);
       return {
-        credits: state.balances[creditFeature]?.remaining ?? 0,
+        credits: roundCredits(state.balances[creditFeature]?.remaining ?? 0),
         plan: planIdForSub(sub),
         source: sub ? source(sub) : null,
         sandbox,
