@@ -25,13 +25,20 @@ export function transport(client: PushClient) {
       const worker = await navigator.serviceWorker.register('/notifications.web.js', {
         scope: '/_notifications/',
       })
-      const pending = worker.installing ?? worker.waiting
-      if (!worker.active && pending) {
+      const sw = worker.installing ?? worker.waiting ?? worker.active
+      if (sw && sw.state !== 'activated') {
         await new Promise<void>((resolve, reject) => {
-          pending.onstatechange = () => {
-            if (pending.state === 'activated') resolve()
-            if (pending.state === 'redundant') reject(new Error('Could not activate Web Push.'))
+          const check = () => {
+            if (sw.state === 'activated') {
+              sw.removeEventListener('statechange', check)
+              resolve()
+            } else if (sw.state === 'redundant') {
+              sw.removeEventListener('statechange', check)
+              reject(new Error('Could not activate Web Push.'))
+            }
           }
+          sw.addEventListener('statechange', check)
+          check()
         })
       }
       const sub =
@@ -65,6 +72,14 @@ export function transport(client: PushClient) {
         if (event.data?.type === 'push-open') open(event.data.id, undefined, event.data.action)
       }
       navigator.serviceWorker?.addEventListener('message', handler)
+      void navigator.serviceWorker
+        ?.getRegistration('/_notifications/')
+        .then((reg) => {
+          if (reg?.scope === location.origin + '/_notifications/') {
+            reg.active?.postMessage({ type: 'push-ready' })
+          }
+        })
+        .catch(() => {})
       return () => navigator.serviceWorker?.removeEventListener('message', handler)
     },
   }

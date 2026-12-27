@@ -24,6 +24,9 @@ import { features } from "./features";
 const installation = v.string();
 const notificationId = v.id("notifications");
 const delivery = { id: v.id("notificationDeliveries"), attempt: v.number() };
+const platformsFilter = v.optional(
+  v.array(v.union(v.literal("ios"), v.literal("android"), v.literal("web"))),
+);
 
 async function identity(ctx: QueryCtx, secret: string) {
   if (!features.notificationsEnabled || !/^[\w-]{32,128}$/.test(secret))
@@ -139,11 +142,7 @@ export const send = internalMutation({
     content,
     sendAt: v.optional(v.number()),
     ttlSeconds: v.optional(v.number()),
-    platforms: v.optional(
-      v.array(
-        v.union(v.literal("ios"), v.literal("android"), v.literal("web")),
-      ),
-    ),
+    platforms: platformsFilter,
   },
   returns: notificationId,
   handler: async (
@@ -434,6 +433,7 @@ export const sendMany = internalMutation({
     content,
     sendAt: v.optional(v.number()),
     ttlSeconds: v.optional(v.number()),
+    platforms: platformsFilter,
   },
   returns: v.array(notificationId),
   handler: async (ctx, { users, ...args }): Promise<Id<"notifications">[]> => {

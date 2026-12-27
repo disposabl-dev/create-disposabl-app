@@ -271,3 +271,41 @@ test("revoking a real session stops a scheduled user notification", async () => 
     code: "signed_out",
   });
 });
+
+test("sendMany honors the platforms filter", async () => {
+  const { t, rows } = await setup();
+  const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+  await t.run(async (ctx) => {
+    await ctx.db.insert("notificationDevices", {
+      owner: userId,
+      installation: "inst-android",
+      fingerprint: "fp-android",
+      endpoint: { platform: "android", token: "a".repeat(64) },
+      updatedAt: Date.now(),
+    });
+    await ctx.db.insert("notificationDevices", {
+      owner: userId,
+      installation: "inst-ios",
+      fingerprint: "fp-ios",
+      endpoint: {
+        platform: "ios",
+        environment: "production",
+        token: "b".repeat(64),
+      },
+      updatedAt: Date.now(),
+    });
+  });
+  const ids = await t.mutation(internal.notifications.sendMany, {
+    users: [userId],
+    dedupeKey: "ios-only",
+    content,
+    platforms: ["ios"],
+  });
+  expect(ids).toHaveLength(1);
+  const deliveries = await rows();
+  expect(deliveries).toHaveLength(1);
+  const targetDevice = await t.run((ctx) =>
+    ctx.db.get("notificationDevices", deliveries[0].deviceId),
+  );
+  expect(targetDevice?.endpoint.platform).toBe("ios");
+});

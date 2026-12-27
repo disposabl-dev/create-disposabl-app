@@ -84,7 +84,7 @@ async function resolveAppStoreProfile(creds, bundleId, certSha1Hex, mode = "app"
   let bundleRecord = (bundleRes?.data ?? []).find((item) => item?.attributes?.identifier === bundleId);
   if (!bundleRecord && mode === "extension") {
     bundleRecord = (await ascFetch(creds, "/v1/bundleIds", { data: { type: "bundleIds", attributes: {
-      platform: "IOS", identifier: bundleId, name: "Notification Service " + bundleId,
+      platform: "IOS", identifier: bundleId, name: ("Notification Service " + bundleId).replace(/[^A-Za-z0-9 ]+/g, " ").trim(),
     } } })).data;
   }
   if (bundleRecord && mode === "push") {

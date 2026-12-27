@@ -1,5 +1,5 @@
-import { useConvexAvailable } from '@disposabl/kit/client/auth'
-import { useConvex } from 'convex/react'
+import { useAuthClientConfig, useConvexAvailable } from '@disposabl/kit/client/auth'
+import { useConvex, useConvexAuth } from 'convex/react'
 import { useRouter } from 'one'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
@@ -61,9 +61,21 @@ function ConnectedNotificationListener() {
   return null
 }
 
+function AuthGatedNotificationListener() {
+  const { isLoading } = useConvexAuth()
+  return isLoading ? null : <ConnectedNotificationListener />
+}
+
 // Notification responses and rotated tokens can arrive on any screen.
 export function NotificationListener() {
-  return useConvexAvailable() ? <ConnectedNotificationListener /> : null
+  const connected = useConvexAvailable()
+  const { authenticationEnabled } = useAuthClientConfig()
+  if (!connected) return null
+  return authenticationEnabled ? (
+    <AuthGatedNotificationListener />
+  ) : (
+    <ConnectedNotificationListener />
+  )
 }
 
 function ConnectedNotificationControl({ signedIn }: { signedIn: boolean }) {
