@@ -1,6 +1,6 @@
 import { One } from "one";
 import { useState, type ReactNode } from "react";
-import { useAuthClientConfig, type AuthApi } from "../auth/client";
+import { useAuthClientConfig, type AccountApi } from "../auth/client";
 import {
   useAppScheme,
   useAppVersion,
@@ -128,7 +128,7 @@ export type SettingsSheetProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   accountLabel?: string;
-  api?: AuthApi;
+  api?: AccountApi;
   feedback?: FeedbackApi;
   site?: string;
   signedIn?: boolean; /** When true, full payments live in AccountPanel/PaymentsPanel instead of the legacy iOS billing section. */

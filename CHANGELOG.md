@@ -4,6 +4,14 @@
 
 ## 2026-12-27
 
+### Segmented device approval codes and expanded sign-in and embedded app UI
+Platforms: iOS, Android, Mac, Web
+
+Browser sign-in approval now uses an eight-box segmented code input with keyboard navigation and paste support, and embedded agent views now support the full set of dialogs, sheets, menus, switches, and form controls.
+
+- Upgraded desktop and command-line approval pages with an eight-character segmented code input and clearer terminal sign-in prompts.
+- Expanded shared sign-in, account management, and embedded view components so apps can offer email verification, password recovery, masked account badges, confirmation dialogs, and rich interactive controls consistently across platforms.
+
 ### Whole-number credit balances
 Platforms: iOS, Android, Mac, Web
 

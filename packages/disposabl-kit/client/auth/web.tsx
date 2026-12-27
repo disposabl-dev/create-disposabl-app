@@ -26,8 +26,11 @@ import {
   useCancel,
   type AuthApi,
   type AuthClientConfig,
+  type BaseAuthApi,
   type DeleteAccountMutation,
+  type DesktopApprovalApi,
   type Social,
+  type SocialAuthApi,
 } from "./client";
 import { sealSession } from "./transfer";
 
@@ -52,9 +55,14 @@ function desktopStorage() {
   };
 }
 
-export type WebAuthConnection = { api: AuthApi; storage?: ReturnType<typeof desktopStorage> };
-const Connection = createContext<WebAuthConnection | null>(null);
-export const useWebAuth = () => useContext(Connection);
+export type WebAuthConnection<T extends BaseAuthApi = AuthApi> = {
+  api: T;
+  storage?: ReturnType<typeof desktopStorage>;
+};
+const Connection = createContext<WebAuthConnection<BaseAuthApi> | null>(null);
+export function useWebAuth<T extends BaseAuthApi = AuthApi>(): WebAuthConnection<T> | null {
+  return useContext(Connection) as WebAuthConnection<T> | null;
+}
 
 export function WebAuthProvider({
   api,
@@ -62,7 +70,7 @@ export function WebAuthProvider({
   features,
   children,
 }: {
-  api: AuthApi;
+  api: BaseAuthApi;
   deleteAccount?: DeleteAccountMutation;
   features: AuthClientConfig;
   children: ReactNode;
@@ -116,7 +124,7 @@ export function usePageParams() {
     : null;
 }
 
-export function useWebSocialAuth(api: AuthApi): {
+export function useWebSocialAuth(api: SocialAuthApi): {
   waiting: boolean;
   unavailable?: string;
   social: Social;
@@ -155,7 +163,7 @@ export function useDesktopApproval({
   request,
   token,
 }: {
-  api: AuthApi;
+  api: DesktopApprovalApi;
   request: string;
   token: () => string | null;
 }) {
@@ -191,7 +199,13 @@ export function useDesktopApproval({
         sealed: await sealSession(status.publicKey, refresh),
       });
       if (result === "approved") {
-        window.location.replace("/device?complete=1");
+        const client =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("client")
+            : null;
+        window.location.replace(
+          client ? `/device?complete=1&client=${encodeURIComponent(client)}` : "/device?complete=1",
+        );
         return;
       }
       setError(

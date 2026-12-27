@@ -76,4 +76,4 @@ gh pr merge <pr> --squash && \
 
 ## 6. Improve reviews continuously
 
-Whenever another reviewer catches a real recurring bug class or design gap that `code-review.md` missed (or a rule causes false positives), fold a one-line refinement back into `code-review.md` in the next `@disposabl/kit` update so the guide stays sharp and compact.
+Whenever another reviewer catches a real recurring bug class or design gap that `code-review.md` missed (or a rule causes false positives), fold a one-line refinement back into `code-review.md` in the next `@disposabl/kit` update so the guide stays sharp and compact. To file Disposabl / `@disposabl/kit` bugs, improvements, or RFCs from any repo, see [starter-services.md](./starter-services.md#reporting-bugs-improvements-feature-requests--rfcs).

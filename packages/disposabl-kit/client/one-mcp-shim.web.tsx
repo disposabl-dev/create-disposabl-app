@@ -6,9 +6,14 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type CSSProperties,
+  type FieldsetHTMLAttributes,
+  type FormHTMLAttributes,
+  type HTMLAttributes,
   type InputHTMLAttributes,
+  type LabelHTMLAttributes,
   type ReactNode,
   type RefObject,
+  type TextareaHTMLAttributes,
 } from "react";
 
 let openLinkDelegate: ((url: string) => void | Promise<void>) | null = null;
@@ -18,19 +23,36 @@ export const setMcpOpenLinkDelegate = (fn: ((url: string) => void | Promise<void
 export const platform = "web" as const;
 
 type SchemeSetting = "system" | "light" | "dark";
-type BoxProps = { children?: ReactNode; className?: string; style?: CSSProperties };
-const readSystemDark = () =>
+export type ShimmedClassName<State = Record<string, unknown>> =
+  string | ((state: State) => string | undefined) | undefined;
+
+export function resolveCls<State = Record<string, unknown>>(
+  className: ShimmedClassName<State>,
+  state: State = {} as State,
+): string | undefined {
+  return typeof className === "function" ? className(state) : className;
+}
+
+type BoxProps = Omit<HTMLAttributes<HTMLDivElement>, "className"> & {
+  children?: ReactNode;
+  className?: ShimmedClassName;
+  style?: CSSProperties;
+};
+
+const readMediaQuery = (query: string) =>
   typeof window !== "undefined" &&
   typeof window.matchMedia === "function" &&
-  window.matchMedia("(prefers-color-scheme: dark)").matches;
+  window.matchMedia(query).matches;
 
 export function useUserScheme() {
-  const [setting, setSetting] = useState<SchemeSetting>("system"),
-    [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
+  const [setting, setSetting] = useState<SchemeSetting>("system");
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    readMediaQuery("(prefers-color-scheme: dark)"),
+  );
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)"),
-      onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
     setSystemDark(mq.matches);
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);
@@ -42,6 +64,21 @@ export function useUserScheme() {
       if (next === "light" || next === "dark" || next === "system") setSetting(next);
     },
   };
+}
+
+export function useReducedMotion(): boolean {
+  const [reduced, setReduced] = useState<boolean>(() =>
+    readMediaQuery("(prefers-reduced-motion: reduce)"),
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    setReduced(mq.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  return reduced;
 }
 
 export function useWindowSize() {
@@ -70,11 +107,13 @@ export const One = {
     },
   },
   Clipboard: {
-    async setString(text: string) {
+    async setString(text: string): Promise<boolean> {
       try {
-        await navigator.clipboard?.writeText(text);
+        if (!navigator.clipboard?.writeText) return false;
+        await navigator.clipboard.writeText(text);
+        return true;
       } catch {
-        /* iframe permissions */
+        return false;
       }
     },
   },
@@ -90,25 +129,34 @@ export const useRouter = () => ({
   },
   back: () => {},
 });
+
 export const Link = ({
   href,
   children,
+  className,
   ...rest
 }: {
   href: string;
   children?: ReactNode;
+  className?: ShimmedClassName;
   [k: string]: unknown;
 }) => (
-  <a href={href} target="_blank" rel="noreferrer" {...rest}>
+  <a href={href} target="_blank" rel="noreferrer" className={resolveCls(className)} {...rest}>
     {children}
   </a>
 );
+
 export const Input = ({
+  className,
   onValueChange,
   onChange,
   ...rest
-}: InputHTMLAttributes<HTMLInputElement> & { onValueChange?: (v: string) => void }) => (
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "className"> & {
+  onValueChange?: (v: string) => void;
+  className?: ShimmedClassName;
+}) => (
   <input
+    className={resolveCls(className)}
     {...rest}
     onChange={(e) => {
       onChange?.(e);
@@ -116,12 +164,35 @@ export const Input = ({
     }}
   />
 );
+
+export const TextArea = ({
+  className,
+  onValueChange,
+  onChange,
+  ...rest
+}: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "className"> & {
+  onValueChange?: (v: string) => void;
+  className?: ShimmedClassName;
+}) => (
+  <textarea
+    className={resolveCls(className)}
+    {...rest}
+    onChange={(e) => {
+      onChange?.(e);
+      onValueChange?.(e.target.value);
+    }}
+  />
+);
+
 export const Scroll = ({
   axis = "y",
   className,
   style,
   contentStyle,
   children,
+  showsHorizontalScrollIndicator: _sh,
+  showsVerticalScrollIndicator: _sv,
+  ...rest
 }: BoxProps & {
   axis?: "x" | "y" | "both";
   showsHorizontalScrollIndicator?: boolean;
@@ -132,55 +203,646 @@ export const Scroll = ({
     className={[
       axis === "x" || axis === "both" ? "overflow-x-auto" : "overflow-x-hidden",
       axis === "y" || axis === "both" ? "overflow-y-auto" : "overflow-y-hidden",
-      className,
+      resolveCls(className),
     ]
       .filter(Boolean)
       .join(" ")}
     style={style}
+    {...rest}
   >
     {contentStyle ? <div style={contentStyle}>{children}</div> : children}
   </div>
 );
 
-const DivBox = ({ children, className, style }: BoxProps) => (
-  <div className={className} style={style}>
+const DivBox = ({ children, className, style, ...rest }: BoxProps) => (
+  <div className={resolveCls(className)} style={style} {...rest}>
     {children}
   </div>
 );
+
 export const SafeArea = { View: DivBox };
+
 export const Glass = ({
   children,
   style,
   className,
+  variant: _variant,
+  fallback: _fallback,
+  ...rest
 }: BoxProps & { variant?: string; fallback?: string }) => (
-  <div className={className} style={style}>
+  <div className={resolveCls(className)} style={style} {...rest}>
     {children}
   </div>
 );
+
 export const View = DivBox;
-export const Text = ({ children, className, style }: BoxProps) => (
-  <span className={className} style={style}>
+
+export const Text = ({
+  children,
+  className,
+  style,
+  ...rest
+}: Omit<HTMLAttributes<HTMLSpanElement>, "className"> & { className?: ShimmedClassName }) => (
+  <span className={resolveCls(className)} style={style} {...rest}>
     {children}
   </span>
 );
+
 export const Button = ({
   children,
   onPress,
   onClick,
   className,
-  style,
-  disabled,
-}: BoxProps & { onPress?: () => void; onClick?: () => void; disabled?: boolean }) => (
+  type = "button",
+  ...rest
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className"> & {
+  onPress?: () => void;
+  className?: ShimmedClassName;
+}) => (
   <button
-    type="button"
-    disabled={disabled}
-    className={className}
-    style={style}
-    onClick={onPress ?? onClick}
+    type={type}
+    className={resolveCls(className, { disabled: Boolean(rest.disabled) })}
+    {...rest}
+    onClick={(e) => {
+      onPress?.();
+      onClick?.(e);
+    }}
   >
     {children}
   </button>
 );
+
+export const Spinner = ({
+  size = "regular",
+  color,
+  className,
+  "aria-label": ariaLabel = "Loading",
+  ...rest
+}: Omit<HTMLAttributes<HTMLSpanElement>, "className"> & {
+  size?: "small" | "regular" | "large";
+  color?: string;
+  className?: ShimmedClassName;
+}) => {
+  const px = size === "large" ? 32 : size === "small" ? 14 : 18;
+  return (
+    <span role="progressbar" aria-label={ariaLabel} className={resolveCls(className)} {...rest}>
+      <svg
+        width={px}
+        height={px}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className="animate-spin motion-reduce:animate-none"
+      >
+        <circle
+          cx="12"
+          cy="12"
+          r="9"
+          stroke="currentColor"
+          strokeOpacity="0.22"
+          strokeWidth="2.5"
+        />
+        <path
+          d="M12 3a9 9 0 0 1 9 9"
+          stroke={color ?? "currentColor"}
+          strokeWidth="2.5"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
+  );
+};
+
+function createOverlayShim(role: "dialog" | "alertdialog") {
+  const Ctx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => {},
+  });
+
+  function Root({
+    open: controlled,
+    defaultOpen = false,
+    onOpenChange,
+    children,
+  }: {
+    open?: boolean;
+    defaultOpen?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    presentation?: string;
+    snapPoints?: unknown;
+    dismissible?: boolean;
+    modal?: boolean;
+    children?: ReactNode;
+  }) {
+    const [uncontrolled, setUncontrolled] = useState(defaultOpen);
+    const open = controlled ?? uncontrolled;
+    const setOpen = (next: boolean) => {
+      if (controlled === undefined) setUncontrolled(next);
+      onOpenChange?.(next);
+    };
+    return <Ctx.Provider value={{ open, setOpen }}>{children}</Ctx.Provider>;
+  }
+
+  function Trigger({
+    children,
+    className,
+    onClick,
+    ...rest
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className"> & {
+    className?: ShimmedClassName;
+  }) {
+    const { open, setOpen } = useContext(Ctx);
+    return (
+      <button
+        type="button"
+        className={resolveCls(className, { open })}
+        {...rest}
+        onClick={(e) => {
+          setOpen(true);
+          onClick?.(e);
+        }}
+      >
+        {children}
+      </button>
+    );
+  }
+
+  function Viewport({
+    children,
+    className,
+    style,
+    keepMounted,
+    ...rest
+  }: BoxProps & { keepMounted?: boolean }) {
+    const { open } = useContext(Ctx);
+    if (!open && !keepMounted) return null;
+    return (
+      <div
+        hidden={!open}
+        data-closed={!open ? "" : undefined}
+        className={resolveCls(className, { open })}
+        style={!open ? { display: "none", ...style } : style}
+        {...rest}
+      >
+        {children}
+      </div>
+    );
+  }
+
+  function Backdrop({ className, onClick, ...rest }: BoxProps) {
+    const { open, setOpen } = useContext(Ctx);
+    return (
+      <div
+        data-closed={!open ? "" : undefined}
+        className={resolveCls(className, { open })}
+        {...rest}
+        onClick={(e) => {
+          onClick?.(e);
+          if (role === "dialog") setOpen(false);
+        }}
+      />
+    );
+  }
+
+  function Popup({
+    children,
+    className,
+    onKeyDown,
+    keepMounted: _keepMounted,
+    snapPoints: _snapPoints,
+    ...rest
+  }: BoxProps & { keepMounted?: boolean; snapPoints?: unknown }) {
+    const { open, setOpen } = useContext(Ctx);
+    return (
+      <div
+        role={role}
+        aria-modal="true"
+        data-closed={!open ? "" : undefined}
+        className={resolveCls(className, { open })}
+        {...rest}
+        onKeyDown={(e) => {
+          onKeyDown?.(e);
+          if (role === "dialog" && e.key === "Escape") setOpen(false);
+        }}
+      >
+        {children}
+      </div>
+    );
+  }
+
+  function Title({
+    children,
+    className,
+    ...rest
+  }: Omit<HTMLAttributes<HTMLHeadingElement>, "className"> & { className?: ShimmedClassName }) {
+    return (
+      <h2 className={resolveCls(className)} {...rest}>
+        {children}
+      </h2>
+    );
+  }
+
+  function Description({
+    children,
+    className,
+    ...rest
+  }: Omit<HTMLAttributes<HTMLParagraphElement>, "className"> & { className?: ShimmedClassName }) {
+    return (
+      <p className={resolveCls(className)} {...rest}>
+        {children}
+      </p>
+    );
+  }
+
+  function Close({
+    children,
+    className,
+    onClick,
+    cancel: _cancel,
+    destructive: _destructive,
+    ...rest
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className"> & {
+    className?: ShimmedClassName;
+    cancel?: boolean;
+    destructive?: boolean;
+  }) {
+    const { setOpen } = useContext(Ctx);
+    return (
+      <button
+        type="button"
+        className={resolveCls(className)}
+        {...rest}
+        onClick={(e) => {
+          onClick?.(e);
+          setOpen(false);
+        }}
+      >
+        {children}
+      </button>
+    );
+  }
+
+  return { Root, Trigger, Viewport, Backdrop, Popup, Title, Description, Close };
+}
+
+export const Dialog = {
+  ...createOverlayShim("dialog"),
+  useDialogPresentation: () => "dialog" as const,
+  useDialogScrollIntoView: () => ({ ref: { current: null } }),
+};
+
+export const AlertDialog = createOverlayShim("alertdialog");
+export const Sheet = createOverlayShim("dialog");
+
+const CollapsibleCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+  open: false,
+  setOpen: () => {},
+});
+
+export const Collapsible = {
+  Root: ({
+    open: controlled,
+    defaultOpen = false,
+    onOpenChange,
+    disabled,
+    className,
+    children,
+    ...rest
+  }: BoxProps & {
+    open?: boolean;
+    defaultOpen?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    disabled?: boolean;
+  }) => {
+    const [uncontrolled, setUncontrolled] = useState(defaultOpen);
+    const open = controlled ?? uncontrolled;
+    const setOpen = (next: boolean) => {
+      if (disabled) return;
+      if (controlled === undefined) setUncontrolled(next);
+      onOpenChange?.(next);
+    };
+    return (
+      <CollapsibleCtx.Provider value={{ open, setOpen }}>
+        <div
+          data-open={open ? "" : undefined}
+          data-closed={!open ? "" : undefined}
+          data-disabled={disabled ? "" : undefined}
+          className={resolveCls(className, { open, disabled: Boolean(disabled) })}
+          {...rest}
+        >
+          {children}
+        </div>
+      </CollapsibleCtx.Provider>
+    );
+  },
+  Trigger: ({
+    children,
+    className,
+    onClick,
+    ...rest
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className"> & {
+    className?: ShimmedClassName;
+  }) => {
+    const { open, setOpen } = useContext(CollapsibleCtx);
+    return (
+      <button
+        type="button"
+        aria-expanded={open}
+        data-panel-open={open ? "" : undefined}
+        className={resolveCls(className, { open })}
+        {...rest}
+        onClick={(e) => {
+          setOpen(!open);
+          onClick?.(e);
+        }}
+      >
+        {children}
+      </button>
+    );
+  },
+  Panel: ({ children, className, keepMounted, ...rest }: BoxProps & { keepMounted?: boolean }) => {
+    const { open } = useContext(CollapsibleCtx);
+    if (!open && !keepMounted) return null;
+    return (
+      <div
+        hidden={!open}
+        data-open={open ? "" : undefined}
+        data-closed={!open ? "" : undefined}
+        className={resolveCls(className, { open })}
+        {...rest}
+      >
+        {children}
+      </div>
+    );
+  },
+};
+
+export const Field = {
+  Root: ({
+    children,
+    className,
+    name: _name,
+    disabled,
+    invalid,
+    ...rest
+  }: BoxProps & { name?: string; disabled?: boolean; invalid?: boolean }) => (
+    <div
+      data-disabled={disabled ? "" : undefined}
+      data-invalid={invalid ? "" : undefined}
+      className={resolveCls(className, { disabled: Boolean(disabled), invalid: Boolean(invalid) })}
+      {...rest}
+    >
+      {children}
+    </div>
+  ),
+  Label: ({
+    children,
+    className,
+    ...rest
+  }: Omit<LabelHTMLAttributes<HTMLLabelElement>, "className"> & {
+    className?: ShimmedClassName;
+  }) => (
+    <label className={resolveCls(className)} {...rest}>
+      {children}
+    </label>
+  ),
+  Description: ({
+    children,
+    className,
+    ...rest
+  }: Omit<HTMLAttributes<HTMLParagraphElement>, "className"> & {
+    className?: ShimmedClassName;
+  }) => (
+    <p className={resolveCls(className)} {...rest}>
+      {children}
+    </p>
+  ),
+  Error: ({
+    children,
+    className,
+    ...rest
+  }: Omit<HTMLAttributes<HTMLParagraphElement>, "className"> & {
+    className?: ShimmedClassName;
+  }) => (
+    <p role="alert" className={resolveCls(className)} {...rest}>
+      {children}
+    </p>
+  ),
+};
+
+export const Fieldset = {
+  Root: ({
+    children,
+    className,
+    ...rest
+  }: Omit<FieldsetHTMLAttributes<HTMLFieldSetElement>, "className"> & {
+    className?: ShimmedClassName;
+  }) => (
+    <fieldset className={resolveCls(className)} {...rest}>
+      {children}
+    </fieldset>
+  ),
+  Legend: ({
+    children,
+    className,
+    ...rest
+  }: Omit<HTMLAttributes<HTMLLegendElement>, "className"> & { className?: ShimmedClassName }) => (
+    <legend className={resolveCls(className)} {...rest}>
+      {children}
+    </legend>
+  ),
+};
+
+export const Form = {
+  Root: <Values extends Record<string, unknown> = Record<string, unknown>>({
+    children,
+    className,
+    onFormSubmit,
+    onSubmit,
+    errors: _errors,
+    ...rest
+  }: Omit<FormHTMLAttributes<HTMLFormElement>, "className"> & {
+    className?: ShimmedClassName;
+    onFormSubmit?: (values: Values) => void;
+    errors?: Record<string, unknown>;
+  }) => (
+    <form
+      className={resolveCls(className)}
+      {...rest}
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit?.(e);
+        onFormSubmit?.({} as Values);
+      }}
+    >
+      {children}
+    </form>
+  ),
+  Submit: ({
+    children,
+    className,
+    ...rest
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className"> & {
+    className?: ShimmedClassName;
+  }) => (
+    <button type="submit" className={resolveCls(className)} {...rest}>
+      {children}
+    </button>
+  ),
+};
+
+const SwitchCtx = createContext<boolean>(false);
+
+export const Switch = {
+  Root: ({
+    checked: controlled,
+    defaultChecked = false,
+    onCheckedChange,
+    disabled,
+    className,
+    children,
+    onClick,
+    ...rest
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className"> & {
+    checked?: boolean;
+    defaultChecked?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+    className?: ShimmedClassName;
+  }) => {
+    const [uncontrolled, setUncontrolled] = useState(defaultChecked);
+    const checked = controlled ?? uncontrolled;
+    return (
+      <SwitchCtx.Provider value={checked}>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          disabled={disabled}
+          data-checked={checked ? "" : undefined}
+          className={resolveCls(className, { checked, disabled: Boolean(disabled) })}
+          {...rest}
+          onClick={(e) => {
+            if (disabled) return;
+            const next = !checked;
+            if (controlled === undefined) setUncontrolled(next);
+            onCheckedChange?.(next);
+            onClick?.(e);
+          }}
+        >
+          {children}
+        </button>
+      </SwitchCtx.Provider>
+    );
+  },
+  Thumb: ({
+    className,
+    ...rest
+  }: Omit<HTMLAttributes<HTMLSpanElement>, "className"> & { className?: ShimmedClassName }) => {
+    const checked = useContext(SwitchCtx);
+    return (
+      <span
+        data-checked={checked ? "" : undefined}
+        className={resolveCls(className, { checked })}
+        {...rest}
+      />
+    );
+  },
+};
+
+const ToggleGroupCtx = createContext<{
+  values: string[];
+  toggle: (value: string) => void;
+} | null>(null);
+
+export const ToggleGroup = ({
+  value: controlled,
+  defaultValue = [],
+  onValueChange,
+  multiple = false,
+  orientation = "horizontal",
+  className,
+  children,
+  ...rest
+}: BoxProps & {
+  value?: string[];
+  defaultValue?: string[];
+  onValueChange?: (value: string[]) => void;
+  multiple?: boolean;
+  orientation?: "horizontal" | "vertical";
+}) => {
+  const [uncontrolled, setUncontrolled] = useState<string[]>(defaultValue);
+  const values = controlled ?? uncontrolled;
+  const toggle = (item: string) => {
+    const has = values.includes(item);
+    const next = multiple
+      ? has
+        ? values.filter((v) => v !== item)
+        : [...values, item]
+      : has
+        ? []
+        : [item];
+    if (controlled === undefined) setUncontrolled(next);
+    onValueChange?.(next);
+  };
+  return (
+    <ToggleGroupCtx.Provider value={{ values, toggle }}>
+      <div
+        role="group"
+        data-orientation={orientation}
+        className={resolveCls(className, { orientation })}
+        {...rest}
+      >
+        {children}
+      </div>
+    </ToggleGroupCtx.Provider>
+  );
+};
+
+export const Toggle = ({
+  pressed: controlled,
+  defaultPressed = false,
+  onPressedChange,
+  value,
+  disabled,
+  className,
+  children,
+  onClick,
+  ...rest
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className" | "value"> & {
+  pressed?: boolean;
+  defaultPressed?: boolean;
+  onPressedChange?: (pressed: boolean) => void;
+  value?: string;
+  className?: ShimmedClassName;
+}) => {
+  const group = useContext(ToggleGroupCtx);
+  const [uncontrolled, setUncontrolled] = useState(defaultPressed);
+  const pressed =
+    group && value !== undefined ? group.values.includes(value) : (controlled ?? uncontrolled);
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      disabled={disabled}
+      data-pressed={pressed ? "" : undefined}
+      className={resolveCls(className, { pressed, disabled: Boolean(disabled) })}
+      {...rest}
+      onClick={(e) => {
+        if (disabled) return;
+        if (group && value !== undefined) {
+          group.toggle(value);
+        } else {
+          const next = !pressed;
+          if (controlled === undefined) setUncontrolled(next);
+          onPressedChange?.(next);
+        }
+        onClick?.(e);
+      }}
+    >
+      {children}
+    </button>
+  );
+};
 
 const MenuCtx = createContext<{
   open: boolean;
@@ -193,9 +855,9 @@ const RadioCtx = createContext<{ value: string; onValueChange?: (v: string) => v
 const CheckedCtx = createContext<boolean>(false);
 
 function MenuRoot({ children }: { children?: ReactNode }) {
-  const [open, setOpen] = useState(false),
-    rootRef = useRef<HTMLDivElement>(null),
-    triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
     const onDown = (e: MouseEvent) => {
@@ -230,18 +892,20 @@ function MenuPopup({
   align = "start",
   side = "bottom",
   sideOffset = 6,
+  ...rest
 }: BoxProps & {
   align?: "start" | "center" | "end";
-  side?: "top" | "bottom";
+  side?: "top" | "bottom" | "inline-start" | "inline-end";
   sideOffset?: number;
 }) {
-  const { open } = useContext(MenuCtx),
-    popupRef = useRef<HTMLDivElement>(null);
+  const { open } = useContext(MenuCtx);
+  const popupRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (open)
+    if (open) {
       popupRef.current
         ?.querySelector<HTMLButtonElement>('[role^="menuitem"]:not([disabled])')
         ?.focus();
+    }
   }, [open]);
   if (!open) return null;
   const horiz: CSSProperties =
@@ -263,9 +927,13 @@ function MenuPopup({
     <div
       ref={popupRef}
       role="menu"
-      className={className}
+      data-side={side}
+      data-align={align}
+      className={resolveCls(className, { open, side, align })}
       style={pos}
+      {...rest}
       onKeyDown={(e) => {
+        rest.onKeyDown?.(e);
         const items = Array.from(
           popupRef.current?.querySelectorAll<HTMLButtonElement>(
             '[role^="menuitem"]:not([disabled])',
@@ -299,15 +967,19 @@ function MenuItemBtn({
   checked,
   closeOnClick = true,
   disabled,
+  destructive,
   className,
   style,
   onAction,
   children,
-}: BoxProps & {
+  ...rest
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className" | "role" | "onClick"> & {
   role: "menuitem" | "menuitemcheckbox" | "menuitemradio";
   checked?: boolean;
   closeOnClick?: boolean;
   disabled?: boolean;
+  destructive?: boolean;
+  className?: ShimmedClassName;
   onAction?: () => void;
 }) {
   const { setOpen, triggerRef } = useContext(MenuCtx);
@@ -317,8 +989,11 @@ function MenuItemBtn({
       role={role}
       aria-checked={checked}
       disabled={disabled}
-      className={className}
+      data-disabled={disabled ? "" : undefined}
+      data-destructive={destructive ? "" : undefined}
+      className={resolveCls(className, { disabled: Boolean(disabled), checked })}
       style={style}
+      {...rest}
       onClick={() => {
         if (disabled) return;
         onAction?.();
@@ -338,12 +1013,28 @@ function MenuItemBtn({
   );
 }
 
-const CheckedIndicator = ({ children }: { children?: ReactNode }) =>
-  useContext(CheckedCtx) ? <>{children}</> : null;
+const CheckedIndicator = ({
+  children,
+  className,
+  ...rest
+}: Omit<HTMLAttributes<HTMLSpanElement>, "className"> & { className?: ShimmedClassName }) =>
+  useContext(CheckedCtx) ? (
+    <span className={resolveCls(className)} {...rest}>
+      {children}
+    </span>
+  ) : null;
 
 export const Menu = {
   Root: MenuRoot,
-  Trigger: ({ children, onClick, ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) => {
+  SubmenuRoot: MenuRoot,
+  Trigger: ({
+    children,
+    className,
+    onClick,
+    ...rest
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className"> & {
+    className?: ShimmedClassName;
+  }) => {
     const { open, setOpen, triggerRef } = useContext(MenuCtx);
     return (
       <button
@@ -351,6 +1042,34 @@ export const Menu = {
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
+        className={resolveCls(className, { open })}
+        {...rest}
+        onClick={(e) => {
+          setOpen(!open);
+          onClick?.(e);
+        }}
+      >
+        {children}
+      </button>
+    );
+  },
+  SubmenuTrigger: ({
+    children,
+    className,
+    onClick,
+    ...rest
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className"> & {
+    className?: ShimmedClassName;
+  }) => {
+    const { open, setOpen, triggerRef } = useContext(MenuCtx);
+    return (
+      <button
+        ref={triggerRef}
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={resolveCls(className, { open })}
         {...rest}
         onClick={(e) => {
           setOpen(!open);
@@ -362,20 +1081,59 @@ export const Menu = {
     );
   },
   Popup: MenuPopup,
-  Group: ({ children }: { children?: ReactNode }) => <div role="group">{children}</div>,
+  Group: ({ children, className, ...rest }: BoxProps) => (
+    <div role="group" className={resolveCls(className)} {...rest}>
+      {children}
+    </div>
+  ),
   GroupLabel: DivBox,
-  Separator: ({ className, style }: Pick<BoxProps, "className" | "style">) => (
-    <div role="separator" className={className} style={style} />
+  Separator: ({ className, style, ...rest }: BoxProps) => (
+    <div role="separator" className={resolveCls(className)} style={style} {...rest} />
   ),
-  ItemIcon: ({ children }: { children?: ReactNode; ios?: unknown }) => <>{children}</>,
-  Item: ({ onClick, ...p }: BoxProps & { disabled?: boolean; onClick?: () => void }) => (
-    <MenuItemBtn role="menuitem" onAction={onClick} {...p} />
+  Arrow: ({
+    className,
+    ...rest
+  }: Omit<HTMLAttributes<HTMLSpanElement>, "className"> & { className?: ShimmedClassName }) => (
+    <span aria-hidden="true" className={resolveCls(className)} {...rest} />
   ),
+  ItemIcon: ({
+    children,
+    className,
+    ios: _ios,
+    ...rest
+  }: Omit<HTMLAttributes<HTMLSpanElement>, "className"> & {
+    className?: ShimmedClassName;
+    ios?: unknown;
+  }) => (
+    <span className={resolveCls(className)} {...rest}>
+      {children}
+    </span>
+  ),
+  ItemSubtitle: ({
+    children,
+    className,
+    ...rest
+  }: Omit<HTMLAttributes<HTMLSpanElement>, "className"> & { className?: ShimmedClassName }) => (
+    <span className={resolveCls(className)} {...rest}>
+      {children}
+    </span>
+  ),
+  Item: ({
+    onClick,
+    ...p
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className" | "role" | "onClick"> & {
+    className?: ShimmedClassName;
+    disabled?: boolean;
+    destructive?: boolean;
+    closeOnClick?: boolean;
+    onClick?: () => void;
+  }) => <MenuItemBtn role="menuitem" onAction={onClick} {...p} />,
   CheckboxItem: ({
     checked = false,
     onCheckedChange,
     ...p
-  }: BoxProps & {
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className" | "role" | "onClick"> & {
+    className?: ShimmedClassName;
     disabled?: boolean;
     checked?: boolean;
     closeOnClick?: boolean;
@@ -401,7 +1159,12 @@ export const Menu = {
   RadioItem: ({
     value,
     ...p
-  }: BoxProps & { disabled?: boolean; value: string; closeOnClick?: boolean }) => {
+  }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className" | "role" | "onClick" | "value"> & {
+    className?: ShimmedClassName;
+    disabled?: boolean;
+    value: string;
+    closeOnClick?: boolean;
+  }) => {
     const radio = useContext(RadioCtx);
     return (
       <MenuItemBtn

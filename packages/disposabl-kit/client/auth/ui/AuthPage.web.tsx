@@ -1,24 +1,38 @@
 import { useConvexAuth } from "convex/react";
 import { Link, usePathname, useRouter } from "one";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { signupPaths } from "../../../routes";
-import {
-  Badge,
-  buttonVariants,
-  Card,
-  cn,
-  Field,
-  FieldLabel,
-  Form,
-  FormSubmit,
-  Input,
-  Spinner,
-} from "../../ui";
+import { Badge, buttonVariants, Card, cn, Field, FieldLabel, Form, FormSubmit } from "../../ui";
 import { LegalLinks } from "../../ui/_shared";
-import type { AuthApi, Mode } from "../client";
+import type {
+  AccountApi,
+  AuthApi,
+  BaseAuthApi,
+  DeleteAccountMutation,
+  DesktopApprovalApi,
+  EmailFlowKind,
+  Mode,
+  SocialAuthApi,
+} from "../client";
 import { useDesktopApproval, usePageParams, useWebAuth, useWebSocialAuth } from "../web";
 import { AuthAlert } from "./AccountActions";
 import { AccountPanel, ConnectedAuthForm, CredentialsForm } from "./AuthForm";
+import {
+  createReturnToHelpers,
+  DEVICE_CODE_LENGTH,
+  DeviceCodeInput,
+  sanitizeReturnTo,
+} from "./DeviceCodeInput";
+import { LoadingBox } from "./shared";
+
+export { sanitizeReturnTo };
+
+export type SignInSectionRenderProps = {
+  api: BaseAuthApi;
+  mode: Mode;
+  onMode: (mode: Mode) => void;
+  waiting?: boolean;
+};
 
 export function AuthShell({
   appName,
@@ -109,36 +123,46 @@ function WebSignInSection({
   );
 }
 
-function DesktopApprovalSection({
+export function DesktopApprovalSection({
   api,
   request,
   token,
+  isCli = false,
+  renderSignInSection,
 }: {
-  api: AuthApi;
+  api: DesktopApprovalApi & SocialAuthApi;
   request: string;
   token: () => string | null;
+  isCli?: boolean;
+  renderSignInSection?: (props: SignInSectionRenderProps) => ReactNode;
 }) {
-  const approval = useDesktopApproval({ api, request, token }),
-    [mode, setMode] = useState<Mode>("sign-in");
-  if (approval.loading)
-    return (
-      <div className="flex justify-center py-8" role="status" aria-busy="true">
-        <Spinner aria-label="Loading desktop sign-in" />
-      </div>
-    );
-  if (approval.expired)
+  const approval = useDesktopApproval({ api, request, token });
+  const [chars, setChars] = useState<string[]>(() => Array<string>(DEVICE_CODE_LENGTH).fill(""));
+  const [mode, setMode] = useState<Mode>("sign-in");
+  const codeLabel = isCli ? "Code shown in your terminal" : "Code shown in the desktop app";
+
+  if (approval.loading) return <LoadingBox label="Loading desktop sign-in" />;
+  if (approval.expired) {
     return (
       <p role="status" className="m-0 text-center text-sm text-muted-foreground">
-        This request has ended. Start again from the desktop app.
+        {isCli
+          ? "This sign-in request has ended. Run login again in your terminal."
+          : "This request has ended. Start again from the desktop app."}
       </p>
     );
+  }
   if (!approval.isAuthenticated) {
     return (
       <div className="flex flex-col gap-4">
         <p className="m-0 text-center text-sm leading-relaxed text-muted-foreground">
-          Sign in for the desktop app. Only continue if you started this request.
+          {isCli ? "Sign in to authorize the CLI." : "Sign in for the desktop app."} Only continue
+          if you started this request.
         </p>
-        <WebSignInSection api={api} mode={mode} onMode={setMode} />
+        {renderSignInSection ? (
+          renderSignInSection({ api: api as BaseAuthApi, mode, onMode: setMode })
+        ) : (
+          <WebSignInSection api={api as AuthApi} mode={mode} onMode={setMode} />
+        )}
       </div>
     );
   }
@@ -147,67 +171,131 @@ function DesktopApprovalSection({
       <div className="flex flex-col items-center gap-1.5 text-center">
         {approval.account?.label && <Badge variant="secondary">{approval.account.label}</Badge>}
         <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-          Only approve a computer you trust.
+          Only approve a {isCli ? "terminal" : "computer"} you trust.
         </p>
       </div>
       <Form className="gap-3.5" onFormSubmit={() => void approval.submit()}>
         <Field name="code">
-          <FieldLabel>Code shown in the desktop app</FieldLabel>
-          <Input
-            className="min-h-11 text-center font-mono text-base tracking-[0.2em] uppercase"
-            value={approval.code}
-            onValueChange={approval.setCode}
-            autoComplete="off"
-            placeholder="A1B2C3D4"
+          <FieldLabel className="text-center">{codeLabel}</FieldLabel>
+          <DeviceCodeInput
+            value={chars}
+            onChange={(next) => {
+              setChars(next);
+              approval.setCode(next.join(""));
+            }}
             disabled={approval.pending}
-            required
+            label={codeLabel}
           />
         </Field>
         {approval.error && <AuthAlert>{approval.error}</AuthAlert>}
         <FormSubmit size="lg" className="w-full" disabled={!approval.ready}>
-          {approval.pending ? "Authorizing…" : "Authorize desktop"}
+          {approval.pending ? "Authorizing…" : `Authorize ${isCli ? "CLI" : "desktop"}`}
         </FormSubmit>
       </Form>
     </div>
   );
 }
 
-function ActiveAccountSection({
+export function ActiveAccountSection({
   api,
   mode,
   onMode,
   onSignedInChange,
   returnTo,
+  onBeforeReturnTo,
   payments,
+  maskIdentity,
+  confirmDelete,
+  deleteAccount,
+  deleteTitle,
+  deleteDescription,
+  accountFooter,
+  renderSignInSection,
 }: {
-  api: AuthApi;
+  api: AccountApi & SocialAuthApi;
   mode: Mode;
   onMode: (mode: Mode) => void;
   onSignedInChange: (signedIn: boolean) => void;
   returnTo?: string;
+  onBeforeReturnTo?: () => void;
   payments?: ReactNode;
+  maskIdentity?: boolean;
+  confirmDelete?: "inline" | "dialog";
+  deleteAccount?: DeleteAccountMutation;
+  deleteTitle?: string;
+  deleteDescription?: ReactNode;
+  accountFooter?: ReactNode;
+  renderSignInSection?: (props: SignInSectionRenderProps) => ReactNode;
 }) {
-  const { isLoading, isAuthenticated } = useConvexAuth(),
-    router = useRouter(),
-    showingAccount = !isLoading && isAuthenticated && !returnTo;
+  const { isLoading, isAuthenticated } = useConvexAuth();
+  const router = useRouter();
+  const showingAccount = !isLoading && isAuthenticated && !returnTo;
+
   useEffect(() => {
     onSignedInChange(showingAccount);
     return () => onSignedInChange(false);
   }, [showingAccount, onSignedInChange]);
+
   useEffect(() => {
-    if (!isLoading && isAuthenticated && returnTo) router.replace(returnTo);
-  }, [isLoading, isAuthenticated, returnTo, router]);
-  return showingAccount ? (
-    <AccountPanel api={api} payments={payments} />
+    if (!isLoading && isAuthenticated && returnTo) {
+      onBeforeReturnTo?.();
+      router.replace(returnTo);
+    }
+  }, [isLoading, isAuthenticated, returnTo, onBeforeReturnTo, router]);
+
+  if (showingAccount) {
+    return (
+      <AccountPanel
+        api={api}
+        payments={payments}
+        maskIdentity={maskIdentity}
+        confirmDelete={confirmDelete}
+        deleteAccount={deleteAccount}
+        deleteTitle={deleteTitle}
+        deleteDescription={deleteDescription}
+        accountFooter={accountFooter}
+      />
+    );
+  }
+  const waiting = isLoading || isAuthenticated;
+  return renderSignInSection ? (
+    renderSignInSection({ api: api as BaseAuthApi, mode, onMode, waiting })
   ) : (
-    <WebSignInSection
-      api={api}
-      mode={mode}
-      onMode={onMode}
-      waiting={isLoading || isAuthenticated}
-    />
+    <WebSignInSection api={api as AuthApi} mode={mode} onMode={onMode} waiting={waiting} />
   );
 }
+
+export type AuthPageProps = {
+  appName: string;
+  logo?: ReactNode;
+  enabled?: boolean;
+  returnTo?: string;
+  payments?: ReactNode;
+  className?: string;
+  extraReturnToPatterns?: readonly RegExp[];
+  returnToStorageKey?: string;
+  emailFlows?: Record<string, EmailFlowKind>;
+  renderSignInSection?: (props: SignInSectionRenderProps) => ReactNode;
+  renderEmailFlow?: (props: {
+    flow: EmailFlowKind;
+    api: BaseAuthApi;
+    emailCode: string;
+    onComplete: () => void;
+    onRequestNewLink: () => void;
+    onBack: () => void;
+  }) => ReactNode;
+  renderExtraRoute?: (props: {
+    path: string;
+    params: ReturnType<typeof usePageParams>;
+    api?: BaseAuthApi;
+  }) => { title?: string; showLegalFooter?: boolean; body: ReactNode } | null;
+  maskIdentity?: boolean;
+  confirmDelete?: "inline" | "dialog";
+  deleteAccount?: DeleteAccountMutation;
+  deleteTitle?: string;
+  deleteDescription?: ReactNode;
+  accountFooter?: ReactNode;
+};
 
 export function AuthPage({
   appName,
@@ -215,75 +303,142 @@ export function AuthPage({
   enabled = true,
   returnTo,
   payments,
-}: {
-  appName: string;
-  logo?: ReactNode;
-  enabled?: boolean;
-  returnTo?: string;
-  payments?: ReactNode;
-}) {
-  const path = usePathname(),
-    params = usePageParams(),
-    connection = useWebAuth(),
-    isDevice = path === "/device",
-    request = params?.get("request");
+  className,
+  extraReturnToPatterns,
+  returnToStorageKey,
+  emailFlows,
+  renderSignInSection,
+  renderEmailFlow,
+  renderExtraRoute,
+  maskIdentity,
+  confirmDelete,
+  deleteAccount,
+  deleteTitle,
+  deleteDescription,
+  accountFooter,
+}: AuthPageProps) {
+  const path = usePathname();
+  const params = usePageParams();
+  const router = useRouter();
+  const connection = useWebAuth<BaseAuthApi>();
+  const isDevice = path === "/device";
+  const emailFlow = emailFlows?.[path];
+  const request = params?.get("request");
+  const isCli = params?.get("client") === "cli";
+  const modeParam = params?.get("mode");
   const initialMode: Mode =
-    signupPaths.includes(path) && !returnTo && params?.get("mode") !== "sign-in"
-      ? "sign-up"
-      : "sign-in";
-  const [mode, setMode] = useState<Mode>(initialMode),
-    [showingAccount, setShowingAccount] = useState(false);
+    modeParam === "forgot-password"
+      ? "forgot-password"
+      : signupPaths.includes(path) && (Boolean(emailFlows) || !returnTo) && modeParam !== "sign-in"
+        ? "sign-up"
+        : "sign-in";
+  const [mode, setMode] = useState<Mode>(initialMode);
+  const [showingAccount, setShowingAccount] = useState(false);
+
+  const returnToStore = useMemo(
+    () =>
+      returnToStorageKey ? createReturnToHelpers(returnToStorageKey, extraReturnToPatterns) : null,
+    [returnToStorageKey, extraReturnToPatterns],
+  );
+  const safeReturnTo = sanitizeReturnTo(returnTo, extraReturnToPatterns);
+  const effectiveReturnTo = safeReturnTo ?? returnToStore?.read();
+
+  useEffect(() => {
+    if (safeReturnTo && returnToStore) returnToStore.write(safeReturnTo);
+  }, [safeReturnTo, returnToStore]);
+
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
+
   if (!enabled) return null;
-  const title = isDevice
-    ? "Authorize desktop"
-    : showingAccount
-      ? "Your account"
-      : mode === "sign-up"
-        ? `Create your ${appName} account`
-        : `Sign in to ${appName}`;
+
+  const extraRoute = renderExtraRoute?.({ path, params, api: connection?.api }) ?? null;
+
+  const title = extraRoute
+    ? extraRoute.title
+    : emailFlow
+      ? undefined
+      : isDevice
+        ? `Authorize ${isCli ? "CLI" : "desktop"}`
+        : showingAccount
+          ? "Your account"
+          : mode === "forgot-password"
+            ? "Reset your password"
+            : mode === "sign-up"
+              ? `Create your ${appName} account`
+              : `Sign in to ${appName}`;
+
+  const showLegalFooter = extraRoute ? (extraRoute.showLegalFooter ?? false) : !emailFlow;
+
+  const body = extraRoute ? (
+    extraRoute.body
+  ) : (isDevice || emailFlow) && !params ? (
+    <LoadingBox label="Loading" />
+  ) : isDevice && !request ? (
+    <p role="status" className="m-0 text-center text-sm text-muted-foreground">
+      {params?.has("complete")
+        ? `${isCli ? "CLI" : "Desktop"} authorized. You can close this tab.`
+        : isCli
+          ? "Start sign-in from your terminal."
+          : "Start sign-in from the desktop app."}
+    </p>
+  ) : !connection ? (
+    <CredentialsForm
+      identity={emailFlows ? "email" : "username"}
+      mode={mode}
+      onMode={setMode}
+      unavailable="Sign-in is unavailable. Check the app configuration."
+    />
+  ) : emailFlow && renderEmailFlow ? (
+    renderEmailFlow({
+      flow: emailFlow,
+      api: connection.api,
+      emailCode: params?.get("code")?.trim() ?? "",
+      onComplete: () => {
+        returnToStore?.write();
+        router.replace(effectiveReturnTo || "/");
+      },
+      onRequestNewLink: () => router.replace("/sign-in?mode=forgot-password"),
+      onBack: () => router.replace("/sign-in"),
+    })
+  ) : isDevice && request && connection.storage ? (
+    <DesktopApprovalSection
+      api={connection.api}
+      request={request}
+      token={connection.storage.token}
+      isCli={isCli}
+      renderSignInSection={renderSignInSection}
+    />
+  ) : (
+    <ActiveAccountSection
+      api={connection.api}
+      mode={mode}
+      onMode={setMode}
+      onSignedInChange={setShowingAccount}
+      returnTo={effectiveReturnTo}
+      onBeforeReturnTo={returnToStore ? () => returnToStore.write() : undefined}
+      payments={payments}
+      maskIdentity={maskIdentity}
+      confirmDelete={confirmDelete}
+      deleteAccount={deleteAccount}
+      deleteTitle={deleteTitle}
+      deleteDescription={deleteDescription}
+      accountFooter={accountFooter}
+      renderSignInSection={renderSignInSection}
+    />
+  );
 
   return (
     <AuthShell
       appName={appName}
       logo={logo}
       title={title}
+      className={className}
+      showLegalFooter={showLegalFooter}
       onBack={isDevice ? () => window.location.replace("/") : undefined}
     >
-      {isDevice && !params ? (
-        <div className="flex justify-center py-8" role="status" aria-busy="true">
-          <Spinner aria-label="Loading" />
-        </div>
-      ) : isDevice && !request ? (
-        <p role="status" className="m-0 text-center text-sm text-muted-foreground">
-          {params?.has("complete")
-            ? "Desktop authorized. You can close this tab."
-            : "Start sign-in from the desktop app."}
-        </p>
-      ) : !connection ? (
-        <CredentialsForm
-          mode={mode}
-          onMode={setMode}
-          unavailable="Sign-in is unavailable. Check the app configuration."
-        />
-      ) : isDevice && request && connection.storage ? (
-        <DesktopApprovalSection
-          api={connection.api}
-          request={request}
-          token={connection.storage.token}
-        />
-      ) : (
-        <ActiveAccountSection
-          api={connection.api}
-          mode={mode}
-          onMode={setMode}
-          onSignedInChange={setShowingAccount}
-          returnTo={returnTo}
-          payments={payments}
-        />
-      )}
+      {body}
     </AuthShell>
   );
 }

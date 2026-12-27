@@ -29,6 +29,7 @@
     "macos"
   ],
   "scripts": {
+    "test": "bun test ./tests",
     "format": "bun fmt --no-script --ignore-pattern 'server/files/_generated/**' --ignore-pattern 'docs/**' --ignore-pattern '**/*.json' --ignore-pattern '**/*.d.swift.ts' one.ts features.ts payments.ts routes.ts bin.mjs eslint.config.mjs eslint-mcp-ui.mjs client server scripts cli macos tests",
     "lint": "bun check --no-script -p server && (test ! -f ../../apps/app/.one/types/tsconfig/web.json || bun check --no-script -p client) && bun check --no-script --types bun --skipLibCheck scripts/*.ts one.ts features.ts payments.ts routes.ts && bun lint --no-script server --report-unused-disable-directives --max-warnings 0 && node --check bin.mjs cli/*.mjs macos/*.mjs"
   },
@@ -56,6 +57,7 @@
     "./scripts/*": "./scripts/*.ts",
     "./client/ui": "./client/ui/index.ts",
     "./client/ui/utils": "./client/ui/utils.ts",
+    "./client/ui/*": "./client/ui/*.tsx",
     "./client/content/load-*": "./client/content/load-*.ts",
     "./client/content/*": "./client/content/*.web.tsx",
     "./client/changelog": "./client/changelog/Changelog.web.tsx",

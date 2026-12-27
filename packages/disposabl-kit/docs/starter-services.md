@@ -20,14 +20,17 @@ The relay must accept authenticated POSTs without redirects and return JSON. Rep
 
 ### Reporting bugs, improvements, feature requests & RFCs
 
-Both humans and coding agents can file bugs, UX improvements, feature proposals, or RFCs through the in-app `FeedbackDialog`, the generated CLI (`<bin>` is `disposabl-starter` in the starter repo, `disposabl` for Disposabl itself, or your app's configured CLI name), or MCP (`feedback_report` / `feedback_createUploadUrlForAgent`):
+Both humans and coding agents can file bugs, UX improvements, feature proposals, or RFCs:
+
+- **Your app's own bugs & feedback:** Use your app's in-app `FeedbackDialog`, generated CLI (`<your-cli> feedback report` — `disposabl-starter` in the starter repo), or MCP (`feedback_report` / `feedback_createUploadUrlForAgent`).
+- **Disposabl platform, `@disposabl/kit`, or `create-disposabl-app` bugs, features & RFCs:** Use the `disposabl` CLI directly (`disposabl feedback report --kind bug|feedback --title "[RFC] ..."`).
 
 ```sh
-# Report a bug (replace `disposabl-starter` with your app's CLI bin name)
+# Report a bug against your app (replace `disposabl-starter` with your app's CLI bin name)
 disposabl-starter feedback report --kind bug --title "Crash on empty list" --platform ios --message "Steps to reproduce..."
 
-# Submit a feature request, improvement, or RFC proposal
-disposabl-starter feedback report --kind feedback --title "[RFC] Offline draft sync" --message "## Problem
+# Report a Disposabl / @disposabl/kit / create-disposabl-app bug, feature request, or RFC
+disposabl feedback report --kind feedback --title "[RFC] Offline draft sync" --message "## Problem
 ...
 
 ## Proposal

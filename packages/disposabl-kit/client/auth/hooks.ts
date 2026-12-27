@@ -9,11 +9,14 @@ import {
   useAuthClientConfig,
   useCancel,
   useDeleteAccountMutation,
+  type AccountApi,
   type AuthApi,
   type DeleteAccountMutation,
+  type DesktopAuthApi,
   type Mode,
   type Provider,
   type Social,
+  type SocialAuthApi,
 } from "./client";
 import { deviceKeys, openSession } from "./transfer";
 
@@ -22,8 +25,8 @@ export type ProvidersConfig = FunctionReturnType<AuthApi["providers"]>;
 export type CredentialsSubmit = (username: string, password: string) => Promise<string | undefined>;
 
 function useAsync() {
-  const [pending, setPending] = useState(false),
-    [error, setError] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
   const run = async <T>(fn: () => Promise<T>, fallbackError: string): Promise<T | undefined> => {
     setError(undefined);
     setPending(true);
@@ -37,6 +40,22 @@ function useAsync() {
     }
   };
   return { pending, setPending, error, setError, run };
+}
+
+export function useAuthAction() {
+  const { pending, error, setError, run: runAsync } = useAsync();
+  const run = async (action: () => Promise<string | void>, fallback: string): Promise<boolean> => {
+    const outcome = await runAsync(async () => {
+      const failure = await action();
+      if (failure) {
+        setError(failure);
+        return false;
+      }
+      return true;
+    }, fallback);
+    return outcome === true;
+  };
+  return { pending, error, setError, run };
 }
 
 export function usePasswordSubmit(api: AuthApi, mode: Mode): CredentialsSubmit {
@@ -140,7 +159,7 @@ export function useDeleteAccount(deleteAccountMutation?: DeleteAccountMutation) 
   };
 }
 
-export function useAccount(api: AuthApi, options?: { deleteAccount?: DeleteAccountMutation }) {
+export function useAccount(api: AccountApi, options?: { deleteAccount?: DeleteAccountMutation }) {
   const account = useQuery(api.account),
     { signOut } = useAuthActions(),
     changePasswordMutation = useMutation(api.changePassword);
@@ -224,7 +243,7 @@ export function useAccount(api: AuthApi, options?: { deleteAccount?: DeleteAccou
 }
 
 export function useMobileSocialAuth(
-  api: AuthApi,
+  api: SocialAuthApi,
   config?: ProvidersConfig,
   mobileCallbackOverride?: string,
 ): Social {
@@ -266,7 +285,7 @@ export function useDesktopSignIn({
   loading,
   config,
 }: {
-  api: AuthApi;
+  api: DesktopAuthApi;
   loading: boolean;
   config?: ProvidersConfig;
 }) {
