@@ -5,9 +5,9 @@ export type ChangeClass =
   | "bug_or_crash_fix" | "auth_or_secrets" | "billing_or_payments" | "ci_or_verifier" | "large_blast_radius";
 export type ClaimVerdict = "held" | "broken" | "needs_human" | "unverified";
 export type MergeTier = "auto_merge" | "auto_fix" | "human_review";
-export type ProofProducer = "agent-canvas" | "agent-peach" | "agent-web" | "dev-local" | "ci-smoke";
+export type ProofProducer = "agent-canvas" | "agent-web" | "dev-local" | "ci-smoke";
 export type ProofPlatform = "web" | "ios" | "android" | "macos";
-export type EvidenceRequirement = "checks" | "tests" | "red_on_base" | "video" | "canvas" | "peach" | "assertions" | "network" | "human_review";
+export type EvidenceRequirement = "checks" | "tests" | "red_on_base" | "video" | "canvas" | "assertions" | "network" | "human_review";
 
 export interface ProofClaim { id: string; kind: ChangeClass; statement: string; sourceHash: string; requiredEvidence: EvidenceRequirement[] }
 export interface TamperingFinding { kind: "skipped_test" | "deleted_test" | "weakened_lint" | "silent_catch" | "gate_file_edit"; file: string; detail: string; severity: "veto" | "warn" }
@@ -109,7 +109,7 @@ export function compileProofContract(options: { changedFiles: string[]; prTitle?
     claims.push({ id, kind, statement, sourceHash: sha256(`${id}:${kind}:${statement}`).slice(0, 16), requiredEvidence });
   addClaim("deterministic-checks", classes.has("docs_only") ? "docs_only" : "backend_api", "Typecheck, lint, formatting, and existing unit test suite pass with zero errors", ["checks", "tests"]);
   if (hasWebUi) addClaim("web-visual-proof", "web_ui", `Web UI renders cleanly across routes (${[...requiredRoutes].join(", ")}) with zero P0 overflow, broken images, console errors, or HTTP 5xx`, ["video", "assertions", "network"]);
-  if (hasNativeUi) addClaim("native-platform-proof", "native_ui", `Platform-native UI (${[...requiredPlatforms].filter((p) => p !== "web").join(", ") || "ios, android"}) compiles cleanly and has verified native/Peach captures`, ["checks", "peach"]);
+  if (hasNativeUi) addClaim("native-platform-proof", "native_ui", `Platform-native UI (${[...requiredPlatforms].filter((p) => p !== "web").join(", ") || "ios, android"}) compiles cleanly and has verified native/Canvas captures`, ["checks", "canvas"]);
   if (redOnBaseRequired) addClaim("bugfix-red-on-base", "bug_or_crash_fix", "New or updated regression test fails on base commit and passes on head commit", ["red_on_base"]);
   if (protectedPaths.length) {
     addClaim("protected-surface-signoff", (["ci_or_verifier", "auth_or_secrets", "billing_or_payments"] as const).find((c) => classes.has(c)) ?? "db_schema", `Protected surfaces (${protectedPaths.slice(0, 4).join(", ")}) require explicit human review`, ["human_review"]);
