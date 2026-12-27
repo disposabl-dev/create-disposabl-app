@@ -1,13 +1,15 @@
 import { WebAuthProvider } from '@disposabl/kit/client/auth/web'
-import { NotificationListener } from '../components/NotificationControl'
+import { NotificationListener } from '@disposabl/kit/client/notifications/ui'
 import { Slot } from 'one'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { features } from '../lib/features'
 
+const notificationsApi = { ...api.notifications, webKey: api.pushWorker.webKey }
+
 export default function Layout() {
   return (
     <WebAuthProvider api={api.auth} deleteAccount={api.users.deleteAccount} features={features}>
-      {features.notificationsEnabled && <NotificationListener />}
+      {features.notificationsEnabled && <NotificationListener api={notificationsApi} />}
       <Slot />
     </WebAuthProvider>
   )

@@ -1,4 +1,36 @@
-import { httpActionGeneric } from "convex/server";
+import { httpActionGeneric, type AppDefinition, type ComponentDefinition } from "convex/server";
+import { authEnv, installAuth } from "../auth/install";
+import { authTables } from "../auth/schema";
+import { feedbackEnv, feedbackTables } from "../feedback";
+import { fileEnv } from "../files/schema";
+import { notificationTables, pushEnv } from "../notifications/schema";
+import { paymentEnv } from "../payments/config";
+
+export const disposablEnv = { ...fileEnv, ...authEnv, ...feedbackEnv, ...paymentEnv, ...pushEnv };
+export const disposablTables = { ...authTables, ...feedbackTables, ...notificationTables };
+
+export type DisposablComponents = {
+  auth?: Parameters<typeof installAuth>[1]; mcp?: ComponentDefinition; stateMachines?: ComponentDefinition;
+  staticHosting?: ComponentDefinition; files?: ComponentDefinition<any, any>;
+};
+
+export function installDisposabl<Env extends typeof authEnv & typeof fileEnv>(
+  app: AppDefinition<Env>, components: DisposablComponents, options?: { macosUpdates?: boolean; otaUpdates?: boolean },
+) {
+  if (components.auth) installAuth(app, components.auth);
+  if (components.mcp) app.use(components.mcp);
+  if (components.stateMachines) app.use(components.stateMachines);
+  if (components.staticHosting) {
+    app.use(components.staticHosting);
+    if (options?.macosUpdates !== false) app.use(components.staticHosting, { name: "macosHosting", httpPrefix: "/updates/macos/" });
+    if (options?.otaUpdates !== false) app.use(components.staticHosting, { name: "otaHosting", httpPrefix: "/ota/" });
+  }
+  if (components.files) {
+    const keys = Object.keys(fileEnv) as (keyof typeof fileEnv)[];
+    app.use(components.files, { env: Object.fromEntries(keys.map((key) => [key, app.env[key]])) });
+  }
+  return app;
+}
 
 export type CliInstallConfig = { name: string; packageName: string; bin: string; private: boolean };
 

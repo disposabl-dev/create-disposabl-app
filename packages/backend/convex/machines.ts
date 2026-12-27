@@ -13,11 +13,5 @@ export const machines: Machines<typeof schema> = defineMachines(schema, [desktop
 });
 
 export const {
-  deliverEvent,
-  findDueTimers,
-  deliverDueTimers,
-  listFailingTimers,
-  retryFailingTimers,
-  wakeTimerLoop,
-  pruneHistory,
+  deliverEvent, findDueTimers, deliverDueTimers, listFailingTimers, retryFailingTimers, wakeTimerLoop, pruneHistory,
 } = machines.defineFunctions();

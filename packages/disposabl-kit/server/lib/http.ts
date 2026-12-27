@@ -1,16 +1,27 @@
 import { registerStaticRoutes } from "@convex-dev/static-hosting";
 import { httpActionGeneric, httpRouter, type HttpRouter } from "convex/server";
 import type { DisposablFeatures } from "../../features";
+import type { PaymentsCatalog } from "../../payments";
 import { changelogPaths, getOpenApiPaths, getWebPaths, legalPaths } from "../../routes";
 import { createMobileReturn } from "../auth/providers";
+import { feedbackRelay, feedbackRelayPath, type FeedbackEnv, type FeedbackRelayOptions } from "../feedback";
+import { notificationReceipt } from "../notifications/api";
+import { notificationReceiptPath } from "../notifications/schema";
+import { storeWebhook } from "../payments/api";
+import type { PaymentEnv } from "../payments/config";
 import { createAssetLoader } from "./cache";
 import { resolveChangelogStaticRoute } from "./changelog";
 import { notFound, resolveBlogStaticRoute, resolveDocsStaticRoute, resolveOpenApiStaticRoute, type StaticAssetServe } from "./content";
+import type { DeploymentEnv } from "./deployment";
 import { createInstallHandler, type CliInstallConfig } from "./install";
 
 export type HttpRouterOptions = {
-  features: Pick<DisposablFeatures, "apiEnabled" | "authenticationEnabled" | "mobileCallback">;
+  features: Pick<DisposablFeatures, "apiEnabled" | "authenticationEnabled" | "mobileCallback"> &
+    Partial<Pick<DisposablFeatures, "paymentsEnabled" | "notificationsEnabled" | "iosBundleId" | "androidApplicationId">>;
   cliConfig?: CliInstallConfig | null;
+  feedback?: { env: FeedbackEnv; options?: FeedbackRelayOptions };
+  payments?: { env: PaymentEnv & DeploymentEnv; catalog: PaymentsCatalog };
+  notifications?: boolean | { receipt: HttpHandler };
 };
 
 type HttpCtx = { runQuery: Parameters<Parameters<typeof httpActionGeneric>[0]>[0]["runQuery"] };
@@ -28,7 +39,7 @@ export function createHttpRouter(
   pages: string[] = [],
   options: HttpRouterOptions = { features: { apiEnabled: false, authenticationEnabled: true, mobileCallback: "" } },
 ) {
-  const { features, cliConfig = null } = options;
+  const { features, cliConfig = null, feedback, payments, notifications } = options;
   const openApiPaths = getOpenApiPaths(features);
   const publicStaticPaths = new Set<string>([...legalPaths, ...changelogPaths, ...openApiPaths]);
   const assets = createAssetLoader(hosting, { max: 32, ttlMs: 15_000 });
@@ -45,6 +56,19 @@ export function createHttpRouter(
     }
   }
   if (cliConfig) routeGet(["/install.sh"], createInstallHandler(cliConfig));
+  if (feedback) http.route({ path: feedbackRelayPath, method: "POST", handler: feedbackRelay(feedback.env, feedback.options) });
+  if (payments && features.paymentsEnabled) {
+    http.route({
+      path: "/payments/store", method: "POST",
+      handler: storeWebhook({
+        env: payments.env, catalog: payments.catalog,
+        features: { paymentsEnabled: true, iosBundleId: features.iosBundleId ?? "", androidApplicationId: features.androidApplicationId ?? "" },
+      }),
+    });
+  }
+  if (notifications) {
+    http.route({ path: notificationReceiptPath, method: "POST", handler: notifications === true ? notificationReceipt(features) : notifications.receipt });
+  }
 
   const serveStaticAsset = async (
     ctx: HttpCtx,

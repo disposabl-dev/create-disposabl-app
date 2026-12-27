@@ -3,27 +3,14 @@ import password from "@convex-dev/auth/components/password/convex.config.js";
 import username from "@convex-dev/auth/components/username/convex.config.js";
 import google from "@convex-dev/auth/components/google/convex.config.js";
 import apple from "@convex-dev/auth/components/apple/convex.config.js";
-
-import { defineApp } from "convex/server";
 import mcp from "@convex-dev/mcp/convex.config.js";
 import stateMachines from "@convex-dev/state-machines/convex.config.js";
 import staticHosting from "@convex-dev/static-hosting/convex.config.js";
-import { authEnv, installAuth } from "@disposabl/kit/server/auth/install";
-import { paymentEnv } from "@disposabl/kit/server/payments/config";
-import { pushEnv } from "@disposabl/kit/server/notifications/schema";
-import { feedbackEnv } from "@disposabl/kit/server/feedback";
 import files from "@disposabl/kit/server/files/convex.config.js";
-import { fileEnv } from "@disposabl/kit/server/files/schema.js";
+import { disposablEnv, installDisposabl } from "@disposabl/kit/server/lib/install";
+import { defineApp } from "convex/server";
 
-const app = defineApp({ env: { ...fileEnv, ...authEnv, ...feedbackEnv, ...paymentEnv, ...pushEnv } });
-installAuth(app, { auth, password, username, google, apple });
-app.use(mcp);
-app.use(stateMachines);
-app.use(staticHosting);
-app.use(staticHosting, { name: "macosHosting", httpPrefix: "/updates/macos/" });
-app.use(staticHosting, { name: "otaHosting", httpPrefix: "/ota/" });
-
-const keys = Object.keys(fileEnv) as (keyof typeof fileEnv)[];
-app.use(files, { env: Object.fromEntries(keys.map((key) => [key, app.env[key]])) });
+const app = defineApp({ env: disposablEnv });
+installDisposabl(app, { auth: { auth, password, username, google, apple }, mcp, stateMachines, staticHosting, files });
 
 export default app;
