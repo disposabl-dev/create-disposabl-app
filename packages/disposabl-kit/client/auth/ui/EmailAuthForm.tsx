@@ -20,8 +20,8 @@ import {
   Spinner,
 } from "../../ui";
 import {
+  emailAuthErrorMessage,
   extractEmailCode,
-  formatAuthError,
   mobileAuthDeepLink,
   type AuthUserError,
   type EmailAuthApi,
@@ -35,11 +35,8 @@ import { CredentialsForm } from "./AuthForm";
 import { AuthLinkButton, AuthOutlineButton, AuthSubmitButton, PasswordField } from "./shared";
 
 const H2 = "m-0 text-lg font-semibold tracking-tight text-foreground";
-const EMAIL_FALLBACK_ERROR = "Check your email and password and try again.";
 
-export function emailAuthErrorMessage(error: AuthUserError): string {
-  return formatAuthError(error, EMAIL_FALLBACK_ERROR);
-}
+export { emailAuthErrorMessage };
 
 async function copyVerificationCode(code: string): Promise<boolean> {
   try {
@@ -311,6 +308,7 @@ function ConfirmEmailChangeFlow(props: EmailFlowViewProps) {
       {...props}
       flow="confirm-email-change"
       state={useCompleteChangeEmail(props.api, { emailCode: props.emailCode })}
+      onComplete={undefined}
       onPrimaryError={props.onBack}
       onDone={props.onBack}
     />

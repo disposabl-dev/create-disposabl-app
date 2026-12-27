@@ -35,7 +35,9 @@ export function sanitizeReturnTo(
   raw: string | null | undefined,
   extraPatterns?: readonly RegExp[],
 ): string | undefined {
-  if (!raw) return undefined;
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) {
+    return undefined;
+  }
   if (DEFAULT_RETURN_TO_PATTERN.test(raw)) return raw;
   if (extraPatterns?.some((pattern) => pattern.test(raw))) return raw;
   return undefined;
@@ -152,11 +154,18 @@ export function DeviceCodeInput({
   };
 
   return (
-    <div className="flex items-center justify-center gap-1.5" role="group" aria-label={label}>
+    <div
+      className="flex w-full items-center justify-center gap-1 sm:gap-1.5"
+      role="group"
+      aria-label={label}
+    >
       {value.map((char, index) => (
         <Fragment key={index}>
           {index === 4 && (
-            <span className="px-0.5 font-mono text-base text-muted-foreground" aria-hidden="true">
+            <span
+              className="shrink-0 px-0.5 font-mono text-base text-muted-foreground"
+              aria-hidden="true"
+            >
               -
             </span>
           )}
@@ -166,7 +175,7 @@ export function DeviceCodeInput({
             }}
             type="text"
             inputMode="text"
-            className="h-11 w-9 rounded-lg border border-input bg-card text-center font-mono text-base font-semibold text-foreground uppercase outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
+            className="h-11 min-w-0 flex-1 max-w-9 rounded-lg border border-input bg-card text-center font-mono text-base font-semibold text-foreground uppercase outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
             aria-label={`${label} character ${index + 1} of ${DEVICE_CODE_LENGTH}`}
             value={char}
             disabled={disabled}

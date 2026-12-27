@@ -2,10 +2,12 @@ import {
   createContext,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type ButtonHTMLAttributes,
   type CSSProperties,
+  type Dispatch,
   type FieldsetHTMLAttributes,
   type FormHTMLAttributes,
   type HTMLAttributes,
@@ -13,6 +15,7 @@ import {
   type LabelHTMLAttributes,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
   type TextareaHTMLAttributes,
 } from "react";
 
@@ -146,7 +149,15 @@ export const Link = ({
   </a>
 );
 
+const FieldCtx = createContext<{
+  controlId: string;
+  disabled: boolean;
+  invalid: boolean;
+} | null>(null);
+
 export const Input = ({
+  id,
+  disabled,
   className,
   onValueChange,
   onChange,
@@ -154,18 +165,30 @@ export const Input = ({
 }: Omit<InputHTMLAttributes<HTMLInputElement>, "className"> & {
   onValueChange?: (v: string) => void;
   className?: ShimmedClassName;
-}) => (
-  <input
-    className={resolveCls(className)}
-    {...rest}
-    onChange={(e) => {
-      onChange?.(e);
-      onValueChange?.(e.target.value);
-    }}
-  />
-);
+}) => {
+  const field = useContext(FieldCtx);
+  const isDisabled = disabled ?? field?.disabled;
+  return (
+    <input
+      id={id ?? field?.controlId}
+      disabled={isDisabled}
+      aria-invalid={rest["aria-invalid"] ?? (field?.invalid ? true : undefined)}
+      className={resolveCls(className, {
+        disabled: Boolean(isDisabled),
+        invalid: Boolean(field?.invalid),
+      })}
+      {...rest}
+      onChange={(e) => {
+        onChange?.(e);
+        onValueChange?.(e.target.value);
+      }}
+    />
+  );
+};
 
 export const TextArea = ({
+  id,
+  disabled,
   className,
   onValueChange,
   onChange,
@@ -173,16 +196,26 @@ export const TextArea = ({
 }: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "className"> & {
   onValueChange?: (v: string) => void;
   className?: ShimmedClassName;
-}) => (
-  <textarea
-    className={resolveCls(className)}
-    {...rest}
-    onChange={(e) => {
-      onChange?.(e);
-      onValueChange?.(e.target.value);
-    }}
-  />
-);
+}) => {
+  const field = useContext(FieldCtx);
+  const isDisabled = disabled ?? field?.disabled;
+  return (
+    <textarea
+      id={id ?? field?.controlId}
+      disabled={isDisabled}
+      aria-invalid={rest["aria-invalid"] ?? (field?.invalid ? true : undefined)}
+      className={resolveCls(className, {
+        disabled: Boolean(isDisabled),
+        invalid: Boolean(field?.invalid),
+      })}
+      {...rest}
+      onChange={(e) => {
+        onChange?.(e);
+        onValueChange?.(e.target.value);
+      }}
+    />
+  );
+};
 
 export const Scroll = ({
   axis = "y",
@@ -313,16 +346,53 @@ export const Spinner = ({
   );
 };
 
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "iframe",
+  "object",
+  "embed",
+  '[contenteditable]:not([contenteditable="false"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) =>
+      !el.hidden && !el.closest("[hidden],[inert]") && el.getAttribute("aria-hidden") !== "true",
+  );
+}
+
 function createOverlayShim(role: "dialog" | "alertdialog") {
-  const Ctx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+  const Ctx = createContext<{
+    open: boolean;
+    setOpen: (next: boolean) => void;
+    canDismiss: boolean;
+    defaultTitleId: string;
+    defaultDescriptionId: string;
+    titleId?: string;
+    descriptionId?: string;
+    setTitleId: Dispatch<SetStateAction<string | undefined>>;
+    setDescriptionId: Dispatch<SetStateAction<string | undefined>>;
+  }>({
     open: false,
     setOpen: () => {},
+    canDismiss: role === "dialog",
+    defaultTitleId: "",
+    defaultDescriptionId: "",
+    setTitleId: () => {},
+    setDescriptionId: () => {},
   });
 
   function Root({
     open: controlled,
     defaultOpen = false,
     onOpenChange,
+    dismissible,
     children,
   }: {
     open?: boolean;
@@ -336,11 +406,32 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
   }) {
     const [uncontrolled, setUncontrolled] = useState(defaultOpen);
     const open = controlled ?? uncontrolled;
+    const defaultTitleId = useId();
+    const defaultDescriptionId = useId();
+    const [titleId, setTitleId] = useState<string | undefined>(undefined);
+    const [descriptionId, setDescriptionId] = useState<string | undefined>(undefined);
+    const canDismiss = dismissible ?? role === "dialog";
     const setOpen = (next: boolean) => {
       if (controlled === undefined) setUncontrolled(next);
       onOpenChange?.(next);
     };
-    return <Ctx.Provider value={{ open, setOpen }}>{children}</Ctx.Provider>;
+    return (
+      <Ctx.Provider
+        value={{
+          open,
+          setOpen,
+          canDismiss,
+          defaultTitleId,
+          defaultDescriptionId,
+          titleId,
+          descriptionId,
+          setTitleId,
+          setDescriptionId,
+        }}
+      >
+        {children}
+      </Ctx.Provider>
+    );
   }
 
   function Trigger({
@@ -390,7 +481,7 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
   }
 
   function Backdrop({ className, onClick, ...rest }: BoxProps) {
-    const { open, setOpen } = useContext(Ctx);
+    const { open, setOpen, canDismiss } = useContext(Ctx);
     return (
       <div
         data-closed={!open ? "" : undefined}
@@ -398,7 +489,7 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
         {...rest}
         onClick={(e) => {
           onClick?.(e);
-          if (role === "dialog") setOpen(false);
+          if (canDismiss) setOpen(false);
         }}
       />
     );
@@ -408,22 +499,82 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
     children,
     className,
     onKeyDown,
+    tabIndex = -1,
+    "aria-labelledby": ariaLabelledBy,
+    "aria-describedby": ariaDescribedBy,
     keepMounted: _keepMounted,
     snapPoints: _snapPoints,
     ...rest
   }: BoxProps & { keepMounted?: boolean; snapPoints?: unknown }) {
-    const { open, setOpen } = useContext(Ctx);
+    const { open, setOpen, canDismiss, titleId, descriptionId } = useContext(Ctx);
+    const popupRef = useRef<HTMLDivElement>(null);
+    const setOpenRef = useRef(setOpen);
+    const canDismissRef = useRef(canDismiss);
+    setOpenRef.current = setOpen;
+    canDismissRef.current = canDismiss;
+
+    useEffect(() => {
+      if (!open || typeof document === "undefined") return;
+      const popup = popupRef.current;
+      if (!popup) return;
+      const previouslyFocused =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+      if (!popup.contains(document.activeElement)) {
+        const focusables = getFocusableElements(popup);
+        (focusables[0] ?? popup).focus();
+      }
+
+      const onDocumentKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          if (canDismissRef.current && !e.defaultPrevented) {
+            e.preventDefault();
+            setOpenRef.current(false);
+          }
+          return;
+        }
+        if (e.key !== "Tab") return;
+        const focusables = getFocusableElements(popup);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          popup.focus();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || active === popup || !popup.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !popup.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      };
+
+      document.addEventListener("keydown", onDocumentKeyDown);
+      return () => {
+        document.removeEventListener("keydown", onDocumentKeyDown);
+        if (previouslyFocused && previouslyFocused.isConnected) {
+          previouslyFocused.focus();
+        }
+      };
+    }, [open]);
+
     return (
       <div
+        ref={popupRef}
         role={role}
         aria-modal="true"
+        aria-labelledby={ariaLabelledBy ?? titleId}
+        aria-describedby={ariaDescribedBy ?? descriptionId}
+        tabIndex={tabIndex}
         data-closed={!open ? "" : undefined}
         className={resolveCls(className, { open })}
         {...rest}
-        onKeyDown={(e) => {
-          onKeyDown?.(e);
-          if (role === "dialog" && e.key === "Escape") setOpen(false);
-        }}
+        onKeyDown={onKeyDown}
       >
         {children}
       </div>
@@ -431,24 +582,38 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
   }
 
   function Title({
+    id,
     children,
     className,
     ...rest
   }: Omit<HTMLAttributes<HTMLHeadingElement>, "className"> & { className?: ShimmedClassName }) {
+    const { defaultTitleId, setTitleId } = useContext(Ctx);
+    const resolvedId = id ?? defaultTitleId;
+    useEffect(() => {
+      setTitleId(resolvedId);
+      return () => setTitleId((current) => (current === resolvedId ? undefined : current));
+    }, [resolvedId, setTitleId]);
     return (
-      <h2 className={resolveCls(className)} {...rest}>
+      <h2 id={resolvedId} className={resolveCls(className)} {...rest}>
         {children}
       </h2>
     );
   }
 
   function Description({
+    id,
     children,
     className,
     ...rest
   }: Omit<HTMLAttributes<HTMLParagraphElement>, "className"> & { className?: ShimmedClassName }) {
+    const { defaultDescriptionId, setDescriptionId } = useContext(Ctx);
+    const resolvedId = id ?? defaultDescriptionId;
+    useEffect(() => {
+      setDescriptionId(resolvedId);
+      return () => setDescriptionId((current) => (current === resolvedId ? undefined : current));
+    }, [resolvedId, setDescriptionId]);
     return (
-      <p className={resolveCls(className)} {...rest}>
+      <p id={resolvedId} className={resolveCls(className)} {...rest}>
         {children}
       </p>
     );
@@ -487,8 +652,8 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
 
 export const Dialog = {
   ...createOverlayShim("dialog"),
-  useDialogPresentation: () => "dialog" as const,
-  useDialogScrollIntoView: () => ({ ref: { current: null } }),
+  useDialogPresentation: () => "card" as const,
+  useDialogScrollIntoView: () => () => {},
 };
 
 export const AlertDialog = createOverlayShim("alertdialog");
@@ -585,27 +750,46 @@ export const Field = {
     disabled,
     invalid,
     ...rest
-  }: BoxProps & { name?: string; disabled?: boolean; invalid?: boolean }) => (
-    <div
-      data-disabled={disabled ? "" : undefined}
-      data-invalid={invalid ? "" : undefined}
-      className={resolveCls(className, { disabled: Boolean(disabled), invalid: Boolean(invalid) })}
-      {...rest}
-    >
-      {children}
-    </div>
-  ),
+  }: BoxProps & { name?: string; disabled?: boolean; invalid?: boolean }) => {
+    const controlId = useId();
+    return (
+      <FieldCtx.Provider
+        value={{ controlId, disabled: Boolean(disabled), invalid: Boolean(invalid) }}
+      >
+        <div
+          data-disabled={disabled ? "" : undefined}
+          data-invalid={invalid ? "" : undefined}
+          className={resolveCls(className, {
+            disabled: Boolean(disabled),
+            invalid: Boolean(invalid),
+          })}
+          {...rest}
+        >
+          {children}
+        </div>
+      </FieldCtx.Provider>
+    );
+  },
   Label: ({
     children,
     className,
+    htmlFor,
     ...rest
   }: Omit<LabelHTMLAttributes<HTMLLabelElement>, "className"> & {
     className?: ShimmedClassName;
-  }) => (
-    <label className={resolveCls(className)} {...rest}>
-      {children}
-    </label>
-  ),
+  }) => {
+    const field = useContext(FieldCtx);
+    return (
+      <label
+        htmlFor={htmlFor ?? field?.controlId}
+        data-disabled={field?.disabled ? "" : undefined}
+        className={resolveCls(className, { disabled: Boolean(field?.disabled) })}
+        {...rest}
+      >
+        {children}
+      </label>
+    );
+  },
   Description: ({
     children,
     className,
@@ -752,6 +936,7 @@ export const Switch = {
 const ToggleGroupCtx = createContext<{
   values: string[];
   toggle: (value: string) => void;
+  disabled?: boolean;
 } | null>(null);
 
 export const ToggleGroup = ({
@@ -760,6 +945,8 @@ export const ToggleGroup = ({
   onValueChange,
   multiple = false,
   orientation = "horizontal",
+  disabled,
+  loopFocus: _loopFocus,
   className,
   children,
   ...rest
@@ -769,10 +956,13 @@ export const ToggleGroup = ({
   onValueChange?: (value: string[]) => void;
   multiple?: boolean;
   orientation?: "horizontal" | "vertical";
+  disabled?: boolean;
+  loopFocus?: boolean;
 }) => {
   const [uncontrolled, setUncontrolled] = useState<string[]>(defaultValue);
   const values = controlled ?? uncontrolled;
   const toggle = (item: string) => {
+    if (disabled) return;
     const has = values.includes(item);
     const next = multiple
       ? has
@@ -785,11 +975,12 @@ export const ToggleGroup = ({
     onValueChange?.(next);
   };
   return (
-    <ToggleGroupCtx.Provider value={{ values, toggle }}>
+    <ToggleGroupCtx.Provider value={{ values, toggle, disabled }}>
       <div
         role="group"
         data-orientation={orientation}
-        className={resolveCls(className, { orientation })}
+        data-disabled={disabled ? "" : undefined}
+        className={resolveCls(className, { orientation, disabled: Boolean(disabled) })}
         {...rest}
       >
         {children}
@@ -816,6 +1007,7 @@ export const Toggle = ({
   className?: ShimmedClassName;
 }) => {
   const group = useContext(ToggleGroupCtx);
+  const isDisabled = Boolean(disabled || group?.disabled);
   const [uncontrolled, setUncontrolled] = useState(defaultPressed);
   const pressed =
     group && value !== undefined ? group.values.includes(value) : (controlled ?? uncontrolled);
@@ -823,12 +1015,13 @@ export const Toggle = ({
     <button
       type="button"
       aria-pressed={pressed}
-      disabled={disabled}
+      disabled={isDisabled}
       data-pressed={pressed ? "" : undefined}
-      className={resolveCls(className, { pressed, disabled: Boolean(disabled) })}
+      data-disabled={isDisabled ? "" : undefined}
+      className={resolveCls(className, { pressed, disabled: isDisabled })}
       {...rest}
       onClick={(e) => {
-        if (disabled) return;
+        if (isDisabled) return;
         if (group && value !== undefined) {
           group.toggle(value);
         } else {
@@ -908,19 +1101,31 @@ function MenuPopup({
     }
   }, [open]);
   if (!open) return null;
-  const horiz: CSSProperties =
-    align === "end"
-      ? { right: 0 }
+  const isInline = side === "inline-start" || side === "inline-end";
+  const sidePos: CSSProperties =
+    side === "top"
+      ? { bottom: `calc(100% + ${sideOffset}px)` }
+      : side === "inline-start"
+        ? { insetInlineEnd: `calc(100% + ${sideOffset}px)` }
+        : side === "inline-end"
+          ? { insetInlineStart: `calc(100% + ${sideOffset}px)` }
+          : { top: `calc(100% + ${sideOffset}px)` };
+  const alignPos: CSSProperties = isInline
+    ? align === "end"
+      ? { bottom: 0 }
+      : align === "center"
+        ? { top: "50%", transform: "translateY(-50%)" }
+        : { top: 0 }
+    : align === "end"
+      ? { insetInlineEnd: 0 }
       : align === "center"
         ? { left: "50%", transform: "translateX(-50%)" }
-        : { left: 0 };
+        : { insetInlineStart: 0 };
   const pos: CSSProperties = {
     position: "absolute",
     zIndex: 80,
-    ...(side === "top"
-      ? { bottom: `calc(100% + ${sideOffset}px)` }
-      : { top: `calc(100% + ${sideOffset}px)` }),
-    ...horiz,
+    ...sidePos,
+    ...alignPos,
     ...style,
   };
   return (

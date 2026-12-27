@@ -45,6 +45,13 @@ describe("MCP shim parity & ./client/ui/* exports", () => {
     expect(missing).toEqual([]);
   });
 
+  test("Dialog hook shims match one/ui runtime contracts", () => {
+    expect(shim.Dialog.useDialogPresentation()).toBe("card");
+    const scrollIntoView = shim.Dialog.useDialogScrollIntoView();
+    expect(typeof scrollIntoView).toBe("function");
+    expect(() => scrollIntoView()).not.toThrow();
+  });
+
   test("package.json exports resolve ./client/ui/utils and ./client/ui/*", () => {
     const pkg = JSON.parse(readFileSync(join(KIT_DIR, "package.json"), "utf8")) as {
       exports: Record<string, string>;

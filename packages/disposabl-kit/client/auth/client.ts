@@ -65,7 +65,6 @@ const AUTH_ERRORS: Record<string, string | ((e: AuthUserError) => string)> = {
   INVALID_EMAIL: "Enter a valid email address.",
   EMAIL_TAKEN: "An account with that email already exists. Try signing in instead.",
   EMAIL_NOT_FOUND: "No account found with that email address.",
-  USER_NOT_FOUND: "No account found with that email address.",
   INVALID_CHALLENGE: "This link has expired or was already used. Request a new one.",
   INCORRECT_CODE:
     "This verification code is invalid or out of date. Open the newest email we sent.",
@@ -83,6 +82,8 @@ const AUTH_ERRORS: Record<string, string | ((e: AuthUserError) => string)> = {
   OTHER_ERROR: "Something went wrong. Please try again.",
 };
 
+const EMAIL_FALLBACK_ERROR = "Check your email and password and try again.";
+
 export const formatAuthError = (
   error: AuthUserError,
   fallback = "Check your username and password and try again.",
@@ -90,6 +91,11 @@ export const formatAuthError = (
   const entry = AUTH_ERRORS[error.error];
   return typeof entry === "function" ? entry(error) : (entry ?? fallback);
 };
+
+export const emailAuthErrorMessage = (error: AuthUserError): string =>
+  error.error === "USER_NOT_FOUND"
+    ? "No account found with that email address."
+    : formatAuthError(error, EMAIL_FALLBACK_ERROR);
 
 export function maskIdentity(value: string): string {
   const s = value.trim();

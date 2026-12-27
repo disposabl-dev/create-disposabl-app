@@ -326,9 +326,12 @@ export function AuthPage({
   const request = params?.get("request");
   const isCli = params?.get("client") === "cli";
   const modeParam = params?.get("mode");
+  const supportsPasswordRecovery = Boolean(emailFlows || renderSignInSection);
   const initialMode: Mode =
     modeParam === "forgot-password"
-      ? "forgot-password"
+      ? supportsPasswordRecovery
+        ? "forgot-password"
+        : "sign-in"
       : signupPaths.includes(path) && (Boolean(emailFlows) || !returnTo) && modeParam !== "sign-in"
         ? "sign-up"
         : "sign-in";

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { formatAuthError, maskIdentity } from "../client/auth/client";
+import { emailAuthErrorMessage, formatAuthError, maskIdentity } from "../client/auth/client";
 import {
   applyDeviceCodeChars,
   createReturnToHelpers,
@@ -34,6 +34,12 @@ describe("auth UI helpers", () => {
     );
     expect(formatAuthError({ error: "UNKNOWN_CODE" })).toBe(
       "Check your username and password and try again.",
+    );
+    expect(formatAuthError({ error: "USER_NOT_FOUND" })).toBe(
+      "Check your username and password and try again.",
+    );
+    expect(emailAuthErrorMessage({ error: "USER_NOT_FOUND" })).toBe(
+      "No account found with that email address.",
     );
     expect(formatAuthError({ error: "UNKNOWN_CODE" }, "Custom fallback")).toBe("Custom fallback");
   });
@@ -70,6 +76,8 @@ describe("auth UI helpers", () => {
     expect(sanitizeReturnTo("https://evil.example/connect?request=abc")).toBeUndefined();
     expect(sanitizeReturnTo("/apps/app_123")).toBeUndefined();
     expect(sanitizeReturnTo("/apps/app_123", [/^\/apps\/[A-Za-z0-9_-]+$/])).toBe("/apps/app_123");
+    expect(sanitizeReturnTo("//evil.example", [/^\/[\w/.-]+$/])).toBeUndefined();
+    expect(sanitizeReturnTo("/\\evil.example", [/^\/.+$/])).toBeUndefined();
 
     const store = new Map<string, string>();
     (globalThis as { window?: unknown }).window = {
