@@ -65,11 +65,13 @@ export function transport(client: PushClient) {
         await (await worker.pushManager.getSubscription())?.unsubscribe()
     },
     listen(
-      open: (id: unknown, path: string | undefined, action: string) => void,
+      open: (id: unknown, path: string | undefined, action: string, deliveryId?: unknown) => void,
       _onError: (error: unknown) => void,
+      _onReceive?: (id: unknown, deliveryId?: unknown) => void,
     ) {
       const handler = (event: MessageEvent) => {
-        if (event.data?.type === 'push-open') open(event.data.id, undefined, event.data.action)
+        if (event.data?.type === 'push-open')
+          open(event.data.id, undefined, event.data.action, event.data.deliveryId)
       }
       navigator.serviceWorker?.addEventListener('message', handler)
       void navigator.serviceWorker

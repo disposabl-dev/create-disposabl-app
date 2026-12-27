@@ -73,6 +73,19 @@ export const result = v.object({
   retryAfterMs: v.optional(v.number()),
 });
 export type Result = Infer<typeof result>;
+export const deliveryReceiptSource = v.union(
+  v.literal("web_push"),
+  v.literal("ios_extension"),
+  v.literal("foreground"),
+  v.literal("open"),
+);
+export type DeliveryReceiptSource = Infer<typeof deliveryReceiptSource>;
+export const platformKind = v.union(
+  v.literal("ios"),
+  v.literal("android"),
+  v.literal("web"),
+);
+export type PlatformKind = Infer<typeof platformKind>;
 export const notificationTables = {
   notificationDevices: defineTable({
     owner: v.string(),
@@ -105,6 +118,7 @@ export const notificationTables = {
   notificationDeliveries: defineTable({
     notificationId: v.id("notifications"),
     deviceId: v.id("notificationDevices"),
+    platform: platformKind,
     state: v.union(
       v.object({
         kind: v.literal("queued"),
@@ -135,12 +149,28 @@ export const notificationTables = {
     .index("by_notification", ["notificationId"])
     .index("by_state_dueAt", ["state.kind", "state.dueAt"])
     .index("by_state_deadlineAt", ["state.kind", "state.deadlineAt"]),
+  notificationReceipts: defineTable({
+    notificationId: v.id("notifications"),
+    deliveryId: v.id("notificationDeliveries"),
+    deviceId: v.id("notificationDevices"),
+    owner: v.string(),
+    platform: platformKind,
+    tokenHashes: v.array(v.string()),
+    deliveredAt: v.optional(v.number()),
+    deliveredVia: v.optional(deliveryReceiptSource),
+    openedAt: v.optional(v.number()),
+    actionId: v.optional(v.string()),
+  })
+    .index("by_delivery", ["deliveryId"])
+    .index("by_notification_device", ["notificationId", "deviceId"])
+    .index("by_owner", ["owner"]),
   notificationKeys: defineTable({
     publicKey: v.string(),
     privateKey: v.string(),
   }),
 };
 
+export const notificationReceiptPath = "/notifications/receipt";
 export const pushRequest = v.object({
   endpoint,
   content,
@@ -148,6 +178,8 @@ export const pushRequest = v.object({
   notificationId: v.string(),
   deliveryId: v.string(),
   attempt: v.number(),
+  receiptToken: str,
+  receiptUrl: str,
 });
 export type PushRequest = Infer<typeof pushRequest>;
 export const relayUrl = "https://www.disposabl.dev/api/notifications";

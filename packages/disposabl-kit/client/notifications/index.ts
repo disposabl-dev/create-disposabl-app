@@ -72,25 +72,43 @@ export function nativeNotifications(
     },
     disable: client.remove,
     listen(
-      open: (id: unknown, path: string | undefined, action: string) => void,
+      open: (
+        id: unknown,
+        path: string | undefined,
+        action: string,
+        deliveryId?: unknown,
+      ) => void,
       onError: (error: unknown) => void,
+      onReceive?: (id: unknown, deliveryId?: unknown) => void,
     ) {
       if (!api?.isPushAvailable()) return () => {};
       const handle = (
         response: NonNullable<ReturnType<typeof api.getLastResponse>>,
       ) => {
         const data = response.notification.request.content.data;
-        open(data?.notificationId, route(data?.url), response.actionIdentifier);
+        open(
+          data?.notificationId,
+          route(data?.url),
+          response.actionIdentifier,
+          data?.deliveryId,
+        );
         api.clearLastResponse();
       };
       const response = api.addResponseReceivedListener(handle);
       const launch = api.getLastResponse();
       if (launch) handle(launch);
+      const received = onReceive
+        ? api.addReceivedListener((notification) => {
+            const data = notification.request.content.data;
+            onReceive(data?.notificationId, data?.deliveryId);
+          })
+        : undefined;
       const token = api.addPushTokenListener(
         (value) => void save(true, value).catch(onError),
       );
       return () => {
         response.remove();
+        received?.remove();
         token.remove();
       };
     },

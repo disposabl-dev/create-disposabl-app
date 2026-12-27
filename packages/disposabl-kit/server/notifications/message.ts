@@ -1,5 +1,33 @@
 import { ConvexError } from "convex/values";
-import type { Content, Endpoint, Result } from "./schema";
+import {
+  notificationReceiptPath,
+  type Content,
+  type Endpoint,
+  type Result,
+} from "./schema";
+
+export type ReceiptContext = {
+  deliveryId: string;
+  receiptToken?: string;
+  receiptUrl?: string;
+};
+
+export function validateReceipt(receiptToken?: string, receiptUrl?: string) {
+  if (receiptToken !== undefined && !/^[A-Za-z0-9_-]{16,64}$/.test(receiptToken))
+    throw new ConvexError("Invalid receipt token.");
+  if (receiptUrl !== undefined) {
+    const url = parseUrl(receiptUrl, "Invalid receipt URL.");
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== notificationReceiptPath
+    )
+      throw new ConvexError("Invalid receipt URL.");
+  }
+}
 
 function parseUrl(raw: string, message: string) {
   try {
@@ -74,11 +102,14 @@ export function payload(
   e: Endpoint,
   ttl: number,
   packageName?: string,
+  receipt?: ReceiptContext,
 ) {
   const { title, body, image, url, sound, badge, group, category, data } = c;
   const tag = c.collapseId ?? id;
-  const custom = { notificationId: id, url, image, data };
-  if (e.platform === "ios")
+  const deliveryId = receipt?.deliveryId;
+  const custom = { notificationId: id, deliveryId, url, image, data };
+  if (e.platform === "ios") {
+    const hasReceipt = Boolean(receipt?.receiptToken && receipt?.receiptUrl);
     return JSON.stringify({
       aps: {
         alert: { title, subtitle: c.subtitle, body },
@@ -86,12 +117,16 @@ export function payload(
         badge,
         category,
         "thread-id": group,
-        "mutable-content": image ? 1 : undefined,
+        "mutable-content": image || hasReceipt ? 1 : undefined,
         "interruption-level": c.ios?.interruption,
         "relevance-score": c.ios?.relevance,
       },
       ...custom,
+      ...(hasReceipt
+        ? { receiptToken: receipt!.receiptToken, receiptUrl: receipt!.receiptUrl }
+        : {}),
     });
+  }
   if (e.platform === "android")
     return JSON.stringify({
       message: {
@@ -99,6 +134,7 @@ export function payload(
         notification: { title, body, image },
         data: {
           notificationId: id,
+          deliveryId,
           url,
           image,
           data: data && JSON.stringify(data),
@@ -123,7 +159,14 @@ export function payload(
         },
       },
     });
-  return JSON.stringify({ title, body, tag, ...custom, ...c.web });
+  return JSON.stringify({
+    title,
+    body,
+    tag,
+    ...custom,
+    ...(receipt?.receiptToken ? { receiptToken: receipt.receiptToken } : {}),
+    ...c.web,
+  });
 }
 
 export function classify(

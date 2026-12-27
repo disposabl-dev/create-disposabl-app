@@ -1,7 +1,12 @@
 import { importPKCS8, SignJWT } from "jose";
 import { generateVAPIDKeys, sendNotification } from "web-push";
 import type { Infer } from "convex/values";
-import { classify, payload, validateEndpoint } from "./message";
+import {
+  classify,
+  payload,
+  validateEndpoint,
+  validateReceipt,
+} from "./message";
 import { sendNative } from "./native";
 import {
   relayUrl,
@@ -57,13 +62,17 @@ export async function deliver(
 ): Promise<Result> {
   const { endpoint: e, content: c } = req;
   validateEndpoint(e);
+  validateReceipt(req.receiptToken, req.receiptUrl);
   if (e.platform === "web") {
     const keys = await options.webKeys();
     if (!keys) return { status: "failed", code: "missing_vapid" };
     const TTL = Math.ceil((req.expiresAt - Date.now()) / 1000);
     if (TTL < 1) return { status: "failed", code: "ttl_expired" };
     try {
-      const body = payload(req.notificationId, c, e, TTL);
+      const body = payload(req.notificationId, c, e, TTL, undefined, {
+        deliveryId: req.deliveryId,
+        receiptToken: req.receiptToken,
+      });
       if (Buffer.byteLength(body) > 3900)
         return { status: "failed", code: "payload_too_large" };
       const response = await sendNotification(e, body, {

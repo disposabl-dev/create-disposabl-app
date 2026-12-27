@@ -3,7 +3,10 @@ import {
   deliver,
   generateVAPIDKeys,
 } from "@disposabl/kit/server/notifications/transport";
-import type { Result } from "@disposabl/kit/server/notifications/schema";
+import {
+  notificationReceiptPath,
+  type Result,
+} from "@disposabl/kit/server/notifications/schema";
 import { v, ConvexError } from "convex/values";
 import { internal } from "./_generated/api";
 import { action, env, internalAction } from "./_generated/server";
@@ -32,10 +35,23 @@ export const dispatch = internalAction({
     let result: Result;
     if (job.code !== undefined) result = { status: "failed", code: job.code };
     else {
-      const { fingerprint: _fingerprint, ...message } = job;
+      const { fingerprint: _fingerprint, receiptToken, ...message } = job;
+      const receiptUrl =
+        message.endpoint.platform === "ios" && env.CONVEX_SITE_URL
+          ? new URL(notificationReceiptPath, env.CONVEX_SITE_URL).href
+          : undefined;
       try {
         result = await deliver(
-          { ...message, attempt: args.attempt, deliveryId: args.id },
+          {
+            ...message,
+            attempt: args.attempt,
+            deliveryId: args.id,
+            receiptToken:
+              message.endpoint.platform === "android"
+                ? undefined
+                : receiptToken,
+            receiptUrl,
+          },
           env,
           {
             bundleId: features.iosBundleId,

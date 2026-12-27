@@ -4,6 +4,7 @@ import {
   payload,
   validateContent,
   validateEndpoint,
+  validateReceipt,
 } from "./message";
 import type { PushRequest, Result } from "./schema";
 
@@ -23,6 +24,7 @@ export async function sendNative(
   const { endpoint: e, content: c, expiresAt, notificationId } = req;
   validateEndpoint(e);
   validateContent(c);
+  validateReceipt(req.receiptToken, req.receiptUrl);
   const ttl = Math.ceil((expiresAt - Date.now()) / 1000);
   if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 2419200)
     return { status: "failed", code: "invalid_ttl" };
@@ -32,6 +34,11 @@ export async function sendNative(
     e,
     ttl,
     auth.platform === "android" ? auth.packageName : undefined,
+    {
+      deliveryId: req.deliveryId,
+      receiptToken: req.receiptToken,
+      receiptUrl: req.receiptUrl,
+    },
   );
   if (Buffer.byteLength(body) > 4096)
     return { status: "failed", code: "payload_too_large" };

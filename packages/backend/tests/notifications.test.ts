@@ -309,3 +309,232 @@ test("sendMany honors the platforms filter", async () => {
   );
   expect(targetDevice?.endpoint.platform).toBe("ios");
 });
+
+test("records provider acceptance, HTTP device delivery receipts, foreground receipts, opens, status, insights, and GDPR purge", async () => {
+  const { t } = await setup();
+  registerCore(t);
+  const userId = await t.run((ctx) => ctx.db.insert("users", {}));
+  const session = await t.mutation(
+    components.auth.public._internal_dangerous_signIn,
+    {
+      userId,
+      componentPath: "authPassword",
+      claims: { method: "usernamePassword", profile: {} },
+      accessTokenTtlSeconds: 1800,
+      refreshInactivityTimeoutSeconds: 86400,
+      sessionMaxLifetimeSeconds: 86400,
+    },
+  );
+  const asUser = t.withIdentity(sessionIdentity(session));
+  const iosInst = "i".repeat(48);
+  const androidInst = "d".repeat(48);
+  await asUser.mutation(api.notifications.register, {
+    installation: iosInst,
+    endpoint: {
+      platform: "ios",
+      environment: "production",
+      token: "ab".repeat(32),
+    },
+  });
+  await asUser.mutation(api.notifications.register, {
+    installation: androidInst,
+    endpoint: { platform: "android", token: "tok".repeat(20) },
+  });
+
+  const sentBodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_url, init) => {
+    const parsed = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    sentBodies.push(parsed);
+    const plat = (parsed.endpoint as { platform: string }).platform;
+    return Response.json({
+      status: "accepted",
+      code: plat === "ios" ? "apns" : "fcm",
+      providerId: plat + "-receipt-1",
+    });
+  }) as typeof fetch;
+
+  const notifId = await t.mutation(internal.notifications.send, {
+    to: { userId },
+    dedupeKey: "insights-1",
+    content: { ...content, category: "orders" },
+    sendAt: Date.now() + 5000,
+  });
+
+  const beforeSend = await t.query(internal.notifications.status, {
+    notificationId: notifId,
+  });
+  expect(beforeSend).toMatchObject({
+    status: "scheduled",
+    category: "orders",
+    counts: { total: 2, queued: 2, accepted: 0, delivered: 0, opened: 0 },
+  });
+
+  await advanceTime(t, 6000);
+  const afterAccept = await t.query(internal.notifications.status, {
+    notificationId: notifId,
+  });
+  expect(afterAccept).toMatchObject({
+    status: "accepted",
+    counts: { total: 2, accepted: 2, delivered: 0, opened: 0 },
+  });
+  expect(afterAccept!.firstAcceptedAt).toBeDefined();
+  expect(afterAccept!.firstDeliveredAt).toBeUndefined();
+
+  // iOS request carried receiptToken and receiptUrl; Android did not need them.
+  const iosReq = sentBodies.find(
+    (b) => (b.endpoint as { platform: string }).platform === "ios",
+  )!;
+  const androidReq = sentBodies.find(
+    (b) => (b.endpoint as { platform: string }).platform === "android",
+  )!;
+  expect(typeof iosReq.receiptToken).toBe("string");
+  expect(iosReq.receiptUrl).toBe(
+    "https://example.convex.site/notifications/receipt",
+  );
+  expect(androidReq.receiptToken).toBeUndefined();
+  expect(androidReq.receiptUrl).toBeUndefined();
+
+  // Invalid / spoofed HTTP receipt is rejected with 401/400.
+  expect(
+    (
+      await t.fetch("/notifications/receipt", {
+        method: "POST",
+        body: JSON.stringify({
+          deliveryId: iosReq.deliveryId,
+          receiptToken: "wrong_token_value_1234",
+          source: "ios_extension",
+        }),
+      })
+    ).status,
+  ).toBe(401);
+  expect(
+    (
+      await t.fetch("/notifications/receipt", {
+        method: "POST",
+        body: JSON.stringify({
+          deliveryId: iosReq.deliveryId,
+          receiptToken: iosReq.receiptToken,
+          source: "invalid_source",
+        }),
+      })
+    ).status,
+  ).toBe(400);
+
+  // Valid iOS extension HTTP delivery receipt records deliveredAt + ios_extension.
+  vi.advanceTimersByTime(250);
+  expect(
+    (
+      await t.fetch("/notifications/receipt", {
+        method: "POST",
+        body: JSON.stringify({
+          deliveryId: iosReq.deliveryId,
+          receiptToken: iosReq.receiptToken,
+          source: "ios_extension",
+        }),
+      })
+    ).status,
+  ).toBe(204);
+
+  const afterDelivery = await t.query(internal.notifications.status, {
+    notificationId: notifId,
+  });
+  expect(afterDelivery).toMatchObject({
+    status: "delivered",
+    counts: { total: 2, accepted: 2, delivered: 1, opened: 0 },
+  });
+  const iosRow = afterDelivery!.deliveries.find((d) => d.platform === "ios")!;
+  expect(iosRow.deliveredVia).toBe("ios_extension");
+  expect(iosRow.deliveredAt).toBeGreaterThanOrEqual(iosRow.acceptedAt!);
+
+  // Foreground confirmation does not overwrite an earlier ios_extension receipt,
+  // and passive inbox markRead does not fabricate device open/delivery receipts.
+  await asUser.mutation(api.notifications.confirmDelivery, {
+    installation: iosInst,
+    notificationId: notifId,
+    deliveryId: String(iosReq.deliveryId),
+  });
+  const afterIosFg = await t.query(internal.notifications.status, {
+    notificationId: notifId,
+  });
+  expect(
+    afterIosFg!.deliveries.find((d) => d.platform === "ios")!.deliveredVia,
+  ).toBe("ios_extension");
+
+  await asUser.mutation(api.notifications.markRead, {
+    installation: androidInst,
+    notificationId: notifId,
+  });
+  const afterInboxRead = await t.query(internal.notifications.status, {
+    notificationId: notifId,
+  });
+  expect(afterInboxRead!.readAt).toBeDefined();
+  expect(
+    afterInboxRead!.deliveries.find((d) => d.platform === "android")!
+      .deliveredAt,
+  ).toBeUndefined();
+  expect(
+    afterInboxRead!.deliveries.find((d) => d.platform === "android")!.openedAt,
+  ).toBeUndefined();
+
+  // Foreground receipt on Android records deliveredVia: "foreground", and tap records openedAt + actionId.
+  vi.advanceTimersByTime(150);
+  await asUser.mutation(api.notifications.confirmDelivery, {
+    installation: androidInst,
+    notificationId: notifId,
+    deliveryId: String(androidReq.deliveryId),
+  });
+  vi.advanceTimersByTime(400);
+  await asUser.mutation(api.notifications.markRead, {
+    installation: androidInst,
+    notificationId: notifId,
+    deliveryId: String(androidReq.deliveryId),
+    actionId: "open_order",
+    opened: true,
+  });
+
+  const finalStatus = await t.query(internal.notifications.status, {
+    notificationId: notifId,
+  });
+  expect(finalStatus).toMatchObject({
+    status: "delivered",
+    counts: { total: 2, accepted: 2, delivered: 2, opened: 1 },
+  });
+  expect(
+    finalStatus!.deliveries.find((d) => d.platform === "android"),
+  ).toMatchObject({
+    deliveredVia: "foreground",
+    actionId: "open_order",
+  });
+  expect(finalStatus!.firstOpenedAt).toBeDefined();
+
+  // Insights rollup aggregates platforms, delivery sources, and latencies cleanly.
+  const metrics = await t.query(internal.notifications.insights, {
+    category: "orders",
+  });
+  expect(metrics).toMatchObject({
+    sampledNotifications: 1,
+    truncated: false,
+    notifications: { total: 1, cancelled: 0, read: 1 },
+    deliveries: { total: 2, accepted: 2, failed: 0, delivered: 2, opened: 1 },
+    byPlatform: {
+      ios: { total: 1, accepted: 1, failed: 0, delivered: 1, opened: 0 },
+      android: { total: 1, accepted: 1, failed: 0, delivered: 1, opened: 1 },
+      web: { total: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 },
+    },
+    deliverySources: {
+      web_push: 0,
+      ios_extension: 1,
+      foreground: 1,
+      open: 0,
+    },
+    failureCodes: [],
+  });
+  expect(metrics.latencyMs.deliveredAvg).toBeGreaterThanOrEqual(0);
+  expect(metrics.latencyMs.openedAvg).toBeGreaterThanOrEqual(400);
+
+  // GDPR purge removes all notificationReceipts for the deleted user.
+  await t.mutation(internal.notifications.purge, { userId });
+  expect(
+    await t.run((ctx) => ctx.db.query("notificationReceipts").collect()),
+  ).toEqual([]);
+});

@@ -3,6 +3,7 @@ import { test, expect } from "bun:test";
 import {
   validateContent,
   validateEndpoint,
+  validateReceipt,
   payload,
   classify,
 } from "../server/notifications/message";
@@ -58,6 +59,47 @@ test("rich alerts retain image and tap data across providers", () => {
     notificationId: "abc",
     url: c.url,
   });
+
+  // Receipt fields set iOS mutable-content even without an image and carry deliveryId across platforms.
+  const iosNoImage = JSON.parse(
+    payload(
+      "abc",
+      { title: "Ping", body: "Hello" },
+      { platform: "ios", environment: "production", token: "ab".repeat(32) },
+      30,
+      undefined,
+      {
+        deliveryId: "del-1",
+        receiptToken: "tok_1234567890abcdef",
+        receiptUrl: "https://app.convex.site/notifications/receipt",
+      },
+    ),
+  );
+  expect(iosNoImage).toMatchObject({
+    deliveryId: "del-1",
+    receiptToken: "tok_1234567890abcdef",
+    receiptUrl: "https://app.convex.site/notifications/receipt",
+    aps: { "mutable-content": 1 },
+  });
+  const fcmWithDelivery = JSON.parse(
+    payload("abc", c, android, 30, "dev.mobile", { deliveryId: "del-2" }),
+  ).message;
+  expect(fcmWithDelivery.data.deliveryId).toBe("del-2");
+  expect(() =>
+    validateReceipt("bad", "https://app.convex.site/notifications/receipt"),
+  ).toThrow(ConvexError);
+  expect(() =>
+    validateReceipt(
+      "tok_1234567890abcdef",
+      "https://app.convex.site/wrong-path",
+    ),
+  ).toThrow(ConvexError);
+  expect(() =>
+    validateReceipt(
+      "tok_1234567890abcdef",
+      "http://app.convex.site/notifications/receipt",
+    ),
+  ).toThrow(ConvexError);
 });
 test("rejects unsafe routes, oversized UTF-8 payloads and invalid media", () => {
   for (const url of [

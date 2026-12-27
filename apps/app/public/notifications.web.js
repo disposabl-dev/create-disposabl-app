@@ -51,6 +51,26 @@ function drainPendingOpens() {
   })
 }
 
+async function acknowledgeDelivery(deliveryId, receiptToken) {
+  if (
+    typeof deliveryId !== 'string' ||
+    !deliveryId ||
+    typeof receiptToken !== 'string' ||
+    !receiptToken
+  )
+    return
+  try {
+    await fetch(new URL('/notifications/receipt', self.location.origin), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deliveryId, receiptToken, source: 'web_push' }),
+      keepalive: true,
+    })
+  } catch {
+    // Delivery receipts are best-effort and must never block showing the alert.
+  }
+}
+
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('message', (event) => {
   if (event.data?.type !== 'push-ready' || !event.source) return
@@ -58,7 +78,12 @@ self.addEventListener('message', (event) => {
   event.waitUntil(
     drainPendingOpens().then((items) => {
       for (const item of items) {
-        source.postMessage({ type: 'push-open', id: item.id, action: item.action })
+        source.postMessage({
+          type: 'push-open',
+          id: item.id,
+          deliveryId: item.deliveryId,
+          action: item.action,
+        })
       }
     }),
   )
@@ -76,6 +101,8 @@ self.addEventListener('push', (event) => {
     body,
     tag,
     notificationId,
+    deliveryId,
+    receiptToken,
     image,
     url,
     icon,
@@ -85,21 +112,24 @@ self.addEventListener('push', (event) => {
     data,
   } = payload
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      tag,
-      image,
-      icon: icon || '/app-icon.png',
-      badge,
-      requireInteraction,
-      data: { notificationId, url, actions, data },
-      actions: actions.map(({ title }, index) => ({ action: String(index), title })),
-    }),
+    Promise.all([
+      self.registration.showNotification(title, {
+        body,
+        tag,
+        image,
+        icon: icon || '/app-icon.png',
+        badge,
+        requireInteraction,
+        data: { notificationId, deliveryId, url, actions, data },
+        actions: actions.map(({ title }, index) => ({ action: String(index), title })),
+      }),
+      acknowledgeDelivery(deliveryId, receiptToken),
+    ]),
   )
 })
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const { url, notificationId, actions } = event.notification.data || {}
+  const { url, notificationId, deliveryId, actions } = event.notification.data || {}
   const target = new URL(actions?.[event.action]?.url || url || '/', self.location.origin)
   if (target.origin !== self.location.origin) return
   event.waitUntil(
@@ -108,10 +138,15 @@ self.addEventListener('notificationclick', (event) => {
       const existing = windows.find((client) => client.url === target.href)
       if (existing) {
         const client = await existing.focus()
-        client?.postMessage({ type: 'push-open', id: notificationId, action: event.action })
+        client?.postMessage({
+          type: 'push-open',
+          id: notificationId,
+          deliveryId,
+          action: event.action,
+        })
         return
       }
-      await queuePendingOpen({ id: notificationId, action: event.action })
+      await queuePendingOpen({ id: notificationId, deliveryId, action: event.action })
       await self.clients.openWindow(target.href)
     })(),
   )

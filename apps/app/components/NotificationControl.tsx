@@ -46,17 +46,34 @@ function ConnectedNotificationListener() {
   useEffect(() => {
     if (!client || !id) return
     const report = () => console.warn('Could not sync notification state.')
-    return push.listen((notificationId, path) => {
-      if (typeof notificationId === 'string')
-        void client
-          .mutation(api.notifications.markRead, {
-            installation: id,
-            notificationId:
-              notificationId as import('../../../packages/backend/convex/_generated/dataModel').Id<'notifications'>,
-          })
-          .catch(report)
-      if (path) router.push(path)
-    }, report)
+    return push.listen(
+      (notificationId, path, action, deliveryId) => {
+        if (typeof notificationId === 'string')
+          void client
+            .mutation(api.notifications.markRead, {
+              installation: id,
+              notificationId:
+                notificationId as import('../../../packages/backend/convex/_generated/dataModel').Id<'notifications'>,
+              opened: true,
+              ...(typeof deliveryId === 'string' && deliveryId ? { deliveryId } : {}),
+              ...(action ? { actionId: action.slice(0, 64) } : {}),
+            })
+            .catch(report)
+        if (path) router.push(path)
+      },
+      report,
+      (notificationId, deliveryId) => {
+        if (typeof notificationId === 'string')
+          void client
+            .mutation(api.notifications.confirmDelivery, {
+              installation: id,
+              notificationId:
+                notificationId as import('../../../packages/backend/convex/_generated/dataModel').Id<'notifications'>,
+              ...(typeof deliveryId === 'string' && deliveryId ? { deliveryId } : {}),
+            })
+            .catch(report)
+      },
+    )
   }, [client, id, push, router])
   return null
 }
