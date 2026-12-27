@@ -2,28 +2,12 @@ import type { FunctionReference } from 'convex/server'
 import type { ReactNode } from 'react'
 import type { Product, Receipt, Store } from '../../payments'
 
-export type PaymentStatus = {
-  credits: number
-  plan: string | null
-  source: Store | 'web' | null
-  sandbox: boolean
-  apple: boolean
-  google: boolean
-}
-
+export type PaymentStatus = { credits: number; plan: string | null; source: Store | 'web' | null; sandbox: boolean; apple: boolean; google: boolean }
 export type Offer = { price: string }
-
-export type StoreEvents = {
-  deliver: (receipt: Receipt) => Promise<void>
-  restoreRequired: () => void
-  pending: () => void
-  cancel: () => void
-  fail: (error?: unknown) => void
-}
+export type StoreEvents = { deliver: (receipt: Receipt) => Promise<void>; restoreRequired: () => void; pending: () => void; cancel: () => void; fail: (error?: unknown) => void }
 
 export type NativeStore = {
-  id: Store
-  Host?: () => ReactNode
+  id: Store; Host?: () => ReactNode
   listen: (events: StoreEvents) => () => void
   load: () => Promise<Record<string, Offer>>
   buy: (product: Product, offer: Offer, account: string, events: StoreEvents) => Promise<void>
@@ -31,27 +15,12 @@ export type NativeStore = {
   manage: () => Promise<void>
 }
 
-export type PlayReceipt = {
-  productId: string
-  token: string
-  pending: boolean
-}
-
+export type PlayReceipt = { productId: string; token: string; pending: boolean }
 export type PlayBillingBridge = {
   onUpdate: (listener: (status: string, items: PlayReceipt[]) => void) => () => void
   restore: () => Promise<PlayReceipt[]>
-  prices: (
-    subscriptions: string[],
-    basePlanIds: string[],
-    topups: string[],
-  ) => Promise<Record<string, string>>
-  buy: (
-    productId: string,
-    subscription: boolean,
-    basePlanId: string,
-    price: string,
-    account: string,
-  ) => Promise<void>
+  prices: (subscriptions: string[], basePlanIds: string[], topups: string[]) => Promise<Record<string, string>>
+  buy: (productId: string, subscription: boolean, basePlanId: string, price: string, account: string) => Promise<void>
   disconnect: () => Promise<void>
 }
 

@@ -1,19 +1,17 @@
 import { BlogIndexPage, BlogPostPage } from '../blog/Blog.web'
 import type { loadBlogRoute } from './load-blog'
-import { Head } from 'one'
+import { ContentHead } from './Topbar.web'
 import type { ContentRouteProps } from './types'
 
 export function BlogRoute({ data, appName, logo }: ContentRouteProps<typeof loadBlogRoute>) {
   if (data.isIndex) {
     return (
       <>
-        <Head>
-          <title>{`Blog · ${appName}`}</title>
-          <meta name="description" content={`Stories, releases, and updates from ${appName}.`} />
-          <link rel="alternate" type="application/rss+xml" href="/blog/rss.xml" />
-          <link rel="alternate" type="text/markdown" href="/blog.md" />
-          <link rel="alternate" type="text/plain" href="/llms.txt" />
-        </Head>
+        <ContentHead
+          title={`Blog · ${appName}`}
+          description={`Stories, releases, and updates from ${appName}.`}
+          links={[['application/rss+xml', '/blog/rss.xml'], ['text/markdown', '/blog.md'], ['text/plain', '/llms.txt']]}
+        />
         <BlogIndexPage document={data.index} logo={logo} />
       </>
     )
@@ -21,19 +19,12 @@ export function BlogRoute({ data, appName, logo }: ContentRouteProps<typeof load
   const { post, hasDocs, hasOpenApi } = data
   return (
     <>
-      <Head>
-        <title>{`${post.title} · Blog · ${appName}`}</title>
-        <meta name="description" content={post.description} />
-        <link rel="alternate" type="text/markdown" href={post.mdHref} />
-        <link rel="alternate" type="application/rss+xml" href="/blog/rss.xml" />
-      </Head>
-      <BlogPostPage
-        appName={appName}
-        post={post}
-        logo={logo}
-        hasDocs={hasDocs}
-        hasOpenApi={hasOpenApi}
+      <ContentHead
+        title={`${post.title} · Blog · ${appName}`}
+        description={post.description}
+        links={[['text/markdown', post.mdHref], ['application/rss+xml', '/blog/rss.xml']]}
       />
+      <BlogPostPage appName={appName} post={post} logo={logo} hasDocs={hasDocs} hasOpenApi={hasOpenApi} />
     </>
   )
 }

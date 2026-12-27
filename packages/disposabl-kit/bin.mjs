@@ -19,36 +19,15 @@ const BUN_SCRIPTS = {
   'store-version': 'scripts/store-version.ts',
 }
 
-if (!command || command === '--help' || command === '-h' || command === 'help') {
-  console.log(
-    `Usage: disposabl-kit <command> [args...]\n\nCommands:\n  ${[
-      ...Object.keys(BUN_SCRIPTS),
-      'eslint-config',
-      'macos-build',
-    ]
-      .sort()
-      .join('\n  ')}`,
-  )
+if (!command || ['-h', '--help', 'help'].includes(command)) {
+  console.log(`Usage: disposabl-kit <command> [args...]\n\nCommands:\n  ${[...Object.keys(BUN_SCRIPTS), 'eslint-config', 'macos-build'].sort().join('\n  ')}`)
   process.exit(0)
 }
+if (command === 'eslint-config') { console.log(join(kitDir, 'eslint.config.mjs')); process.exit(0) }
 
-if (command === 'eslint-config') {
-  console.log(join(kitDir, 'eslint.config.mjs'))
-  process.exit(0)
-}
-
-if (command === 'macos-build') {
-  const result = spawnSync(process.execPath, [join(kitDir, 'macos/build.mjs'), ...args], {
-    stdio: 'inherit',
-  })
-  process.exit(result.status ?? 1)
-}
-
-const scriptRel = BUN_SCRIPTS[command]
-if (!scriptRel) {
+const target = command === 'macos-build' ? [process.execPath, 'macos/build.mjs'] : BUN_SCRIPTS[command] ? ['bun', BUN_SCRIPTS[command]] : null
+if (!target) {
   console.error(`Unknown disposabl-kit command "${command}". Run \`disposabl-kit --help\`.`)
   process.exit(1)
 }
-
-const result = spawnSync('bun', [join(kitDir, scriptRel), ...args], { stdio: 'inherit' })
-process.exit(result.status ?? 1)
+process.exit(spawnSync(target[0], [join(kitDir, target[1]), ...args], { stdio: 'inherit' }).status ?? 1)

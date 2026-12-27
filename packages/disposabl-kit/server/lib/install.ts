@@ -1,33 +1,15 @@
 import { httpActionGeneric } from "convex/server";
 
-export type CliInstallConfig = {
-  name: string;
-  packageName: string;
-  bin: string;
-  private: boolean;
-};
+export type CliInstallConfig = { name: string; packageName: string; bin: string; private: boolean };
 
 const PACKAGE_NAME_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 const BIN_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
-
-function shQuote(value: string) {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-function envPrefix(bin: string) {
-  return bin
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "_")
-    .replace(/^_|_$/g, "");
-}
+const shQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+const envPrefix = (bin: string) => bin.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
 
 export function renderInstallScript(config: CliInstallConfig): string {
-  if (!PACKAGE_NAME_RE.test(config.packageName)) {
-    throw new Error(`Invalid CLI package name: ${config.packageName}`);
-  }
-  if (!BIN_NAME_RE.test(config.bin)) {
-    throw new Error(`Invalid CLI bin name: ${config.bin}`);
-  }
+  if (!PACKAGE_NAME_RE.test(config.packageName)) throw new Error(`Invalid CLI package name: ${config.packageName}`);
+  if (!BIN_NAME_RE.test(config.bin)) throw new Error(`Invalid CLI bin name: ${config.bin}`);
 
   const prefix = envPrefix(config.bin);
   const privateNote = config.private
@@ -127,6 +109,5 @@ export function installScriptResponse(config: CliInstallConfig): Response {
   });
 }
 
-export function createInstallHandler(config: CliInstallConfig) {
-  return httpActionGeneric(async () => installScriptResponse(config));
-}
+export const createInstallHandler = (config: CliInstallConfig) =>
+  httpActionGeneric(async () => installScriptResponse(config));

@@ -1,19 +1,9 @@
 import type { DocHeading } from '../docs/types'
 
 export interface BlogPostSummary {
-  slug: string
-  href: string
-  mdHref: string
-  title: string
-  description: string
-  date: string
-  dateLabel: string
-  author?: string
-  authorRole?: string
-  tags: string[]
-  readingTime: string
-  cover?: string
-  featured?: boolean
+  slug: string; href: string; mdHref: string; title: string; description: string
+  date: string; dateLabel: string; author?: string; authorRole?: string
+  tags: string[]; readingTime: string; cover?: string; featured?: boolean
 }
 
 export interface BlogPostData<TContent = unknown> extends BlogPostSummary {
@@ -25,9 +15,5 @@ export interface BlogPostData<TContent = unknown> extends BlogPostSummary {
 }
 
 export interface BlogIndexDocument {
-  appName: string
-  posts: BlogPostSummary[]
-  tags: string[]
-  hasDocs: boolean
-  hasOpenApi: boolean
+  appName: string; posts: BlogPostSummary[]; tags: string[]; hasDocs: boolean; hasOpenApi: boolean
 }

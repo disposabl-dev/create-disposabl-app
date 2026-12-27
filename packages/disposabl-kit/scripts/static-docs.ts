@@ -1,11 +1,6 @@
-import { findRepoRoot, writeStaticDocsAndOpenApi } from "./docs-build";
+import { findRepoRoot } from "./_util";
+import { writeStaticDocsAndOpenApi } from "./docs-build";
 
 export const repoRoot = findRepoRoot();
-
-export function syncStaticDocsAndOpenApi(rootDir = repoRoot) {
-  return writeStaticDocsAndOpenApi(rootDir);
-}
-
-if (import.meta.main) {
-  syncStaticDocsAndOpenApi();
-}
+export const syncStaticDocsAndOpenApi = (rootDir = repoRoot) => writeStaticDocsAndOpenApi(rootDir);
+if (import.meta.main) syncStaticDocsAndOpenApi();

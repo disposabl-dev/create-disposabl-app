@@ -1,287 +1,157 @@
 import { ConvexError } from "convex/values";
-import { decodeJwt, importPKCS8, SignJWT } from "jose";
+import { decodeJwt } from "jose";
 import { googleBasePlanId, isSubscription, type PaymentsCatalog, type Receipt } from "../../payments";
+import { decodeBase64Utf8, sha256Hex } from "../lib/encoding";
+import { googleOAuthToken, signPkcs8Jwt } from "../lib/jwt";
 import type { VerifiedPurchase } from "./autumn";
 import { storeReady, type PaymentEnv } from "./config";
 
-export type StoreConfig = {
-  catalog: PaymentsCatalog;
-  iosBundleId?: string;
-  androidApplicationId?: string;
-  /** Expected Google Play basePlanId when not overridden per product (defaults to "monthly"). */
-  googleBasePlanId?: string;
+export type StoreConfig = { catalog: PaymentsCatalog; iosBundleId?: string; androidApplicationId?: string; googleBasePlanId?: string };
+export type PlayOrder = {
+  testPurchase?: object; testPurchaseContext?: object;
+  externalAccountIdentifiers?: { obfuscatedExternalAccountId?: string }; obfuscatedExternalAccountId?: string;
+  subscriptionState?: string; acknowledgementState?: string; purchaseStateContext?: { purchaseState: string };
+  lineItems?: { productId: string; expiryTime: string; latestSuccessfulOrderId: string; offerDetails?: { basePlanId: string } }[];
+  productLineItem?: { productId: string; productOfferDetails?: { quantity: number; consumptionState: string } }[];
 };
 
 function valid(condition: unknown): asserts condition {
   if (!condition) throw new ConvexError("Store purchase could not be verified.");
 }
 
-function decodeBase64Utf8(encoded: string): string {
-  const binary = atob(encoded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new TextDecoder().decode(bytes);
-}
-
-async function lookup(url: string, token: string, allowNotFound = false) {
-  const response = await fetch(url, {
-    headers: { Authorization: "Bearer " + token },
-    redirect: "error",
-  });
+async function lookup<T>(url: string, token: string, allowNotFound = false): Promise<T | null> {
+  const response = await fetch(url, { headers: { Authorization: "Bearer " + token }, redirect: "error" });
   if (allowNotFound && response.status === 404) return null;
   valid(response.ok);
-  return response.json();
+  return (await response.json()) as T;
 }
 
-export function applePurchase(
-  data: Record<string, unknown>,
-  transaction: string,
-  sandbox: boolean,
-  config: StoreConfig,
-): VerifiedPurchase {
+export function applePurchase(data: Record<string, unknown>, transaction: string, sandbox: boolean, config: StoreConfig): VerifiedPurchase {
   const iosBundleId = config.iosBundleId?.trim();
   const product = config.catalog.storeProductFor(String(data.productId));
   valid(iosBundleId && product && data.transactionId === transaction && data.bundleId === iosBundleId);
   valid(data.environment === (sandbox ? "Sandbox" : "Production"));
   const subscription = isSubscription(product);
   valid(data.quantity === 1 || (subscription && data.quantity == null));
-  const appToken = typeof data.appAccountToken === "string" && data.appAccountToken.length > 0
-    ? data.appAccountToken
-    : null;
+  const appToken = typeof data.appAccountToken === "string" && data.appAccountToken.length > 0 ? data.appAccountToken : null;
   valid(appToken);
   valid(data.type === (subscription ? "Auto-Renewable Subscription" : "Consumable"));
   const expires = subscription ? Number(data.expiresDate) : undefined;
   if (subscription) valid(Number.isSafeInteger(expires));
-  return {
-    store: "apple",
-    account: appToken.toLowerCase(),
-    sandbox,
-    product,
-    order: transaction,
-    expires,
-    revoked: data.revocationDate != null || data.isUpgraded === true,
-  };
+  return { store: "apple", account: appToken.toLowerCase(), sandbox, product, order: transaction, expires, revoked: data.revocationDate != null || data.isUpgraded === true };
 }
 
 async function apple(env: PaymentEnv, transaction: string, sandbox: boolean, config: StoreConfig) {
   const iosBundleId = config.iosBundleId?.trim();
   valid(iosBundleId && /^\d{1,32}$/.test(transaction));
-  const key = await importPKCS8(env.APP_STORE_PRIVATE_KEY!.replaceAll("\\n", "\n"), "ES256");
-  const jwt = await new SignJWT({ bid: iosBundleId })
-    .setProtectedHeader({ alg: "ES256", kid: env.APP_STORE_KEY_ID, typ: "JWT" })
-    .setIssuer(env.APP_STORE_ISSUER_ID!)
-    .setAudience("appstoreconnect-v1")
-    .setIssuedAt()
-    .setExpirationTime("5m")
-    .sign(key);
-  // Only decode the JWS returned directly by Apple's authenticated HTTPS API.
-  // Neither the device nor a notification supplies trusted transaction fields.
-  // Per Apple App Store Review guidelines, production deployments check Production
-  // first and fall back to Sandbox on 404 (for TestFlight & App Review purchases).
-  if (sandbox) {
-    const result = await lookup(`https://api.storekit-sandbox.apple.com/inApps/v1/transactions/${transaction}`, jwt);
-    return { purchase: applePurchase(decodeJwt(result.signedTransactionInfo), transaction, true, config) };
-  }
-  const prod = await lookup(`https://api.storekit.apple.com/inApps/v1/transactions/${transaction}`, jwt, true);
-  if (prod) {
-    return { purchase: applePurchase(decodeJwt(prod.signedTransactionInfo), transaction, false, config) };
-  }
-  const sbx = await lookup(`https://api.storekit-sandbox.apple.com/inApps/v1/transactions/${transaction}`, jwt);
-  return { purchase: applePurchase(decodeJwt(sbx.signedTransactionInfo), transaction, true, config) };
-}
-
-async function googleAuth(credentials: string) {
-  const { client_email, private_key } = JSON.parse(credentials) as {
-    client_email?: string;
-    private_key?: string;
-  };
-  valid(typeof client_email === "string" && typeof private_key === "string");
-  const endpoint = "https://oauth2.googleapis.com/token";
-  const assertion = await new SignJWT({ scope: "https://www.googleapis.com/auth/androidpublisher" })
-    .setProtectedHeader({ alg: "RS256" })
-    .setIssuer(client_email)
-    .setAudience(endpoint)
-    .setIssuedAt()
-    .setExpirationTime("5m")
-    .sign(await importPKCS8(private_key.replaceAll("\\n", "\n"), "RS256"));
-  const response = await fetch(endpoint, {
-    method: "POST",
-    body: new URLSearchParams({ assertion, grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer" }),
+  const jwt = await signPkcs8Jwt({
+    privateKey: env.APP_STORE_PRIVATE_KEY!, alg: "ES256", kid: env.APP_STORE_KEY_ID, typ: "JWT",
+    iss: env.APP_STORE_ISSUER_ID!, aud: "appstoreconnect-v1", exp: "5m", claims: { bid: iosBundleId },
   });
-  valid(response.ok);
-  const { access_token } = await response.json();
-  valid(typeof access_token === "string");
-  return access_token;
+  const targets: ReadonlyArray<readonly [string, boolean]> = sandbox
+    ? [["api.storekit-sandbox.apple.com", true]]
+    : [["api.storekit.apple.com", false], ["api.storekit-sandbox.apple.com", true]];
+  for (let i = 0; i < targets.length; i++) {
+    const [host, isSandbox] = targets[i];
+    const res = await lookup<{ signedTransactionInfo?: unknown }>(`https://${host}/inApps/v1/transactions/${transaction}`, jwt, i < targets.length - 1);
+    if (res) {
+      valid(typeof res.signedTransactionInfo === "string");
+      return { purchase: applePurchase(decodeJwt(res.signedTransactionInfo), transaction, isSandbox, config) };
+    }
+  }
+  throw new ConvexError("Store purchase could not be verified.");
 }
 
-export type PlayOrder = {
-  testPurchase?: object;
-  testPurchaseContext?: object;
-  externalAccountIdentifiers?: { obfuscatedExternalAccountId?: string };
-  obfuscatedExternalAccountId?: string;
-  subscriptionState?: string;
-  acknowledgementState?: string;
-  purchaseStateContext?: { purchaseState: string };
-  lineItems?: {
-    productId: string;
-    expiryTime: string;
-    latestSuccessfulOrderId: string;
-    offerDetails?: { basePlanId: string };
-  }[];
-  productLineItem?: {
-    productId: string;
-    productOfferDetails?: { quantity: number; consumptionState: string };
-  }[];
-};
-
-export function googlePurchase(
-  data: PlayOrder,
-  subscription: boolean,
-  sandbox: boolean,
-  tokenHash: string,
-  config: StoreConfig,
-): VerifiedPurchase {
-  const isTestPurchase = !!(data.testPurchase || data.testPurchaseContext);
-  // Test deployments must never accept real production purchases. Production deployments
-  // accept both live purchases and Play Console license-tester purchases (for Internal Testing & Review).
-  if (sandbox) valid(isTestPurchase);
+export function googlePurchase(data: PlayOrder, subscription: boolean, sandbox: boolean, tokenHash: string, config: StoreConfig): VerifiedPurchase {
+  const isTest = !!(data.testPurchase || data.testPurchaseContext);
+  if (sandbox) valid(isTest);
   if (subscription) {
     const item = data.lineItems?.[0];
     valid(item && data.lineItems?.length === 1 && item.latestSuccessfulOrderId);
     const product = config.catalog.storeProductFor(item.productId);
-    const expectedBasePlanId = product && isSubscription(product)
-      ? googleBasePlanId(product, config.googleBasePlanId)
-      : null;
+    const expectedBasePlanId = product && isSubscription(product) ? googleBasePlanId(product, config.googleBasePlanId) : null;
     valid(product && isSubscription(product) && item.offerDetails?.basePlanId === expectedBasePlanId);
-    const externalAccount = data.externalAccountIdentifiers?.obfuscatedExternalAccountId?.trim();
-    valid(externalAccount);
+    const acct = data.externalAccountIdentifiers?.obfuscatedExternalAccountId?.trim();
+    valid(acct);
     const expires = Date.parse(item.expiryTime);
     valid(Number.isSafeInteger(expires));
-    return {
-      store: "google",
-      account: externalAccount.toLowerCase(),
-      sandbox: isTestPurchase,
-      product,
-      order: item.latestSuccessfulOrderId,
-      expires,
-      revoked: data.subscriptionState === "SUBSCRIPTION_STATE_EXPIRED",
-    };
+    return { store: "google", account: acct.toLowerCase(), sandbox: isTest, product, order: item.latestSuccessfulOrderId, expires, revoked: data.subscriptionState === "SUBSCRIPTION_STATE_EXPIRED" };
   }
   const item = data.productLineItem?.[0];
   valid(item && data.productLineItem?.length === 1);
   const product = config.catalog.storeProductFor(item.productId);
-  const externalAccount = data.obfuscatedExternalAccountId?.trim();
-  valid(product && !isSubscription(product) && externalAccount);
-  valid((item.productOfferDetails?.quantity ?? 1) === 1);
+  const acct = data.obfuscatedExternalAccountId?.trim();
+  valid(product && !isSubscription(product) && acct && (item.productOfferDetails?.quantity ?? 1) === 1);
   const state = data.purchaseStateContext?.purchaseState;
   valid(state === "PURCHASED" || state === "CANCELLED");
-  return {
-    store: "google",
-    account: externalAccount.toLowerCase(),
-    sandbox: isTestPurchase,
-    product,
-    order: tokenHash,
-    revoked: state === "CANCELLED",
-  };
+  return { store: "google", account: acct.toLowerCase(), sandbox: isTest, product, order: tokenHash, revoked: state === "CANCELLED" };
 }
 
-async function google(
-  env: PaymentEnv,
-  token: string,
-  subscription: boolean,
-  sandbox: boolean,
-  config: StoreConfig,
-) {
+async function google(env: PaymentEnv, token: string, subscription: boolean, sandbox: boolean, config: StoreConfig) {
   const androidApplicationId = config.androidApplicationId?.trim();
   valid(androidApplicationId && /^[A-Za-z0-9._-]{16,512}$/.test(token));
-  const access = await googleAuth(env.GOOGLE_PLAY_SERVICE_ACCOUNT!);
+  const { client_email, private_key } = JSON.parse(env.GOOGLE_PLAY_SERVICE_ACCOUNT!) as { client_email?: unknown; private_key?: unknown };
+  valid(typeof client_email === "string" && typeof private_key === "string");
+  let access: string;
+  try { access = await googleOAuthToken({ client_email, private_key }, "https://www.googleapis.com/auth/androidpublisher"); }
+  catch { throw new ConvexError("Store purchase could not be verified."); }
   const base = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(androidApplicationId)}/purchases`;
-  const kind = subscription ? "subscriptionsv2" : "productsv2";
-  const data: PlayOrder = await lookup(`${base}/${kind}/tokens/${encodeURIComponent(token)}`, access);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  const tokenHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-  const purchase = googlePurchase(data, subscription, sandbox, tokenHash, config);
+  const data = await lookup<PlayOrder>(`${base}/${subscription ? "subscriptionsv2" : "productsv2"}/tokens/${encodeURIComponent(token)}`, access);
+  valid(data);
+  const purchase = googlePurchase(data, subscription, sandbox, await sha256Hex(token), config);
+  const playPost = async (path: string, body?: string) => {
+    const res = await fetch(`${base}/${path}`, {
+      method: "POST", redirect: "error",
+      headers: { Authorization: "Bearer " + access, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      ...(body !== undefined ? { body } : {}),
+    });
+    valid(res.ok);
+  };
   const finish = async () => {
     if (purchase.revoked) return;
+    const prodPath = `${encodeURIComponent(purchase.product.id)}/tokens/${encodeURIComponent(token)}`;
     if (subscription) {
-      if (data.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED") return;
-      const url = `${base}/subscriptions/${encodeURIComponent(purchase.product.id)}/tokens/${encodeURIComponent(token)}:acknowledge`;
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { Authorization: "Bearer " + access, "Content-Type": "application/json" },
-        body: "{}",
-        redirect: "error",
-      });
-      valid(response.ok);
-    } else {
-      if (data.productLineItem?.[0]?.productOfferDetails?.consumptionState === "CONSUMPTION_STATE_CONSUMED") return;
-      const url = `${base}/products/${encodeURIComponent(purchase.product.id)}/tokens/${encodeURIComponent(token)}:consume`;
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { Authorization: "Bearer " + access },
-        redirect: "error",
-      });
-      valid(response.ok);
+      if (data.acknowledgementState !== "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED") await playPost(`subscriptions/${prodPath}:acknowledge`, "{}");
+    } else if (data.productLineItem?.[0]?.productOfferDetails?.consumptionState !== "CONSUMPTION_STATE_CONSUMED") {
+      await playPost(`products/${prodPath}:consume`);
     }
   };
   return { purchase, finish };
 }
 
-export async function verify(
-  env: PaymentEnv,
-  receipt: Receipt,
-  sandbox: boolean,
-  config: StoreConfig,
-): Promise<{ purchase: VerifiedPurchase; finish?: () => Promise<void> }> {
+export async function verify(env: PaymentEnv, receipt: Receipt, sandbox: boolean, config: StoreConfig): Promise<{ purchase: VerifiedPurchase; finish?: () => Promise<void> }> {
   if (!storeReady(env, receipt.store)) throw new ConvexError("Store purchases are unavailable.");
-  return receipt.store === "apple"
-    ? apple(env, receipt.token, sandbox, config)
-    : google(env, receipt.token, receipt.subscription, sandbox, config);
+  return receipt.store === "apple" ? apple(env, receipt.token, sandbox, config) : google(env, receipt.token, receipt.subscription, sandbox, config);
 }
 
-// Notifications only supply a lookup key. Reconcile still fetches the verified
-// transaction from Apple or Google before changing any balance.
 export function notification(body: Record<string, unknown>, config: StoreConfig): Receipt | null {
   try {
     if (typeof body.signedPayload === "string") {
       const iosBundleId = config.iosBundleId?.trim();
       if (!iosBundleId) return null;
-      const payload = decodeJwt(body.signedPayload) as { data?: { signedTransactionInfo?: string } };
-      if (!payload.data?.signedTransactionInfo) return null;
+      const payload = decodeJwt(body.signedPayload) as { data?: { signedTransactionInfo?: unknown } };
+      if (typeof payload.data?.signedTransactionInfo !== "string") return null;
       const tx = decodeJwt(payload.data.signedTransactionInfo);
       if (typeof tx.transactionId !== "string" || tx.bundleId !== iosBundleId) return null;
       const product = config.catalog.storeProductFor(String(tx.productId));
-      if (!product) return null;
-      return { store: "apple", token: tx.transactionId, subscription: isSubscription(product) };
+      return product ? { store: "apple", token: tx.transactionId, subscription: isSubscription(product) } : null;
     }
     const androidApplicationId = config.androidApplicationId?.trim();
-    if (!androidApplicationId) return null;
     const raw = (body.message as { data?: unknown } | undefined)?.data;
-    if (typeof raw !== "string") return null;
-    const message = JSON.parse(decodeBase64Utf8(raw)) as {
+    if (!androidApplicationId || typeof raw !== "string") return null;
+    const msg = JSON.parse(decodeBase64Utf8(raw)) as {
       packageName?: string;
       subscriptionNotification?: { purchaseToken?: string };
       oneTimeProductNotification?: { purchaseToken?: string };
       voidedPurchaseNotification?: { purchaseToken?: string; productType?: number };
     };
-    if (message.packageName !== androidApplicationId) return null;
-    if (message.subscriptionNotification?.purchaseToken) {
-      return { store: "google", token: message.subscriptionNotification.purchaseToken, subscription: true };
-    }
-    if (message.oneTimeProductNotification?.purchaseToken) {
-      return { store: "google", token: message.oneTimeProductNotification.purchaseToken, subscription: false };
-    }
-    if (message.voidedPurchaseNotification?.purchaseToken) {
-      return {
-        store: "google",
-        token: message.voidedPurchaseNotification.purchaseToken,
-        subscription: message.voidedPurchaseNotification.productType === 1,
-      };
-    }
-  } catch {
-    return null;
-  }
+    if (msg.packageName !== androidApplicationId) return null;
+    const subTok = msg.subscriptionNotification?.purchaseToken;
+    if (subTok) return { store: "google", token: subTok, subscription: true };
+    const oneTok = msg.oneTimeProductNotification?.purchaseToken;
+    if (oneTok) return { store: "google", token: oneTok, subscription: false };
+    const voidTok = msg.voidedPurchaseNotification?.purchaseToken;
+    if (voidTok) return { store: "google", token: voidTok, subscription: msg.voidedPurchaseNotification?.productType === 1 };
+  } catch { return null; }
   return null;
 }

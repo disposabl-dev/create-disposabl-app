@@ -3,202 +3,107 @@ import { httpActionGeneric, httpRouter, type HttpRouter } from "convex/server";
 import type { DisposablFeatures } from "../../features";
 import { changelogPaths, getOpenApiPaths, getWebPaths, legalPaths } from "../../routes";
 import { createMobileReturn } from "../auth/providers";
+import { createAssetLoader } from "./cache";
 import { resolveChangelogStaticRoute } from "./changelog";
-import {
-  resolveBlogStaticRoute,
-  resolveDocsStaticRoute,
-  resolveOpenApiStaticRoute,
-  type StaticAssetServe,
-} from "./content";
+import { notFound, resolveBlogStaticRoute, resolveDocsStaticRoute, resolveOpenApiStaticRoute, type StaticAssetServe } from "./content";
 import { createInstallHandler, type CliInstallConfig } from "./install";
-
-const BODY_CACHE_MAX = 32;
-const ASSET_META_TTL_MS = 15_000;
-const bodyCache = new Map<string, string>();
-const assetMetaCache = new Map<string, { etag?: string; storageUrl: string; expiresAt: number }>();
 
 export type HttpRouterOptions = {
   features: Pick<DisposablFeatures, "apiEnabled" | "authenticationEnabled" | "mobileCallback">;
   cliConfig?: CliInstallConfig | null;
 };
 
+type HttpCtx = { runQuery: Parameters<Parameters<typeof httpActionGeneric>[0]>[0]["runQuery"] };
+type HttpHandler = ReturnType<typeof httpActionGeneric>;
+
 function etagMatches(ifNoneMatch: string | null, etag?: string): boolean {
   if (!ifNoneMatch || !etag) return false;
   const target = etag.trim().replace(/^W\//, "");
-  return ifNoneMatch.split(",").some((part) => {
-    const clean = part.trim().replace(/^W\//, "");
-    return clean === "*" || clean === target;
-  });
-}
-
-function remember(map: Map<string, string>, key: string, value: string) {
-  if (map.size >= BODY_CACHE_MAX) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
-  map.set(key, value);
+  return ifNoneMatch.split(",").some((p) => { const c = p.trim().replace(/^W\//, ""); return c === "*" || c === target; });
 }
 
 export function createHttpRouter(
   hosting: Parameters<typeof registerStaticRoutes>[1],
   registerRoutes: (http: HttpRouter) => void,
   pages: string[] = [],
-  options: HttpRouterOptions = {
-    features: { apiEnabled: false, authenticationEnabled: true, mobileCallback: "" },
-  },
+  options: HttpRouterOptions = { features: { apiEnabled: false, authenticationEnabled: true, mobileCallback: "" } },
 ) {
   const { features, cliConfig = null } = options;
   const openApiPaths = getOpenApiPaths(features);
-  const webPaths = getWebPaths(features);
   const publicStaticPaths = new Set<string>([...legalPaths, ...changelogPaths, ...openApiPaths]);
+  const assets = createAssetLoader(hosting, { max: 32, ttlMs: 15_000 });
   const http = httpRouter();
+  const routeGet = (paths: readonly string[], handler: HttpHandler, prefix?: string) => {
+    for (const path of paths) http.route({ path, method: "GET", handler });
+    if (prefix) http.route({ pathPrefix: prefix, method: "GET", handler });
+  };
+
   if (features.authenticationEnabled) {
     registerRoutes(http);
     if (features.mobileCallback) {
-      http.route({
-        path: "/auth/mobile",
-        method: "GET",
-        handler: createMobileReturn({
-          enabled: features.authenticationEnabled,
-          mobileCallback: features.mobileCallback,
-        }),
-      });
+      routeGet(["/auth/mobile"], createMobileReturn({ enabled: true, mobileCallback: features.mobileCallback }));
     }
   }
-  if (cliConfig) {
-    http.route({ path: "/install.sh", method: "GET", handler: createInstallHandler(cliConfig) });
-  }
+  if (cliConfig) routeGet(["/install.sh"], createInstallHandler(cliConfig));
 
   const serveStaticAsset = async (
-    ctx: { runQuery: Parameters<Parameters<typeof httpActionGeneric>[0]>[0]["runQuery"] },
+    ctx: HttpCtx,
     request: Request,
     assetPath: string,
     opts: { contentType?: string; publicCache?: boolean; varyAccept?: boolean; cors?: boolean } = {},
   ): Promise<Response | null> => {
-    const now = Date.now();
-    let asset = assetMetaCache.get(assetPath);
-    if (!asset || asset.expiresAt <= now) {
-      const resolved = await ctx.runQuery(hosting.lib.resolveAssetForHttp, {
-        path: assetPath,
-        spaFallback: false,
-      });
-      if (!resolved?.storageUrl) return null;
-      asset = { etag: resolved.etag, storageUrl: resolved.storageUrl, expiresAt: now + ASSET_META_TTL_MS };
-      if (assetMetaCache.size >= BODY_CACHE_MAX) {
-        const oldest = assetMetaCache.keys().next().value;
-        if (oldest !== undefined) assetMetaCache.delete(oldest);
-      }
-      assetMetaCache.set(assetPath, asset);
-    }
-
+    const asset = await assets.resolve(ctx, assetPath);
+    if (!asset) return null;
     const contentType = opts.contentType ?? "text/html; charset=utf-8";
-    const isHtml = contentType.startsWith("text/html");
     const headers: Record<string, string> = {
       "Content-Type": contentType,
-      ...(isHtml ? { "Content-Security-Policy": "frame-ancestors 'none'", "Referrer-Policy": "no-referrer" } : {}),
+      ...(contentType.startsWith("text/html") ? { "Content-Security-Policy": "frame-ancestors 'none'", "Referrer-Policy": "no-referrer" } : {}),
       ...(opts.cors ? { "Access-Control-Allow-Origin": "*" } : {}),
-      "Cache-Control": opts.publicCache
-        ? "public, max-age=60, stale-while-revalidate=300"
-        : "public, max-age=0, must-revalidate",
+      "Cache-Control": opts.publicCache ? "public, max-age=60, stale-while-revalidate=300" : "public, max-age=0, must-revalidate",
       "X-Content-Type-Options": "nosniff",
       ...(opts.varyAccept ? { Vary: "Accept" } : {}),
       ...(asset.etag ? { ETag: asset.etag } : {}),
     };
-
-    if (etagMatches(request.headers.get("If-None-Match"), asset.etag)) {
-      return new Response(null, { status: 304, headers });
-    }
-
-    if (asset.etag) {
-      const cached = bodyCache.get(asset.etag);
-      if (cached !== undefined) return new Response(cached, { status: 200, headers });
-    }
-
-    const res = await fetch(asset.storageUrl);
-    if (!res.ok) return null;
-    const body = await res.text();
-    if (asset.etag) remember(bodyCache, asset.etag, body);
-    return new Response(body, { status: 200, headers });
+    if (etagMatches(request.headers.get("If-None-Match"), asset.etag)) return new Response(null, { status: 304, headers });
+    const body = await assets.readBody(asset);
+    return body !== null ? new Response(body, { status: 200, headers }) : null;
   };
 
-  // Serve One's extensionless routes and their HTML files with the same headers.
-  const webPage = httpActionGeneric(async (ctx, request) => {
-    const rawPath = new URL(request.url).pathname;
+  const publicServe = (ctx: HttpCtx, req: Request): StaticAssetServe => (assetPath, contentType, opts) =>
+    serveStaticAsset(ctx, req, assetPath, { contentType, publicCache: true, varyAccept: opts?.varyAccept, cors: opts?.cors });
+
+  const webPage = httpActionGeneric(async (ctx, req) => {
+    const rawPath = new URL(req.url).pathname;
     const basePath = rawPath.endsWith(".html") ? rawPath.slice(0, -5) : rawPath;
-    const html = await serveStaticAsset(
-      ctx,
-      request,
-      rawPath.endsWith(".html") ? rawPath : `${rawPath}.html`,
-      { publicCache: publicStaticPaths.has(basePath) },
-    );
-    return html ?? new Response("Page unavailable", { status: 503 });
+    return (await serveStaticAsset(ctx, req, rawPath.endsWith(".html") ? rawPath : `${rawPath}.html`, {
+      publicCache: publicStaticPaths.has(basePath),
+    })) ?? new Response("Page unavailable", { status: 503 });
   });
 
   for (const base of ["/changelog", "/changelog-full"] as const) {
-    const handler = httpActionGeneric(async (ctx, request) =>
-      resolveChangelogStaticRoute(
-        base,
-        new URL(request.url).pathname,
-        request.headers.get("Accept"),
-        (assetPath, contentType, varyAccept) =>
-          serveStaticAsset(ctx, request, assetPath, { contentType, publicCache: true, varyAccept }),
-      ),
-    );
-    http.route({ path: base, method: "GET", handler });
-    http.route({ path: `${base}.html`, method: "GET", handler });
-    http.route({ path: `${base}.md`, method: "GET", handler });
-    http.route({ path: `${base}.json`, method: "GET", handler });
-    http.route({ pathPrefix: `${base}/`, method: "GET", handler });
+    routeGet([base, `${base}.html`, `${base}.md`, `${base}.json`], httpActionGeneric((ctx, req) =>
+      resolveChangelogStaticRoute(base, new URL(req.url).pathname, req.headers.get("Accept"), (p, ct, varyAccept) =>
+        serveStaticAsset(ctx, req, p, { contentType: ct, publicCache: true, varyAccept }),
+      )), `${base}/`);
   }
-
-  const publicServe =
-    (ctx: { runQuery: Parameters<Parameters<typeof httpActionGeneric>[0]>[0]["runQuery"] }, request: Request): StaticAssetServe =>
-    (assetPath, contentType, opts) =>
-      serveStaticAsset(ctx, request, assetPath, {
-        contentType,
-        publicCache: true,
-        varyAccept: opts?.varyAccept,
-        cors: opts?.cors,
-      });
-
   if (features.apiEnabled) {
-    const handler = httpActionGeneric((ctx, req) =>
-      resolveOpenApiStaticRoute(new URL(req.url).pathname, req.headers.get("Accept"), publicServe(ctx, req)),
-    );
-    for (const path of ["/openapi", "/openapi.html", "/openapi.json", "/openapi.md"] as const) {
-      http.route({ path, method: "GET", handler });
-    }
+    routeGet(["/openapi", "/openapi.html", "/openapi.json", "/openapi.md"], httpActionGeneric((ctx, req) =>
+      resolveOpenApiStaticRoute(new URL(req.url).pathname, req.headers.get("Accept"), publicServe(ctx, req))));
   }
-
   for (const [base, resolver, extra] of [
     ["/docs", resolveDocsStaticRoute, [] as const],
     ["/blog", resolveBlogStaticRoute, ["/blog.json"] as const],
   ] as const) {
-    const handler = httpActionGeneric((ctx, req) =>
-      resolver(new URL(req.url).pathname, req.headers.get("Accept"), publicServe(ctx, req)),
-    );
-    for (const path of [base, `${base}.html`, `${base}.md`, ...extra]) {
-      http.route({ path, method: "GET", handler });
-    }
-    http.route({ pathPrefix: `${base}/`, method: "GET", handler });
+    routeGet([base, `${base}.html`, `${base}.md`, ...extra], httpActionGeneric((ctx, req) =>
+      resolver(new URL(req.url).pathname, req.headers.get("Accept"), publicServe(ctx, req))), `${base}/`);
   }
-
   for (const llmPath of ["/llms.txt", "/llms-full.txt"] as const) {
-    http.route({
-      path: llmPath,
-      method: "GET",
-      handler: httpActionGeneric(async (ctx, req) =>
-        (await publicServe(ctx, req)(llmPath, "text/plain; charset=utf-8", { cors: true })) ??
-        new Response("Not Found", { status: 404 }),
-      ),
-    });
+    routeGet([llmPath], httpActionGeneric(async (ctx, req) =>
+      (await publicServe(ctx, req)(llmPath, "text/plain; charset=utf-8", { cors: true })) ?? notFound()));
   }
-
   const customPathSet = new Set([...changelogPaths, ...openApiPaths]);
-  for (const path of [...webPaths, ...pages]) {
-    if (customPathSet.has(path)) continue;
-    http.route({ path, method: "GET", handler: webPage });
-    http.route({ path: path + ".html", method: "GET", handler: webPage });
+  for (const path of [...getWebPaths(features), ...pages]) {
+    if (!customPathSet.has(path)) routeGet([path, `${path}.html`], webPage);
   }
   registerStaticRoutes(http, hosting, { spaFallback: false });
   return http;
