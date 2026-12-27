@@ -1,4 +1,4 @@
-import { AuthPage } from '@disposabl/kit/client/auth/ui/AuthPage'
+import { AuthPage, sanitizeReturnTo } from '@disposabl/kit/client/auth/ui/AuthPage'
 import { McpConsentPage } from '@disposabl/kit/client/auth/ui/McpConsentPage'
 import { usePageParams } from '@disposabl/kit/client/auth/web'
 import { Head, usePathname } from 'one'
@@ -15,8 +15,7 @@ export default function AccountRoute() {
   if (!authenticationEnabled) return null
 
   const title = path === '/connect' ? `Connect an agent · ${project.name}` : project.name
-  const returnTo =
-    redirect && /^\/connect\?request=[A-Za-z0-9_-]+$/.test(redirect) ? redirect : undefined
+  const returnTo = sanitizeReturnTo(redirect)
   const logo = <AppLogo size={44} />
   const payments = features.paymentsEnabled ? (
     <Suspense fallback={null}>

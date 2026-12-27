@@ -11,12 +11,12 @@ import {
   Spinner,
 } from "../../ui";
 import { UserBadge } from "../../ui/_shared";
-import type { AuthApi } from "../client";
+import type { AccountApi } from "../client";
 import { usePageParams, useWebAuth } from "../web";
 import { AuthAlert } from "./AccountActions";
 import { AuthShell } from "./AuthPage.web";
 
-function SignedInBadge({ api }: { api: AuthApi }) {
+function SignedInBadge({ api }: { api: Pick<AccountApi, "account"> }) {
   const account = useQuery(api.account);
   return account ? <UserBadge inline label={account.label} subtitle="Signed in as" /> : null;
 }
@@ -42,7 +42,7 @@ function ConsentCardBody({
   requestId,
 }: {
   api: McpConsentApi;
-  authApi: AuthApi;
+  authApi: Pick<AccountApi, "account">;
   appName: string;
   requestId: string;
 }) {

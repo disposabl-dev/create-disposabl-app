@@ -8,9 +8,13 @@ import {
   AuthClientConfigContext,
   ConvexAvailableContext,
   useAppClient,
+  type AccountApi,
+  type AccountInfo,
   type AuthApi,
   type AuthClientConfig,
+  type BaseAuthApi,
   type DeleteAccountMutation,
+  type SocialAuthApi,
 } from "./client";
 import { NativeRootLayout, isMobilePlatform } from "./native-layout";
 import type { ProvidersConfig } from "./hooks";
@@ -48,15 +52,19 @@ function tokenStorage(): TokenStorage {
   };
 }
 
-const AccountApi = createContext<AuthApi | null>(null);
-export const useNativeAuthApi = (): AuthApi | null => useContext(AccountApi);
+const AccountApiContext = createContext<BaseAuthApi | null>(null);
+export function useNativeAuthApi<T extends BaseAuthApi = AuthApi>(): T | null {
+  return useContext(AccountApiContext) as T | null;
+}
 export { NativeRootLayout, isMobilePlatform };
 
-export function useNativeAuthState(api: AuthApi): {
+export function useNativeAuthState(
+  api: Pick<AccountApi, "account"> & Pick<SocialAuthApi, "providers">,
+): {
   isAuthenticated: boolean;
   isLoading: boolean;
   providers: ProvidersConfig | undefined;
-  account: { label: string; username?: string | null } | null | undefined;
+  account: AccountInfo | null | undefined;
   site: string | undefined;
   enabled: boolean;
   isMobile: boolean;
@@ -82,7 +90,7 @@ export function NativeAuthProvider({
   installMacMenu = false,
   children,
 }: {
-  auth: AuthApi;
+  auth: BaseAuthApi;
   deleteAccount?: DeleteAccountMutation;
   features: AuthClientConfig;
   installMacMenu?: boolean;
@@ -118,7 +126,7 @@ export function NativeAuthProvider({
   if (!authenticationEnabled) return <ConvexProvider client={client}>{connected}</ConvexProvider>;
   return (
     <ConvexAuthProvider client={client} api={auth} storage={storage} ambientSignIns={[]}>
-      <AccountApi.Provider value={auth}>{connected}</AccountApi.Provider>
+      <AccountApiContext.Provider value={auth}>{connected}</AccountApiContext.Provider>
     </ConvexAuthProvider>
   );
 }

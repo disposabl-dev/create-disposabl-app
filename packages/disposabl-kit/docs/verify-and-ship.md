@@ -56,3 +56,4 @@ When a repository includes `e2e` (`e2e.config.ts`), use it for real end-to-end u
   - Lead with user benefit; **zero** code identifiers, backticks, file paths, or internal package versions.
   - **Skip `CHANGELOG.md`** on internal PRs (`chore:`, `ci:`, `refactor:`, `docs:`, `test:` or `skip-changelog` label) — those already appear automatically on `/changelog-full`.
 - **Kit CLI (`disposabl-kit`):** Run `disposabl-kit --help` for `changelog`, `static-docs`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `proof-contract`, and `eslint-config`.
+- **Kit or platform bug / RFC?** File it with `disposabl feedback report` — see [starter-services.md](./starter-services.md#reporting-bugs-improvements-feature-requests--rfcs).

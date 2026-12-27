@@ -35,3 +35,5 @@ Before writing your first screen, lock these five decisions — do not stop at a
 ## 3. Verify & Ship
 
 Run the affected-surface checks in [verify-and-ship.md](./verify-and-ship.md) (`one check` for every platform in `disposabl.json`, `bun run check && bun run lint && bun run build`, `one verify --fps --json`, visual inspection of rendered screenshots, **Disposabl Canvas** simulator/emulator checks across iOS/Android/iPad/Foldable whenever mobile targets are enabled, and local `e2e` where configured), then deliver via [workflow.md](./workflow.md).
+
+- **Found a Disposabl / `@disposabl/kit` bug or RFC?** File it via `disposabl feedback report` — see [starter-services.md](./starter-services.md#reporting-bugs-improvements-feature-requests--rfcs).
