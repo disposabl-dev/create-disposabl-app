@@ -14,8 +14,8 @@ All kit code and docs come from `@disposabl/kit` (`node_modules/@disposabl/kit/`
 | **Adding Convex state machines or single-line `ui:` MCP Apps** | [convex-and-mcp.md](./convex-and-mcp.md) + `packages/backend/node_modules/convex/docs/what-to-use-when.md` |
 | **Sending push notifications or scheduling reminders** | [notifications.md](./notifications.md) |
 | **Setting up payments, IAP, Stripe checkout, or paywalls** | [payments.md](./payments.md) |
-| **Configuring deployment URLs, feedback relay, or GDPR deletion** | [starter-services.md](./starter-services.md) |
-| **Verifying changes, running E2E / Peach Canvas, Proof v2, or changelog** | [verify-and-ship.md](./verify-and-ship.md) |
+| **Configuring deployment URLs, feedback relay, filing bugs/RFCs, or GDPR deletion** | [starter-services.md](./starter-services.md) |
+| **Verifying changes, running E2E / Disposabl Canvas, Proof v2, or changelog** | [verify-and-ship.md](./verify-and-ship.md) |
 | **Opening a PR in a worktree, waiting on CI, or auto-merging** | [workflow.md](./workflow.md) |
 | **Running an independent fresh-subagent PR review** | [code-review.md](./code-review.md) |
 | **Publishing CLI / SDK packages to npm** | [publishing.md](./publishing.md) |

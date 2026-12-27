@@ -12,9 +12,10 @@ Start with [what-to-use-when.md](./what-to-use-when.md) to pick the exact guide 
 - [design-craft.md](./design-craft.md) — Surface Modes, creative visual worlds, unified HIG/M3/Fluent/Atlassian/Carbon floor, anti-slop rules, native motion/shaders, and `PASS / REVISE` review.
 - [native-and-games.md](./native-and-games.md) — Native iOS Liquid Glass, Android Material 3, Foldables, macOS Desktop (`_desktop.ts`, `_commands.ts`), and `one/game` 3D/2D game craft.
 - [convex-and-mcp.md](./convex-and-mcp.md) — `@convex-dev/state-machines` lifecycles, optimistic Convex updates, and single-line `ui:` MCP Apps.
-- [starter-services.md](./starter-services.md) — Deployment URLs, DB-first feedback relay, and GDPR account deletion.
+- [notifications.md](./notifications.md) — Direct APNs, FCM, and Web Push notifications with scheduled delivery.
+- [starter-services.md](./starter-services.md) — Deployment URLs, DB-first feedback relay, filing bugs/RFCs, and GDPR account deletion.
 - [payments.md](./payments.md) — Zero-table Apple IAP, Google Play Billing, Autumn Stripe Web/CLI checkout, and paywall craft.
-- [verify-and-ship.md](./verify-and-ship.md) — Affected-surface verification matrix, `one check`/`one verify --fps`, local zero-key `e2e`, Disposabl Canvas (Peach), Proof v2, and clean `CHANGELOG.md`.
+- [verify-and-ship.md](./verify-and-ship.md) — Affected-surface verification matrix, `one check`/`one verify --fps`, local zero-key `e2e`, Disposabl Canvas, Proof v2, and clean `CHANGELOG.md`.
 - [workflow.md](./workflow.md) — Isolated `disposabl/<slug>` worktrees, patched-kit testing, preview verification, parallel CI + fresh-subagent review, and auto-merge cleanup.
 - [code-review.md](./code-review.md) — Fresh-subagent code, visual proof, and completeness review guide.
 - [publishing.md](./publishing.md) — npm Trusted Publishing (OIDC) for CLI & SDK packages and planned app store flows.

@@ -2,11 +2,7 @@
 
 Automated publishing runs **only on GitHub Actions runners** using **npm Trusted Publishing (OIDC)** — no long-lived `NPM_TOKEN` secrets.
 
-This guide currently covers the **npm layer** (**CLI** and **SDK** packages). It will be extended with the distinct app distribution flows below:
-
-- **No TestFlight / No Play Testing** _(planned)_
-- **TestFlight / Play Testing (not live)** _(planned)_
-- **Live Apps (App Store & Google Play)** _(planned)_
+This guide covers the **npm layer** (**CLI** and **SDK** packages). App store distribution guides (TestFlight, Google Play Testing, and production store releases) will be added once those flows stabilize.
 
 ## Prerequisites (One-Time Local Setup)
 
@@ -102,19 +98,3 @@ Use this for publishing an SDK or shared library package (such as `@disposabl/ki
   ```sh
   npm trust revoke <package-name> --id=<trust-id>
   ```
-
-## App Distribution Flows (Planned)
-
-Mobile and desktop app delivery flows differ from npm packages and will be documented here separately:
-
-### No TestFlight / No Play Testing
-
-Apps without App Store Connect or Google Play testing credentials configured (artifact builds only).
-
-### TestFlight / Play Testing (Not Live)
-
-Pre-release store distribution (TestFlight and Google Play Internal Testing) before public store approval.
-
-### Live Apps
-
-Production releases to the Apple App Store and Google Play, including store-aware SemVer and OTA-first delivery.
