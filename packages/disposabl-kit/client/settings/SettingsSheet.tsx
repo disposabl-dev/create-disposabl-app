@@ -1,4 +1,5 @@
 import { One } from "one";
+import { Scroll } from "one/ui";
 import { Children, Fragment, isValidElement, useEffect, useState, type ReactNode } from "react";
 import {
   maskIdentity as maskIdentityValue,
@@ -355,7 +356,9 @@ export function SettingsSheetFrame({
             <SheetTitle>{title}</SheetTitle>
           </SheetHeader>
         )}
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pb-6">{children}</div>
+        <Scroll style={{ flex: 1, minHeight: 0 }}>
+          <div className="flex flex-col gap-4 pb-6">{children}</div>
+        </Scroll>
       </SheetContent>
     </Sheet>
   );

@@ -40,7 +40,12 @@ mock.module("one", () => ({
     },
   },
 }));
-mock.module("one/ui", () => oneShim);
+mock.module("one/ui", () => ({
+  ...oneShim,
+  Scroll: (props: Parameters<typeof oneShim.Scroll>[0]) => (
+    <oneShim.Scroll data-one-scroll="true" {...props} />
+  ),
+}));
 
 const { PaymentsProvider } = await import("../client/payments/index");
 const { PaymentsPanel, formatProductPrice, resolveFeaturedPlanId } =
@@ -406,6 +411,7 @@ describe("PaymentsPanel & SettingsSheet opt-in slots", () => {
         <div>Body</div>
       </SettingsSheetFrame>,
     );
+    expect(frameHtml).toContain('data-one-scroll="true"');
     expect(frameHtml).toContain("Plans");
     expect(frameHtml).toContain("Body");
 
