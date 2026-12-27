@@ -136,7 +136,7 @@ jobs:
           [[ -n "$KIT_VERSION" && "$KIT_VERSION" != "0.0.0-pending" ]] || { echo "::error::Invalid @disposabl/kit version '${KIT_VERSION}'"; exit 1; }
           for delay in 0 3 5 8 12 15 20 25 32; do
             (( delay > 0 )) && sleep "$delay"
-            meta=$(curl -fsSL --max-time 5 -H 'Cache-Control: no-cache' "https://registry.npmjs.org/@disposabl%2Fkit/${KIT_VERSION}?_=$(date +%s)" 2>/dev/null || npm view "@disposabl/kit@${KIT_VERSION}" --prefer-online --json 2>/dev/null || true)
+            meta=$(curl -fsSL --max-time 5 -H 'Cache-Control: no-cache' "https://registry.npmjs.org/@disposabl%2Fkit/${KIT_VERSION}?_=$(date +%s)" 2>/dev/null || timeout 10 npm view "@disposabl/kit@${KIT_VERSION}" --prefer-online --fetch-retries=0 --fetch-timeout=5000 --json 2>/dev/null || true)
             published=$(jq -r '.version // empty' <<< "$meta" 2>/dev/null || true)
             head=$(jq -r '.gitHead // empty' <<< "$meta" 2>/dev/null || true)
             if [[ "$published" == "$KIT_VERSION" ]]; then
