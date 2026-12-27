@@ -35,9 +35,16 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
       - run: bun install --frozen-lockfile --ignore-scripts
-      - run: bun run --cwd packages/disposabl-kit lint
-      - run: bun test packages/disposabl-kit/tests
+      - name: Lint and test @disposabl/kit
+        shell: bash
+        run: |
+          bun run --cwd packages/disposabl-kit lint & pid_lint=$!
+          bun test packages/disposabl-kit/tests & pid_test=$!
+          wait "$pid_lint"
+          wait "$pid_test"
       - name: Bump version from changes since last npm release
         id: release
         if: github.repository == 'disposabl-dev/create-disposabl-app'

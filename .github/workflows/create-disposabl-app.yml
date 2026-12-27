@@ -26,7 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: '0'
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -38,6 +39,8 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
       - name: Resolve One CLI version
         id: one-version
         shell: bash
@@ -114,8 +117,11 @@ jobs:
           bun install
           test -s node_modules/@disposabl/kit/docs/what-to-use-when.md
           test -s node_modules/@disposabl/kit/docs/index.md
-          bun run check
-          bun run lint
+          bun run --cwd packages/backend generate:platforms
+          bun run check & pid_check=$!
+          bun run lint & pid_lint=$!
+          wait "$pid_check"
+          wait "$pid_lint"
           bun run build
           test -s apps/app/dist/static/index.html
           test -s apps/app/generated/play-billing/PlayBilling.kt
@@ -213,20 +219,24 @@ jobs:
             echo "::error::Invalid resolved @disposabl/kit version '${KIT_VERSION}'."
             exit 1
           fi
-          for i in $(seq 1 36); do
-            published=$(npm view "@disposabl/kit@${KIT_VERSION}" version --prefer-online 2>/dev/null | tr -d '[:space:]' || true)
+          for i in $(seq 1 60); do
+            meta=$(curl -fsSL --max-time 5 "https://registry.npmjs.org/@disposabl%2Fkit/${KIT_VERSION}?_=$(date +%s)" 2>/dev/null || true)
+            if [[ -n "$meta" ]]; then
+              published=$(printf '%s' "$meta" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")||"{}"); console.log(d.version||"")' 2>/dev/null || true)
+              head=$(printf '%s' "$meta" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")||"{}"); console.log(d.gitHead||"")' 2>/dev/null || true)
+            else
+              published=$(npm view "@disposabl/kit@${KIT_VERSION}" version --prefer-online 2>/dev/null | tr -d '[:space:]' || true)
+              head=$(npm view "@disposabl/kit@${KIT_VERSION}" gitHead --prefer-online 2>/dev/null | tr -d '[:space:]' || true)
+            fi
             if [[ "$published" == "$KIT_VERSION" ]]; then
-              if [[ "$KIT_CHANGED" == "true" ]]; then
-                head=$(npm view "@disposabl/kit@${KIT_VERSION}" gitHead --prefer-online 2>/dev/null | tr -d '[:space:]' || true)
-                if [[ -n "$head" && "$head" != "$GITHUB_SHA" ]]; then
-                  echo "::error::@disposabl/kit@${KIT_VERSION} on npm has gitHead=${head}, expected ${GITHUB_SHA}."
-                  exit 1
-                fi
+              if [[ "$KIT_CHANGED" == "true" && -n "$head" && "$head" != "$GITHUB_SHA" ]]; then
+                echo "::error::@disposabl/kit@${KIT_VERSION} on npm has gitHead=${head}, expected ${GITHUB_SHA}."
+                exit 1
               fi
               echo "@disposabl/kit@${KIT_VERSION} is live on npm."
               exit 0
             fi
-            sleep 5
+            sleep 2
           done
           echo "::error::@disposabl/kit@${KIT_VERSION} is not published on npm yet. Run Publish Disposabl Kit first."
           exit 1
