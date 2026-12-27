@@ -1,7 +1,49 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, mock, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createElement as h } from 'react'
 import { cn, partClassName } from '../../../apps/app/lib/utils'
+
+const noopComponent = () => null
+mock.module('one/ui', () => ({
+  AlertDialog: {
+    Root: noopComponent,
+    Trigger: noopComponent,
+    Viewport: noopComponent,
+    Backdrop: noopComponent,
+    Popup: noopComponent,
+    Title: noopComponent,
+    Description: noopComponent,
+    Close: noopComponent,
+  },
+  Button: noopComponent,
+  Dialog: {
+    Root: noopComponent,
+    Trigger: noopComponent,
+    Viewport: noopComponent,
+    Backdrop: noopComponent,
+    Popup: noopComponent,
+    Title: noopComponent,
+    Description: noopComponent,
+    Close: noopComponent,
+    useDialogPresentation: () => 'modal',
+    useDialogScrollIntoView: () => {},
+  },
+}))
+
+const {
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  extractNativeAlertParts,
+} = await import('../../../apps/app/components/ui/alert-dialog')
+const { Button } = await import('../../../apps/app/components/ui/button')
+const { clampDateToRange, isDateWithinRange, stepTimeField } = await import(
+  '../../../apps/app/components/ui/date-field.android'
+)
 import {
   buildAreaPath,
   buildAreaSubpaths,
@@ -28,6 +70,7 @@ const ONE_UI_COMPONENTS = [
   'collapsible.tsx',
   'context-menu.tsx',
   'copy-button.tsx',
+  'date-field.android.tsx',
   'date-field.tsx',
   'dialog.tsx',
   'dropdown-menu.tsx',
@@ -80,7 +123,7 @@ describe('app-owned Tailwind + one/ui components', () => {
     }
   })
 
-  test('ships all 38 expected UI primitives with zero inline styles or non-One UI libraries', () => {
+  test('ships all 39 expected UI primitives with zero inline styles or non-One UI libraries', () => {
     const expected = [...ONE_UI_COMPONENTS, ...DISPLAY_COMPONENTS].sort()
     const actual = readdirSync(UI_DIR).sort()
     expect(actual).toEqual(expected)
@@ -421,5 +464,149 @@ describe('app-owned Tailwind + one/ui components', () => {
     const nanInit = { prev: Number.NaN, direction: null, tick: 0 } as const
     expect(nextRollState(nanInit, Number.NaN)).toBe(nanInit)
     expect(nextRollState(up, Number.NaN)).toEqual({ prev: Number.NaN, direction: null, tick: 1 })
+  })
+
+  test('adapts native-backed one/ui controls for iOS and Android without fixed Web chrome or alert crashes', () => {
+    const switchSrc = readFileSync(resolve(UI_DIR, 'switch.tsx'), 'utf8')
+    expect(switchSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    expect(switchSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+    expect(switchSrc).not.toContain('border-2 border-transparent')
+
+    const sliderSrc = readFileSync(resolve(UI_DIR, 'slider.tsx'), 'utf8')
+    expect(sliderSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    expect(sliderSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+
+    const progressSrc = readFileSync(resolve(UI_DIR, 'progress.tsx'), 'utf8')
+    expect(progressSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    expect(progressSrc).toContain('data-[indeterminate]:animate-progress-indeterminate')
+
+    const spinnerSrc = readFileSync(resolve(UI_DIR, 'spinner.tsx'), 'utf8')
+    expect(spinnerSrc).toContain("color ?? 'currentColor'")
+    expect(spinnerSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+
+    const tabsSrc = readFileSync(resolve(UI_DIR, 'tabs.tsx'), 'utf8')
+    expect(tabsSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    expect(tabsSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+
+    const toggleSrc = readFileSync(resolve(UI_DIR, 'toggle.tsx'), 'utf8')
+    expect(toggleSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    const toggleGroupSrc = readFileSync(resolve(UI_DIR, 'toggle-group.tsx'), 'utf8')
+    expect(toggleGroupSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+
+    const selectSrc = readFileSync(resolve(UI_DIR, 'select.tsx'), 'utf8')
+    expect(selectSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+
+    const dateFieldSrc = readFileSync(resolve(UI_DIR, 'date-field.tsx'), 'utf8')
+    expect(dateFieldSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    const dateFieldAndroidSrc = readFileSync(resolve(UI_DIR, 'date-field.android.tsx'), 'utf8')
+    expect(dateFieldAndroidSrc).toContain('Intl.DateTimeFormat')
+    expect(dateFieldAndroidSrc).toContain('Select date')
+    expect(dateFieldAndroidSrc).toContain("adjustTime('minute', 1)")
+    expect(dateFieldAndroidSrc).toContain("adjustTime('minute', -1)")
+    expect(dateFieldAndroidSrc).toContain('dir="ltr" className="flex items-center justify-center')
+    expect(dateFieldAndroidSrc).toContain('aria-labelledby={ariaLabelledBy}')
+    expect(dateFieldAndroidSrc).toContain('aria-describedby={ariaDescribedBy}')
+    expect(dateFieldAndroidSrc).toContain('data-testid={testId}')
+    expect(dateFieldAndroidSrc).toContain('open={dialogOpen}')
+    expect(dateFieldAndroidSrc).toContain('if (disabled || readOnly) setOpen(false)')
+
+    // stepTimeField wraps cleanly across midnight/hour boundaries and clears seconds
+    const midnight = new Date(2026, 6, 15, 0, 0, 42)
+    const hourBack = stepTimeField(midnight, 'hour', -1)
+    expect(hourBack.getHours()).toBe(23)
+    expect(hourBack.getSeconds()).toBe(0)
+    const minuteBack = stepTimeField(midnight, 'minute', -1)
+    expect(minuteBack.getHours()).toBe(0)
+    expect(minuteBack.getMinutes()).toBe(59)
+    const minuteForward = stepTimeField(new Date(2026, 6, 15, 10, 59, 12), 'minute', 1)
+    expect(minuteForward.getHours()).toBe(10)
+    expect(minuteForward.getMinutes()).toBe(0)
+
+    const feedbackDialogSrc = readFileSync(
+      resolve(ROOT, 'apps/app/components/FeedbackDialog.tsx'),
+      'utf8',
+    )
+    expect(feedbackDialogSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
+    const authFormSrc = readFileSync(resolve(ROOT, 'apps/app/components/auth/AuthForm.tsx'), 'utf8')
+    expect(authFormSrc).toContain('className="text-current"')
+
+    // DateField Android min/max validation and clamping helpers
+    const minDate = new Date(2026, 11, 10, 9, 30, 0)
+    const maxDate = new Date(2026, 11, 20, 17, 0, 0)
+    expect(isDateWithinRange(new Date(2026, 11, 9, 23, 59), 'date', minDate, maxDate)).toBe(false)
+    expect(isDateWithinRange(new Date(2026, 11, 10, 0, 0), 'date', minDate, maxDate)).toBe(true)
+    expect(isDateWithinRange(new Date(2026, 11, 20, 23, 59), 'date', minDate, maxDate)).toBe(true)
+    expect(isDateWithinRange(new Date(2026, 11, 21, 0, 0), 'date', minDate, maxDate)).toBe(false)
+    expect(isDateWithinRange(new Date('invalid'), 'date', minDate, maxDate)).toBe(false)
+    expect(isDateWithinRange(new Date(2026, 11, 15), 'date', maxDate, minDate)).toBe(false)
+
+    const clampedLowDate = clampDateToRange(new Date(2026, 11, 1, 12, 0), 'date', minDate, maxDate)
+    expect(clampedLowDate.getDate()).toBe(10)
+    const clampedHighDate = clampDateToRange(
+      new Date(2026, 11, 28, 12, 0),
+      'date',
+      minDate,
+      maxDate,
+    )
+    expect(clampedHighDate.getDate()).toBe(20)
+
+    expect(
+      isDateWithinRange(new Date(2026, 11, 10, 9, 29), 'datetime-local', minDate, maxDate),
+    ).toBe(false)
+    expect(
+      isDateWithinRange(new Date(2026, 11, 10, 9, 30), 'datetime-local', minDate, maxDate),
+    ).toBe(true)
+    expect(
+      clampDateToRange(new Date(2026, 11, 10, 8, 0), 'datetime-local', minDate, maxDate).getTime(),
+    ).toBe(minDate.getTime())
+    expect(
+      clampDateToRange(new Date(2026, 11, 20, 19, 0), 'datetime-local', minDate, maxDate).getTime(),
+    ).toBe(maxDate.getTime())
+
+    // Time mode compares time-of-day even when min/max live on a different calendar date
+    const minTime = new Date(2000, 0, 1, 9, 30, 0)
+    const maxTime = new Date(2000, 0, 1, 17, 0, 0)
+    expect(isDateWithinRange(new Date(2026, 11, 27, 9, 29), 'time', minTime, maxTime)).toBe(false)
+    expect(isDateWithinRange(new Date(2026, 11, 27, 14, 15), 'time', minTime, maxTime)).toBe(true)
+    expect(isDateWithinRange(new Date(2026, 11, 27, 17, 1), 'time', minTime, maxTime)).toBe(false)
+    const clampedTime = clampDateToRange(new Date(2026, 11, 27, 7, 10), 'time', minTime, maxTime)
+    expect(clampedTime.getFullYear()).toBe(2026)
+    expect(clampedTime.getHours()).toBe(9)
+    expect(clampedTime.getMinutes()).toBe(30)
+
+    const chartSrc = readFileSync(resolve(UI_DIR, 'chart.tsx'), 'utf8')
+    expect(chartSrc).toContain('dir="ltr"')
+    expect(chartSrc).toContain('opacity={dimmed ? 0.28 : 1}')
+
+    for (const file of ['accordion.tsx', 'collapsible.tsx']) {
+      const src = readFileSync(resolve(UI_DIR, file), 'utf8')
+      expect(src).toContain("typeof className === 'function'")
+      expect(src).toContain("typeof className === 'string'")
+    }
+
+    const onCancel = () => {}
+    const onDelete = () => {}
+    const extracted = extractNativeAlertParts([
+      h(
+        AlertDialogHeader,
+        { key: 'h' },
+        h(AlertDialogTitle, null, 'Delete account?'),
+        h(AlertDialogDescription, null, 'This action cannot be undone.'),
+      ),
+      h('p', { key: 'e', role: 'alert' }, 'Network error'),
+      h(
+        AlertDialogFooter,
+        { key: 'f' },
+        h(AlertDialogCancel, { onClick: onCancel }, 'Cancel'),
+        h(AlertDialogAction, { destructive: true, onClick: onDelete }, 'Delete'),
+        h(Button, { variant: 'destructive', onClick: onDelete }, 'Force delete'),
+      ),
+    ])
+    expect(extracted.title).toBe('Delete account?')
+    expect(extracted.description).toBe('This action cannot be undone.\n\nNetwork error')
+    expect(extracted.actions).toHaveLength(3)
+    expect(extracted.actions[0]).toMatchObject({ cancel: true, onClick: onCancel })
+    expect(extracted.actions[1]).toMatchObject({ destructive: true, onClick: onDelete })
+    expect(extracted.actions[2]).toMatchObject({ destructive: true, onClick: onDelete })
   })
 })
