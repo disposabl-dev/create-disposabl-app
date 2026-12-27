@@ -4,6 +4,14 @@
 
 ## 2026-12-27
 
+### Right-to-left switches, indeterminate progress animation, and accessible Android calendar dates
+Platforms: iOS, Android, Mac, Web
+
+Indeterminate progress bars now animate reliably on web and desktop while respecting reduced-motion settings, switch thumbs stay inside their tracks in right-to-left languages, and Android calendar days announce their full localized date to screen readers.
+
+- Registered indeterminate progress motion so unknown-progress bars animate smoothly and turn off cleanly under reduced-motion preferences.
+- Added right-to-left switch thumb alignment on web and macOS, and added full localized date labels to each day button in the Android date picker.
+
 ### Native mobile switches, pickers, spinners, tabs, and confirmation alerts
 Platforms: iOS, Android, Mac, Web
 

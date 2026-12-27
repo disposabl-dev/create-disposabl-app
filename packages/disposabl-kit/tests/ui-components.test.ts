@@ -470,6 +470,7 @@ describe('app-owned Tailwind + one/ui components', () => {
     const switchSrc = readFileSync(resolve(UI_DIR, 'switch.tsx'), 'utf8')
     expect(switchSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
     expect(switchSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+    expect(switchSrc).toContain('[[dir=rtl]_&]:data-[checked]:-translate-x-5')
     expect(switchSrc).not.toContain('border-2 border-transparent')
 
     const sliderSrc = readFileSync(resolve(UI_DIR, 'slider.tsx'), 'utf8')
@@ -479,6 +480,11 @@ describe('app-owned Tailwind + one/ui components', () => {
     const progressSrc = readFileSync(resolve(UI_DIR, 'progress.tsx'), 'utf8')
     expect(progressSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
     expect(progressSrc).toContain('data-[indeterminate]:animate-progress-indeterminate')
+    expect(progressSrc).toContain('motion-reduce:animate-none')
+
+    const globalsCss = readFileSync(resolve(ROOT, 'apps/app/styles/globals.css'), 'utf8')
+    expect(globalsCss).toContain('@keyframes progress-indeterminate')
+    expect(globalsCss).toContain('@utility animate-progress-indeterminate')
 
     const spinnerSrc = readFileSync(resolve(UI_DIR, 'spinner.tsx'), 'utf8')
     expect(spinnerSrc).toContain("color ?? 'currentColor'")
@@ -500,6 +506,8 @@ describe('app-owned Tailwind + one/ui components', () => {
     expect(dateFieldSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
     const dateFieldAndroidSrc = readFileSync(resolve(UI_DIR, 'date-field.android.tsx'), 'utf8')
     expect(dateFieldAndroidSrc).toContain('Intl.DateTimeFormat')
+    expect(dateFieldAndroidSrc).toContain("dateStyle: 'full'")
+    expect(dateFieldAndroidSrc).toContain('aria-label={formatFullDateLabel(viewYear, viewMonth, day)}')
     expect(dateFieldAndroidSrc).toContain('Select date')
     expect(dateFieldAndroidSrc).toContain("adjustTime('minute', 1)")
     expect(dateFieldAndroidSrc).toContain("adjustTime('minute', -1)")
