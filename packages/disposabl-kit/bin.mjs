@@ -10,13 +10,18 @@ const BUN_SCRIPTS = {
   'build-mcp-apps': 'scripts/build-mcp-apps.ts',
   changelog: 'scripts/changelog.ts',
   'check-changelog': 'scripts/check-changelog.ts',
+  'deliver-android': 'scripts/deliver-android.ts',
+  'deliver-ios': 'scripts/deliver-ios.ts',
   diagrams: 'scripts/diagrams.ts',
+  'install-one': 'scripts/install-one.ts',
+  'notification-extension': 'scripts/notification-extension.ts',
   'plan-release': 'scripts/plan-release.ts',
   platforms: 'scripts/platforms.ts',
   'proof-contract': 'scripts/proof-contract.ts',
   'publish-ota': 'scripts/publish-ota.ts',
   'static-docs': 'scripts/static-docs.ts',
   'store-version': 'scripts/store-version.ts',
+  'upload-native': 'scripts/upload-native.ts',
 }
 
 if (!command || ['-h', '--help', 'help'].includes(command)) {

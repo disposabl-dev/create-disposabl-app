@@ -5,14 +5,5 @@ import { features } from "./features";
 
 export { owner, storeAccount } from "@disposabl/kit/server/payments/accounts";
 export const {
-  current,
-  open,
-  prepare,
-  sync,
-  reconcile,
-  checkCredits,
-  deductCredits,
-  balance,
-  checkout,
-  portal,
+  current, open, prepare, sync, reconcile, checkCredits, deductCredits, balance, checkout, portal,
 } = paymentsApi({ env, features, catalog });

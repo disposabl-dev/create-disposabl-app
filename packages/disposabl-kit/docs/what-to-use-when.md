@@ -25,7 +25,7 @@ All kit code and docs come from `@disposabl/kit` (`node_modules/@disposabl/kit/`
 - **App identity, platforms, orientation, features** → edit root `disposabl.json` (source of truth; read via `apps/app/lib/features.ts` / `packages/backend/convex/features.ts`).
 - **App icon & favicon** → replace `apps/app/public/app-icon.png` with a **1024×1024 px opaque square PNG** (**< 1 MB**, ~18% padding, no transparent corners).
 - **Theme tokens & typography** → edit `:root` `light-dark()` tokens in `apps/app/styles/globals.css` (single stylesheet imported once in `apps/app/layout.tsx`).
-- **UI controls** → compose from app-owned `apps/app/components/ui/*` (`one/ui` + Tailwind v4); restyle freely inside `apps/app/`.
-- **Headless kit plumbing** → `@disposabl/kit/client/auth`, `@disposabl/kit/client/payments`, `@disposabl/kit/client/feedback`, `@disposabl/kit/client/mcp-consent`, `@disposabl/kit/client/mcp`.
+- **UI controls** → compose from `@disposabl/kit/client/ui` (19 core `one/ui` + Tailwind v4 primitives + `cn`) and author bespoke widgets directly with `one/ui` + Tailwind v4 inside `apps/app/components/`.
+- **Headless kit plumbing** → `@disposabl/kit/client/auth`, `@disposabl/kit/client/payments`, `@disposabl/kit/client/feedback`, `@disposabl/kit/client/notifications`, `@disposabl/kit/client/mcp-consent`, `@disposabl/kit/client/mcp`.
 - **Content routes & legal URLs** → Markdown in `docs/`, `blog/`, `CHANGELOG.md`; canonical legal paths from `@disposabl/kit/routes`.
 - **Kit CLI** → `disposabl-kit <command>` (`changelog`, `static-docs`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `proof-contract`, `eslint-config`).

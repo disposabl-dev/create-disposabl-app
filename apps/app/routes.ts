@@ -9,6 +9,14 @@ const openApiPaths = getOpenApiPaths(features)
 const webRoutes = (paths: readonly string[], file: string) =>
   paths.map((path) => ({ kind: 'route' as const, path: path.slice(1), file }))
 
+const standaloneWeb = [
+  ...webRoutes(changelogPaths, './web/changelog.web.tsx'),
+  ...webRoutes(legalPaths, './web/legal.web.tsx'),
+  ...webRoutes(openApiPaths, './web/openapi.web.tsx'),
+  ...webRoutes(docsPaths, './web/docs.web.tsx'),
+  ...webRoutes(blogPaths, './web/blog.web.tsx'),
+]
+
 export default [
   {
     kind: 'layout',
@@ -18,13 +26,12 @@ export default [
       {
         kind: 'layout',
         file: './routes/_layout.web.tsx',
-        children: webRoutes(accountPaths, './web/account.web.tsx'),
+        children: [
+          ...webRoutes(accountPaths, './web/account.web.tsx'),
+          ...(features.notificationsEnabled ? standaloneWeb : []),
+        ],
       },
-      ...webRoutes(changelogPaths, './web/changelog.web.tsx'),
-      ...webRoutes(legalPaths, './web/legal.web.tsx'),
-      ...webRoutes(openApiPaths, './web/openapi.web.tsx'),
-      ...webRoutes(docsPaths, './web/docs.web.tsx'),
-      ...webRoutes(blogPaths, './web/blog.web.tsx'),
+      ...(features.notificationsEnabled ? [] : standaloneWeb),
     ],
   },
 ] satisfies RouteConfig

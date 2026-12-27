@@ -1,18 +1,19 @@
+import { useConvexAvailable } from '@disposabl/kit/client/auth'
 import { useWebAuth } from '@disposabl/kit/client/auth/web'
-import { hasBlog, hasDocs } from '../content.generated'
-import { apiEnabled, authenticationEnabled, project } from '../lib/features'
-import { useConvex, useConvexAuth } from 'convex/react'
+import { buildNotificationsApi, NotificationControl } from '@disposabl/kit/client/notifications/ui'
+import { Button, buttonVariants } from '@disposabl/kit/client/ui'
+import { useConvexAuth } from 'convex/react'
 import { Head, Link } from 'one'
 import { lazy, Suspense, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
-import { NotificationControl } from '../components/NotificationControl'
-import { features } from '../lib/features'
 import Home from '../components/Home'
-import { Button, buttonVariants } from '../components/ui/button'
+import { hasBlog, hasDocs } from '../content.generated'
+import { apiEnabled, authenticationEnabled, features, project } from '../lib/features'
 
 const LazyFeedbackDialog = lazy(() =>
-  import('../components/FeedbackDialog').then((m) => ({ default: m.FeedbackDialog })),
+  import('@disposabl/kit/client/feedback/ui').then((m) => ({ default: m.FeedbackDialog })),
 )
+const notificationsApi = buildNotificationsApi(api.notifications, api.pushWorker.webKey)
 
 const contentLinks = [
   { href: '/docs', label: 'Docs', enabled: hasDocs },
@@ -23,7 +24,7 @@ const contentLinks = [
 
 function ConnectedPush() {
   const { isAuthenticated } = useConvexAuth()
-  return <NotificationControl signedIn={isAuthenticated} />
+  return <NotificationControl api={notificationsApi} signedIn={isAuthenticated} />
 }
 
 function ConnectedAuthActions() {
@@ -49,7 +50,7 @@ function ConnectedAuthActions() {
 
 export default function Index() {
   const connection = useWebAuth()
-  const client = useConvex()
+  const convexReady = useConvexAvailable()
   const [feedbackOpen, setFeedbackOpen] = useState<boolean>()
 
   return (
@@ -61,19 +62,19 @@ export default function Index() {
         actions={
           <div className="flex flex-wrap items-center justify-center gap-2">
             {authenticationEnabled && connection ? <ConnectedAuthActions /> : null}
-            {client &&
+            {convexReady &&
               features.notificationsEnabled &&
               (authenticationEnabled && connection ? (
                 <ConnectedPush />
               ) : (
-                <NotificationControl signedIn={false} />
+                <NotificationControl api={notificationsApi} signedIn={false} />
               ))}
             {contentLinks.map(({ href, label }) => (
               <a key={href} href={href} className={buttonVariants({ variant: 'ghost' })}>
                 {label}
               </a>
             ))}
-            {client && (
+            {convexReady && (
               <Button
                 variant="ghost"
                 aria-haspopup="dialog"
@@ -83,7 +84,7 @@ export default function Index() {
                 Feedback
               </Button>
             )}
-            {client && feedbackOpen !== undefined ? (
+            {convexReady && feedbackOpen !== undefined ? (
               <Suspense fallback={null}>
                 <LazyFeedbackDialog
                   api={api.feedback}

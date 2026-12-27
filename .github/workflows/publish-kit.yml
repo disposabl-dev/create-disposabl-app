@@ -3,9 +3,7 @@ name: Publish Disposabl Kit
 on:
   push:
     branches: [main]
-    paths:
-      - 'packages/disposabl-kit/**'
-      - '.github/workflows/publish-kit.yml'
+    paths: ['packages/disposabl-kit/**', '.github/workflows/publish-kit.yml']
   workflow_dispatch:
 
 permissions:
@@ -22,29 +20,22 @@ jobs:
       digest: ${{ steps.pack.outputs.digest }}
     steps:
       - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+        with: { fetch-depth: 0, persist-credentials: false }
       - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-          package-manager-cache: false
+        with: { node-version: '24', package-manager-cache: false }
       - uses: oven-sh/setup-bun@v2.2.0
       - name: Cache Bun packages
         uses: actions/cache@v5
         with:
           path: ~/.bun/install/cache
           key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-v2-${{ runner.os }}-
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Lint and test @disposabl/kit
         shell: bash
         run: |
-          bun run --cwd packages/disposabl-kit lint & pid_lint=$!
-          bun test packages/disposabl-kit/tests & pid_test=$!
-          wait "$pid_lint"
-          wait "$pid_test"
+          bun run --cwd packages/disposabl-kit lint & p1=$!
+          bun test packages/disposabl-kit/tests & p2=$!
+          wait "$p1"; wait "$p2"
       - name: Bump version from changes since last npm release
         id: release
         if: github.repository == 'disposabl-dev/create-disposabl-app'
@@ -55,29 +46,18 @@ jobs:
           version=$(printf '%s' "$meta" | node version.mjs)
           already_published=""
           if [[ -z "$version" && -n "$meta" ]]; then
-            already_published=$(printf '%s' "$meta" | node -e '
-              const d = JSON.parse(require("node:fs").readFileSync(0, "utf8") || "{}");
-              if (d.gitHead === process.env.GITHUB_SHA && typeof d.version === "string" && d.version) {
-                console.log(d.version.replace(/^v/, ""));
-              }
-            ' 2>/dev/null || true)
+            already_published=$(jq -r --arg sha "$GITHUB_SHA" 'if .gitHead == $sha then (.version // "") else "" end' <<< "$meta" | sed 's/^v//' || true)
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "already_published=$already_published" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\nalready_published=%s\n' "$version" "$already_published" >> "$GITHUB_OUTPUT"
       - name: Record already-published @disposabl/kit version
         if: steps.release.outputs.version == '' && steps.release.outputs.already_published != ''
-        env:
-          VERSION: ${{ steps.release.outputs.already_published }}
+        env: { VERSION: '${{ steps.release.outputs.already_published }}' }
         shell: bash
         run: printf '%s\n' "${VERSION#v}" > "$RUNNER_TEMP/kit-version.txt"
       - name: Upload already-published @disposabl/kit version artifact
         if: steps.release.outputs.version == '' && steps.release.outputs.already_published != ''
         uses: actions/upload-artifact@v7
-        with:
-          name: kit-version
-          path: ${{ runner.temp }}/kit-version.txt
-          if-no-files-found: error
-          overwrite: true
+        with: { name: kit-version, path: '${{ runner.temp }}/kit-version.txt', if-no-files-found: error, overwrite: true }
       - name: Pack @disposabl/kit
         id: pack
         working-directory: packages/disposabl-kit
@@ -91,44 +71,24 @@ jobs:
     if: needs.package.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      id-token: write
+    permissions: { contents: read, id-token: write }
     defaults:
-      run:
-        working-directory: packages/disposabl-kit
+      run: { working-directory: packages/disposabl-kit }
     steps:
       - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
+        with: { persist-credentials: false }
       - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Reproduce tested @disposabl/kit tarball before publishing
+        with: { node-version: '24', package-manager-cache: false }
+      - name: Reproduce tested @disposabl/kit tarball and publish
         env:
           VERSION: ${{ needs.package.outputs.version }}
           DIGEST: ${{ needs.package.outputs.digest }}
         run: |
-          node -e '
-            const fs = require("node:fs");
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            pkg.version = process.env.VERSION.replace(/^v/, "");
-            pkg.gitHead = process.env.GITHUB_SHA;
-            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
-          '
+          node -e 'const fs=require("node:fs"),p=JSON.parse(fs.readFileSync("package.json","utf8"));p.version=process.env.VERSION.replace(/^v/,"");p.gitHead=process.env.GITHUB_SHA;fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")'
           npm pack
           echo "$DIGEST  disposabl-kit-${VERSION#v}.tgz" | sha256sum -c -
-      - run: npm publish ./disposabl-kit-*.tgz --provenance --access public
-      - name: Record published @disposabl/kit version
-        env:
-          VERSION: ${{ needs.package.outputs.version }}
-        shell: bash
-        run: printf '%s\n' "${VERSION#v}" > "$RUNNER_TEMP/kit-version.txt"
+          npm publish ./disposabl-kit-*.tgz --provenance --access public
+          printf '%s\n' "${VERSION#v}" > "$RUNNER_TEMP/kit-version.txt"
       - name: Upload @disposabl/kit version artifact
         uses: actions/upload-artifact@v7
-        with:
-          name: kit-version
-          path: ${{ runner.temp }}/kit-version.txt
-          if-no-files-found: error
-          overwrite: true
+        with: { name: kit-version, path: '${{ runner.temp }}/kit-version.txt', if-no-files-found: error, overwrite: true }

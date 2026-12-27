@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -14,6 +14,19 @@ export interface ProjectManifest {
 export function runGit(cwd: string, args: string[]) {
   const res = spawnSync("git", args, { cwd, encoding: "utf8" });
   return { ok: !res.error && res.status === 0, stdout: typeof res.stdout === "string" ? res.stdout : "", stderr: typeof res.stderr === "string" ? res.stderr : "", status: res.status ?? 1 };
+}
+
+export function runCmd(cmd: string, args: string[], opts: SpawnSyncOptions = {}): void {
+  const res = spawnSync(cmd, args, { stdio: "inherit", ...opts });
+  if (res.error) throw res.error;
+  if (res.status !== 0) throw new Error(`${cmd} ${args[0] ?? ""} exited with status ${res.status}`);
+}
+
+export function runCapture(cmd: string, args: string[], opts: SpawnSyncOptions = {}): string {
+  const res = spawnSync(cmd, args, { encoding: "utf8", ...opts });
+  if (res.error) throw res.error;
+  if (res.status !== 0) throw new Error(`${cmd} ${args[0] ?? ""} failed (${res.status}): ${res.stderr || res.stdout || ""}`);
+  return String(res.stdout ?? "");
 }
 
 export const sha256 = (data: string | Uint8Array, encoding: "hex" | "base64url" = "hex"): string =>
@@ -67,13 +80,15 @@ export function parseArgs(argv: string[], boolFlags: readonly string[] = []): Ma
 export function parseListFlag(raw: string | undefined, lower = false): string[] {
   if (!raw?.trim()) return [];
   const norm = (v: unknown) => (lower ? String(v).trim().toLowerCase() : String(v).trim());
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (Array.isArray(parsed)) return parsed.map(norm).filter(Boolean);
-  } catch { /* fallback to CSV */ }
+  try { const parsed = JSON.parse(raw) as unknown; if (Array.isArray(parsed)) return parsed.map(norm).filter(Boolean); } catch { /* CSV */ }
   return raw.split(",").map(norm).filter(Boolean);
 }
 
 export const appendGithubOutput = (filePath: string | undefined, lines: readonly string[]): void => {
   if (filePath) appendFileSync(filePath, `${lines.join("\n")}\n`);
+};
+
+export const appendStepSummary = (line: string): void => {
+  console.log(line);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
 };

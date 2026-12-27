@@ -109,6 +109,15 @@ async function buildDmg() {
   rmSync(stage, { recursive: true, force: true });
 }
 
+function resolveMacosNativeDepsHash() {
+  const fromEnv = process.env.MACOS_DEPS_HASH?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const planScript = new URL("../scripts/plan-release.ts", import.meta.url).pathname;
+    return execFileSync("bun", ["-e", `import { computeNativeDepsHash } from ${JSON.stringify(planScript)}; import { readFileSync } from "node:fs"; console.log(computeNativeDepsHash("../..", "macos", JSON.parse(readFileSync("../../disposabl.json", "utf8"))) ?? "")`], { encoding: "utf8" }).trim() || null;
+  } catch { return null; }
+}
+
 async function buildSparkleFeed() {
   if (!key) return;
   const archive = resolve(output, "release.zip");
@@ -117,7 +126,8 @@ async function buildSparkleFeed() {
   mkdirSync(dist, { recursive: true });
   copyFileSync(archive, resolve(dist, `update-${build}.zip`));
   writeFileSync(resolve(dist, "index.html"), "<!doctype html><title>macOS updates</title>");
-  writeFileSync(resolve(dist, "release-meta.json"), JSON.stringify({ gitCommit: currentGitCommit(), build, version: shortVersion, builtAt: new Date().toISOString() }, null, 2) + "\n");
+  const nativeDepsHash = resolveMacosNativeDepsHash();
+  writeFileSync(resolve(dist, "release-meta.json"), JSON.stringify({ gitCommit: currentGitCommit(), build, version: shortVersion, ...(nativeDepsHash ? { nativeDepsHash } : {}), builtAt: new Date().toISOString() }, null, 2) + "\n");
   const seedB64 = key.seed.toString("base64");
   await runAsync(resolve(tools, "bin", "generate_appcast"), ["--ed-key-file", "-", "--download-url-prefix", base.href, "--maximum-deltas", "0", dist], { input: seedB64 });
   await runAsync(resolve(tools, "bin", "sign_update"), ["--ed-key-file", "-", "--verify", resolve(dist, "appcast.xml")], { input: seedB64 });

@@ -1,24 +1,29 @@
-import type { AuthApi } from '@disposabl/kit/client/auth'
+import { useConvexAvailable, type AuthApi } from '@disposabl/kit/client/auth'
 import { useAppScheme } from '@disposabl/kit/client/auth/hooks'
 import {
   isMobilePlatform,
   useNativeAuthApi,
   useNativeAuthState,
 } from '@disposabl/kit/client/auth/native'
-import { useConvex } from 'convex/react'
-import { useEffect, useState } from 'react'
+import { NativeAuthDialog } from '@disposabl/kit/client/auth/ui'
+import { FeedbackDialog } from '@disposabl/kit/client/feedback/ui'
+import { buildNotificationsApi, NotificationControl } from '@disposabl/kit/client/notifications/ui'
+import { SettingsSheet } from '@disposabl/kit/client/settings'
+import { Button } from '@disposabl/kit/client/ui'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
-import { FeedbackDialog } from '../components/FeedbackDialog'
-import { NotificationControl } from '../components/NotificationControl'
-import { features } from '../lib/features'
+import { AppLogo } from '../components/AppLogo'
 import Home from '../components/Home'
-import { SettingsSheet } from '../components/SettingsSheet'
-import { NativeAuthDialog } from '../components/auth/NativeAuthDialog'
-import { Button } from '../components/ui/button'
+import { environment } from '../generated/push'
+import { features, project } from '../lib/features'
+
+const LazyPaymentsPanel = lazy(() => import('../components/PaymentsPanel'))
+const notificationsApi = buildNotificationsApi(api.notifications, api.pushWorker.webKey)
 
 function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & { api: AuthApi } }) {
   const scheme = useAppScheme()
-  const feedback = useConvex() ? api.feedback : undefined
+  const convexReady = useConvexAvailable()
+  const feedback = convexReady ? api.feedback : undefined
   const [panel, setPanel] = useState<'account' | 'settings' | 'feedback' | null>(null)
   const openAccount = () => setPanel('account')
   const openSettings = () => setPanel(isMobilePlatform ? 'settings' : 'feedback')
@@ -28,11 +33,17 @@ function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & {
     if (isMobilePlatform && auth?.isAuthenticated) setPanel(null)
   }, [auth?.isAuthenticated])
 
+  const payments = features.paymentsEnabled ? (
+    <Suspense fallback={null}>
+      <LazyPaymentsPanel embedded />
+    </Suspense>
+  ) : undefined
+
   return (
     <div
       className={
         isMobilePlatform
-          ? `flex min-h-screen flex-col ${scheme.value === 'dark' ? 'scheme-dark' : 'scheme-light'}`
+          ? `flex min-h-dvh flex-col ${scheme.value === 'dark' ? 'scheme-dark' : 'scheme-light'}`
           : 'contents'
       }
     >
@@ -44,8 +55,12 @@ function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & {
         onOpenSettings={isMobilePlatform ? openSettings : auth && openAccount}
         actions={
           <div className="flex flex-wrap items-center justify-center gap-2">
-            {features.notificationsEnabled && feedback && isMobilePlatform && (
-              <NotificationControl signedIn={!!auth?.isAuthenticated} />
+            {features.notificationsEnabled && convexReady && isMobilePlatform && (
+              <NotificationControl
+                api={notificationsApi}
+                environment={environment}
+                signedIn={!!auth?.isAuthenticated}
+              />
             )}
             {auth && (
               <Button size="lg" onClick={openAccount}>
@@ -65,12 +80,15 @@ function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & {
           open={panel === 'account'}
           onOpenChange={(open) => (open ? openAccount() : close())}
           api={auth.api}
+          appName={project.name}
+          logo={<AppLogo size={44} />}
           isMobile={isMobilePlatform}
           signedIn={auth.isAuthenticated}
           loading={auth.isLoading}
           providers={auth.providers}
           site={auth.site}
           scheme={isMobilePlatform ? scheme.value : undefined}
+          payments={payments}
         />
       )}
       {isMobilePlatform ? (
@@ -82,6 +100,7 @@ function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & {
           feedback={feedback}
           site={auth?.site}
           signedIn={auth?.isAuthenticated}
+          paymentsEnabled={features.paymentsEnabled}
           onOpenLogin={auth && openAccount}
         />
       ) : (

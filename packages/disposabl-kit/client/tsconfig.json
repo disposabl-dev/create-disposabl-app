@@ -1,0 +1,7 @@
+{
+  "extends": "../../../apps/app/.one/types/tsconfig/web.json",
+  "compilerOptions": {
+    "types": ["bun"]
+  },
+  "include": ["./**/*.ts", "./**/*.tsx", "../client-types.d.ts"]
+}

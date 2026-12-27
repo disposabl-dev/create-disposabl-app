@@ -133,7 +133,7 @@ flowchart LR
 
 ## 3. Paywall Design & Conversion Craft
 
-Paywalls are the highest-leverage screen in any app. Generic AI slop, missing proof, flashing placeholder prices, or broken purchase/restore flows destroy user trust before anyone taps Buy. Instead of locking you into a rigid remote template builder, Disposabl gives you headless hooks (`usePayments`, `PaymentsProvider`) plus an app-owned, customizable `apps/app/components/PaymentsPanel.tsx` built on your own theme tokens and `components/ui/*`.
+Paywalls are the highest-leverage screen in any app. Generic AI slop, missing proof, flashing placeholder prices, or broken purchase/restore flows destroy user trust before anyone taps Buy. Instead of locking you into a rigid remote template builder, Disposabl gives you headless hooks (`usePayments`, `PaymentsProvider`) plus a starter `apps/app/components/PaymentsPanel.tsx` wrapper around `@disposabl/kit/client/payments/ui` built on your own theme tokens and `@disposabl/kit/client/ui`.
 
 ### Core principles (distilled from subscription conversion research, Apple HIG, and Google Play policy)
 
@@ -172,6 +172,6 @@ Verify every item on your paywall before submitting to App Store Connect or Goog
 
 ### Customizing your paywall
 
-Start from `apps/app/components/PaymentsPanel.tsx` — it wraps `usePayments` with customizable `headline`, `proof`, `featuredPlanId`, `site`, and `disclosure` props, or build a full-screen paywall route/sheet directly on top of `PaymentsProvider` + `usePaymentsSession()`.
+Start from `apps/app/components/PaymentsPanel.tsx` — it wraps `@disposabl/kit/client/payments/ui` (`usePayments`) with customizable `headline`, `proof`, `featuredPlanId`, `site`, and `disclosure` props — or replace it with a bespoke full-screen paywall route/sheet directly on top of `PaymentsProvider` + `usePaymentsSession()`.
 
 Before shipping any paywall change, follow [workflow.md](./workflow.md) and [design-craft.md](./design-craft.md): check light + dark layouts on mobile and desktop viewports, verify real store product loading in TestFlight / Play Internal Testing (or `disposabl canvas` for layout/states), and test checkout, restore, renewal, and cancellation end-to-end.

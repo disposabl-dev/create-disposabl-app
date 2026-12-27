@@ -1,6 +1,6 @@
 // Run against the packed starter without credentials or a live deployment.
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 
 for (const [platform, extensions, uploadStatus = 204] of [
   ['ios', ['ipa']],
@@ -54,8 +54,10 @@ for (const [platform, extensions, uploadStatus = 204] of [
   try {
     for (const extension of extensions)
       await Bun.write(`${artifacts}/app.${extension}`, `build-${extension}`)
-    const command = [process.execPath, '.github/scripts/upload-native.mjs', platform, server.url.origin]
-    const job = Bun.spawn(command, {
+    const bin = existsSync('./node_modules/.bin/disposabl-kit')
+      ? ['./node_modules/.bin/disposabl-kit', 'upload-native', platform, server.url.origin]
+      : [process.execPath, 'packages/disposabl-kit/scripts/upload-native.ts', platform, server.url.origin]
+    const job = Bun.spawn(bin, {
       env: {
         PATH: process.env.PATH,
         ACTIONS_ID_TOKEN_REQUEST_URL: `${server.url.origin}/oidc`,

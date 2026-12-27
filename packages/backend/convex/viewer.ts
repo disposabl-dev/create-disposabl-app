@@ -7,22 +7,7 @@ import { machines } from "./machines";
 // because `listRows`/`findRow` read every machine table and referenced table without per-user filtering.
 const viewer = machines.defineViewer({ read: () => true });
 
-export const getOverview = internalQuery({
-  args: viewerArgs.getOverview,
-  handler: (ctx) => viewer.getOverview(ctx),
-});
-
-export const countRowsByState = internalQuery({
-  args: viewerArgs.countRowsByState,
-  handler: (ctx, args) => viewer.countRowsByState(ctx, args),
-});
-
-export const listRows = internalQuery({
-  args: viewerArgs.listRows,
-  handler: (ctx, args) => viewer.listRows(ctx, args),
-});
-
-export const findRow = internalQuery({
-  args: viewerArgs.findRow,
-  handler: (ctx, args) => viewer.findRow(ctx, args),
-});
+export const getOverview = internalQuery({ args: viewerArgs.getOverview, handler: (ctx) => viewer.getOverview(ctx) });
+export const countRowsByState = internalQuery({ args: viewerArgs.countRowsByState, handler: (ctx, args) => viewer.countRowsByState(ctx, args) });
+export const listRows = internalQuery({ args: viewerArgs.listRows, handler: (ctx, args) => viewer.listRows(ctx, args) });
+export const findRow = internalQuery({ args: viewerArgs.findRow, handler: (ctx, args) => viewer.findRow(ctx, args) });

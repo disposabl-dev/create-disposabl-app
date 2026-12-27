@@ -13,9 +13,7 @@ export const me = platform.internalQuery({
   handler: async (ctx, { userId }) => {
     const user = await ctx.db.get("users", userId);
     if (!user) throw new ConvexError("Account unavailable");
-    const username = user.provider
-      ? null
-      : await ctx.runQuery(components.authUsername.public.getUsername, { userId });
+    const username = user.provider ? null : await ctx.runQuery(components.authUsername.public.getUsername, { userId });
     // Connected apps get a stable ID and a label without the account's email.
     return { userId, username, label: username ?? providerLabel(user.provider) };
   },
@@ -23,13 +21,8 @@ export const me = platform.internalQuery({
 
 export const { purgeAccount, deleteAccount } = accountDeletionApi(
   {
-    auth: components.auth,
-    authPassword: components.authPassword,
-    authUsername: components.authUsername,
-    authGoogle: components.authGoogle,
-    authApple: components.authApple,
-    files: components.files,
-    mcp: components.mcp,
+    auth: components.auth, authPassword: components.authPassword, authUsername: components.authUsername,
+    authGoogle: components.authGoogle, authApple: components.authApple, files: components.files, mcp: components.mcp,
   },
   { enabled: authenticationEnabled, onDelete: async (ctx, userId) => { await ctx.runMutation(internal.notifications.purge, { userId }); } },
 );

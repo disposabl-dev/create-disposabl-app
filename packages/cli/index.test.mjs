@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { publicEncrypt } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,7 +10,7 @@ import { text } from "node:stream/consumers";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { compareSemver } from "./update.mjs";
+import { compareSemver, extractGlobalFlags, findWhoamiOperation, isStringUnion, resolveCloudOrigin, runCli } from "@disposabl/kit/cli";
 
 const execFileAsync = promisify(execFile);
 const cliDir = dirname(fileURLToPath(import.meta.url));
@@ -42,9 +42,8 @@ function runBin(binPath, args, env = {}) {
 
 function createIsolatedCli() {
   const dir = mkdtempSync(join(tmpdir(), "disposabl-cli-"));
-  for (const file of ["index.mjs", "auth.mjs", "commands.mjs", "update.mjs"]) {
-    copyFileSync(join(cliDir, file), join(dir, file));
-  }
+  copyFileSync(join(cliDir, "index.mjs"), join(dir, "index.mjs"));
+  symlinkSync(join(cliDir, "../../node_modules"), join(dir, "node_modules"));
   chmodSync(join(dir, "index.mjs"), 0o755);
   writeFileSync(
     join(dir, "package.json"),
@@ -85,12 +84,38 @@ function createIsolatedCli() {
   return { dir, bin: join(dir, "index.mjs"), cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-test("help, version, and semver comparison work", async () => {
+test("help, version, semver, and CLI parity helpers work", async () => {
   const { stdout: help } = await runBin(entry, ["--help"]);
   assert.match(help, /Usage:/);
   const { stdout: ver } = await runBin(entry, ["--version"]);
   assert.match(ver.trim(), /^\d+\.\d+\.\d+/);
   assert.equal(compareSemver("1.2.0", "1.1.9") > 0, true);
+  assert.equal(findWhoamiOperation([{ path: "users/me" }, { path: "users/profile" }])?.path, "users/profile");
+  assert.equal(extractGlobalFlags(["-v"]).version, true);
+  assert.equal(extractGlobalFlags(["items", "-v"]).version, false);
+  assert.equal(isStringUnion({ anyOf: [{ type: "string" }, { type: "string" }] }), true);
+  assert.equal(isStringUnion({ anyOf: [{ type: "string" }, { type: "number" }] }), false);
+  assert.equal(
+    resolveCloudOrigin({
+      origin: "https://www.example.com",
+      manifest: { bin: "example", defaultOrigin: "https://www.example.com", defaultCloudOrigin: "https://abc.convex.cloud" },
+      pkg: {},
+      pkgDir: tmpdir(),
+      env: {},
+    }),
+    "https://abc.convex.cloud",
+  );
+  let customRan = null;
+  await runCli({
+    manifest: { name: "Example", bin: "example", scheme: "example", operations: [] },
+    pkg: { name: "@example/cli", version: "1.0.0" },
+    pkgDir: tmpdir(),
+    entryPath: entry,
+    argv: ["canvas", "status"],
+    env: {},
+    commands: { canvas: { summary: "Manage canvas", run: ({ tail }) => { customRan = tail; } } },
+  });
+  assert.deepEqual(customRan, ["status"]);
 });
 
 test("dynamic commands enforce HTTP method mapping and destructive confirmation", async () => {

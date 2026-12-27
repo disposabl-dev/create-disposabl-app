@@ -25,7 +25,7 @@ function subscribe(listener: () => void) {
 
 export function useAppScheme(): { setting: SchemeSetting; value: ResolvedScheme; set: (next: SchemeSetting) => void; canToggle: boolean } {
   const system = useSystemScheme(), win = useWindow()
-  const setting = useSyncExternalStore(subscribe, getSavedScheme, () => 'system')
+  const setting = useSyncExternalStore<SchemeSetting>(subscribe, getSavedScheme, () => 'system')
 
   useEffect(() => { try { win.setAppearance(setting) } catch { /* outside desktop window */ } }, [setting, win])
 
