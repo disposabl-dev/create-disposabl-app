@@ -60,7 +60,6 @@ const MANIFEST_NATIVE_FIELDS: readonly [string, (p: ProjectConfig) => unknown, "
 const FAKE_ENV_KEYS = ["DISPOSABL_MACOS_BUILD", "ONE_PLATFORM", "CONVEX_SITE_URL", "ONE_UPDATES_PUBLIC_KEY", "DISPOSABL_GOOGLE_SERVICES_FILE", "DISPOSABL_APNS_ENV"] as const;
 
 const isMacosTagRef = (ref?: string, refName?: string) => Boolean(ref?.startsWith("refs/tags/macos-v") || refName?.startsWith("macos-v"));
-const extractDeliverIosStampPy = (source: string | null | undefined) => source ? /const STAMP_PY\s*=\s*`([\s\S]*?)`;/.exec(source)?.[1] ?? null : null;
 const parseJsonSafe = <T>(text: string): { ok: true; data: T } | { ok: false } => { try { return { ok: true, data: JSON.parse(text) as T }; } catch { return { ok: false }; } };
 const stableStringify = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "function" ? x.toString() : x));
 const formatTriggers = (t: string[]) => (t.length <= 5 ? t.join(", ") : `${t.slice(0, 5).join(", ")} (+${t.length - 5} more)`);
@@ -180,7 +179,7 @@ export function computeNativeDepsHash(cwd: string, platform: NativePlatform, pro
     const kt = readKit("client/payments/PlayBilling.kt");
     if (kt) parts.push(`PlayBilling.kt:${kt}`, `billing:${oneTs ? /com\.android\.billingclient:billing:[^"']+/.exec(oneTs)?.[0] ?? "" : ""}`);
   } else if (platform === "ios") {
-    push("deliver-ios:STAMP_PY", extractDeliverIosStampPy(readKit("scripts/deliver-ios.ts")));
+    push("deliver-ios", readKit("scripts/deliver-ios.ts"));
     if (project.features?.includes("notifications")) {
       push("NotificationService.swift", readKit("scripts/NotificationService.swift") ?? readAny(".github/scripts/NotificationService.swift"));
       push("notification-extension", readKit("scripts/notification-extension.ts") ?? readAny(".github/scripts/notification-extension.mjs"));

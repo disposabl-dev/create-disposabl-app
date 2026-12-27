@@ -242,6 +242,13 @@ describe("plan-release regressions & fixes", () => {
       const h3 = computeNativeDepsHash(dir, "ios", noNotif);
       expect(h3).not.toBe(h1); // STAMP_PY change MUST change hash without notifications!
 
+      writeFileSync(
+        join(dir, "packages/disposabl-kit/scripts/deliver-ios.ts"),
+        `const STAMP_PY = \`\nprint('v2')\n\`;\nexport const x = 2;\n`,
+      );
+      const h4 = computeNativeDepsHash(dir, "ios", noNotif);
+      expect(h4).not.toBe(h3); // TypeScript signing/entitlement changes outside STAMP_PY MUST also bust hash!
+
       expect(
         detectNativeChanges({ platform: "ios", changedFiles: ["packages/disposabl-kit/scripts/deliver-ios.ts"], headProject: noNotif }),
       ).toEqual(["packages/disposabl-kit/scripts/deliver-ios.ts"]);
