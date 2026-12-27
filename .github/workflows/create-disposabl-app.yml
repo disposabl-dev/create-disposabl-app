@@ -117,11 +117,8 @@ jobs:
           bun install
           test -s node_modules/@disposabl/kit/docs/what-to-use-when.md
           test -s node_modules/@disposabl/kit/docs/index.md
-          bun run --cwd packages/backend generate:platforms
-          bun run check & pid_check=$!
-          bun run lint & pid_lint=$!
-          wait "$pid_check"
-          wait "$pid_lint"
+          bun run check
+          bun run lint
           bun run build
           test -s apps/app/dist/static/index.html
           test -s apps/app/generated/play-billing/PlayBilling.kt

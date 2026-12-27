@@ -174,21 +174,19 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/one" version
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run check, lint, tests, and format in parallel
+      - name: Run check, tests, format, and lint
         shell: bash
         run: |
-          bun run --cwd packages/backend generate:platforms
           bun run check & pid_check=$!
-          bun run lint --filter='!app' & pid_lint=$!
           bun run --cwd apps/app format --check & pid_fmt=$!
           pid_kit=""
           if [[ -d packages/disposabl-kit/tests ]]; then
             bun test packages/disposabl-kit/tests & pid_kit=$!
           fi
           wait "$pid_check"
-          wait "$pid_lint"
           wait "$pid_fmt"
           if [[ -n "$pid_kit" ]]; then wait "$pid_kit"; fi
+          bun run lint --filter='!app'
       - name: Check customer changelog
         if: github.event_name == 'pull_request'
         env:
@@ -353,7 +351,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: '0'
-          filter: blob:none
           filter: blob:none
       - uses: oven-sh/setup-bun@v2.2.0
       - *cache-bun
