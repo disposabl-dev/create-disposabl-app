@@ -41,6 +41,7 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: "bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}"
+          restore-keys: "bun-v2-${{ runner.os }}-"
       - name: Resolve One CLI version
         id: one-version
         shell: bash
@@ -66,10 +67,27 @@ jobs:
             if [[ -z "$before" || "$before" =~ ^0+$ ]] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then range="HEAD^..HEAD"; fi
             git diff --name-only "$range" | grep -q '^packages/disposabl-kit/' && kit_changed="true"
           fi
-          if [[ "$kit_changed" == "true" ]]; then version="0.0.0-pending"
+          if [[ "$kit_changed" == "true" ]]; then
+            version="0.0.0-pending"
           else
-            published=$(npm view @disposabl/kit@latest version --prefer-online 2>/dev/null | tr -d '[:space:]' || true)
-            version="${published:-$(node -p "require('./package.json').version")}"
+            published=""
+            for delay in 0 3 5; do
+              if (( delay > 0 )); then
+                sleep "$delay"
+              fi
+              published=$(npm view @disposabl/kit@latest version --prefer-online 2>/dev/null | tr -d '[:space:]' || true)
+              if [[ -n "$published" ]]; then
+                break
+              fi
+            done
+            if [[ -n "$published" ]]; then
+              version="$published"
+            elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REPOSITORY" == "disposabl-dev/create-disposabl-app" ]]; then
+              echo "::error::Failed to fetch published @disposabl/kit@latest version from npm."
+              exit 1
+            else
+              version=$(node -p "require('./package.json').version")
+            fi
           fi
           printf 'version=%s\nchanged=%s\n' "$version" "$kit_changed" >> "$GITHUB_OUTPUT"
           npm pack --pack-destination "$RUNNER_TEMP" && mv "$RUNNER_TEMP"/disposabl-kit-*.tgz "$RUNNER_TEMP/disposabl-kit.tgz"
@@ -79,7 +97,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          meta=$(npm view create-disposabl-app@latest --prefer-online --json)
+          meta=""
+          for delay in 0 3 5; do
+            if (( delay > 0 )); then
+              sleep "$delay"
+            fi
+            if meta=$(npm view create-disposabl-app@latest --prefer-online --json 2>/dev/null) && [[ -n "$meta" ]]; then
+              break
+            fi
+            meta=""
+          done
           if [[ -z "$meta" ]]; then
             echo "::error::Failed to fetch published create-disposabl-app metadata from npm."
             exit 1
