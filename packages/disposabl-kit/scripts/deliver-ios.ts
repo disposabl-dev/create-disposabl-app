@@ -142,7 +142,17 @@ export interface ExtensionBundleInput {
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 
-const uniqueValues = <T>(items: T[]): T[] => [...new Set(items)];
+const isTrimmedNonEmpty = (v: unknown): v is string =>
+  typeof v === "string" && v.length > 0 && v === v.trim();
+
+function existingSubdir(parentDir: string, name: string): string | null {
+  const dir = join(parentDir, name);
+  try {
+    return existsSync(dir) && statSync(dir).isDirectory() ? dir : null;
+  } catch {
+    return null;
+  }
+}
 
 function runPython(script: string, args: string[] = [], input?: string): string {
   const res = spawnSync("python3", ["-c", script, ...args], { encoding: "utf8", input });
@@ -188,13 +198,8 @@ export function discoverAppExtensions(
   appDir: string,
   opts: { skipNotificationService?: boolean } = {},
 ): string[] {
-  const plugInsDir = join(appDir, "PlugIns");
-  if (!existsSync(plugInsDir)) return [];
-  try {
-    if (!statSync(plugInsDir).isDirectory()) return [];
-  } catch {
-    return [];
-  }
+  const plugInsDir = existingSubdir(appDir, "PlugIns");
+  if (!plugInsDir) return [];
   return readdirSync(plugInsDir, { withFileTypes: true })
     .filter((entry) => {
       if (!entry.isDirectory() || !entry.name.endsWith(".appex")) return false;
@@ -207,13 +212,8 @@ export function discoverAppExtensions(
 }
 
 export function findEmbeddedFrameworks(bundleDir: string): string[] {
-  const frameworksDir = join(bundleDir, "Frameworks");
-  if (!existsSync(frameworksDir)) return [];
-  try {
-    if (!statSync(frameworksDir).isDirectory()) return [];
-  } catch {
-    return [];
-  }
+  const frameworksDir = existingSubdir(bundleDir, "Frameworks");
+  if (!frameworksDir) return [];
   const results: string[] = [];
   const walk = (dir: string) => {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
@@ -240,18 +240,10 @@ export function validateExtensionBundleId(
   seen?: Set<string>,
 ): string {
   const label = appexName ? ` (${appexName})` : "";
-  if (
-    typeof appBundleId !== "string" ||
-    !appBundleId.trim() ||
-    appBundleId !== appBundleId.trim()
-  ) {
+  if (!isTrimmedNonEmpty(appBundleId)) {
     throw new Error("Main app bundle ID must be a non-empty string.");
   }
-  if (
-    typeof extBundleId !== "string" ||
-    !extBundleId.trim() ||
-    extBundleId !== extBundleId.trim()
-  ) {
+  if (!isTrimmedNonEmpty(extBundleId)) {
     throw new Error(`App extension${label} Info.plist is missing a valid CFBundleIdentifier.`);
   }
   const requiredPrefix = `${appBundleId}.`;
@@ -304,7 +296,7 @@ export function parseExtensionProfilesJson(raw: unknown): Record<string, string>
 
   const profiles: Record<string, string> = {};
   for (const [bundleId, value] of Object.entries(parsed)) {
-    if (!bundleId || bundleId !== bundleId.trim() || RESERVED_KEYS.has(bundleId)) {
+    if (!isTrimmedNonEmpty(bundleId) || RESERVED_KEYS.has(bundleId)) {
       throw new Error(
         `Invalid extension bundle ID key "${bundleId}" in IOS_EXTENSION_PROFILES_JSON.`,
       );
@@ -356,32 +348,15 @@ export function intersectEntitlementValue(
     return allowedVal ? origVal : origVal === false ? false : undefined;
   }
   if (typeof allowedVal === "number") return origVal === allowedVal ? origVal : undefined;
-  if (typeof allowedVal === "string") {
-    if (typeof origVal === "string")
-      return matchEntitlementPattern(origVal, allowedVal) ? origVal : undefined;
+  if (typeof allowedVal === "string" || Array.isArray(allowedVal)) {
+    const patterns = Array.isArray(allowedVal) ? allowedVal : [allowedVal];
+    const matches = (item: unknown) =>
+      patterns.some((pattern) => matchEntitlementPattern(item, pattern));
+    if (typeof origVal === "string") return matches(origVal) ? origVal : undefined;
     if (Array.isArray(origVal)) {
-      const kept = uniqueValues(
-        origVal.filter(
-          (item) => typeof item === "string" && matchEntitlementPattern(item, allowedVal),
-        ),
-      );
+      const kept = [...new Set(origVal.filter(matches))];
       return kept.length ? kept : undefined;
     }
-    return undefined;
-  }
-  if (Array.isArray(allowedVal)) {
-    if (Array.isArray(origVal)) {
-      const kept = uniqueValues(
-        origVal.filter((item) =>
-          allowedVal.some((pattern) => matchEntitlementPattern(item, pattern)),
-        ),
-      );
-      return kept.length ? kept : undefined;
-    }
-    if (typeof origVal === "string")
-      return allowedVal.some((pattern) => matchEntitlementPattern(origVal, pattern))
-        ? origVal
-        : undefined;
     return undefined;
   }
   if (isPlainObject(allowedVal) && isPlainObject(origVal)) {
@@ -619,18 +594,13 @@ export function stampAndPrepareBundles(opts: {
     extensions = [],
     now = new Date(),
   } = opts;
-  const mainValidation = validateProvisioningProfile(mainProfile, {
-    expectedBundleId: bundleId,
-    isExtension: false,
-    requirePush,
-    now,
-  });
   const mainEntitlements = buildEntitlements(mainProfile, mainOriginalEntitlements, {
     expectedBundleId: bundleId,
     isExtension: false,
     requirePush,
     now,
   });
+  const mainTeamId = mainEntitlements["com.apple.developer.team-identifier"] as string;
 
   stampBundleInfoPlist(appDir, {
     expectedBundleId: bundleId,
@@ -657,7 +627,7 @@ export function stampAndPrepareBundles(opts: {
     );
     const extEntitlements = buildEntitlements(ext.profile, ext.originalEntitlements ?? {}, {
       expectedBundleId: extBundleId,
-      expectedTeamId: mainValidation.team,
+      expectedTeamId: mainTeamId,
       isExtension: true,
       now,
     });
@@ -676,7 +646,7 @@ export function stampAndPrepareBundles(opts: {
       entitlementsPath: ext.entitlementsPath,
     });
   }
-  return { mainTeamId: mainValidation.team, mainEntitlements, extensions: extensionResults };
+  return { mainTeamId, mainEntitlements, extensions: extensionResults };
 }
 
 export function extractBundleEntitlements(
@@ -699,24 +669,30 @@ export function extractBundleEntitlements(
   return parsePlistXml(stdout);
 }
 
-function decodeMobileProvisionPlist(
-  profileBytes: Buffer,
-  scratch: string,
-  prefix: string,
-): ProvisioningProfile {
-  const profilePath = join(scratch, `${prefix}.mobileprovision`);
-  const profilePlistPath = join(scratch, `${prefix}.plist`);
-  writeFileSync(profilePath, profileBytes, { mode: 0o600 });
-  writeFileSync(profilePlistPath, runCapture("security", ["cms", "-D", "-i", profilePath]), {
-    mode: 0o600,
-  });
-  return readPlistFile(profilePlistPath);
+function decodeMobileProvisionPlist(profileBytes: Buffer): ProvisioningProfile {
+  return parsePlistXml(runCapture("security", ["cms", "-D"], { input: profileBytes }));
 }
 
-function signEmbeddedFrameworks(bundleDir: string, identitySha1: string, keychain: string): void {
+function signAndVerifyBundle(
+  bundleDir: string,
+  entitlementsPath: string,
+  identitySha1: string,
+  keychain: string,
+): void {
   for (const item of findEmbeddedFrameworks(bundleDir)) {
     runCmd("codesign", ["--force", "--sign", identitySha1, "--keychain", keychain, item]);
   }
+  runCmd("codesign", [
+    "--force",
+    "--sign",
+    identitySha1,
+    "--keychain",
+    keychain,
+    "--entitlements",
+    entitlementsPath,
+    bundleDir,
+  ]);
+  runCmd("codesign", ["--verify", "--deep", "--strict", bundleDir]);
 }
 
 export async function resolveAppStoreProfile(
@@ -836,16 +812,11 @@ export async function resolveAppStoreProfile(
       if (!(pCerts?.data ?? []).some((c: any) => c?.id === matchedCertId)) continue;
     }
     const bytes = Buffer.from(attr.profileContent, "base64");
-    if (mode === "push") {
-      const xml = runCapture("security", ["cms", "-D"], { input: bytes });
-      if (
-        spawnSync("plutil", ["-extract", "Entitlements.aps-environment", "raw", "-"], {
-          input: xml,
-          encoding: "utf8",
-        }).stdout?.trim() !== "production"
-      ) {
-        continue;
-      }
+    if (
+      mode === "push" &&
+      decodeMobileProvisionPlist(bytes).Entitlements?.["aps-environment"] !== "production"
+    ) {
+      continue;
     }
     cache?.set(bundleId, bytes);
     return bytes;
@@ -980,30 +951,30 @@ export async function deliverIos(ipaArg: string): Promise<void> {
       explicitBase64: process.env.IOS_APP_STORE_PROFILE_BASE64,
       cache: profileCache,
     });
-    const mainProfile = decodeMobileProvisionPlist(profileBytes, scratch, "profile");
+    const mainProfile = decodeMobileProvisionPlist(profileBytes);
     const mainValidation = validateProvisioningProfile(mainProfile, {
       expectedBundleId: bundleId,
       isExtension: false,
       requirePush: push,
     });
+    const resolveExtensionProfile = async (extId: string, autoCreateBundleId = false) => {
+      const bytes = await resolveAppStoreProfile(creds, extId, identitySha1, {
+        mode: "extension",
+        explicitBase64: explicitExtensionProfiles[extId],
+        autoCreateBundleId,
+        cache: profileCache,
+      });
+      const profile = decodeMobileProvisionPlist(bytes);
+      validateProvisioningProfile(profile, {
+        expectedBundleId: extId,
+        expectedTeamId: mainValidation.team,
+        isExtension: true,
+      });
+      return { bytes, profile };
+    };
     const notificationProfile = push
-      ? await resolveAppStoreProfile(creds, extensionId, identitySha1, {
-          mode: "extension",
-          explicitBase64: explicitExtensionProfiles[extensionId],
-          autoCreateBundleId: true,
-          cache: profileCache,
-        })
+      ? (await resolveExtensionProfile(extensionId, true)).bytes
       : null;
-    if (notificationProfile) {
-      validateProvisioningProfile(
-        decodeMobileProvisionPlist(notificationProfile, scratch, "notification-ext-profile"),
-        {
-          expectedBundleId: extensionId,
-          expectedTeamId: mainValidation.team,
-          isExtension: true,
-        },
-      );
-    }
 
     const unpackedDir = join(scratch, "unpacked"),
       payloadDir = join(unpackedDir, "Payload");
@@ -1040,21 +1011,8 @@ export async function deliverIos(ipaArg: string): Promise<void> {
         seenExtBundleIds,
       );
       const safeName = appexName.replace(/[^A-Za-z0-9._-]/g, "_");
-      const extProfileBytes = await resolveAppStoreProfile(creds, extBundleId, identitySha1, {
-        mode: "extension",
-        explicitBase64: explicitExtensionProfiles[extBundleId],
-        cache: profileCache,
-      });
-      const extProfile = decodeMobileProvisionPlist(
-        extProfileBytes,
-        scratch,
-        `ext-${i}-${safeName}-profile`,
-      );
-      validateProvisioningProfile(extProfile, {
-        expectedBundleId: extBundleId,
-        expectedTeamId: mainValidation.team,
-        isExtension: true,
-      });
+      const { bytes: extProfileBytes, profile: extProfile } =
+        await resolveExtensionProfile(extBundleId);
       preparedExtensions.push({
         appexDir,
         extBundleId,
@@ -1099,38 +1057,11 @@ export async function deliverIos(ipaArg: string): Promise<void> {
 
       for (const ext of preparedExtensions) {
         writeFileSync(join(ext.appexDir, "embedded.mobileprovision"), ext.profileBytes);
-        signEmbeddedFrameworks(ext.appexDir, identitySha1, keychain);
-        runCmd("codesign", [
-          "--force",
-          "--sign",
-          identitySha1,
-          "--keychain",
-          keychain,
-          "--entitlements",
-          ext.entitlementsPath,
-          ext.appexDir,
-        ]);
-        runCmd("codesign", ["--verify", "--deep", "--strict", ext.appexDir]);
+        signAndVerifyBundle(ext.appexDir, ext.entitlementsPath, identitySha1, keychain);
       }
 
-      signEmbeddedFrameworks(appDir, identitySha1, keychain);
-      runCmd("codesign", [
-        "--force",
-        "--sign",
-        identitySha1,
-        "--keychain",
-        keychain,
-        "--entitlements",
-        entitlementsPath,
-        appDir,
-      ]);
-      runCmd("codesign", ["--verify", "--deep", "--strict", appDir]);
-      if (
-        push &&
-        runCapture("plutil", ["-extract", "aps-environment", "raw", "-"], {
-          input: runCapture("codesign", ["--display", "--entitlements", "-", "--xml", appDir]),
-        }).trim() !== "production"
-      ) {
+      signAndVerifyBundle(appDir, entitlementsPath, identitySha1, keychain);
+      if (push && extractBundleEntitlements(appDir)["aps-environment"] !== "production") {
         throw new Error("Missing production push entitlement on signed TestFlight app");
       }
       const signedIpa = join(scratch, "App-TestFlight.ipa");
@@ -1143,9 +1074,7 @@ export async function deliverIos(ipaArg: string): Promise<void> {
     runCmd("mkdir", ["-p", keysDir]);
     writeFileSync(
       join(keysDir, `AuthKey_${creds.keyId}.p8`),
-      creds.privateKey.includes("\\n")
-        ? creds.privateKey.replaceAll("\\n", "\n")
-        : creds.privateKey,
+      creds.privateKey.replaceAll("\\n", "\n"),
       { mode: 0o600 },
     );
 

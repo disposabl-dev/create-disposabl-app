@@ -204,10 +204,7 @@ export function compileProofContract(options: {
     requiredPlatforms = new Set<ProofPlatform>(),
     requiredRoutes = new Set<string>();
   const protectedPaths: string[] = [],
-    hardVetoes: string[] = [];
-  const addVeto = (msg: string) => {
-    if (!hardVetoes.includes(msg)) hardVetoes.push(msg);
-  };
+    hardVetoes = new Set<string>();
   let hasNonDocs = false,
     hasWebUi = false,
     hasNativeUi = false;
@@ -216,7 +213,7 @@ export function compileProofContract(options: {
     const rule = PROTECTED_RULES.find(([fn]) => fn(file));
     if (rule) {
       protectedPaths.push(file);
-      addVeto(`${rule[2]} (${file})`);
+      hardVetoes.add(`${rule[2]} (${file})`);
       classes.add(rule[1]);
     }
     if (!/^(?:docs|blog|\.agents)\/|\.md$|^LICENSE$/i.test(file)) hasNonDocs = true;
@@ -275,7 +272,7 @@ export function compileProofContract(options: {
   if (isBugFix) classes.add("bug_or_crash_fix");
   if (changedFiles.length > 25 || (options.linesChanged ?? 0) > 1000) {
     classes.add("large_blast_radius");
-    addVeto(
+    hardVetoes.add(
       `Large blast radius (${changedFiles.length} files${options.linesChanged ? `, ${options.linesChanged} LOC` : ""})`,
     );
   }
@@ -344,8 +341,8 @@ export function compileProofContract(options: {
     requiredRoutes: [...requiredRoutes],
     protectedPaths,
     redOnBaseRequired,
-    riskLevel: hardVetoes.length ? "HIGH" : "LOW",
-    hardVetoes,
+    riskLevel: hardVetoes.size ? "HIGH" : "LOW",
+    hardVetoes: [...hardVetoes],
     claims,
   };
 }
@@ -478,10 +475,16 @@ export function evaluateProofConfidence(input: {
     redOnBaseMissing = contract.redOnBaseRequired && (!redOnBase || !redOnBase.checked);
   const missedSteps = stepTrace.filter((s) => !s.ok).length;
 
-  const deduct = (start: number, rules: Array<[boolean, number, string]>) =>
+  let hasHardFailure = false;
+  const deduct = (start: number, rules: Array<[boolean, number, string, boolean?]>) =>
     Math.max(
       0,
-      rules.reduce((v, [c, p, m]) => (c ? (reasons.push(m), v - p) : v), start),
+      rules.reduce((v, [c, p, m, fixable = true]) => {
+        if (!c) return v;
+        reasons.push(m);
+        if (fixable) hasHardFailure = true;
+        return v - p;
+      }, start),
     );
   const deterministic = deduct(40, [
     [checks.checkErrors > 0, 25, `one check failed (${checks.checkErrors} errors)`],
@@ -496,6 +499,7 @@ export function evaluateProofConfidence(input: {
       !redFailed && redOnBaseMissing,
       15,
       "Red-on-base regression gate is required but was not executed",
+      false,
     ],
   ]);
   const proofIntegrity = deduct(25, [
@@ -513,11 +517,13 @@ export function evaluateProofConfidence(input: {
       missingClaims.length > 0,
       10,
       `Missing verdicts for required proof claims: ${missingClaims.map((c) => c.id).join(", ")}`,
+      false,
     ],
     [
       missingClaims.length === 0 && hasUnverifiedClaim,
       10,
       "One or more required proof claims remain unverified",
+      false,
     ],
   ]);
 
@@ -538,20 +544,7 @@ export function evaluateProofConfidence(input: {
         tamperingFindings.filter((t) => t.severity === "warn").length * 3,
     ),
   );
-  const machineFixable =
-    checks.checkErrors > 0 ||
-    checks.verifyFailed > 0 ||
-    (checks.propertyTestsFailed ?? 0) > 0 ||
-    (checks.p0Count ?? 0) > 0 ||
-    checks.overflows > 0 ||
-    checks.assertionsFailed > 0 ||
-    missedSteps > 0 ||
-    (checks.consoleErrors ?? 0) > 0 ||
-    networkErrors.length > 0 ||
-    serverErrors.length > 0 ||
-    hasBrokenClaim ||
-    criticVerdict === "FAIL" ||
-    redFailed;
+  const machineFixable = hasHardFailure || hasBrokenClaim || criticVerdict === "FAIL";
   const [tier, verdict]: [MergeTier, ClaimVerdict] =
     vetoes.length || hasNeedsHumanClaim
       ? ["human_review", machineFixable ? "broken" : "needs_human"]
