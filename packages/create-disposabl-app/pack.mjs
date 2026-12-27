@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 const exclude = [
   '.github/workflows/create-disposabl-app.yml',
   '.github/workflows/publish-kit.yml',
+  '.greptile',
   'bun.lock',
   'packages/create-disposabl-app',
   'packages/disposabl-kit',

@@ -20,17 +20,24 @@ The relay must accept authenticated POSTs without redirects and return JSON. Rep
 
 ### Reporting bugs, improvements, feature requests & RFCs
 
-Both humans and coding agents can file bugs, UX improvements, feature proposals, or RFCs through the in-app `FeedbackDialog`, the generated CLI (`<bin>` is `disposabl` or your app's CLI), or MCP (`feedback_report` / `feedback_createUploadUrlForAgent`):
+Both humans and coding agents can file bugs, UX improvements, feature proposals, or RFCs through the in-app `FeedbackDialog`, the generated CLI (`<bin>` is `disposabl-starter` in the starter repo, `disposabl` for Disposabl itself, or your app's configured CLI name), or MCP (`feedback_report` / `feedback_createUploadUrlForAgent`):
 
 ```sh
-# Report a bug
-<bin> feedback report --kind bug --title "Crash on empty list" --platform ios --message "Steps to reproduce..."
+# Report a bug (replace `disposabl-starter` with your app's CLI bin name)
+disposabl-starter feedback report --kind bug --title "Crash on empty list" --platform ios --message "Steps to reproduce..."
 
 # Submit a feature request, improvement, or RFC proposal
-<bin> feedback report --kind feedback --title "[RFC] Offline draft sync" --message "## Problem\n...\n## Proposal\n...\n## Alternatives\n..."
+disposabl-starter feedback report --kind feedback --title "[RFC] Offline draft sync" --message "## Problem
+...
+
+## Proposal
+...
+
+## Alternatives
+..."
 
 # Attach files or screenshots (max 5 files, 10 MB each)
-<bin> feedback create-upload-url-for-agent
+disposabl-starter feedback create-upload-url-for-agent
 # POST bytes to uploadUrl -> { storageId }, then pass:
 # --attachments '[{"storageId":"<id>","filename":"screen.png","contentType":"image/png"}]'
 ```
