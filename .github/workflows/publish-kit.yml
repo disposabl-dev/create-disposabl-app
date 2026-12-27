@@ -43,7 +43,7 @@ jobs:
         shell: bash
         run: |
           meta=$(npm view @disposabl/kit@latest --prefer-online --json 2>/dev/null || true)
-          version=$(printf '%s' "$meta" | node version.mjs)
+          version=$(printf '%s' "$meta" | node scripts/semver.mjs --paths .)
           already_published=""
           if [[ -z "$version" && -n "$meta" ]]; then
             already_published=$(jq -r --arg sha "$GITHUB_SHA" 'if .gitHead == $sha then (.version // "") else "" end' <<< "$meta" | sed 's/^v//' || true)

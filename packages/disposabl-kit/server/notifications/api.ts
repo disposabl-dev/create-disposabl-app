@@ -34,16 +34,13 @@ export type NotificationsApiOptions = {
 type NotifDataModel = DataModelFromSchemaDefinition<ReturnType<typeof defineSchema<{ users: typeof authTables.users } & typeof notificationTables>>>;
 type QCtx = GenericQueryCtx<NotifDataModel>;
 type MCtx = GenericMutationCtx<NotifDataModel>;
-type SendArgs = {
-  to: { userId: GenericId<"users"> } | { deviceId: GenericId<"notificationDevices"> };
-  dedupeKey: string; content: Content; sendAt?: number; ttlSeconds?: number; platforms?: PlatformKind[];
-};
+type SendArgs = { to: { userId: GenericId<"users"> } | { deviceId: GenericId<"notificationDevices"> }; dedupeKey: string; content: Content; sendAt?: number; ttlSeconds?: number; platforms?: PlatformKind[] };
 
-const optStr = v.optional(v.string()), optNum = v.optional(v.number()), optBool = v.optional(v.boolean());
-const installation = v.string(), notificationId = v.id("notifications");
-const delivery = { id: v.id("notificationDeliveries"), attempt: v.number() };
-const keysValidator = { publicKey: v.string(), privateKey: v.string() };
-const sendBaseArgs = { dedupeKey: v.string(), content, sendAt: optNum, ttlSeconds: optNum, platforms: v.optional(v.array(platformKind)) };
+const num = v.number(), str = v.string(), optStr = v.optional(str), optNum = v.optional(num), optBool = v.optional(v.boolean());
+const installation = str, notificationId = v.id("notifications");
+const delivery = { id: v.id("notificationDeliveries"), attempt: num };
+const keysValidator = { publicKey: str, privateKey: str };
+const sendBaseArgs = { dedupeKey: str, content, sendAt: optNum, ttlSeconds: optNum, platforms: v.optional(v.array(platformKind)) };
 const RECEIPT_GRACE_MS = 7 * 86400 * 1000;
 
 const publishRef = makeFunctionReference<"mutation", { notificationId: GenericId<"notifications"> }, null>("notifications:publish");
@@ -51,58 +48,48 @@ const recordReceiptRef = makeFunctionReference<"mutation", { deliveryId: string;
 const purgeRef = makeFunctionReference<"mutation", { userId: GenericId<"users"> }, null>("notifications:purge");
 const sendRef = makeFunctionReference<"mutation", SendArgs, GenericId<"notifications">>("notifications:send");
 
-const statusCounts = v.object({
-  total: v.number(), queued: v.number(), sending: v.number(), accepted: v.number(),
-  failed: v.number(), delivered: v.number(), opened: v.number(),
-});
-const platformBreakdown = v.object({
-  total: v.number(), accepted: v.number(), failed: v.number(), delivered: v.number(), opened: v.number(),
-});
-
-const statusResult = v.union(
-  v.null(),
-  v.object({
-    notificationId, owner: v.string(), dedupeKey: v.string(), category: v.string(),
-    status: v.union(
-      v.literal("cancelled"), v.literal("scheduled"), v.literal("sending"), v.literal("delivered"),
-      v.literal("accepted"), v.literal("partially_failed"), v.literal("failed"), v.literal("no_devices"),
-    ),
-    sendAt: v.number(), expiresAt: v.number(), cancelled: v.boolean(), readAt: optNum,
-    firstAcceptedAt: optNum, firstDeliveredAt: optNum, firstOpenedAt: optNum,
-    counts: statusCounts,
-    deliveries: v.array(v.object({
-      deliveryId: v.id("notificationDeliveries"), deviceId: v.id("notificationDevices"), platform: platformKind,
-      state: v.union(v.literal("queued"), v.literal("sending"), v.literal("accepted"), v.literal("failed")),
-      attempt: v.number(), code: v.string(), dueAt: optNum, acceptedAt: optNum, failedAt: optNum,
-      providerId: optStr, deliveredAt: optNum, deliveredVia: v.optional(deliveryReceiptSource), openedAt: optNum, actionId: optStr,
-    })),
-  }),
-);
-
+const statusCounts = v.object({ total: num, queued: num, sending: num, accepted: num, failed: num, delivered: num, opened: num });
+const platformBreakdown = v.object({ total: num, accepted: num, failed: num, delivered: num, opened: num });
+const statusResult = v.union(v.null(), v.object({
+  notificationId, owner: str, dedupeKey: str, category: str,
+  status: v.union(v.literal("cancelled"), v.literal("scheduled"), v.literal("sending"), v.literal("delivered"), v.literal("accepted"), v.literal("partially_failed"), v.literal("failed"), v.literal("no_devices")),
+  sendAt: num, expiresAt: num, cancelled: v.boolean(), readAt: optNum, firstAcceptedAt: optNum, firstDeliveredAt: optNum, firstOpenedAt: optNum, counts: statusCounts,
+  deliveries: v.array(v.object({
+    deliveryId: v.id("notificationDeliveries"), deviceId: v.id("notificationDevices"), platform: platformKind,
+    state: v.union(v.literal("queued"), v.literal("sending"), v.literal("accepted"), v.literal("failed")),
+    attempt: num, code: str, dueAt: optNum, acceptedAt: optNum, failedAt: optNum, providerId: optStr,
+    deliveredAt: optNum, deliveredVia: v.optional(deliveryReceiptSource), openedAt: optNum, actionId: optStr,
+  })),
+}));
 const insightsResult = v.object({
-  sampledNotifications: v.number(),
-  truncated: v.boolean(),
-  notifications: v.object({ total: v.number(), cancelled: v.number(), read: v.number() }),
-  deliveries: statusCounts,
+  sampledNotifications: num, truncated: v.boolean(),
+  notifications: v.object({ total: num, cancelled: num, read: num }), deliveries: statusCounts,
   byPlatform: v.object({ ios: platformBreakdown, android: platformBreakdown, web: platformBreakdown }),
-  deliverySources: v.object({ web_push: v.number(), ios_extension: v.number(), foreground: v.number(), open: v.number() }),
-  failureCodes: v.array(v.object({ code: v.string(), count: v.number() })),
+  deliverySources: v.object({ web_push: num, ios_extension: num, foreground: num, open: num }),
+  failureCodes: v.array(v.object({ code: str, count: num })),
   latencyMs: v.object({ acceptedAvg: optNum, deliveredAvg: optNum, openedAvg: optNum }),
 });
 
+const emptyCounts = (total = 0) => ({ total, queued: 0, sending: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 });
+const emptyPlatform = () => ({ total: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 });
 const minTime = (prev: number | undefined, next: number | undefined) => (next === undefined ? prev : prev === undefined ? next : Math.min(prev, next));
-const deviceByInstallation = (ctx: QCtx, hash: string) =>
-  ctx.db.query("notificationDevices").withIndex("by_installation", (q) => q.eq("installation", hash)).unique();
-const receiptByDelivery = (ctx: QCtx, deliveryId: GenericId<"notificationDeliveries">) =>
-  ctx.db.query("notificationReceipts").withIndex("by_delivery", (q) => q.eq("deliveryId", deliveryId)).unique();
-const preferenceFor = (ctx: QCtx, owner: string, category: string) =>
-  ctx.db.query("notificationPreferences").withIndex("by_category", (q) => q.eq("owner", owner).eq("category", category)).unique();
+const deviceByInstallation = (ctx: QCtx, hash: string) => ctx.db.query("notificationDevices").withIndex("by_installation", (q) => q.eq("installation", hash)).unique();
+const receiptByDelivery = (ctx: QCtx, deliveryId: GenericId<"notificationDeliveries">) => ctx.db.query("notificationReceipts").withIndex("by_delivery", (q) => q.eq("deliveryId", deliveryId)).unique();
+const preferenceFor = (ctx: QCtx, owner: string, category: string) => ctx.db.query("notificationPreferences").withIndex("by_category", (q) => q.eq("owner", owner).eq("category", category)).unique();
+
+async function loadNotificationDeliveryState(ctx: QCtx, id: GenericId<"notifications">) {
+  const [deliveries, receipts] = await Promise.all([
+    ctx.db.query("notificationDeliveries").withIndex("by_notification", (q) => q.eq("notificationId", id)).collect(),
+    ctx.db.query("notificationReceipts").withIndex("by_notification_device", (q) => q.eq("notificationId", id)).collect(),
+  ]);
+  return { deliveries, receiptById: new Map(receipts.map((r) => [r.deliveryId, r])) };
+}
 
 async function findReceiptForCaller(ctx: QCtx, owner: string, hash: string, notifId: GenericId<"notifications">, rawDeliveryId?: string) {
   const normalized = rawDeliveryId ? ctx.db.normalizeId("notificationDeliveries", rawDeliveryId) : null;
   if (normalized) {
     const byDelivery = await receiptByDelivery(ctx, normalized);
-    if (byDelivery && byDelivery.notificationId === notifId && byDelivery.owner === owner) return byDelivery;
+    if (byDelivery?.notificationId === notifId && byDelivery.owner === owner) return byDelivery;
   }
   const device = await deviceByInstallation(ctx, hash);
   return device?.owner === owner
@@ -118,8 +105,7 @@ async function readBoundedText(request: Request, maxBytes: number): Promise<stri
   let total = 0;
   try {
     for (let next = await reader.read(); !next.done; next = await reader.read()) {
-      total += next.value.byteLength;
-      if (total > maxBytes) { await reader.cancel().catch(() => {}); return null; }
+      if ((total += next.value.byteLength) > maxBytes) { await reader.cancel().catch(() => {}); return null; }
       chunks.push(next.value);
     }
   } finally { reader.releaseLock(); }
@@ -184,7 +170,7 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
       },
     }),
     preference: mutation({
-      args: { installation, category: v.string(), enabled: v.boolean() }, returns: v.null(),
+      args: { installation, category: str, enabled: v.boolean() }, returns: v.null(),
       handler: async (ctx: MCtx, { installation: secret, category, enabled }) => {
         const { owner } = await identity(ctx, secret);
         if (!category || category.length > 100) throw new ConvexError("Invalid category.");
@@ -201,10 +187,9 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
       handler: async (ctx: MCtx, { to, dedupeKey, content: body, sendAt = Date.now(), ttlSeconds = 86400, platforms }) => {
         if (!features.notificationsEnabled) throw new ConvexError("Enable notifications in disposabl.json.");
         validateContent(body);
-        if (
-          !dedupeKey.trim() || dedupeKey.length > 200 || !Number.isSafeInteger(sendAt) ||
-          !Number.isSafeInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 2419200 || !Number.isSafeInteger(sendAt + ttlSeconds * 1000)
-        ) throw new ConvexError("Invalid notification key, schedule or TTL.");
+        if (!dedupeKey.trim() || dedupeKey.length > 200 || !Number.isSafeInteger(sendAt) || !Number.isSafeInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 2419200 || !Number.isSafeInteger(sendAt + ttlSeconds * 1000)) {
+          throw new ConvexError("Invalid notification key, schedule or TTL.");
+        }
         const target = "deviceId" in to ? await ctx.db.get("notificationDevices", to.deviceId) : null;
         const owner = "userId" in to ? to.userId : target?.owner;
         if (!owner || ("userId" in to && !(await ctx.db.get("users", to.userId)))) throw new ConvexError("Unknown notification recipient.");
@@ -213,9 +198,8 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
         const devices = target ? [target] : await ctx.db.query("notificationDevices").withIndex("by_owner", (q) => q.eq("owner", owner)).order("desc").take(32);
         const id = await ctx.db.insert("notifications", { owner, dedupeKey, content: body, sendAt, expiresAt: sendAt + ttlSeconds * 1000, cancelled: false, visible: sendAt <= Date.now() });
         if (sendAt > Date.now()) await ctx.scheduler.runAt(sendAt, publishRef, { notificationId: id });
-        for (const device of devices) {
-          if (!platforms || platforms.includes(device.endpoint.platform))
-            await stateMachine.create(ctx as any, { deviceId: device._id, notificationId: id, platform: device.endpoint.platform }, { type: "QUEUE", dueAt: sendAt });
+        for (const d of devices) {
+          if (!platforms || platforms.includes(d.endpoint.platform)) await stateMachine.create(ctx as any, { deviceId: d._id, notificationId: id, platform: d.endpoint.platform }, { type: "QUEUE", dueAt: sendAt });
         }
         return id;
       },
@@ -243,7 +227,7 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
       handler: async (ctx: MCtx, args) => { await ctx.db.patch("notifications", args.notificationId, { cancelled: true }); return null; },
     }),
     inbox: query({
-      args: { installation }, returns: v.array(v.object({ id: notificationId, content, sendAt: v.number(), readAt: optNum })),
+      args: { installation }, returns: v.array(v.object({ id: notificationId, content, sendAt: num, readAt: optNum })),
       handler: async (ctx: QCtx, args) => {
         const { owner } = await identity(ctx, args.installation);
         return (await ctx.db.query("notifications").withIndex("by_inbox", (q) => q.eq("owner", owner).eq("cancelled", false).eq("visible", true)).order("desc").take(50))
@@ -268,27 +252,25 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
         if (!row.readAt && row.sendAt <= now) await ctx.db.patch("notifications", row._id, { readAt: now });
         if (args.opened || args.deliveryId !== undefined || args.actionId !== undefined) {
           const receipt = await findReceiptForCaller(ctx, who.owner, who.installation, row._id, args.deliveryId);
-          if (receipt) {
-            const actionId = args.actionId?.trim().slice(0, 64) || undefined;
-            const patch: { openedAt?: number; deliveredAt?: number; deliveredVia?: DeliveryReceiptSource; actionId?: string } = {
-              ...(!receipt.openedAt ? { openedAt: now } : {}),
-              ...(!receipt.deliveredAt ? { deliveredAt: now, deliveredVia: "open" as const } : {}),
-              ...(actionId && !receipt.actionId ? { actionId } : {}),
-            };
-            if (Object.keys(patch).length) await ctx.db.patch("notificationReceipts", receipt._id, patch);
-          }
+          const actionId = args.actionId?.trim().slice(0, 64) || undefined;
+          const patch: { openedAt?: number; deliveredAt?: number; deliveredVia?: DeliveryReceiptSource; actionId?: string } = receipt ? {
+            ...(!receipt.openedAt ? { openedAt: now } : {}),
+            ...(!receipt.deliveredAt ? { deliveredAt: now, deliveredVia: "open" as const } : {}),
+            ...(actionId && !receipt.actionId ? { actionId } : {}),
+          } : {};
+          if (receipt && Object.keys(patch).length) await ctx.db.patch("notificationReceipts", receipt._id, patch);
         }
         return null;
       },
     }),
     recordReceipt: internalMutation({
-      args: { deliveryId: v.string(), receiptToken: v.string(), source: v.union(v.literal("web_push"), v.literal("ios_extension")) }, returns: v.boolean(),
+      args: { deliveryId: str, receiptToken: str, source: v.union(v.literal("web_push"), v.literal("ios_extension")) }, returns: v.boolean(),
       handler: async (ctx: MCtx, { deliveryId, receiptToken, source }) => {
         const normalized = features.notificationsEnabled ? ctx.db.normalizeId("notificationDeliveries", deliveryId) : null;
         const receipt = normalized ? await receiptByDelivery(ctx, normalized) : null;
         if (!receipt || !receipt.tokenHashes.includes(await sha256Base64Url(receiptToken))) return false;
-        const notification = await ctx.db.get("notifications", receipt.notificationId), now = Date.now();
-        if (!notification || now > notification.expiresAt + RECEIPT_GRACE_MS) return false;
+        const n = await ctx.db.get("notifications", receipt.notificationId), now = Date.now();
+        if (!n || now > n.expiresAt + RECEIPT_GRACE_MS) return false;
         if (!receipt.deliveredAt) await ctx.db.patch("notificationReceipts", receipt._id, { deliveredAt: now, deliveredVia: source });
         return true;
       },
@@ -296,7 +278,7 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
     receipt: notificationReceipt(features),
     prepare: internalMutation({
       args: delivery,
-      returns: v.union(v.null(), v.object({ code: v.string() }), v.object({ endpoint, fingerprint: v.string(), content, notificationId, expiresAt: v.number(), receiptToken: v.string() })),
+      returns: v.union(v.null(), v.object({ code: str }), v.object({ endpoint, fingerprint: str, content, notificationId, expiresAt: num, receiptToken: str })),
       handler: async (ctx: MCtx, { id, attempt }) => {
         const row = await ctx.db.get("notificationDeliveries", id);
         if (row?.state.kind !== "sending" || row.state.attempt !== attempt) return null;
@@ -325,9 +307,9 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
         return null;
       },
     }),
-    sign: internalMutation({ args: { reportId: v.string(), body: v.string() }, returns: v.string(), handler: (_, args) => signFeedbackToken({ ...args, audience: relayUrl }) }),
+    sign: internalMutation({ args: { reportId: str, body: str }, returns: str, handler: (_, args) => signFeedbackToken({ ...args, audience: relayUrl }) }),
     ensureKeys: internalMutation({
-      args: keysValidator, returns: v.string(),
+      args: keysValidator, returns: str,
       handler: async (ctx: MCtx, pair) => {
         const current = await ctx.db.query("notificationKeys").unique();
         if (current) return current.publicKey;
@@ -368,12 +350,8 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
       handler: async (ctx: QCtx, args) => {
         const n = await ctx.db.get("notifications", args.notificationId);
         if (!n) return null;
-        const [deliveries, receipts] = await Promise.all([
-          ctx.db.query("notificationDeliveries").withIndex("by_notification", (q) => q.eq("notificationId", n._id)).collect(),
-          ctx.db.query("notificationReceipts").withIndex("by_notification_device", (q) => q.eq("notificationId", n._id)).collect(),
-        ]);
-        const receiptById = new Map(receipts.map((r) => [r.deliveryId, r]));
-        const counts = { total: deliveries.length, queued: 0, sending: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 };
+        const { deliveries, receiptById } = await loadNotificationDeliveryState(ctx, n._id);
+        const counts = emptyCounts(deliveries.length);
         let firstAcceptedAt: number | undefined, firstDeliveredAt: number | undefined, firstOpenedAt: number | undefined;
         const items = deliveries.map((d) => {
           const r = receiptById.get(d._id), s = d.state;
@@ -404,68 +382,48 @@ export function notificationsApi({ builders, features, auth, stateMachine = noti
       args: { since: optNum, until: optNum, category: optStr, limit: optNum }, returns: insightsResult,
       handler: async (ctx: QCtx, { since, until, category, limit }) => {
         const capped = Math.min(Math.max(1, Math.floor(limit ?? 50)), 100);
-        const scanned = await ctx.db
-          .query("notifications")
-          .withIndex("by_creation_time", (q) => {
-            const lower = since !== undefined ? q.gte("_creationTime", since) : q;
-            return until !== undefined ? lower.lte("_creationTime", until) : lower;
-          })
-          .order("desc")
-          .take(capped + 1);
-        const truncated = scanned.length > capped;
-        const rows = scanned.slice(0, capped);
+        const scanned = await ctx.db.query("notifications").withIndex("by_creation_time", (q) => {
+          const lower = since !== undefined ? q.gte("_creationTime", since) : q;
+          return until !== undefined ? lower.lte("_creationTime", until) : lower;
+        }).order("desc").take(capped + 1);
+        const truncated = scanned.length > capped, rows = scanned.slice(0, capped);
         const matched = category !== undefined ? rows.filter((n) => (n.content.category ?? "default") === category) : rows;
-        const notifications = { total: matched.length, cancelled: 0, read: 0 };
-        const deliveries = { total: 0, queued: 0, sending: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 };
-        const byPlatform: Record<PlatformKind, { total: number; accepted: number; failed: number; delivered: number; opened: number }> = {
-          ios: { total: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 },
-          android: { total: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 },
-          web: { total: 0, accepted: 0, failed: 0, delivered: 0, opened: 0 },
-        };
+        const notifications = { total: matched.length, cancelled: 0, read: 0 }, deliveries = emptyCounts();
+        const byPlatform: Record<PlatformKind, ReturnType<typeof emptyPlatform>> = { ios: emptyPlatform(), android: emptyPlatform(), web: emptyPlatform() };
         const deliverySources: Record<DeliveryReceiptSource, number> = { web_push: 0, ios_extension: 0, foreground: 0, open: 0 };
         const failureCounts = new Map<string, number>();
-        let acceptedSum = 0, acceptedSamples = 0, deliveredSum = 0, deliveredSamples = 0, openedSum = 0, openedSamples = 0;
+        const lat = { accepted: [0, 0], delivered: [0, 0], opened: [0, 0] } as Record<"accepted" | "delivered" | "opened", [number, number]>;
+        const addLat = (k: keyof typeof lat, dt: number) => { if (dt >= 0) { lat[k][0] += dt; lat[k][1]++; } };
 
         for (const n of matched) {
           if (n.cancelled) notifications.cancelled++;
           if (n.readAt !== undefined) notifications.read++;
-          const [nDeliveries, nReceipts] = await Promise.all([
-            ctx.db.query("notificationDeliveries").withIndex("by_notification", (q) => q.eq("notificationId", n._id)).collect(),
-            ctx.db.query("notificationReceipts").withIndex("by_notification_device", (q) => q.eq("notificationId", n._id)).collect(),
-          ]);
-          const byDelivery = new Map(nReceipts.map((r) => [r.deliveryId, r]));
+          const { deliveries: nDeliveries, receiptById } = await loadNotificationDeliveryState(ctx, n._id);
           for (const d of nDeliveries) {
-            const p = byPlatform[d.platform], r = byDelivery.get(d._id);
+            const p = byPlatform[d.platform], r = receiptById.get(d._id);
             deliveries.total++; p.total++; deliveries[d.state.kind]++;
-            if (d.state.kind === "accepted") {
-              p.accepted++;
-              if (d.state.at >= n.sendAt) { acceptedSum += d.state.at - n.sendAt; acceptedSamples++; }
-            } else if (d.state.kind === "failed") {
-              p.failed++;
-              failureCounts.set(d.state.code, (failureCounts.get(d.state.code) ?? 0) + 1);
-            }
+            if (d.state.kind === "accepted") { p.accepted++; addLat("accepted", d.state.at - n.sendAt); }
+            else if (d.state.kind === "failed") { p.failed++; failureCounts.set(d.state.code, (failureCounts.get(d.state.code) ?? 0) + 1); }
             if (r?.deliveredAt !== undefined) {
               deliveries.delivered++; p.delivered++;
               if (r.deliveredVia) deliverySources[r.deliveredVia]++;
               // Exclude open-inferred fallbacks so human time-to-open never distorts device delivery speed.
-              if (r.deliveredVia !== "open" && d.state.kind === "accepted" && r.deliveredAt >= d.state.at) {
-                deliveredSum += r.deliveredAt - d.state.at; deliveredSamples++;
-              }
+              if (r.deliveredVia !== "open" && d.state.kind === "accepted") addLat("delivered", r.deliveredAt - d.state.at);
             }
             if (r?.openedAt !== undefined) {
               deliveries.opened++; p.opened++;
               const base = r.deliveredVia !== "open" && r.deliveredAt !== undefined ? r.deliveredAt : d.state.kind === "accepted" ? d.state.at : undefined;
-              if (base !== undefined && r.openedAt >= base) { openedSum += r.openedAt - base; openedSamples++; }
+              if (base !== undefined) addLat("opened", r.openedAt - base);
             }
           }
         }
-        const failureCodes = [...failureCounts.entries()].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
         return {
-          sampledNotifications: matched.length, truncated, notifications, deliveries, byPlatform, deliverySources, failureCodes,
+          sampledNotifications: matched.length, truncated, notifications, deliveries, byPlatform, deliverySources,
+          failureCodes: [...failureCounts.entries()].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
           latencyMs: {
-            ...(acceptedSamples ? { acceptedAvg: Math.round(acceptedSum / acceptedSamples) } : {}),
-            ...(deliveredSamples ? { deliveredAvg: Math.round(deliveredSum / deliveredSamples) } : {}),
-            ...(openedSamples ? { openedAvg: Math.round(openedSum / openedSamples) } : {}),
+            ...(lat.accepted[1] ? { acceptedAvg: Math.round(lat.accepted[0] / lat.accepted[1]) } : {}),
+            ...(lat.delivered[1] ? { deliveredAvg: Math.round(lat.delivered[0] / lat.delivered[1]) } : {}),
+            ...(lat.opened[1] ? { openedAvg: Math.round(lat.opened[0] / lat.opened[1]) } : {}),
           },
         };
       },

@@ -3,8 +3,8 @@ import { extname, join, posix, relative, sep } from "node:path";
 import type { BlogPostSummary } from "../client/blog/types";
 import { readProjectManifest } from "./_util";
 import {
-  buildExcerpt, extractFirstHeading, extractHeadings, formatIsoDate, humanizeSlug,
-  isHiddenFrontmatter, scanMarkdownFiles, splitFrontmatter, stripLeadingH1, stripQuotes,
+  buildExcerpt, extractFirstHeading, extractHeadings, formatContentMarkdown, formatIsoDate, humanizeSlug,
+  isHiddenFrontmatter, scanMarkdownFiles, splitFrontmatter, stripLeadingH1, stripQuotes, strMeta,
 } from "./markdown-utils";
 
 export interface RawBlogPost extends BlogPostSummary {
@@ -12,23 +12,17 @@ export interface RawBlogPost extends BlogPostSummary {
 }
 export interface CollectedBlog { appName: string; hasBlog: boolean; posts: RawBlogPost[]; tags: string[] }
 
-const estimateReadingTime = (body: string) =>
-  `${Math.max(1, Math.ceil(body.replace(/```[\s\S]*?```/g, " ").trim().split(/\s+/).filter(Boolean).length / 220))} min read`;
-
+const estimateReadingTime = (body: string) => `${Math.max(1, Math.ceil(body.replace(/```[\s\S]*?```/g, " ").trim().split(/\s+/).filter(Boolean).length / 220))} min read`;
 const parseTags = (raw: unknown): string[] =>
   Array.isArray(raw) ? [...new Set(raw.map((i) => stripQuotes(String(i))).filter(Boolean))]
     : typeof raw === "string" ? [...new Set(raw.split(/[,|]+/).map(stripQuotes).filter(Boolean))] : [];
 
-export function formatBlogPostMarkdown(appName: string, post: Pick<RawBlogPost, "title" | "description" | "date" | "author" | "tags" | "body" | "href">): string {
-  const lines = [`# ${post.title}`];
-  const meta = [post.date, post.author ? `By ${post.author}` : "", post.tags.length ? `Tags: ${post.tags.join(", ")}` : ""].filter(Boolean);
-  if (meta.length) lines.push("", `*${meta.join(" · ")}*`);
-  if (post.description) lines.push("", `> ${post.description}`);
-  const cleanBody = stripLeadingH1(post.body, post.title).trim();
-  if (cleanBody) lines.push("", cleanBody);
-  lines.push("", "---", `Source: ${appName} Blog (${post.href})`);
-  return lines.join("\n").trimEnd() + "\n";
-}
+export const formatBlogPostMarkdown = (appName: string, post: Pick<RawBlogPost, "title" | "description" | "date" | "author" | "tags" | "body" | "href">): string =>
+  formatContentMarkdown({
+    title: post.title,
+    metaLine: [post.date, post.author ? `By ${post.author}` : "", post.tags.length ? `Tags: ${post.tags.join(", ")}` : ""].filter(Boolean).join(" · ") || undefined,
+    description: post.description, body: post.body, source: `${appName} Blog (${post.href})`,
+  });
 
 export const formatBlogIndexMarkdown = (blog: CollectedBlog): string =>
   [`# ${blog.appName} Blog`, "", ...blog.posts.map((p) => `- [${p.title}](${p.mdHref}) (${p.dateLabel}) — ${p.description}`)].join("\n").trimEnd() + "\n";
@@ -37,42 +31,29 @@ const esc = (v: string) => v.replaceAll("&", "&amp;").replaceAll("<", "&lt;").re
 
 export function formatBlogRssXml(blog: CollectedBlog, siteUrl = ""): string {
   const base = siteUrl.replace(/\/+$/, "");
-  const items = blog.posts.map((post) => {
-    const link = `${base}${post.href}`;
-    const pubDate = /^\d{4}-\d{2}-\d{2}$/.test(post.date) ? new Date(`${post.date}T00:00:00Z`).toUTCString() : new Date().toUTCString();
-    return `    <item>\n      <title>${esc(post.title)}</title>\n      <link>${esc(link)}</link>\n      <guid isPermaLink="true">${esc(link)}</guid>\n      <pubDate>${pubDate}</pubDate>\n      <description>${esc(post.description)}</description>\n    </item>`;
+  const items = blog.posts.map((p) => {
+    const link = `${base}${p.href}`, pubDate = /^\d{4}-\d{2}-\d{2}$/.test(p.date) ? new Date(`${p.date}T00:00:00Z`).toUTCString() : new Date().toUTCString();
+    return `    <item>\n      <title>${esc(p.title)}</title>\n      <link>${esc(link)}</link>\n      <guid isPermaLink="true">${esc(link)}</guid>\n      <pubDate>${pubDate}</pubDate>\n      <description>${esc(p.description)}</description>\n    </item>`;
   }).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0">\n  <channel>\n    <title>${esc(blog.appName)} Blog</title>\n    <link>${esc(`${base}/blog`)}</link>\n    <description>${esc(`Articles and updates from ${blog.appName}.`)}</description>\n${items}\n  </channel>\n</rss>\n`;
 }
 
-const strMeta = (v: unknown) => (typeof v === "string" && v.trim() ? stripQuotes(v) : undefined);
-
 export function collectBlog(rootDir: string): CollectedBlog {
-  const appName = readProjectManifest(rootDir).name?.trim() || "App";
-  const blogDir = join(rootDir, "blog"), files = scanMarkdownFiles(blogDir);
+  const appName = readProjectManifest(rootDir).name?.trim() || "App", blogDir = join(rootDir, "blog"), files = scanMarkdownFiles(blogDir);
   if (!files.length) return { appName, hasBlog: false, posts: [], tags: [] };
-
   const posts: RawBlogPost[] = [], tagSet = new Set<string>();
   for (const filePath of files) {
     const { meta, body } = splitFrontmatter(readFileSync(filePath, "utf8"));
     if (isHiddenFrontmatter(meta)) continue;
-    const relPath = relative(blogDir, filePath).split(sep).join(posix.sep);
-    const segments = relPath.slice(0, -extname(relPath).length).split("/").filter(Boolean);
-    const rawFile = segments[segments.length - 1] || "post";
-    const datePrefix = /^(\d{4}-\d{2}-\d{2})[-_]+(.+)$/.exec(rawFile);
-    const slugLeaf = datePrefix ? datePrefix[2]! : rawFile;
+    const relPath = relative(blogDir, filePath).split(sep).join(posix.sep), segments = relPath.slice(0, -extname(relPath).length).split("/").filter(Boolean);
+    const rawFile = segments[segments.length - 1] || "post", datePrefix = /^(\d{4}-\d{2}-\d{2})[-_]+(.+)$/.exec(rawFile), slugLeaf = datePrefix ? datePrefix[2]! : rawFile;
     const slug = (slugLeaf.toLowerCase() === "index" && segments.length > 1 ? segments.slice(0, -1) : [...segments.slice(0, -1), slugLeaf]).join("/");
     if (!slug) continue;
-
-    const date = typeof meta.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(meta.date.trim())
-      ? meta.date.trim().slice(0, 10) : datePrefix ? datePrefix[1]! : statSync(filePath).mtime.toISOString().slice(0, 10);
-    const title = strMeta(meta.title) || extractFirstHeading(body) || humanizeSlug(slugLeaf);
-    const cleanBody = stripLeadingH1(body, title);
+    const date = typeof meta.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(meta.date.trim()) ? meta.date.trim().slice(0, 10) : datePrefix ? datePrefix[1]! : statSync(filePath).mtime.toISOString().slice(0, 10);
+    const title = strMeta(meta.title) || extractFirstHeading(body) || humanizeSlug(slugLeaf), cleanBody = stripLeadingH1(body, title);
     const description = strMeta(meta.description) || strMeta(meta.summary) || buildExcerpt(cleanBody, 220);
-    const author = strMeta(meta.author), authorRole = strMeta(meta.authorrole), cover = strMeta(meta.cover) || strMeta(meta.image);
-    const tags = parseTags(meta.tags ?? meta.tag);
+    const author = strMeta(meta.author), authorRole = strMeta(meta.authorrole), cover = strMeta(meta.cover) || strMeta(meta.image), tags = parseTags(meta.tags ?? meta.tag);
     for (const t of tags) tagSet.add(t);
-
     const href = `/blog/${slug}`;
     posts.push({
       slug, href, mdHref: `/blog/${slug}.md`, filePath, relPath, title, description, date, dateLabel: formatIsoDate(date),
@@ -86,21 +67,15 @@ export function collectBlog(rootDir: string): CollectedBlog {
   return { appName, hasBlog: true, posts, tags: [...tagSet].sort((a, b) => a.localeCompare(b)) };
 }
 
-export function discoverBlogPaths(rootDir: string): string[] {
-  const blog = collectBlog(rootDir);
-  return blog.hasBlog ? ["/blog", ...blog.posts.map((p) => p.href)] : [];
-}
+export const discoverBlogPaths = (rootDir: string): string[] => { const b = collectBlog(rootDir); return b.hasBlog ? ["/blog", ...b.posts.map((p) => p.href)] : []; };
 
 export function resolveBlogByPath(blog: CollectedBlog, pathname: string) {
-  if (!blog.hasBlog) return { isIndex: false, post: null, prev: null, next: null };
+  const empty = { isIndex: false, post: null, prev: null, next: null };
+  if (!blog.hasBlog) return empty;
   const normalized = pathname.replace(/\/+$/, "") || "/blog";
-  if (normalized === "/blog") return { isIndex: true, post: null, prev: null, next: null };
+  if (normalized === "/blog") return { ...empty, isIndex: true };
   const index = blog.posts.findIndex((p) => p.slug === normalized.replace(/^\/blog\//, ""));
-  if (index < 0) return { isIndex: false, post: null, prev: null, next: null };
-  const prevPost = blog.posts[index + 1] ?? null, nextPost = blog.posts[index - 1] ?? null;
-  return {
-    isIndex: false, post: blog.posts[index]!,
-    prev: prevPost ? { title: prevPost.title, href: prevPost.href } : null,
-    next: nextPost ? { title: nextPost.title, href: nextPost.href } : null,
-  };
+  if (index < 0) return empty;
+  const link = (i: number) => (blog.posts[i] ? { title: blog.posts[i]!.title, href: blog.posts[i]!.href } : null);
+  return { isIndex: false, post: blog.posts[index]!, prev: link(index + 1), next: link(index - 1) };
 }

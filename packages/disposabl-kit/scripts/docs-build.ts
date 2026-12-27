@@ -1,13 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { extname, join, posix, relative, resolve, sep } from "node:path";
-import type { DocNavItem, DocNavSection, DocSearchEntry } from "../client/docs/types";
+import type { DocNavSection, DocSearchEntry } from "../client/docs/types";
 import { formatOpenApiMarkdown } from "../client/openapi/helpers";
 import type { OpenApiSpec } from "../client/openapi/types";
 import { findRepoRoot, readJson, readProjectManifest, writeAtomic, writeStaticFile } from "./_util";
 import { collectBlog, formatBlogIndexMarkdown, formatBlogRssXml, type CollectedBlog } from "./blog-build";
 import {
-  buildExcerpt, extractFirstHeading, extractHeadings, humanizeSlug,
-  isHiddenFrontmatter, scanMarkdownFiles, splitFrontmatter, stripLeadingH1, stripQuotes,
+  buildExcerpt, extractFirstHeading, extractHeadings, formatContentMarkdown, humanizeSlug,
+  isHiddenFrontmatter, scanMarkdownFiles, splitFrontmatter, stripLeadingH1, strMeta,
 } from "./markdown-utils";
 import { collectOpenApiSpec, isApiPlatformEnabled } from "./openapi-build";
 
@@ -24,42 +24,25 @@ interface FolderMeta { title?: string; order?: number; pages?: string[] }
 
 const parseOrder = (v: unknown, fb: number) =>
   typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : fb;
-const strMeta = (v: unknown) => (typeof v === "string" && v.trim() ? stripQuotes(v) : undefined);
 
-export function formatDocMarkdown(appName: string, page: Pick<RawDocPage, "title" | "description" | "body" | "href">): string {
-  const lines = [`# ${page.title}`];
-  if (page.description) lines.push("", `> ${page.description}`);
-  const cleanBody = stripLeadingH1(page.body, page.title).trim();
-  if (cleanBody) lines.push("", cleanBody);
-  lines.push("", "---", `Source: ${appName} Documentation (${page.href})`);
-  return lines.join("\n").trimEnd() + "\n";
-}
+export const formatDocMarkdown = (appName: string, page: Pick<RawDocPage, "title" | "description" | "body" | "href">): string =>
+  formatContentMarkdown({ title: page.title, description: page.description, body: page.body, source: `${appName} Documentation (${page.href})` });
 
 export function collectDocs(rootDir: string): CollectedDocs {
-  const appName = readProjectManifest(rootDir).name?.trim() || "App";
-  const docsDir = join(rootDir, "docs"), files = scanMarkdownFiles(docsDir);
+  const appName = readProjectManifest(rootDir).name?.trim() || "App", docsDir = join(rootDir, "docs"), files = scanMarkdownFiles(docsDir);
   if (!files.length) return { appName, hasDocs: false, pages: [], sections: [], searchIndex: [] };
-
   const folderCache = new Map<string, FolderMeta>();
-  const getFolderMeta = (folder: string) => {
-    if (!folderCache.has(folder)) folderCache.set(folder, readJson<FolderMeta>(join(docsDir, folder, "_meta.json")) ?? {});
-    return folderCache.get(folder)!;
-  };
+  const getFolderMeta = (folder: string) => folderCache.get(folder) ?? (folderCache.set(folder, readJson<FolderMeta>(join(docsDir, folder, "_meta.json")) ?? {}), folderCache.get(folder)!);
 
   const pages: RawDocPage[] = [];
   for (const filePath of files) {
     const { meta, body } = splitFrontmatter(readFileSync(filePath, "utf8"));
     if (isHiddenFrontmatter(meta)) continue;
-    const relPath = relative(docsDir, filePath).split(sep).join(posix.sep);
-    const withoutExt = relPath.slice(0, -extname(relPath).length);
-    const segments = withoutExt.split("/").filter(Boolean);
-    const fileName = segments[segments.length - 1] || "index";
-    const folder = segments.length > 1 ? segments.slice(0, -1).join("/") : "";
-    const slugSegments = fileName.toLowerCase() === "index" ? segments.slice(0, -1) : segments;
+    const relPath = relative(docsDir, filePath).split(sep).join(posix.sep), withoutExt = relPath.slice(0, -extname(relPath).length);
+    const segments = withoutExt.split("/").filter(Boolean), fileName = segments[segments.length - 1] || "index";
+    const folder = segments.length > 1 ? segments.slice(0, -1).join("/") : "", slugSegments = fileName.toLowerCase() === "index" ? segments.slice(0, -1) : segments;
     const slug = slugSegments.join("/"), href = slug ? `/docs/${slug}` : "/docs", mdHref = slug ? `/docs/${slug}.md` : "/docs.md";
-
-    const folderMeta = getFolderMeta(folder);
-    const title = strMeta(meta.title) || extractFirstHeading(body) || (slug ? humanizeSlug(slugSegments[slugSegments.length - 1]!) : "Introduction");
+    const folderMeta = getFolderMeta(folder), title = strMeta(meta.title) || extractFirstHeading(body) || (slug ? humanizeSlug(slugSegments[slugSegments.length - 1]!) : "Introduction");
     const description = strMeta(meta.description), badge = strMeta(meta.badge), sectionFromMeta = strMeta(meta.section);
     const sectionId = sectionFromMeta ? sectionFromMeta.toLowerCase().replace(/[^a-z0-9]+/g, "-") : folder || "getting-started";
     const sectionTitle = sectionFromMeta || folderMeta.title || (folder ? humanizeSlug(folder.split("/")[0]!) : "Getting Started");
@@ -67,7 +50,6 @@ export function collectDocs(rootDir: string): CollectedDocs {
     const order = parseOrder(meta.order, fileName.toLowerCase() === "index" && !folder ? -1000 : metaIndex >= 0 ? metaIndex : 500);
     const sectionOrder = parseOrder(meta.sectionorder, typeof folderMeta.order === "number" ? folderMeta.order : folder ? 20 : 0);
     const cleanBody = stripLeadingH1(body, title);
-
     pages.push({
       slug, href, mdHref, filePath, relPath, title, description, sectionId, sectionTitle, sectionOrder, order, badge,
       body: cleanBody, markdown: formatDocMarkdown(appName, { title, description, body: cleanBody, href }),
@@ -82,30 +64,21 @@ export function collectDocs(rootDir: string): CollectedDocs {
     if (existing) { existing.pages.push(page); existing.order = Math.min(existing.order, page.sectionOrder); }
     else sectionMap.set(page.sectionId, { id: page.sectionId, title: page.sectionTitle, order: page.sectionOrder, pages: [page] });
   }
-
   const orderedPages: RawDocPage[] = [];
-  const sections: DocNavSection[] = [...sectionMap.values()]
-    .sort((a, b) => a.order - b.order || a.title.localeCompare(b.title))
-    .map((sec) => {
-      sec.pages.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
-      orderedPages.push(...sec.pages);
-      const items: DocNavItem[] = sec.pages.map((p) => ({
-        slug: p.slug, href: p.href, title: p.title, ...(p.description ? { description: p.description } : {}), ...(p.badge ? { badge: p.badge } : {}), order: p.order,
-      }));
-      return { id: sec.id, title: sec.title, order: sec.order, items };
-    });
-
-  const searchIndex: DocSearchEntry[] = orderedPages.map((p) => ({
-    slug: p.slug, href: p.href, title: p.title, section: p.sectionTitle, description: p.description || "", headings: p.headings.map((h) => h.title), excerpt: p.excerpt,
-  }));
-  return { appName, hasDocs: true, pages: orderedPages, sections, searchIndex };
+  const sections: DocNavSection[] = [...sectionMap.values()].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title)).map((sec) => {
+    sec.pages.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+    orderedPages.push(...sec.pages);
+    return { id: sec.id, title: sec.title, order: sec.order, items: sec.pages.map((p) => ({ slug: p.slug, href: p.href, title: p.title, ...(p.description ? { description: p.description } : {}), ...(p.badge ? { badge: p.badge } : {}), order: p.order })) };
+  });
+  return {
+    appName, hasDocs: true, pages: orderedPages, sections,
+    searchIndex: orderedPages.map((p) => ({ slug: p.slug, href: p.href, title: p.title, section: p.sectionTitle, description: p.description || "", headings: p.headings.map((h) => h.title), excerpt: p.excerpt })),
+  };
 }
 
-function writeContentFlags(rootDir: string, hasDocs: boolean, hasBlog: boolean) {
-  if (existsSync(join(rootDir, "apps/app"))) {
-    writeAtomic(join(rootDir, "apps/app/content.generated.ts"), `// Generated by @disposabl/kit. Do not edit.\nexport const hasDocs = ${hasDocs}\nexport const hasBlog = ${hasBlog}\n`);
-  }
-}
+const writeContentFlags = (rootDir: string, hasDocs: boolean, hasBlog: boolean) => {
+  if (existsSync(join(rootDir, "apps/app"))) writeAtomic(join(rootDir, "apps/app/content.generated.ts"), `// Generated by @disposabl/kit. Do not edit.\nexport const hasDocs = ${hasDocs}\nexport const hasBlog = ${hasBlog}\n`);
+};
 
 export function discoverContentPaths(rootDir = findRepoRoot()) {
   const docs = collectDocs(rootDir), blog = collectBlog(rootDir);
@@ -121,47 +94,29 @@ export const discoverDocsPaths = (rootDir: string): string[] => discoverContentP
 
 export function resolveDocByPath(docs: CollectedDocs, pathname: string) {
   if (!docs.hasDocs || !docs.pages.length) return { page: null, prev: null, next: null };
-  const normalized = pathname.replace(/\/+$/, "") || "/docs";
-  const slug = normalized === "/docs" ? "" : normalized.replace(/^\/docs\//, "");
+  const normalized = pathname.replace(/\/+$/, "") || "/docs", slug = normalized === "/docs" ? "" : normalized.replace(/^\/docs\//, "");
   let index = docs.pages.findIndex((p) => p.slug === slug);
   if (index < 0 && slug === "") index = 0;
   if (index < 0) return { page: null, prev: null, next: null };
-  const prev = docs.pages[index - 1] ?? null, next = docs.pages[index + 1] ?? null;
-  return {
-    page: docs.pages[index]!,
-    prev: prev ? { title: prev.title, href: prev.href } : null,
-    next: next ? { title: next.title, href: next.href } : null,
-  };
+  const link = (i: number) => (docs.pages[i] ? { title: docs.pages[i]!.title, href: docs.pages[i]!.href } : null);
+  return { page: docs.pages[index]!, prev: link(index - 1), next: link(index + 1) };
 }
 
 export function formatLlmsTxt(appName: string, docs: CollectedDocs, openApiSpec: OpenApiSpec | null, blog: CollectedBlog | null = null): string | null {
-  const hasBlog = Boolean(blog?.hasBlog);
-  if (!docs.hasDocs && !openApiSpec && !hasBlog) return null;
+  if (!docs.hasDocs && !openApiSpec && !blog?.hasBlog) return null;
   const lines = [`# ${appName}`, "", `> Documentation, articles, and machine-readable references for ${appName}.`, ""];
-  if (docs.hasDocs) {
-    for (const sec of docs.sections) {
-      lines.push(`## ${sec.title}`, "", ...sec.items.map((i) => `- [${i.title}](${i.slug ? `/docs/${i.slug}.md` : "/docs.md"})${i.description ? `: ${i.description}` : ""}`), "");
-    }
-  }
-  if (hasBlog && blog) {
-    lines.push("## Blog", "", "- [Blog Index](/blog.md): All published articles and updates.",
-      ...blog.posts.map((p) => `- [${p.title}](${p.mdHref})${p.description ? `: ${p.description}` : ""}`), "");
-  }
-  if (openApiSpec) {
-    lines.push("## API Reference", "", "- [Interactive OpenAPI Explorer](/openapi): Visual API reference and interactive playground.",
-      "- [OpenAPI 3.1 Specification (JSON)](/openapi.json): Machine-readable OpenAPI 3.1.0 schema.",
-      "- [API Reference (Markdown)](/openapi.md): Complete LLM-friendly API reference.", "");
-  }
+  if (docs.hasDocs) for (const sec of docs.sections) lines.push(`## ${sec.title}`, "", ...sec.items.map((i) => `- [${i.title}](${i.slug ? `/docs/${i.slug}.md` : "/docs.md"})${i.description ? `: ${i.description}` : ""}`), "");
+  if (blog?.hasBlog) lines.push("## Blog", "", "- [Blog Index](/blog.md): All published articles and updates.", ...blog.posts.map((p) => `- [${p.title}](${p.mdHref})${p.description ? `: ${p.description}` : ""}`), "");
+  if (openApiSpec) lines.push("## API Reference", "", "- [Interactive OpenAPI Explorer](/openapi): Visual API reference and interactive playground.", "- [OpenAPI 3.1 Specification (JSON)](/openapi.json): Machine-readable OpenAPI 3.1.0 schema.", "- [API Reference (Markdown)](/openapi.md): Complete LLM-friendly API reference.", "");
   lines.push("## Optional", "", "- [Full Documentation Context](/llms-full.txt): Complete single-file Markdown export for LLMs.");
   return lines.join("\n").trimEnd() + "\n";
 }
 
 export function formatLlmsFullTxt(appName: string, docs: CollectedDocs, openApiSpec: OpenApiSpec | null, blog: CollectedBlog | null = null): string | null {
-  const hasBlog = Boolean(blog?.hasBlog);
-  if (!docs.hasDocs && !openApiSpec && !hasBlog) return null;
+  if (!docs.hasDocs && !openApiSpec && !blog?.hasBlog) return null;
   const parts = [`# ${appName} — Complete Documentation`, ""];
   if (docs.hasDocs) for (const p of docs.pages) parts.push(p.markdown.trimEnd(), "");
-  if (hasBlog && blog) for (const p of blog.posts) parts.push(p.markdown.trimEnd(), "");
+  if (blog?.hasBlog) for (const p of blog.posts) parts.push(p.markdown.trimEnd(), "");
   if (openApiSpec) parts.push(formatOpenApiMarkdown(openApiSpec).trimEnd(), "");
   return parts.join("\n").trimEnd() + "\n";
 }
@@ -171,10 +126,7 @@ export function writeStaticDocsAndOpenApi(rootDir: string, distDir = resolve(roo
   writeContentFlags(rootDir, docs.hasDocs, blog.hasBlog);
   if (!existsSync(distDir)) return null;
   const openApi = isApiPlatformEnabled(rootDir) ? collectOpenApiSpec(rootDir) : null;
-  if (openApi) {
-    writeStaticFile(distDir, "openapi.json", JSON.stringify(openApi, null, 2) + "\n");
-    writeStaticFile(distDir, "openapi.md", formatOpenApiMarkdown(openApi));
-  }
+  if (openApi) { writeStaticFile(distDir, "openapi.json", JSON.stringify(openApi, null, 2) + "\n"); writeStaticFile(distDir, "openapi.md", formatOpenApiMarkdown(openApi)); }
   if (docs.hasDocs) {
     writeStaticFile(distDir, "docs.md", (docs.pages.find((p) => p.slug === "") ?? docs.pages[0]!).markdown);
     writeStaticFile(distDir, "docs/search-index.json", JSON.stringify(docs.searchIndex, null, 2) + "\n");
@@ -182,16 +134,12 @@ export function writeStaticDocsAndOpenApi(rootDir: string, distDir = resolve(roo
   }
   if (blog.hasBlog) {
     writeStaticFile(distDir, "blog.md", formatBlogIndexMarkdown(blog));
-    writeStaticFile(distDir, "blog.json", JSON.stringify({
-      appName: blog.appName, tags: blog.tags,
-      posts: blog.posts.map(({ body: _b, markdown: _m, filePath: _f, relPath: _r, headings: _h, ...summary }) => summary),
-    }, null, 2) + "\n");
+    writeStaticFile(distDir, "blog.json", JSON.stringify({ appName: blog.appName, tags: blog.tags, posts: blog.posts.map(({ body: _b, markdown: _m, filePath: _f, relPath: _r, headings: _h, ...summary }) => summary) }, null, 2) + "\n");
     writeStaticFile(distDir, "blog/rss.xml", formatBlogRssXml(blog));
     for (const p of blog.posts) writeStaticFile(distDir, `blog/${p.slug}.md`, p.markdown);
   }
-  const llms = formatLlmsTxt(docs.appName, docs, openApi, blog);
+  const llms = formatLlmsTxt(docs.appName, docs, openApi, blog), llmsFull = formatLlmsFullTxt(docs.appName, docs, openApi, blog);
   if (llms) writeStaticFile(distDir, "llms.txt", llms);
-  const llmsFull = formatLlmsFullTxt(docs.appName, docs, openApi, blog);
   if (llmsFull) writeStaticFile(distDir, "llms-full.txt", llmsFull);
   return { docs, blog, openApi };
 }

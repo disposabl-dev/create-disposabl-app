@@ -6,7 +6,6 @@ type Transaction = Awaited<ReturnType<typeof One.Purchases.getCurrentEntitlement
 
 export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
   const inFlight = new Map<string, Promise<void>>()
-
   async function deliver(item: Transaction, events: StoreEvents, finish = true) {
     const product = catalog.storeProductFor(item.productId)
     if (!product) return
@@ -17,24 +16,16 @@ export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
     inFlight.set(item.id, work)
     try { await work } finally { inFlight.delete(item.id) }
   }
-
   return {
     id: 'apple',
     listen(events) {
       let active = true
       const onErr = (err: unknown) => { if (active) events.fail(err) }
-      const remove = One.Purchases.addTransactionListener((u) => {
-        if (active && u.status === 'verified' && u.transaction) void deliver(u.transaction, events).catch(onErr)
-      })
-      void One.Purchases.getUnfinishedTransactions()
-        .then(async (items) => { for (const item of items) { if (!active) return; await deliver(item, events).catch(onErr) } })
-        .catch(onErr)
+      const remove = One.Purchases.addTransactionListener((u) => { if (active && u.status === 'verified' && u.transaction) void deliver(u.transaction, events).catch(onErr) })
+      void One.Purchases.getUnfinishedTransactions().then(async (items) => { for (const item of items) { if (!active) return; await deliver(item, events).catch(onErr) } }).catch(onErr)
       return () => { active = false; remove() }
     },
-    async load() {
-      const available = await One.Purchases.getProducts(catalog.products.map((p) => p.id))
-      return Object.fromEntries(available.map((i) => [i.id, { price: i.displayPrice }]))
-    },
+    async load() { return Object.fromEntries((await One.Purchases.getProducts(catalog.products.map((p) => p.id))).map((i) => [i.id, { price: i.displayPrice }])) },
     async buy(product, _offer, account, events) {
       const res = await One.Purchases.purchase(product.id, account)
       if (res.status === 'cancelled') return events.cancel()
@@ -44,9 +35,7 @@ export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
     },
     async restore(events) {
       await One.Purchases.sync()
-      const owned = await One.Purchases.getCurrentEntitlements()
-      const unfinished = await One.Purchases.getUnfinishedTransactions()
-      const pending = new Set(unfinished.map((i) => i.id))
+      const owned = await One.Purchases.getCurrentEntitlements(), unfinished = await One.Purchases.getUnfinishedTransactions(), pending = new Set(unfinished.map((i) => i.id))
       for (const item of owned) try { await deliver(item, events, pending.delete(item.id)) } catch (e) { events.fail(e) }
       for (const item of unfinished) if (pending.has(item.id)) try { await deliver(item, events, true) } catch (e) { events.fail(e) }
     },

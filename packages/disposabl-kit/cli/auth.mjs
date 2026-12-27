@@ -11,6 +11,7 @@ const sessionFile = (origin, scheme, env = process.env) => join(configDir(scheme
 export const envPrefix = (bin) => String(bin || "disposabl").toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
 export const isWorkspaceCheckout = (pkgDir) => existsSync(join(pkgDir, "../../disposabl.json"));
 export const envApiKey = (bin, env = process.env) => env[`${envPrefix(bin)}_API_KEY`] || env.DISPOSABL_API_KEY || "";
+
 export function normalizeOrigin(baseUrl) {
   let u; try { u = new URL(baseUrl); } catch { throw new Error(ORIGIN_ERR); }
   if ((u.protocol !== "https:" && !(LOCAL.has(u.hostname) && u.protocol === "http:")) || u.username || u.password || u.search || u.hash || !/^\/(api\/?)?$/.test(u.pathname)) throw new Error(ORIGIN_ERR);
@@ -29,8 +30,10 @@ export function siteToCloudOrigin(origin, cloudOrigin) {
   if (cloudOrigin) return normalizeOrigin(cloudOrigin);
   throw new Error("Use an API key for custom domains.");
 }
+
 const readEnvFile = (f) => !existsSync(f) ? {} : Object.fromEntries(readFileSync(f, "utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && l.includes("=")).map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^(['"])(.*)\1$/, "$2")]; }));
 const workspaceUrls = (pkgDir, env) => { const r = readEnvFile(join(pkgDir, "../../.env.local")), b = readEnvFile(join(pkgDir, "../../packages/backend/.env.local")); return { site: env.CONVEX_SITE_URL || r.CONVEX_SITE_URL || b.CONVEX_SITE_URL, cloud: env.VITE_CONVEX_URL || env.CONVEX_URL || r.VITE_CONVEX_URL || r.CONVEX_URL || b.CONVEX_URL }; };
+
 export function resolveCloudOrigin({ origin, manifest, pkg, pkgDir, env = process.env }) {
   const direct = env[`${envPrefix(manifest.bin)}_CLOUD_ORIGIN`] || env.DISPOSABL_CLOUD_ORIGIN;
   if (direct) return normalizeOrigin(direct);
@@ -49,6 +52,7 @@ export function resolveOrigin({ flagOrigin, manifest, pkg, pkgDir, env = process
   if (cfg) return normalizeOrigin(cfg);
   throw new Error(`Missing API origin. Pass --origin <url>, set ${prefix}_API_ORIGIN, or configure Convex in .env.local.`);
 }
+
 function saveSession(origin, data, scheme, env = process.env) {
   mkdirSync(configDir(scheme, env), { recursive: true, mode: 0o700 });
   const target = sessionFile(origin, scheme, env), tmp = `${target}.${process.pid}.${Date.now()}`;
@@ -83,22 +87,30 @@ async function readHiddenPassword(label) {
     stdin.on("data", onData);
   });
 }
+
 const decodeBytes = (v) => v instanceof ArrayBuffer ? new Uint8Array(v) : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : typeof v?.$bytes === "string" ? Buffer.from(v.$bytes, "base64") : (() => { throw new Error("Unexpected binary payload from server."); })();
 const mintCliKey = async (origin, token, bin, cloud) => { const c = await convexRpc(origin, "action", "platformKeys:createApiKey", { name: `${bin} CLI (${hostname().slice(0, 40) || "local"})` }, token, cloud); return { keyId: c.id, apiKey: c.apiKey }; };
-export async function loginPassword(origin, id, { scheme, bin = "disposabl", name = "Disposabl", env = process.env, cloudOrigin, passwordField = "username" }) {
+const saveWithCliKey = async (origin, tokens, { scheme, bin = "disposabl", env = process.env, cloudOrigin }) => {
+  saveSession(origin, { ...tokens, ...(await mintCliKey(origin, tokens.accessToken, bin, cloudOrigin)) }, scheme, env);
+  return { origin, userId: tokens.userId };
+};
+
+export async function loginPassword(origin, id, opts) {
+  const { name = "Disposabl", cloudOrigin, passwordField = "username" } = opts;
   const password = await readHiddenPassword(`${name} password`);
   if (!password) throw new Error("Enter a password or supply it on stdin.");
   const res = await convexRpc(origin, "mutation", passwordField === "email" ? "auth:signInWithEmailPassword" : "auth:signInWithUsernamePassword", { [passwordField]: id, password }, undefined, cloudOrigin);
   if (res.status !== "complete") throw new Error(`Login failed (${res.userError?.error || "invalid credentials"}).`);
-  saveSession(origin, { ...res.tokens, ...(await mintCliKey(origin, res.tokens.accessToken, bin, cloudOrigin)) }, scheme, env);
-  return { origin, userId: res.tokens.userId };
+  return saveWithCliKey(origin, res.tokens, opts);
 }
-export async function loginBrowser(origin, { scheme, bin = "disposabl", openBrowser = true, pollIntervalMs = 1500, env = process.env, cloudOrigin }) {
+
+export async function loginBrowser(origin, opts) {
+  const { openBrowser = true, pollIntervalMs = 1500, cloudOrigin } = opts;
   const { publicKey, privateKey } = await globalThis.crypto.subtle.generateKey({ ...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) }, false, ["encrypt", "decrypt"]);
   const device = await convexRpc(origin, "mutation", "auth:startDesktop", { publicKey: { $bytes: Buffer.from(await globalThis.crypto.subtle.exportKey("spki", publicKey)).toString("base64") } }, undefined, cloudOrigin);
   const url = new URL("/device", origin); url.searchParams.set("request", device.id); url.searchParams.set("client", "cli");
   process.stderr.write(`Open this URL to sign in:\n  ${url.href}\nCode: ${device.code.slice(0, 4)}-${device.code.slice(4)}\n`);
-  if (openBrowser) { try { const [cmd, ...a] = process.platform === "darwin" ? ["open", url.href] : process.platform === "win32" ? ["cmd", "/c", "start", "", url.href] : ["xdg-open", url.href]; const c = spawn(cmd, a, { stdio: "ignore", detached: true }); c.on("error", () => {}); c.unref(); } catch {} }
+  if (openBrowser) try { const [cmd, ...a] = process.platform === "darwin" ? ["open", url.href] : process.platform === "win32" ? ["cmd", "/c", "start", "", url.href] : ["xdg-open", url.href]; const c = spawn(cmd, a, { stdio: "ignore", detached: true }); c.on("error", () => {}); c.unref(); } catch {}
   let cancelled = false; const onSig = () => { cancelled = true; };
   process.on("SIGINT", onSig); process.on("SIGTERM", onSig);
   try {
@@ -114,11 +126,10 @@ export async function loginBrowser(origin, { scheme, bin = "disposabl", openBrow
     const rt = new TextDecoder().decode(await globalThis.crypto.subtle.decrypt(RSA, privateKey, decodeBytes(ap.sealed)));
     const rot = await convexRpc(origin, "mutation", "auth:refreshSession", { refreshToken: rt }, undefined, cloudOrigin);
     if (rot.kind !== "rotated") throw new Error("Failed to establish session. Try again.");
-    const tokens = { ...rot.tokens, userId: ap.userId };
-    saveSession(origin, { ...tokens, ...(await mintCliKey(origin, tokens.accessToken, bin, cloudOrigin)) }, scheme, env);
-    return { origin, userId: ap.userId };
+    return saveWithCliKey(origin, { ...rot.tokens, userId: ap.userId }, opts);
   } finally { process.removeListener("SIGINT", onSig); process.removeListener("SIGTERM", onSig); }
 }
+
 export async function sessionToken(origin, o) {
   const s = loadSession(origin, o);
   if (JSON.parse(Buffer.from(s.accessToken.split(".")[1], "base64url").toString("utf8")).exp * 1000 > Date.now() + 5_000) return s.accessToken;
@@ -136,7 +147,7 @@ export const rotateCliApiKey = (origin, o) => mintAndSaveKey(origin, o, true);
 export const keysRpc = async (origin, type, method, args, o) => convexRpc(origin, type, `platformKeys:${method}`, args, await sessionToken(origin, o), o.cloudOrigin);
 export async function logout(origin, o) {
   const s = loadSession(origin, o);
-  if (s.keyId) { try { await convexRpc(origin, "mutation", "platformKeys:revokeConnection", { id: s.keyId }, await sessionToken(origin, o), o.cloudOrigin); } catch {} }
+  if (s.keyId) try { await convexRpc(origin, "mutation", "platformKeys:revokeConnection", { id: s.keyId }, await sessionToken(origin, o), o.cloudOrigin); } catch {}
   if (s.refreshToken) await convexRpc(origin, "mutation", "auth:signOut", { refreshToken: s.refreshToken }, undefined, o.cloudOrigin);
   rmSync(sessionFile(origin, o.scheme, o.env), { force: true }); return { origin, signedOut: true };
 }

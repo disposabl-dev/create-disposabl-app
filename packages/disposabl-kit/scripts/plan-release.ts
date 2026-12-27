@@ -39,10 +39,6 @@ const IOS_NOTIFICATION_EXT_FILES = new Set([
   ".github/scripts/NotificationService.swift", ".github/scripts/notification-extension.mjs",
   "packages/disposabl-kit/scripts/NotificationService.swift", "packages/disposabl-kit/scripts/notification-extension.ts",
 ]);
-const isMacosTagRef = (ref?: string, refName?: string) =>
-  Boolean(ref?.startsWith("refs/tags/macos-v") || refName?.startsWith("macos-v"));
-const extractDeliverIosStampPy = (source: string | null | undefined) =>
-  source ? /const STAMP_PY\s*=\s*`([\s\S]*?)`;/.exec(source)?.[1] ?? null : null;
 const SHARED_NATIVE_FILES = new Set(["apps/app/public/app-icon.png", "apps/app/public/app-icon.svg"]);
 const FRONTEND_SKIP_PREFIXES = [
   "packages/backend/", "packages/disposabl-kit/server/", "packages/disposabl-kit/scripts/",
@@ -53,7 +49,6 @@ const FRONTEND_SKIP_PREFIXES = [
 const KIT_FRONTEND_FILES = new Set(["packages/disposabl-kit/features.ts", "payments.ts", "packages/disposabl-kit/payments.ts", "packages/disposabl-kit/routes.ts", "packages/disposabl-kit/styles.css"]);
 const WEB_PUBLIC_RE = /^apps\/app\/public\/(?:robots\.txt|docs\/|blog\/|changelog|openapi|llms|sitemap|favicon[^/]*|og(?:[^/]*|\/.*)|manifest\.webmanifest|apple-touch-icon[^/]*|images\/web\/)/i;
 const TS_TRANSPILER = new Bun.Transpiler({ loader: "ts" });
-
 const MANIFEST_NATIVE_FIELDS: readonly [string, (p: ProjectConfig) => unknown, "all" | "mobile" | "android"][] = [
   ["name", (p) => p.name, "all"], ["scheme", (p) => p.scheme, "all"], ["version", (p) => p.version ?? null, "all"],
   ["icon", (p) => p.icon ?? null, "all"], ["iconBackgroundColor", (p) => p.iconBackgroundColor ?? null, "all"],
@@ -62,10 +57,18 @@ const MANIFEST_NATIVE_FIELDS: readonly [string, (p: ProjectConfig) => unknown, "
   ["features.payments", (p) => Boolean(p.features?.includes("payments")), "android"],
   ["updates.runtimeVersion", (p) => p.updates?.runtimeVersion ?? null, "mobile"],
 ];
+const FAKE_ENV_KEYS = ["DISPOSABL_MACOS_BUILD", "ONE_PLATFORM", "CONVEX_SITE_URL", "ONE_UPDATES_PUBLIC_KEY", "DISPOSABL_GOOGLE_SERVICES_FILE", "DISPOSABL_APNS_ENV"] as const;
 
-const parseJsonSafe = <T>(text: string): { ok: true; data: T } | { ok: false } => {
-  try { return { ok: true, data: JSON.parse(text) as T }; } catch { return { ok: false }; }
+const isMacosTagRef = (ref?: string, refName?: string) => Boolean(ref?.startsWith("refs/tags/macos-v") || refName?.startsWith("macos-v"));
+const extractDeliverIosStampPy = (source: string | null | undefined) => source ? /const STAMP_PY\s*=\s*`([\s\S]*?)`;/.exec(source)?.[1] ?? null : null;
+const parseJsonSafe = <T>(text: string): { ok: true; data: T } | { ok: false } => { try { return { ok: true, data: JSON.parse(text) as T }; } catch { return { ok: false }; } };
+const stableStringify = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "function" ? x.toString() : x));
+const formatTriggers = (t: string[]) => (t.length <= 5 ? t.join(", ") : `${t.slice(0, 5).join(", ")} (+${t.length - 5} more)`);
+const resolveProjectIconPath = (icon: string | undefined) => {
+  const norm = icon?.trim().replace(/^\.\//, "");
+  return norm ? (norm.startsWith("apps/app/") ? norm : `apps/app/${norm}`) : null;
 };
+
 const workflowEnv = (text: string): { ok: true; oneVersion: string | null; apnsEnv: string | null } | { ok: false } => {
   try {
     const env = (Bun.YAML.parse(text) as { env?: Record<string, unknown> } | null)?.env;
@@ -73,17 +76,15 @@ const workflowEnv = (text: string): { ok: true; oneVersion: string | null; apnsE
     return { ok: true, oneVersion: str(env?.ONE_VERSION), apnsEnv: str(env?.DISPOSABL_APNS_ENV) };
   } catch { return { ok: false }; }
 };
-const packageOneVersion = (text: string): { ok: true; version: string | null } | { ok: false } => {
+const packageOneVersion = (text: string) => {
   const p = parseJsonSafe<{ devDependencies?: Record<string, unknown>; dependencies?: Record<string, unknown> }>(text);
-  if (!p.ok) return p;
-  const spec = p.data?.devDependencies?.one ?? p.data?.dependencies?.one;
-  return { ok: true, version: typeof spec === "string" ? spec.trim() : null };
+  const spec = p.ok ? (p.data?.devDependencies?.one ?? p.data?.dependencies?.one) : undefined;
+  return p.ok ? { ok: true as const, version: typeof spec === "string" ? spec.trim() : null } : p;
 };
 const packageDepsFingerprint = (text: string) => {
   const p = parseJsonSafe<{ dependencies?: unknown; peerDependencies?: unknown }>(text);
   return p.ok ? JSON.stringify({ dependencies: p.data?.dependencies ?? null, peerDependencies: p.data?.peerDependencies ?? null }) : null;
 };
-const formatTriggers = (t: string[]) => (t.length <= 5 ? t.join(", ") : `${t.slice(0, 5).join(", ")} (+${t.length - 5} more)`);
 
 export function getFilePlatformScope(file: string): "ios" | "android" | "macos" | "web" | "shared" {
   const m = PLATFORM_FILE_RE.exec(file);
@@ -92,123 +93,102 @@ export function getFilePlatformScope(file: string): "ios" | "android" | "macos" 
   return WEB_PUBLIC_RE.test(file) ? "web" : "shared";
 }
 
-const stableStringify = (v: unknown): string => JSON.stringify(v, (_, x) => (typeof x === "function" ? x.toString() : x));
-
-const resolveProjectIconPath = (icon: string | undefined): string | null => {
-  if (!icon?.trim()) return null;
-  const norm = icon.trim().replace(/^\.\//, "");
-  return norm.startsWith("apps/app/") ? norm : `apps/app/${norm}`;
-};
+function withFakeNativeEnv<T>(platform: NativePlatform, fn: () => T): T {
+  const prev = Object.fromEntries(FAKE_ENV_KEYS.map((k) => [k, process.env[k]]));
+  Object.assign(process.env, {
+    DISPOSABL_MACOS_BUILD: platform === "macos" ? "1" : "", ONE_PLATFORM: platform, CONVEX_SITE_URL: "https://example.convex.site",
+    ONE_UPDATES_PUBLIC_KEY: "test", DISPOSABL_GOOGLE_SERVICES_FILE: "google-services.json", DISPOSABL_APNS_ENV: "production",
+  });
+  try { return fn(); }
+  finally { for (const k of FAKE_ENV_KEYS) if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k]; }
+}
 
 function pickNativeSubtree(options: Record<string, any> | null | undefined, platform: NativePlatform) {
   if (!options || typeof options !== "object") return null;
   const { web: _web, build: _build, native, ...rest } = options;
   let filteredNative = native ?? null;
-  if (native && typeof native === "object") {
-    const nApp = native.app;
-    if (nApp && typeof nApp === "object") {
-      const { ios, android, orientation, notifications, updates, ...sharedApp } = nApp;
-      filteredNative = {
-        ...native,
-        app: {
-          ...sharedApp,
-          ...(platform === "macos" ? {} : { orientation: orientation ?? null, notifications: notifications ?? null, updates: updates ?? null }),
-          ...(platform === "android" ? { android: android ?? null } : { ios: ios ?? null }),
-        },
-      };
-    }
+  if (native && typeof native === "object" && native.app && typeof native.app === "object") {
+    const { ios, android, orientation, notifications, updates, ...sharedApp } = native.app;
+    filteredNative = {
+      ...native,
+      app: {
+        ...sharedApp,
+        ...(platform === "macos" ? {} : { orientation: orientation ?? null, notifications: notifications ?? null, updates: updates ?? null }),
+        ...(platform === "android" ? { android: android ?? null } : { ios: ios ?? null }),
+      },
+    };
   }
   return { ...rest, native: filteredNative };
 }
 
 function evalResolveAppFromOneTs(source: string, project: ProjectConfig, platform: NativePlatform): { subtree: unknown; paymentsBody: string } | null {
   try {
-    const js = TS_TRANSPILER.transformSync(source);
-    const imports = TS_TRANSPILER.scanImports(source);
-    if (imports.some((i) => i.path !== "node:fs" && i.path !== "node:path")) return null;
-    const body = js
+    if (TS_TRANSPILER.scanImports(source).some((i) => i.path !== "node:fs" && i.path !== "node:path")) return null;
+    const body = TS_TRANSPILER.transformSync(source)
       .replace(/^\s*import\s+[\s\S]*?from\s+["']node:(?:fs|path)["'];?/gm, "")
       .replace(/\bimport\.meta\b/g, "({ dir: '' })")
       .replace(/\bexport\s+function\b/g, "function");
     const noop = () => {};
-    const prevEnv = { DISPOSABL_MACOS_BUILD: process.env.DISPOSABL_MACOS_BUILD, ONE_PLATFORM: process.env.ONE_PLATFORM, CONVEX_SITE_URL: process.env.CONVEX_SITE_URL, ONE_UPDATES_PUBLIC_KEY: process.env.ONE_UPDATES_PUBLIC_KEY, DISPOSABL_GOOGLE_SERVICES_FILE: process.env.DISPOSABL_GOOGLE_SERVICES_FILE, DISPOSABL_APNS_ENV: process.env.DISPOSABL_APNS_ENV };
-    Object.assign(process.env, { DISPOSABL_MACOS_BUILD: platform === "macos" ? "1" : "", ONE_PLATFORM: platform, CONVEX_SITE_URL: "https://example.convex.site", ONE_UPDATES_PUBLIC_KEY: "test", DISPOSABL_GOOGLE_SERVICES_FILE: "google-services.json", DISPOSABL_APNS_ENV: "production" });
-    try {
-      const fn = new Function("existsSync", "mkdirSync", "readFileSync", "renameSync", "rmSync", "writeFileSync", "join", `${body}\nreturn { resolveApp, configurePayments };`);
-      const mod = fn(() => false, noop, () => "", noop, noop, noop, (...p: string[]) => p.join("/")) as { resolveApp?: (p: ProjectConfig) => { options: Record<string, any> }; configurePayments?: unknown };
+    return withFakeNativeEnv(platform, () => {
+      const mod = new Function("existsSync", "mkdirSync", "readFileSync", "renameSync", "rmSync", "writeFileSync", "join", `${body}\nreturn { resolveApp, configurePayments };`)(
+        () => false, noop, () => "", noop, noop, noop, (...p: string[]) => p.join("/"),
+      ) as { resolveApp?: (p: ProjectConfig) => { options: Record<string, any> }; configurePayments?: unknown };
       if (typeof mod?.resolveApp !== "function") return null;
       return { subtree: pickNativeSubtree(mod.resolveApp(project).options, platform), paymentsBody: typeof mod.configurePayments === "function" ? mod.configurePayments.toString().replace(/\s+/g, " ") : "" };
-    } finally {
-      for (const [k, v] of Object.entries(prevEnv)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-    }
+    });
   } catch { return null; }
 }
 
 function evalOneConfig(source: string, project: ProjectConfig, platform: NativePlatform): Record<string, any> | null {
   try {
     const js = TS_TRANSPILER.transformSync(source);
-    const imports = TS_TRANSPILER.scanImports(js);
-    if (imports.some((i) => i.path !== "@disposabl/kit/one" && !i.path.endsWith("disposabl.json"))) return null;
+    if (TS_TRANSPILER.scanImports(js).some((i) => i.path !== "@disposabl/kit/one" && !i.path.endsWith("disposabl.json"))) return null;
     const projVar = /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s+["'][^"']*disposabl\.json["']/m.exec(js)?.[1] ?? "project";
     const stripped = js
       .replace(/^\s*import\s+[\s\S]*?from\s+["'](?:@disposabl\/kit\/one|[^"']*disposabl\.json)["'];?/gm, "")
       .replace(/\bimport\.meta\b/g, "({ dir: '' })")
       .replace(/\bexport\s+default\b/, "return ");
-    const prevEnv = { DISPOSABL_MACOS_BUILD: process.env.DISPOSABL_MACOS_BUILD, ONE_PLATFORM: process.env.ONE_PLATFORM, CONVEX_SITE_URL: process.env.CONVEX_SITE_URL, ONE_UPDATES_PUBLIC_KEY: process.env.ONE_UPDATES_PUBLIC_KEY, DISPOSABL_GOOGLE_SERVICES_FILE: process.env.DISPOSABL_GOOGLE_SERVICES_FILE, DISPOSABL_APNS_ENV: process.env.DISPOSABL_APNS_ENV };
-    Object.assign(process.env, { DISPOSABL_MACOS_BUILD: platform === "macos" ? "1" : "", ONE_PLATFORM: platform, CONVEX_SITE_URL: "https://example.convex.site", ONE_UPDATES_PUBLIC_KEY: "test", DISPOSABL_GOOGLE_SERVICES_FILE: "google-services.json", DISPOSABL_APNS_ENV: "production" });
-    try {
-      const fn = new Function("resolveApp", "configurePayments", projVar, stripped);
-      const out = fn(resolveApp, () => ({}), project) as Record<string, any>;
+    return withFakeNativeEnv(platform, () => {
+      const out = new Function("resolveApp", "configurePayments", projVar, stripped)(resolveApp, () => ({}), project) as Record<string, any>;
       return out && typeof out === "object" ? out : null;
-    } finally {
-      for (const [k, v] of Object.entries(prevEnv)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-    }
+    });
   } catch { return null; }
 }
 
 export function extractKitLockVersion(lockText: string | null | undefined): string | null {
   if (!lockText) return null;
-  return /"@disposabl\/kit"\s*:\s*\[\s*"@disposabl\/kit@([^"]+)"/.exec(lockText)?.[1]
-    ?? /"@disposabl\/kit@([^"]+)"/.exec(lockText)?.[1] ?? null;
+  return /"@disposabl\/kit"\s*:\s*\[\s*"@disposabl\/kit@([^"]+)"/.exec(lockText)?.[1] ?? /"@disposabl\/kit@([^"]+)"/.exec(lockText)?.[1] ?? null;
 }
 
 export function computeNativeDepsHash(cwd: string, platform: NativePlatform, project: ProjectConfig): string | null {
-  const readKit = (rel: string) => {
-    for (const base of ["packages/disposabl-kit", "node_modules/@disposabl/kit"]) {
-      const p = join(cwd, base, rel);
-      if (existsSync(p)) return readFileSync(p, "utf8");
-    }
+  const readAny = (...rels: string[]) => {
+    for (const rel of rels) { const p = join(cwd, rel); if (existsSync(p)) return readFileSync(p, "utf8"); }
     return null;
   };
+  const readKit = (rel: string) => readAny(`packages/disposabl-kit/${rel}`, `node_modules/@disposabl/kit/${rel}`);
   const parts: string[] = [];
+  const push = (prefix: string, val: string | null) => { if (val) parts.push(`${prefix}:${val}`); };
   const oneTs = readKit("one.ts");
   if (oneTs) {
     const evaluated = evalResolveAppFromOneTs(oneTs, project, platform);
     if (evaluated) {
       parts.push(`one.ts:subtree:${stableStringify(evaluated.subtree)}`);
       if (platform === "android" && project.features?.includes("payments")) parts.push(`one.ts:payments:${evaluated.paymentsBody}`);
-    } else {
-      parts.push(`one.ts:raw:${oneTs}`);
-    }
+    } else parts.push(`one.ts:raw:${oneTs}`);
   }
   if (platform === "android" && project.features?.includes("payments")) {
     const kt = readKit("client/payments/PlayBilling.kt");
-    const billingDep = oneTs ? /com\.android\.billingclient:billing:[^"']+/.exec(oneTs)?.[0] ?? "" : "";
-    if (kt) parts.push(`PlayBilling.kt:${kt}`, `billing:${billingDep}`);
+    if (kt) parts.push(`PlayBilling.kt:${kt}`, `billing:${oneTs ? /com\.android\.billingclient:billing:[^"']+/.exec(oneTs)?.[0] ?? "" : ""}`);
   } else if (platform === "ios") {
-    const stampPy = extractDeliverIosStampPy(readKit("scripts/deliver-ios.ts"));
-    if (stampPy) parts.push(`deliver-ios:STAMP_PY:${stampPy}`);
+    push("deliver-ios:STAMP_PY", extractDeliverIosStampPy(readKit("scripts/deliver-ios.ts")));
     if (project.features?.includes("notifications")) {
-      const swift = readKit("scripts/NotificationService.swift") ?? (existsSync(join(cwd, ".github/scripts/NotificationService.swift")) ? readFileSync(join(cwd, ".github/scripts/NotificationService.swift"), "utf8") : null);
-      const ext = readKit("scripts/notification-extension.ts") ?? (existsSync(join(cwd, ".github/scripts/notification-extension.mjs")) ? readFileSync(join(cwd, ".github/scripts/notification-extension.mjs"), "utf8") : null);
-      if (swift) parts.push(`NotificationService.swift:${swift}`);
-      if (ext) parts.push(`notification-extension:${ext}`);
+      push("NotificationService.swift", readKit("scripts/NotificationService.swift") ?? readAny(".github/scripts/NotificationService.swift"));
+      push("notification-extension", readKit("scripts/notification-extension.ts") ?? readAny(".github/scripts/notification-extension.mjs"));
     }
   } else if (platform === "macos") {
-    const menu = readKit("macos/AppMenu/Menu.swift"), build = readKit("macos/build.mjs"), appMenu = readKit("macos/app-menu.mjs");
-    if (menu) parts.push(`Menu.swift:${menu}`);
-    if (build) parts.push(`macos/build.mjs:${build}`);
-    if (appMenu) parts.push(`macos/app-menu.mjs:${appMenu}`);
+    push("Menu.swift", readKit("macos/AppMenu/Menu.swift"));
+    push("macos/build.mjs", readKit("macos/build.mjs"));
+    push("macos/app-menu.mjs", readKit("macos/app-menu.mjs"));
   }
   return parts.length ? sha256(parts.join("\0")).slice(0, 16) : null;
 }
@@ -221,8 +201,8 @@ function nativeSourcePlatforms(file: string, readFile?: (path: string) => string
   if (readFile && parts.length >= 5 && parts[0] === "apps" && parts[1] === "app" && parts[2] === "native") {
     const text = readFile(`apps/app/native/${parts[3]}/Package.swift`);
     if (text) {
-      const hasMac = /\.macOS\s*\(/i.test(text), hasIos = /\.iOS\s*\(/i.test(text);
-      if (hasMac || hasIos) return [...(hasIos ? (["ios"] as const) : []), ...(hasMac ? (["macos"] as const) : [])];
+      const res: NativePlatform[] = [...(/\.iOS\s*\(/i.test(text) ? (["ios"] as const) : []), ...(/\.macOS\s*\(/i.test(text) ? (["macos"] as const) : [])];
+      if (res.length) return res;
     }
   }
   return APPLE_NATIVE_EXT_RE.test(name) || name === "Package.swift" ? ["ios", "macos"] : ["android", "ios", "macos"];
@@ -236,66 +216,57 @@ export function detectNativeChanges(options: {
   readFile?: (path: string) => string | null;
 }): string[] {
   const { platform, changedFiles, baseManifestText, headProject, basePackageText, headPackageText, baseWorkflowText, headWorkflowText, baseOneConfigText, headOneConfigText, baseOneTsText, headOneTsText, baseLockText, headLockText, baseNativeDepsHash, headNativeDepsHash, readFile } = options;
-  const triggers: string[] = [];
-  const add = (item: string) => { if (!triggers.includes(item)) triggers.push(item); };
-  const iconFiles = new Set(SHARED_NATIVE_FILES);
-  const headIcon = resolveProjectIconPath(headProject.icon);
-  if (headIcon) iconFiles.add(headIcon);
-
+  const triggers: string[] = [], add = (item: string) => { if (!triggers.includes(item)) triggers.push(item); };
+  const iconFiles = new Set([...SHARED_NATIVE_FILES, ...(resolveProjectIconPath(headProject.icon) ? [resolveProjectIconPath(headProject.icon)!] : [])]);
   if (baseNativeDepsHash && headNativeDepsHash && baseNativeDepsHash !== headNativeDepsHash) add("@disposabl/kit (nativeDepsHash changed)");
 
-  for (const file of changedFiles) {
-    if (IOS_DELIVER_FILES.has(file)) { if (platform === "ios") add(file); continue; }
-    if (IOS_NOTIFICATION_EXT_FILES.has(file)) { if (platform === "ios" && headProject.features?.includes("notifications")) add(file); continue; }
-    if (file.startsWith("apps/app/native/") || (file.startsWith("packages/disposabl-kit/client/") && ANDROID_NATIVE_EXT_RE.test(file))) {
-      if (nativeSourcePlatforms(file, readFile).includes(platform)) add(file);
-      continue;
-    }
-    if (file.startsWith("packages/disposabl-kit/macos/")) { if (platform === "macos") add(file); continue; }
-    if (iconFiles.has(file)) { add(file); continue; }
-    if (file === "apps/app/one.config.ts") {
+  const exactRules: Record<string, () => void> = {
+    "apps/app/one.config.ts": () => {
       const b = baseOneConfigText ? evalOneConfig(baseOneConfigText, headProject, platform) : null;
       const h = headOneConfigText ? evalOneConfig(headOneConfigText, headProject, platform) : null;
-      if (!b || !h || stableStringify(pickNativeSubtree(b, platform)) !== stableStringify(pickNativeSubtree(h, platform))) add(file);
-      continue;
-    }
-    if (file === "packages/disposabl-kit/one.ts") {
+      if (!b || !h || stableStringify(pickNativeSubtree(b, platform)) !== stableStringify(pickNativeSubtree(h, platform))) add("apps/app/one.config.ts");
+    },
+    "packages/disposabl-kit/one.ts": () => {
       const b = baseOneTsText ? evalResolveAppFromOneTs(baseOneTsText, headProject, platform) : null;
       const h = headOneTsText ? evalResolveAppFromOneTs(headOneTsText, headProject, platform) : null;
-      const paymentsChanged = platform === "android" && headProject.features?.includes("payments") && b?.paymentsBody !== h?.paymentsBody;
-      if (!b || !h || stableStringify(b.subtree) !== stableStringify(h.subtree) || paymentsChanged) add(file);
-      continue;
-    }
-    if (file === "bun.lock") {
-      const bVer = extractKitLockVersion(baseLockText), hVer = extractKitLockVersion(headLockText);
-      if (bVer !== hVer && headNativeDepsHash && !baseNativeDepsHash) add("bun.lock (@disposabl/kit native deps)");
-      continue;
-    }
-    if (file === "disposabl.json") {
+      const payChanged = platform === "android" && headProject.features?.includes("payments") && b?.paymentsBody !== h?.paymentsBody;
+      if (!b || !h || stableStringify(b.subtree) !== stableStringify(h.subtree) || payChanged) add("packages/disposabl-kit/one.ts");
+    },
+    "bun.lock": () => {
+      if (extractKitLockVersion(baseLockText) !== extractKitLockVersion(headLockText) && headNativeDepsHash && !baseNativeDepsHash) add("bun.lock (@disposabl/kit native deps)");
+    },
+    "disposabl.json": () => {
       const parsed = baseManifestText ? parseJsonSafe<ProjectConfig>(baseManifestText) : null;
-      if (!parsed?.ok) { add("disposabl.json"); continue; }
-      const base = parsed.data;
-      const pid = (p: ProjectConfig) => (platform === "android" ? p.androidId ?? p.id : platform === "macos" ? p.macosId ?? p.id : p.id);
+      if (!parsed?.ok) { add("disposabl.json"); return; }
+      const base = parsed.data, pid = (p: ProjectConfig) => (platform === "android" ? p.androidId ?? p.id : platform === "macos" ? p.macosId ?? p.id : p.id);
       if (pid(base) !== pid(headProject)) add(`disposabl.json (${platform === "android" ? "androidId" : platform === "macos" ? "macosId" : "id"})`);
       for (const [label, get, scope] of MANIFEST_NATIVE_FIELDS) {
-        const applies = scope === "all" || (scope === "mobile" && platform !== "macos") || (scope === "android" && platform === "android");
-        if (applies && get(base) !== get(headProject)) add(`disposabl.json (${label})`);
+        if ((scope === "all" || (scope === "mobile" && platform !== "macos") || (scope === "android" && platform === "android")) && get(base) !== get(headProject)) add(`disposabl.json (${label})`);
       }
       if (!Array.isArray(base.platforms) || !base.platforms.includes(platform)) add(`disposabl.json (added ${platform})`);
-      continue;
-    }
-    if (file === "package.json") {
+    },
+    "package.json": () => {
       const b = basePackageText ? packageOneVersion(basePackageText) : null, h = headPackageText ? packageOneVersion(headPackageText) : null;
       if (!b?.ok || !h?.ok || b.version !== h.version) add("package.json (one)");
-      continue;
-    }
-    if (file === ".github/workflows/pipeline.yml" && baseWorkflowText && headWorkflowText) {
+    },
+    ".github/workflows/pipeline.yml": () => {
+      if (!baseWorkflowText || !headWorkflowText) return;
       const b = workflowEnv(baseWorkflowText), h = workflowEnv(headWorkflowText);
-      if (b.ok && h.ok) {
-        if (b.oneVersion && h.oneVersion && b.oneVersion !== h.oneVersion) add(".github/workflows/pipeline.yml (ONE_VERSION)");
-        if (platform === "ios" && headProject.features?.includes("notifications") && b.apnsEnv !== h.apnsEnv) add(".github/workflows/pipeline.yml (DISPOSABL_APNS_ENV)");
-      }
+      if (!b.ok || !h.ok) return;
+      if (b.oneVersion && h.oneVersion && b.oneVersion !== h.oneVersion) add(".github/workflows/pipeline.yml (ONE_VERSION)");
+      if (platform === "ios" && headProject.features?.includes("notifications") && b.apnsEnv !== h.apnsEnv) add(".github/workflows/pipeline.yml (DISPOSABL_APNS_ENV)");
+    },
+  };
+
+  for (const file of changedFiles) {
+    if (IOS_DELIVER_FILES.has(file)) { if (platform === "ios") add(file); }
+    else if (IOS_NOTIFICATION_EXT_FILES.has(file)) { if (platform === "ios" && headProject.features?.includes("notifications")) add(file); }
+    else if (file.startsWith("apps/app/native/") || (file.startsWith("packages/disposabl-kit/client/") && ANDROID_NATIVE_EXT_RE.test(file))) {
+      if (nativeSourcePlatforms(file, readFile).includes(platform)) add(file);
     }
+    else if (file.startsWith("packages/disposabl-kit/macos/")) { if (platform === "macos") add(file); }
+    else if (iconFiles.has(file)) add(file);
+    else exactRules[file]?.();
   }
   return triggers;
 }
@@ -306,49 +277,47 @@ export function detectFrontendChanges(options: {
   baseOneConfigText?: string | null; headOneConfigText?: string | null;
 }): string[] {
   const { platform, changedFiles, baseAppPackageText, headAppPackageText, baseManifestText, headProject, baseLockText, headLockText, baseOneConfigText, headOneConfigText } = options;
-  const triggers: string[] = [];
-  const add = (item: string) => { if (!triggers.includes(item)) triggers.push(item); };
+  const triggers: string[] = [], add = (item: string) => { if (!triggers.includes(item)) triggers.push(item); };
+
+  const exactRules: Record<string, () => void> = {
+    "apps/app/one.config.ts": () => {
+      const b = baseOneConfigText ? evalOneConfig(baseOneConfigText, headProject, platform) : null;
+      const h = headOneConfigText ? evalOneConfig(headOneConfigText, headProject, platform) : null;
+      if (!b || !h || stableStringify({ ...b, web: null }) !== stableStringify({ ...h, web: null })) add("apps/app/one.config.ts");
+    },
+    "apps/app/package.json": () => {
+      const b = baseAppPackageText ? packageDepsFingerprint(baseAppPackageText) : null, h = headAppPackageText ? packageDepsFingerprint(headAppPackageText) : null;
+      if (!baseAppPackageText || !headAppPackageText) add("apps/app/package.json");
+      else if (!b || !h || b !== h) add("apps/app/package.json (dependencies)");
+    },
+    "bun.lock": () => { if (extractKitLockVersion(baseLockText) !== extractKitLockVersion(headLockText)) add("bun.lock (@disposabl/kit)"); },
+    "disposabl.json": () => {
+      const p = baseManifestText ? parseJsonSafe<ProjectConfig>(baseManifestText) : null;
+      if (!p?.ok) { add("disposabl.json"); return; }
+      const b = p.data;
+      if (b.name !== headProject.name || b.scheme !== headProject.scheme || JSON.stringify(b.features ?? []) !== JSON.stringify(headProject.features ?? []) || (b.version ?? null) !== (headProject.version ?? null)) add("disposabl.json");
+    },
+  };
 
   for (const file of changedFiles) {
     if (FRONTEND_SKIP_PREFIXES.some((p) => file.startsWith(p)) || (file.startsWith("packages/disposabl-kit/client/") && ANDROID_NATIVE_EXT_RE.test(file)) || /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(file) || /\.md$/i.test(file)) continue;
-    if (file === "apps/app/one.config.ts") {
-      const b = baseOneConfigText ? evalOneConfig(baseOneConfigText, headProject, platform) : null;
-      const h = headOneConfigText ? evalOneConfig(headOneConfigText, headProject, platform) : null;
-      if (!b || !h || stableStringify({ ...b, web: null }) !== stableStringify({ ...h, web: null })) add(file);
-      continue;
-    }
-    if (file === "apps/app/package.json") {
-      const b = baseAppPackageText ? packageDepsFingerprint(baseAppPackageText) : null, h = headAppPackageText ? packageDepsFingerprint(headAppPackageText) : null;
-      if (!baseAppPackageText || !headAppPackageText) add(file);
-      else if (!b || !h || b !== h) add("apps/app/package.json (dependencies)");
-      continue;
-    }
-    if (file === "bun.lock") {
-      if (extractKitLockVersion(baseLockText) !== extractKitLockVersion(headLockText)) add("bun.lock (@disposabl/kit)");
-      continue;
-    }
-    if (file.startsWith("apps/app/") || file.startsWith("packages/disposabl-kit/client/")) {
+    if (exactRules[file]) exactRules[file]();
+    else if (file.startsWith("apps/app/") || file.startsWith("packages/disposabl-kit/client/")) {
       const scope = getFilePlatformScope(file);
       if (scope === "shared" || scope === platform) add(file);
-      continue;
     }
-    if (KIT_FRONTEND_FILES.has(file)) { add(file); continue; }
-    if (file === "disposabl.json") {
-      const parsed = baseManifestText ? parseJsonSafe<ProjectConfig>(baseManifestText) : null;
-      if (!parsed?.ok) { add("disposabl.json"); continue; }
-      const b = parsed.data;
-      if (b.name !== headProject.name || b.scheme !== headProject.scheme || JSON.stringify(b.features ?? []) !== JSON.stringify(headProject.features ?? []) || (b.version ?? null) !== (headProject.version ?? null)) add("disposabl.json");
-    }
+    else if (KIT_FRONTEND_FILES.has(file)) add(file);
   }
   return triggers;
 }
 
-async function fetchWithRetry(fetchImpl: typeof fetch, url: string, delays: readonly number[] = [250, 750, 1500]): Promise<Response> {
+async function fetchProbe(fetchImpl: typeof fetch, url: string, label: string, delays: readonly number[] = [250, 750, 1500]): Promise<Response> {
   let lastError: unknown;
   for (let i = 0; i <= delays.length; i++) {
     try {
       const res = await fetchImpl(url, { signal: AbortSignal.timeout(15000) });
-      if (res.status < 500 || i === delays.length) return res;
+      if (res.status < 500) return res;
+      if (i === delays.length) throw new Error(`${label} returned HTTP ${res.status}`);
     } catch (e) {
       lastError = e;
       if (i === delays.length) throw lastError;
@@ -363,25 +332,23 @@ async function probeLiveManifest(opts: {
 }): Promise<{ ok: true; baseCommit: string; nativeDepsHash?: string } | { ok: false; reason: string }> {
   const { platform, runtime, projectId, siteUrl, publicKey, fetchImpl, retryDelays } = opts;
   const base = `${siteUrl.replace(/\/$/, "")}/ota/${platform}/${runtime}`;
-  const manifestRes = await fetchWithRetry(fetchImpl, `${base}/manifest.json`, retryDelays);
-  if (manifestRes.status === 404) return { ok: false, reason: `No live OTA manifest for ${platform}/${runtime} (first deploy, new platform, or runtimeVersion bump)` };
-  if (manifestRes.status >= 500) throw new Error(`Live OTA manifest probe returned HTTP ${manifestRes.status} for ${platform}/${runtime}`);
-  if (!manifestRes.ok) return { ok: false, reason: `Live OTA manifest probe returned HTTP ${manifestRes.status} for ${platform}/${runtime}` };
+  const res = await fetchProbe(fetchImpl, `${base}/manifest.json`, `Live OTA manifest probe for ${platform}/${runtime}`, retryDelays);
+  if (res.status === 404) return { ok: false, reason: `No live OTA manifest for ${platform}/${runtime} (first deploy, new platform, or runtimeVersion bump)` };
+  if (!res.ok) return { ok: false, reason: `Live OTA manifest probe returned HTTP ${res.status} for ${platform}/${runtime}` };
 
-  const manifestBytes = new Uint8Array(await manifestRes.arrayBuffer());
-  const parsed = parseJsonSafe<Record<string, unknown>>(Buffer.from(manifestBytes).toString("utf8"));
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const parsed = parseJsonSafe<Record<string, unknown>>(Buffer.from(bytes).toString("utf8"));
   if (!parsed.ok) return { ok: false, reason: `Live OTA manifest for ${platform}/${runtime} is not valid JSON` };
   const m = parsed.data, appId = platform === "android" ? m.applicationId : m.bundleIdentifier;
   if (m.runtimeVersion !== runtime || m.format !== `one-${platform}-source-v1` || appId !== projectId) {
     return { ok: false, reason: `Live OTA manifest for ${platform}/${runtime} does not match current app ID or runtime` };
   }
 
-  const sigRes = await fetchWithRetry(fetchImpl, `${base}/assets/${sha256(manifestBytes, "base64url")}.sig`, retryDelays);
-  if (sigRes.status >= 500) throw new Error(`Live OTA signature probe returned HTTP ${sigRes.status} for ${platform}/${runtime}`);
+  const sigRes = await fetchProbe(fetchImpl, `${base}/assets/${sha256(bytes, "base64url")}.sig`, `Live OTA signature probe for ${platform}/${runtime}`, retryDelays);
   if (!sigRes.ok) return { ok: false, reason: `Missing detached signature for live ${platform}/${runtime} manifest (HTTP ${sigRes.status})` };
   try {
     const key = await crypto.subtle.importKey("raw", Buffer.from(publicKey, "base64"), "Ed25519", false, ["verify"]);
-    if (!(await crypto.subtle.verify("Ed25519", key, new Uint8Array(await sigRes.arrayBuffer()), manifestBytes))) {
+    if (!(await crypto.subtle.verify("Ed25519", key, new Uint8Array(await sigRes.arrayBuffer()), bytes))) {
       return { ok: false, reason: `OTA signing key changed vs deployed ${platform}/${runtime} manifest` };
     }
   } catch { return { ok: false, reason: `Could not verify live ${platform}/${runtime} manifest signature with current OTA key` }; }
@@ -394,14 +361,11 @@ async function probeLiveManifest(opts: {
 
 async function probeMacosBaseline(siteUrl: string | undefined, fetchImpl: typeof fetch, retryDelays?: readonly number[]): Promise<{ gitCommit: string; nativeDepsHash?: string } | null> {
   if (!siteUrl) return null;
-  const res = await fetchWithRetry(fetchImpl, `${siteUrl.replace(/\/$/, "")}/updates/macos/release-meta.json`, retryDelays);
-  if (res.status === 404) return null;
-  if (res.status >= 500) throw new Error(`macOS release-meta.json probe returned HTTP ${res.status}`);
+  const res = await fetchProbe(fetchImpl, `${siteUrl.replace(/\/$/, "")}/updates/macos/release-meta.json`, "macOS release-meta.json probe", retryDelays);
   if (!res.ok) return null;
   const data = (await res.json().catch(() => null)) as { gitCommit?: unknown; nativeDepsHash?: unknown } | null;
   if (typeof data?.gitCommit !== "string" || !SHA_RE.test(data.gitCommit)) return null;
-  const nativeDepsHash = typeof data.nativeDepsHash === "string" && data.nativeDepsHash ? data.nativeDepsHash : undefined;
-  return { gitCommit: data.gitCommit, nativeDepsHash };
+  return { gitCommit: data.gitCommit, nativeDepsHash: typeof data.nativeDepsHash === "string" && data.nativeDepsHash ? data.nativeDepsHash : undefined };
 }
 
 export async function planRelease(options: PlanReleaseOptions = {}): Promise<ReleasePlan> {
@@ -409,8 +373,7 @@ export async function planRelease(options: PlanReleaseOptions = {}): Promise<Rel
   const project = options.project ?? (JSON.parse(readFileSync(join(cwd, "disposabl.json"), "utf8")) as ProjectConfig);
   const allowed = options.platforms ?? (isMacosTagRef(process.env.GITHUB_REF, process.env.GITHUB_REF_NAME) ? (["macos"] as const) : NATIVE_PLATFORMS);
   const native = NATIVE_PLATFORMS.filter((p) => allowed.includes(p) && Array.isArray(project.platforms) && project.platforms.includes(p));
-  const runtimeRaw = project.updates?.runtimeVersion;
-  const runtime = typeof runtimeRaw === "string" && RUNTIME_PATTERN.test(runtimeRaw) ? runtimeRaw : undefined;
+  const runtime = typeof project.updates?.runtimeVersion === "string" && RUNTIME_PATTERN.test(project.updates.runtimeVersion) ? project.updates.runtimeVersion : undefined;
   const decisions: PlatformDecision[] = [], nativeRequired: NativePlatform[] = [], nativeFallback: NativePlatform[] = [];
   const mobile: MobilePlatform[] = [], otaPlatforms: MobilePlatform[] = [], skipped: NativePlatform[] = [];
   const nativeDepsHashes: Partial<Record<NativePlatform, string>> = {};
@@ -422,15 +385,15 @@ export async function planRelease(options: PlanReleaseOptions = {}): Promise<Rel
   const diffCache = new Map<string, { ok: boolean; files: string[] }>(), fileCache = new Map<string, string | null>();
   const getChangedFiles = (base: string) => {
     const hit = diffCache.get(base); if (hit) return hit;
-    if (!runGit(cwd, ["cat-file", "-e", `${base}^{commit}`]).ok) { const r = { ok: false, files: [] as string[] }; diffCache.set(base, r); return r; }
-    const diff = runGit(cwd, ["-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", base, headRef]);
+    const diff = runGit(cwd, ["cat-file", "-e", `${base}^{commit}`]).ok
+      ? runGit(cwd, ["-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", base, headRef]) : { ok: false, stdout: "" };
     const r = { ok: diff.ok, files: diff.ok ? diff.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [] };
     diffCache.set(base, r); return r;
   };
   const getFileAt = (commit: string, rel: string) => {
     const key = `${commit}:${rel}`; if (fileCache.has(key)) return fileCache.get(key) ?? null;
-    const shown = runGit(cwd, ["show", `${commit}:${rel}`]); const val = shown.ok ? shown.stdout : null;
-    fileCache.set(key, val); return val;
+    const val = runGit(cwd, ["show", `${commit}:${rel}`]); const out = val.ok ? val.stdout : null;
+    fileCache.set(key, out); return out;
   };
   const readHeadFile = (rel: string) => {
     const key = `HEAD:${rel}`; if (fileCache.has(key)) return fileCache.get(key) ?? null;
@@ -456,12 +419,12 @@ export async function planRelease(options: PlanReleaseOptions = {}): Promise<Rel
       }),
     };
   };
-  const push = (d: PlatformDecision) => {
-    decisions.push(d);
-    if (d.strategy === "skip") skipped.push(d.platform);
-    else if (d.strategy === "native-only") nativeRequired.push(d.platform);
-    else if (d.strategy === "native-and-ota") { nativeRequired.push(d.platform); otaPlatforms.push(d.platform as MobilePlatform); }
-    else { otaPlatforms.push(d.platform as MobilePlatform); nativeFallback.push(d.platform); }
+  const decide = (platform: NativePlatform, strategy: PlatformStrategy, reason: string, baseCommit?: string, nativeBaseCommit?: string) => {
+    decisions.push({ platform, strategy, reason, ...(baseCommit ? { baseCommit } : {}), ...(nativeBaseCommit ? { nativeBaseCommit } : {}) });
+    if (strategy === "skip") skipped.push(platform);
+    else if (strategy === "native-only") nativeRequired.push(platform);
+    else if (strategy === "native-and-ota") { nativeRequired.push(platform); otaPlatforms.push(platform as MobilePlatform); }
+    else { otaPlatforms.push(platform as MobilePlatform); nativeFallback.push(platform); }
   };
 
   for (const platform of native) {
@@ -469,56 +432,49 @@ export async function planRelease(options: PlanReleaseOptions = {}): Promise<Rel
     const gitNativeBase = refRes.ok && SHA_RE.test(refRes.stdout.trim()) ? refRes.stdout.trim() : null;
 
     if (platform === "macos") {
-      if (options.forceNative) { push({ platform, strategy: "native-only", reason: "Native build forced via workflow_dispatch" }); continue; }
+      if (options.forceNative) { decide(platform, "native-only", "Native build forced via workflow_dispatch"); continue; }
       const macProbe = await probeMacosBaseline(options.siteUrl, fetchImpl, options.retryDelaysMs);
       const macBase = gitNativeBase ?? macProbe?.gitCommit ?? null;
-      if (!macBase) { push({ platform, strategy: "native-only", reason: "No macOS release baseline yet (first build or baseline missing)" }); continue; }
-      const baseMacHash = macProbe?.gitCommit === macBase ? macProbe.nativeDepsHash : undefined;
-      const short = macBase.slice(0, 7), res = classify("macos", macBase, macBase, baseMacHash);
-      if (!res.ok) { push({ platform, strategy: "native-only", reason: `macOS baseline commit ${short} not found in git history`, nativeBaseCommit: macBase }); continue; }
+      if (!macBase) { decide(platform, "native-only", "No macOS release baseline yet (first build or baseline missing)"); continue; }
+      const short = macBase.slice(0, 7), res = classify("macos", macBase, macBase, macProbe?.gitCommit === macBase ? macProbe.nativeDepsHash : undefined);
+      if (!res.ok) { decide(platform, "native-only", `macOS baseline commit ${short} not found in git history`, undefined, macBase); continue; }
       const macNative = [...new Set([...res.nativeTriggers, ...res.frontendTriggers.filter((f) => getFilePlatformScope(f) === "macos")])];
-      if (macNative.length) push({ platform, strategy: "native-only", reason: `macOS native/desktop changes since ${short}: ${formatTriggers(macNative)}`, baseCommit: macBase, nativeBaseCommit: macBase });
-      else if (res.frontendTriggers.length && options.includeMacosFrontend) push({ platform, strategy: "native-only", reason: `macOS dispatched/tagged build since ${short}: ${formatTriggers(res.frontendTriggers)}`, baseCommit: macBase, nativeBaseCommit: macBase });
-      else if (res.frontendTriggers.length) push({ platform, strategy: "skip", reason: "batched macOS build (shared frontend changes ship on dispatch/tag/native change)", baseCommit: macBase, nativeBaseCommit: macBase });
-      else push({ platform, strategy: "skip", reason: `No macOS or frontend changes since ${short} (backend/docs/web-only change)`, baseCommit: macBase, nativeBaseCommit: macBase });
+      if (macNative.length) decide(platform, "native-only", `macOS native/desktop changes since ${short}: ${formatTriggers(macNative)}`, macBase, macBase);
+      else if (res.frontendTriggers.length && options.includeMacosFrontend) decide(platform, "native-only", `macOS dispatched/tagged build since ${short}: ${formatTriggers(res.frontendTriggers)}`, macBase, macBase);
+      else if (res.frontendTriggers.length) decide(platform, "skip", "batched macOS build (shared frontend changes ship on dispatch/tag/native change)", macBase, macBase);
+      else decide(platform, "skip", `No macOS or frontend changes since ${short} (backend/docs/web-only change)`, macBase, macBase);
       continue;
     }
 
-    const otaSupported = Boolean(runtime) && Boolean(options.publicKey) && !(platform === "android" && !options.signAndroid);
-    if (!otaSupported) {
-      if (!options.forceNative && gitNativeBase) {
-        const res = classify(platform, gitNativeBase);
-        if (res.ok && !res.nativeTriggers.length && !res.frontendTriggers.length) {
-          push({ platform, strategy: "skip", reason: `No ${platform} native or frontend changes since ${gitNativeBase.slice(0, 7)}`, baseCommit: gitNativeBase, nativeBaseCommit: gitNativeBase });
-          continue;
-        }
+    if (!runtime || !options.publicKey || (platform === "android" && !options.signAndroid)) {
+      const res = !options.forceNative && gitNativeBase ? classify(platform, gitNativeBase) : null;
+      if (res?.ok && !res.nativeTriggers.length && !res.frontendTriggers.length) {
+        decide(platform, "skip", `No ${platform} native or frontend changes since ${gitNativeBase!.slice(0, 7)}`, gitNativeBase!, gitNativeBase!);
+      } else {
+        const reason = !runtime ? "OTA disabled (updates omitted from disposabl.json)" : platform === "android" && !options.signAndroid ? "Android release signing not configured (debug APKs cannot receive OTA)" : "OTA_SIGNING_KEY_PEM not configured";
+        decide(platform, "native-only", reason);
       }
-      const reason = !runtime ? "OTA disabled (updates omitted from disposabl.json)" : platform === "android" && !options.signAndroid ? "Android release signing not configured (debug APKs cannot receive OTA)" : "OTA_SIGNING_KEY_PEM not configured";
-      push({ platform, strategy: "native-only", reason });
       continue;
     }
 
     mobile.push(platform);
-    if (options.forceNative) { push({ platform, strategy: "native-and-ota", reason: "Native build forced via workflow_dispatch (OTA runs in parallel)" }); continue; }
-    if (!options.siteUrl) { push({ platform, strategy: "native-and-ota", reason: "Production site URL unavailable to verify live OTA baseline" }); continue; }
+    if (options.forceNative) { decide(platform, "native-and-ota", "Native build forced via workflow_dispatch (OTA runs in parallel)"); continue; }
+    if (!options.siteUrl) { decide(platform, "native-and-ota", "Production site URL unavailable to verify live OTA baseline"); continue; }
 
     const probe = await probeLiveManifest({
-      platform, runtime: runtime!, projectId: platform === "android" ? project.androidId ?? project.id : project.id,
-      siteUrl: options.siteUrl, publicKey: options.publicKey!, fetchImpl, retryDelays: options.retryDelaysMs,
+      platform, runtime, projectId: platform === "android" ? project.androidId ?? project.id : project.id,
+      siteUrl: options.siteUrl, publicKey: options.publicKey, fetchImpl, retryDelays: options.retryDelaysMs,
     });
-    if (!probe.ok) { push({ platform, strategy: "native-and-ota", reason: probe.reason }); continue; }
+    if (!probe.ok) { decide(platform, "native-and-ota", probe.reason); continue; }
 
-    const otaBaseCommit = probe.baseCommit, nativeBaseCommit = gitNativeBase ?? otaBaseCommit;
-    const reuseProbeHash = nativeBaseCommit === otaBaseCommit || (() => {
-      const nVer = extractKitLockVersion(getFileAt(nativeBaseCommit, "bun.lock"));
-      const oVer = extractKitLockVersion(getFileAt(otaBaseCommit, "bun.lock"));
-      return Boolean(nVer && !nVer.startsWith("workspace:") && nVer === oVer);
-    })();
-    const res = classify(platform, nativeBaseCommit, otaBaseCommit, reuseProbeHash ? probe.nativeDepsHash : undefined);
-    if (!res.ok) push({ platform, strategy: "native-and-ota", reason: `Deployed commit ${res.missing.slice(0, 7)} not found in git history`, baseCommit: otaBaseCommit, nativeBaseCommit });
-    else if (res.nativeTriggers.length) push({ platform, strategy: "native-and-ota", reason: `Native changes since ${nativeBaseCommit.slice(0, 7)}: ${formatTriggers(res.nativeTriggers)} (OTA runs in parallel)`, baseCommit: otaBaseCommit, nativeBaseCommit });
-    else if (!res.frontendTriggers.length) push({ platform, strategy: "skip", reason: `No ${platform} native or frontend changes since ${otaBaseCommit.slice(0, 7)} (backend/docs/web-only change)`, baseCommit: otaBaseCommit, nativeBaseCommit });
-    else push({ platform, strategy: "ota-only", reason: `Frontend changes since ${otaBaseCommit.slice(0, 7)}: ${formatTriggers(res.frontendTriggers)} (skip native)`, baseCommit: otaBaseCommit, nativeBaseCommit });
+    const otaBase = probe.baseCommit, nativeBase = gitNativeBase ?? otaBase;
+    const nVer = nativeBase !== otaBase ? extractKitLockVersion(getFileAt(nativeBase, "bun.lock")) : null;
+    const reuseHash = nativeBase === otaBase || Boolean(nVer && !nVer.startsWith("workspace:") && nVer === extractKitLockVersion(getFileAt(otaBase, "bun.lock")));
+    const res = classify(platform, nativeBase, otaBase, reuseHash ? probe.nativeDepsHash : undefined);
+    if (!res.ok) decide(platform, "native-and-ota", `Deployed commit ${res.missing.slice(0, 7)} not found in git history`, otaBase, nativeBase);
+    else if (res.nativeTriggers.length) decide(platform, "native-and-ota", `Native changes since ${nativeBase.slice(0, 7)}: ${formatTriggers(res.nativeTriggers)} (OTA runs in parallel)`, otaBase, nativeBase);
+    else if (!res.frontendTriggers.length) decide(platform, "skip", `No ${platform} native or frontend changes since ${otaBase.slice(0, 7)} (backend/docs/web-only change)`, otaBase, nativeBase);
+    else decide(platform, "ota-only", `Frontend changes since ${otaBase.slice(0, 7)}: ${formatTriggers(res.frontendTriggers)} (skip native)`, otaBase, nativeBase);
   }
 
   return { native, nativeRequired, nativeFallback, mobile, otaPlatforms, otaFirst: otaPlatforms, otaPostNative: [], skipped, runtime: mobile.length ? runtime : undefined, nativeDepsHashes, decisions };
@@ -535,15 +491,14 @@ export const formatGithubOutputs = (plan: ReleasePlan, extra: Record<string, str
   `native=${JSON.stringify(plan.native)}`, `mobile=${plan.mobile.join(" ")}`, `runtime=${plan.runtime ?? ""}`,
   `native_required=${JSON.stringify(plan.nativeRequired)}`, `native_fallback=${JSON.stringify(plan.nativeFallback)}`,
   `ota_platforms=${plan.otaPlatforms.join(" ")}`, `ota_first=${plan.otaPlatforms.join(" ")}`, "ota_post_native=",
-  `android_native_deps_hash=${plan.nativeDepsHashes?.android ?? ""}`, `ios_native_deps_hash=${plan.nativeDepsHashes?.ios ?? ""}`, `macos_native_deps_hash=${plan.nativeDepsHashes?.macos ?? ""}`,
+  ...NATIVE_PLATFORMS.map((p) => `${p}_native_deps_hash=${plan.nativeDepsHashes?.[p] ?? ""}`),
 ].join("\n") + "\n";
 
 if (import.meta.main) {
   const cwd = process.cwd(), deployKey = process.env.CONVEX_DEPLOY_KEY?.trim() || "";
   let convexUrl = process.env.CONVEX_URL?.trim() || "", siteUrl = process.env.CONVEX_SITE_URL?.trim() || "", hasProd = Boolean(siteUrl);
   if (deployKey) {
-    const m = /^prod:([a-z0-9-]+)\|[^\s|]+$/.exec(deployKey);
-    const isDisposablProd = process.env.GITHUB_REPOSITORY === "disposabl-dev/disposabl";
+    const m = /^prod:([a-z0-9-]+)\|[^\s|]+$/.exec(deployKey), isDisposablProd = process.env.GITHUB_REPOSITORY === "disposabl-dev/disposabl";
     if (!m || (!isDisposablProd && deployKey.startsWith("prod:patient-giraffe-483|"))) { console.error("::error::Use this app's own Convex production key"); process.exit(1); }
     hasProd = true; convexUrl ||= `https://${m[1]}.convex.cloud`;
     siteUrl ||= isDisposablProd && m[1] === "patient-giraffe-483" ? "https://www.disposabl.dev" : `https://${m[1]}.convex.site`;
@@ -559,20 +514,20 @@ if (import.meta.main) {
   const { targets } = resolveApp({ ...project, updates: project.updates ? { runtimeVersion: project.updates.runtimeVersion ?? "" } : undefined });
   const nativeTargets = targets.filter((p): p is NativePlatform => p !== "web" && (!isMacosTag || p === "macos"));
   const baseExtra = { has_prod: hasProd ? "true" : "", convex_url: convexUrl, site_url: siteUrl, public_key: publicKey };
-  if (!hasProd || !nativeTargets.length) {
-    const empty: ReleasePlan = { native: nativeTargets, nativeRequired: [], nativeFallback: [], mobile: [], otaPlatforms: [], otaFirst: [], otaPostNative: [], skipped: [], decisions: [] };
-    const out = formatGithubOutputs(empty, baseExtra);
+  const emit = (plan: ReleasePlan) => {
+    const out = formatGithubOutputs(plan, baseExtra);
     if (process.env.GITHUB_OUTPUT) appendGithubOutput(process.env.GITHUB_OUTPUT, out.trimEnd().split("\n")); else process.stdout.write(out);
+  };
+  if (!hasProd || !nativeTargets.length) {
+    emit({ native: nativeTargets, nativeRequired: [], nativeFallback: [], mobile: [], otaPlatforms: [], otaFirst: [], otaPostNative: [], skipped: [], decisions: [] });
     process.exit(0);
   }
   const plan = await planRelease({
     cwd, project, siteUrl, publicKey: publicKey || undefined, signAndroid: process.env.SIGN_ANDROID === "true",
-    forceNative: process.env.FORCE_NATIVE === "true",
-    platforms: isMacosTag ? ["macos"] : undefined,
+    forceNative: process.env.FORCE_NATIVE === "true", platforms: isMacosTag ? ["macos"] : undefined,
     includeMacosFrontend: process.env.FORCE_MACOS_FRONTEND === "true" || process.env.INCLUDE_MACOS_FRONTEND === "true" || process.env.GITHUB_EVENT_NAME === "schedule" || isMacosTag,
   });
-  const outputs = formatGithubOutputs(plan, baseExtra);
-  if (process.env.GITHUB_OUTPUT) appendGithubOutput(process.env.GITHUB_OUTPUT, outputs.trimEnd().split("\n")); else process.stdout.write(outputs);
+  emit(plan);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatStepSummary(plan));
   for (const d of plan.decisions) console.log(`[${d.platform}] ${d.strategy}: ${d.reason}`);
 }

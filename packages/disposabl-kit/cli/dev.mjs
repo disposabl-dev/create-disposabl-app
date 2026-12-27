@@ -9,7 +9,7 @@ export function runCliDev(entryUrlOrDir) {
   const backendDir = resolve(cliDir, "../backend"), specPath = join(backendDir, "platforms.generated.json");
   if (!existsSync(specPath) && spawnSync("bun", ["run", "--cwd", backendDir, "generate:platforms"], { stdio: "inherit" }).status !== 0) throw new Error("Failed to generate platforms.generated.json from packages/backend.");
   const read = () => { try { return normalizeManifest(JSON.parse(readFileSync(specPath, "utf8"))); } catch { return null; } };
-  const linked = process.env.CI !== "1" && process.env.CI !== "true" && spawnSync("bun", ["link"], { cwd: cliDir, stdio: "ignore" }).status === 0;
+  const linked = !["1", "true"].includes(process.env.CI) && spawnSync("bun", ["link"], { cwd: cliDir, stdio: "ignore" }).status === 0;
   const init = read();
   if (init) console.log(`[cli] ${init.bin} ready (${init.operations?.length ?? 0} operations) — run \`${linked ? "" : "bunx "}${init.bin} --help\``);
   let last = existsSync(specPath) ? readFileSync(specPath, "utf8") : "";

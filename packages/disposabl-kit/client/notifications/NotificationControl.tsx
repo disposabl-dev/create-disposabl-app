@@ -9,44 +9,24 @@ import { installation, transport, type PushTransport } from './push'
 
 export { buildNotificationsApi, installation, transport, type NotificationsApi, type PushTransport }
 
-type NotificationsProps = {
-  api: NotificationsApi
-  environment?: 'sandbox' | 'production'
-}
+type NotificationsProps = { api: NotificationsApi; environment?: 'sandbox' | 'production' }
 
 function usePush(api: NotificationsApi, environment: 'sandbox' | 'production', onRemoved?: () => void) {
-  const { webKey, register, unregister } = api
-  const client = useConvex()
-  const [id, setId] = useState('')
-  const [error, setError] = useState('')
-  const onRemovedRef = useRef(onRemoved)
+  const { webKey, register, unregister } = api, client = useConvex()
+  const [id, setId] = useState(''), [error, setError] = useState(''), onRemovedRef = useRef(onRemoved)
   onRemovedRef.current = onRemoved
   const report = useCallback((e: unknown) => setError(e instanceof Error ? e.message : 'Could not update notifications.'), [])
-
-  useEffect(() => {
-    if (client) void installation().then(setId, report)
-  }, [client, report])
-
-  const push = useMemo(
-    () =>
-      transport(
-        {
-          key: () => client.action(webKey, {}),
-          save: async (endpoint, refreshOnly) => { await client.mutation(register, { installation: id, endpoint, refreshOnly }) },
-          remove: async () => { await client.mutation(unregister, { installation: id }); onRemovedRef.current?.() },
-        },
-        environment,
-      ),
-    [id, client, webKey, register, unregister, environment],
-  )
+  useEffect(() => { if (client) void installation().then(setId, report) }, [client, report])
+  const push = useMemo(() => transport({
+    key: () => client.action(webKey, {}),
+    save: async (endpoint, refreshOnly) => { await client.mutation(register, { installation: id, endpoint, refreshOnly }) },
+    remove: async () => { await client.mutation(unregister, { installation: id }); onRemovedRef.current?.() },
+  }, environment), [id, client, webKey, register, unregister, environment])
   return { client, id, push, report, error, setError }
 }
 
 function ConnectedNotificationListener({ api, environment = 'sandbox' }: NotificationsProps) {
-  const { markRead, confirmDelivery } = api
-  const { client, id, push } = usePush(api, environment)
-  const router = useRouter()
-
+  const { markRead, confirmDelivery } = api, { client, id, push } = usePush(api, environment), router = useRouter()
   useEffect(() => {
     if (!client || !id) return
     const warn = () => console.warn('Could not sync notification state.')
@@ -54,11 +34,8 @@ function ConnectedNotificationListener({ api, environment = 'sandbox' }: Notific
       (notificationId, path, action, deliveryId) => {
         if (typeof notificationId === 'string') {
           void client.mutation(markRead, {
-            installation: id,
-            notificationId: notificationId as GenericId<'notifications'>,
-            opened: true,
-            ...(typeof deliveryId === 'string' && deliveryId ? { deliveryId } : {}),
-            ...(action ? { actionId: action.slice(0, 64) } : {}),
+            installation: id, notificationId: notificationId as GenericId<'notifications'>, opened: true,
+            ...(typeof deliveryId === 'string' && deliveryId ? { deliveryId } : {}), ...(action ? { actionId: action.slice(0, 64) } : {}),
           }).catch(warn)
         }
         if (path) router.push(path)
@@ -66,83 +43,55 @@ function ConnectedNotificationListener({ api, environment = 'sandbox' }: Notific
       warn,
       (notificationId, deliveryId) => {
         if (typeof notificationId === 'string') {
-          void client.mutation(confirmDelivery, {
-            installation: id,
-            notificationId: notificationId as GenericId<'notifications'>,
-            ...(typeof deliveryId === 'string' && deliveryId ? { deliveryId } : {}),
-          }).catch(warn)
+          void client.mutation(confirmDelivery, { installation: id, notificationId: notificationId as GenericId<'notifications'>, ...(typeof deliveryId === 'string' && deliveryId ? { deliveryId } : {}) }).catch(warn)
         }
       },
     )
   }, [client, id, push, router, markRead, confirmDelivery])
-
   return null
 }
 
-function AuthGatedNotificationListener(props: NotificationsProps) {
-  const { isLoading } = useConvexAuth()
-  return isLoading ? null : <ConnectedNotificationListener {...props} />
-}
+function AuthGatedNotificationListener(props: NotificationsProps) { return useConvexAuth().isLoading ? null : <ConnectedNotificationListener {...props} /> }
 
 export function NotificationListener(props: NotificationsProps) {
-  const connected = useConvexAvailable()
-  const { authenticationEnabled } = useAuthClientConfig()
+  const connected = useConvexAvailable(), { authenticationEnabled } = useAuthClientConfig()
   if (!connected) return null
   return authenticationEnabled ? <AuthGatedNotificationListener {...props} /> : <ConnectedNotificationListener {...props} />
 }
 
 function ConnectedNotificationControl({ api, environment = 'sandbox', signedIn }: NotificationsProps & { signedIn: boolean }) {
-  const { registered } = api
-  const removedRef = useRef(false)
+  const { registered } = api, removedRef = useRef(false)
   const { client, id, push, report, error, setError } = usePush(api, environment, () => { removedRef.current = true })
-  const [enabled, setEnabled] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const seqRef = useRef(0)
+  const [enabled, setEnabled] = useState(false), [busy, setBusy] = useState(false), seqRef = useRef(0)
 
   useEffect(() => {
     if (!client || !id) return
-    const seq = ++seqRef.current
-    const isCurrent = () => seqRef.current === seq
-    setBusy(true)
-    setError('')
-    void client
-      .query(registered, { installation: id })
-      .then(async (active) => {
+    const seq = ++seqRef.current, isCurrent = () => seqRef.current === seq
+    setBusy(true); setError('')
+    void client.query(registered, { installation: id }).then(async (active) => {
+      if (!isCurrent()) return
+      setEnabled(active)
+      if (!active) return
+      removedRef.current = false
+      try { await push.enable(false) } catch (e) {
         if (!isCurrent()) return
-        setEnabled(active)
-        if (!active) return
-        removedRef.current = false
-        try { await push.enable(false) } catch (e) {
-          if (!isCurrent()) return
-          const stillActive = removedRef.current ? false : await client.query(registered, { installation: id }).catch(() => true)
-          if (isCurrent()) { setEnabled(stillActive); report(e) }
-        }
-      })
-      .catch((e) => { if (isCurrent()) report(e) })
-      .finally(() => { if (isCurrent()) setBusy(false) })
+        const stillActive = removedRef.current ? false : await client.query(registered, { installation: id }).catch(() => true)
+        if (isCurrent()) { setEnabled(stillActive); report(e) }
+      }
+    }).catch((e) => { if (isCurrent()) report(e) }).finally(() => { if (isCurrent()) setBusy(false) })
     return () => { seqRef.current++ }
   }, [push, id, signedIn, client, registered, report, setError])
 
   const toggle = async () => {
     const seq = ++seqRef.current
-    setBusy(true)
-    setError('')
-    try {
-      if (enabled) await push.disable()
-      else await push.enable(true)
-      if (seqRef.current === seq) setEnabled(!enabled)
-    } catch (e) {
-      if (seqRef.current === seq) report(e)
-    } finally {
-      if (seqRef.current === seq) setBusy(false)
-    }
+    setBusy(true); setError('')
+    try { if (enabled) await push.disable(); else await push.enable(true); if (seqRef.current === seq) setEnabled(!enabled) }
+    catch (e) { if (seqRef.current === seq) report(e) } finally { if (seqRef.current === seq) setBusy(false) }
   }
 
   return (
     <div className="flex max-w-xs flex-col items-center gap-2">
-      <Button className="min-h-12" variant="outline" disabled={!id || busy} onClick={() => void toggle()}>
-        {busy ? 'Updating…' : enabled ? 'Turn off notifications' : 'Enable notifications'}
-      </Button>
+      <Button className="min-h-12" variant="outline" disabled={!id || busy} onClick={() => void toggle()}>{busy ? 'Updating…' : enabled ? 'Turn off notifications' : 'Enable notifications'}</Button>
       {error && <span role="alert" className="text-sm text-destructive">{error}</span>}
     </div>
   )

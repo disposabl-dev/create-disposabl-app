@@ -6,11 +6,11 @@ const MD_EXTENSIONS = new Set([".md", ".mdx"]);
 export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 export const stripQuotes = (v: string): string => v.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+export const strMeta = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? stripQuotes(v) : undefined);
 
 export function isValidIsoDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [y, m, d] = value.split("-").map(Number) as [number, number, number];
-  const dt = new Date(Date.UTC(y, m - 1, d));
+  const [y, m, d] = value.split("-").map(Number) as [number, number, number], dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
@@ -27,9 +27,7 @@ export const slugifyHeading = (text: string): string =>
   text.toLowerCase().replace(/[`*_~[\]()]/g, "").replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-");
 
 export function splitFrontmatter(source: string): { meta: Record<string, unknown>; body: string } {
-  const text = source.replace(/\r\n/g, "\n");
-  if (!text.startsWith("---\n")) return { meta: {}, body: text };
-  const end = text.indexOf("\n---", 4);
+  const text = source.replace(/\r\n/g, "\n"), end = text.startsWith("---\n") ? text.indexOf("\n---", 4) : -1;
   if (end < 0) return { meta: {}, body: text };
   const meta: Record<string, unknown> = {};
   try {
@@ -37,7 +35,7 @@ export function splitFrontmatter(source: string): { meta: Record<string, unknown
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
         meta[k.trim().toLowerCase()] = Array.isArray(v)
-          ? v.map((item) => (typeof item === "string" ? stripQuotes(item) : item))
+          ? v.map((i) => (typeof i === "string" ? stripQuotes(i) : i))
           : v instanceof Date ? v.toISOString().slice(0, 10) : v;
       }
     }
@@ -52,9 +50,18 @@ export const isHiddenFrontmatter = (meta: Record<string, unknown>): boolean =>
 export const extractFirstHeading = (body: string): string | undefined => /^#\s+(.+)$/m.exec(body)?.[1]!.trim();
 
 export function stripLeadingH1(body: string, title: string): string {
-  const trimmed = body.trimStart();
-  const match = /^#\s+(.+)\n+/.exec(trimmed);
+  const trimmed = body.trimStart(), match = /^#\s+(.+)\n+/.exec(trimmed);
   return match && match[1]!.trim().toLowerCase() === title.trim().toLowerCase() ? trimmed.slice(match[0].length) : body;
+}
+
+export function formatContentMarkdown(opts: { title: string; metaLine?: string; description?: string; body: string; source: string }): string {
+  const lines = [`# ${opts.title}`];
+  if (opts.metaLine) lines.push("", `*${opts.metaLine}*`);
+  if (opts.description) lines.push("", `> ${opts.description}`);
+  const cleanBody = stripLeadingH1(opts.body, opts.title).trim();
+  if (cleanBody) lines.push("", cleanBody);
+  lines.push("", "---", `Source: ${opts.source}`);
+  return lines.join("\n").trimEnd() + "\n";
 }
 
 export function extractHeadings(body: string): Array<{ depth: number; title: string; id: string }> {
@@ -63,12 +70,9 @@ export function extractHeadings(body: string): Array<{ depth: number; title: str
   for (const rawLine of body.split("\n")) {
     const line = rawLine.trim();
     if (line.startsWith("```") || line.startsWith("~~~")) { inFence = !inFence; continue; }
-    if (inFence) continue;
-    const m = /^(#{2,4})\s+(.+)$/.exec(line);
+    const m = !inFence ? /^(#{2,4})\s+(.+)$/.exec(line) : null;
     if (!m) continue;
-    const title = m[2]!.replace(/\s+#+\s*$/, "").trim();
-    const baseId = slugifyHeading(title) || "section";
-    const count = seen.get(baseId) ?? 0;
+    const title = m[2]!.replace(/\s+#+\s*$/, "").trim(), baseId = slugifyHeading(title) || "section", count = seen.get(baseId) ?? 0;
     seen.set(baseId, count + 1);
     headings.push({ depth: m[1]!.length, title, id: count === 0 ? baseId : `${baseId}-${count}` });
   }

@@ -5,53 +5,32 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { env, internalAction, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { uploadResult } from "./schema";
 
-const hour = 60 * 60 * 1000;
-const s3TimeoutMs = 15_000;
-const maxDispositionLength = 512;
-const uploadTag = "; disposabl-upload=";
+const hour = 60 * 60 * 1000, uploadTag = "; disposabl-upload=";
 const job = { fileId: v.id("files"), state: v.union(v.literal("pending"), v.literal("deleting")) };
+const s3Fetch = (client: AwsClient, url: URL, method: "HEAD" | "DELETE") => client.fetch(url, { method, redirect: "error", signal: AbortSignal.timeout(15_000) });
+const hasControlChars = (value: string) => [...value].some((ch) => { const c = ch.charCodeAt(0); return c <= 0x1f || c === 0x7f; });
 
-const s3Fetch = (client: AwsClient, url: URL, method: "HEAD" | "DELETE") =>
-  client.fetch(url, { method, redirect: "error", signal: AbortSignal.timeout(s3TimeoutMs) });
-
-function hasControlChars(value: string) {
-  for (let i = 0; i < value.length; i++) { const c = value.charCodeAt(i); if (c <= 0x1f || c === 0x7f) return true; }
-  return false;
-}
-
-type BucketTarget = {
-  url: string; client: AwsClient; versioned: boolean;
-  key: (userId: string, fileId: string) => URL;
-  sign: (userId: string, fileId: string, contentType?: string, disposition?: string) => Promise<string>;
-};
+type BucketTarget = { url: string; client: AwsClient; versioned: boolean; key: (userId: string, fileId: string) => URL; sign: (userId: string, fileId: string, contentType?: string, disposition?: string) => Promise<string> };
 const bucketCache = new Map<string, BucketTarget>();
 
 function bucket(original?: string): BucketTarget | undefined {
   for (const prefix of ["B2", "R2"] as const) {
-    const name = env[`${prefix}_BUCKET`]?.trim(), endpoint = env[`${prefix}_ENDPOINT`]?.trim();
-    const accessKeyId = env[`${prefix}_ACCESS_KEY_ID`]?.trim(), secretAccessKey = env[`${prefix}_SECRET_ACCESS_KEY`]?.trim();
+    const name = env[`${prefix}_BUCKET`]?.trim(), endpoint = env[`${prefix}_ENDPOINT`]?.trim(), accessKeyId = env[`${prefix}_ACCESS_KEY_ID`]?.trim(), secretAccessKey = env[`${prefix}_SECRET_ACCESS_KEY`]?.trim();
     if (!name || !endpoint || !accessKeyId || !secretAccessKey) continue;
     if (!URL.canParse(endpoint)) throw new ConvexError(`Invalid ${prefix} endpoint`);
     const host = new URL(endpoint), url = `${host.origin}/${encodeURIComponent(name)}`;
     if (original && original !== url) continue;
     const region = /^s3\.([a-z0-9-]+)\.backblazeb2\.com$/.exec(host.hostname)?.[1];
     if (host.protocol !== "https:" || (prefix === "B2" && !region)) throw new ConvexError(`Invalid ${prefix} endpoint`);
-    const cacheKey = `${url}|${region ?? "auto"}|${accessKeyId}|${secretAccessKey}`;
-    const cached = bucketCache.get(cacheKey);
+    const cacheKey = `${url}|${region ?? "auto"}|${accessKeyId}|${secretAccessKey}`, cached = bucketCache.get(cacheKey);
     if (cached) return cached;
-
     const client = new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: region ?? "auto", retries: 2 });
-    const key = (userId: string, fileId: string) =>
-      new URL(`${url}/files/${encodeURIComponent(userId).replaceAll(".", "%2E").replaceAll("%", "%25")}/${fileId}`);
+    const key = (userId: string, fileId: string) => new URL(`${url}/files/${encodeURIComponent(userId).replaceAll(".", "%2E").replaceAll("%", "%25")}/${fileId}`);
     const sign = async (userId: string, fileId: string, contentType?: string, disposition?: string) => {
       const method = contentType ? "PUT" : "GET", object = key(userId, fileId);
       object.searchParams.set("X-Amz-Expires", method === "PUT" ? "3600" : "300");
       if (method === "GET" && disposition) object.searchParams.set("response-content-disposition", disposition);
-      return (await client.sign(object, {
-        method,
-        headers: contentType ? { "Content-Type": contentType, ...(disposition && { "Content-Disposition": disposition }) } : undefined,
-        aws: { signQuery: true, allHeaders: true },
-      })).url;
+      return (await client.sign(object, { method, headers: contentType ? { "Content-Type": contentType, ...(disposition && { "Content-Disposition": disposition }) } : undefined, aws: { signQuery: true, allHeaders: true } })).url;
     };
     const target: BucketTarget = { url, client, key, sign, versioned: !!region };
     bucketCache.set(cacheKey, target);
@@ -61,31 +40,22 @@ function bucket(original?: string): BucketTarget | undefined {
 }
 
 export const generateUploadUrl = mutation({
-  args: { userId: v.string(), contentType: v.optional(v.string()), disposition: v.optional(v.string()) },
-  returns: uploadResult,
+  args: { userId: v.string(), contentType: v.optional(v.string()), disposition: v.optional(v.string()) }, returns: uploadResult,
   handler: async (ctx, { userId, contentType: type, disposition: rawDisposition }) => {
     const contentType = type?.split(";", 1)[0].trim().toLowerCase() || "application/octet-stream";
     if (contentType.length > 255 || !/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(contentType)) throw new ConvexError("Invalid content type");
-    if (rawDisposition !== undefined && hasControlChars(rawDisposition)) throw new ConvexError("Invalid content disposition");
     const disposition = rawDisposition?.trim() || undefined;
-    if (disposition && disposition.length > maxDispositionLength) throw new ConvexError("Invalid content disposition");
+    if ((rawDisposition !== undefined && hasControlChars(rawDisposition)) || (disposition && disposition.length > 512)) throw new ConvexError("Invalid content disposition");
     const target = bucket(), uploadKey = target ? undefined : crypto.randomUUID();
-    const fileId = await ctx.db.insert("files", {
-      userId, bucket: target?.url, contentType: target ? contentType : undefined,
-      ...(disposition ? { disposition } : {}), uploadKey, state: "pending", cleanupAt: Date.now() + (target ? 2 : 24) * hour,
-    });
-    if (target) return { fileId, url: await target.sign(userId, fileId, contentType, disposition), method: "PUT" as const, contentType };
-    return { fileId, url: await ctx.storage.generateUploadUrl(), method: "POST" as const, contentType: contentType + uploadTag + uploadKey };
+    const fileId = await ctx.db.insert("files", { userId, bucket: target?.url, contentType: target ? contentType : undefined, ...(disposition ? { disposition } : {}), uploadKey, state: "pending", cleanupAt: Date.now() + (target ? 2 : 24) * hour });
+    return target
+      ? { fileId, url: await target.sign(userId, fileId, contentType, disposition), method: "PUT" as const, contentType }
+      : { fileId, url: await ctx.storage.generateUploadUrl(), method: "POST" as const, contentType: contentType + uploadTag + uploadKey };
   },
 });
 
-export function readUploadKey(contentType?: string) {
-  const parts = contentType?.split(uploadTag);
-  return parts?.length === 2 ? parts[1] : undefined;
-}
-
-export const saveBlob = (ctx: MutationCtx, fileId: Id<"files">, storageId: Id<"_storage">) =>
-  ctx.db.patch("files", fileId, { storageId, uploadKey: undefined, state: "ready", cleanupAt: undefined });
+export const readUploadKey = (contentType?: string) => { const parts = contentType?.split(uploadTag); return parts?.length === 2 ? parts[1] : undefined; };
+export const saveBlob = (ctx: MutationCtx, fileId: Id<"files">, storageId: Id<"_storage">) => ctx.db.patch("files", fileId, { storageId, uploadKey: undefined, state: "ready", cleanupAt: undefined });
 
 async function attachBlob(ctx: MutationCtx, file: Doc<"files">, rawId: string) {
   const storageId = ctx.db.system.normalizeId("_storage", rawId);
@@ -100,8 +70,7 @@ async function attachBlob(ctx: MutationCtx, file: Doc<"files">, rawId: string) {
 }
 
 async function ownedFile(ctx: QueryCtx, userId: string, fileId: string) {
-  const id = ctx.db.normalizeId("files", fileId);
-  const file = id && (await ctx.db.get("files", id));
+  const id = ctx.db.normalizeId("files", fileId), file = id && (await ctx.db.get("files", id));
   if (!file || file.userId !== userId || file.state === "deleting") throw new ConvexError("File not found");
   return file;
 }
@@ -115,27 +84,14 @@ async function downloadUrl(ctx: QueryCtx, file: Doc<"files">, storageId = file.s
 
 export const getFile = mutation({
   args: { fileId: v.string(), userId: v.string(), storageId: v.optional(v.string()) }, returns: v.string(),
-  handler: async (ctx, { fileId, userId, storageId }) => {
-    const file = await ownedFile(ctx, userId, fileId);
-    return downloadUrl(ctx, file, storageId === undefined ? file.storageId : await attachBlob(ctx, file, storageId));
-  },
+  handler: async (ctx, { fileId, userId, storageId }) => { const file = await ownedFile(ctx, userId, fileId); return downloadUrl(ctx, file, storageId === undefined ? file.storageId : await attachBlob(ctx, file, storageId)); },
 });
-
-export const getFileUrl = query({
-  args: { fileId: v.string(), userId: v.string() }, returns: v.string(),
-  handler: async (ctx, { fileId, userId }) => downloadUrl(ctx, await ownedFile(ctx, userId, fileId)),
-});
-
+export const getFileUrl = query({ args: { fileId: v.string(), userId: v.string() }, returns: v.string(), handler: async (ctx, { fileId, userId }) => downloadUrl(ctx, await ownedFile(ctx, userId, fileId)) });
 export const fileInfo = query({
-  args: { fileId: v.string(), userId: v.string() },
-  returns: v.object({ url: v.string(), contentType: v.string(), size: v.optional(v.number()) }),
+  args: { fileId: v.string(), userId: v.string() }, returns: v.object({ url: v.string(), contentType: v.string(), size: v.optional(v.number()) }),
   handler: async (ctx, { fileId, userId }) => {
-    const file = await ownedFile(ctx, userId, fileId);
-    const blob = file.storageId && (await ctx.db.system.get("_storage", file.storageId));
-    return {
-      url: await downloadUrl(ctx, file), size: blob?.size,
-      contentType: (blob?.contentType ?? file.contentType)?.split(";", 1)[0].trim().toLowerCase() || "application/octet-stream",
-    };
+    const file = await ownedFile(ctx, userId, fileId), blob = file.storageId && (await ctx.db.system.get("_storage", file.storageId));
+    return { url: await downloadUrl(ctx, file), size: blob?.size, contentType: (blob?.contentType ?? file.contentType)?.split(";", 1)[0].trim().toLowerCase() || "application/octet-stream" };
   },
 });
 
@@ -157,10 +113,7 @@ async function deletePage(ctx: MutationCtx, { userId, cursor }: { userId: string
 export const deleteFiles = mutation({
   args: { userId: v.string(), fileIds: v.array(v.string()) }, returns: v.number(),
   handler: async (ctx, { userId, fileIds }) => {
-    const docs = await Promise.all([...new Set(fileIds)].map(async (rawId) => {
-      const id = ctx.db.normalizeId("files", rawId);
-      return id ? ctx.db.get("files", id) : null;
-    }));
+    const docs = await Promise.all([...new Set(fileIds)].map(async (rawId) => { const id = ctx.db.normalizeId("files", rawId); return id ? ctx.db.get("files", id) : null; }));
     const owned = docs.filter((f): f is Doc<"files"> => Boolean(f && f.userId === userId && f.state !== "deleting"));
     await Promise.all(owned.map((f) => cleanup(ctx, f, "deleting")));
     return owned.length;
@@ -183,8 +136,7 @@ export const reconcile = internalAction({
     for (let remaining = 20; remaining > 0; remaining--) {
       const key = target.key(userId, fileId);
       if (versioned) {
-        const head = await s3Fetch(client, key, "HEAD");
-        const marker = head.status === 404 && head.headers.get("x-amz-delete-marker") === "true";
+        const head = await s3Fetch(client, key, "HEAD"), marker = head.status === 404 && head.headers.get("x-amz-delete-marker") === "true";
         if (head.status === 404 && !marker) break;
         const version = head.headers.get("x-amz-version-id");
         if ((!head.ok && !marker) || !version) throw new Error("Cannot identify B2 version");

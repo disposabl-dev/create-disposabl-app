@@ -15,46 +15,32 @@ export function paymentErrorMessage(error: unknown, fallback: string): string {
 }
 
 export type PaymentsSession = {
-  status: PaymentStatus | undefined; offers: Record<string, Offer> | undefined; offersLoading: boolean;
-  offersFailed: boolean; busy: boolean; pendingProductId: string | null; platformMode: Store | 'web';
-  notice: string; failed: boolean; storeEnabled: boolean;
-  refresh: () => Promise<PaymentStatus | undefined>; reloadOffers: () => Promise<Record<string, Offer>>;
-  buy: (product: Product) => Promise<void>; restore: () => Promise<void>; manage: () => Promise<void>; clearNotice: () => void;
+  status: PaymentStatus | undefined; offers: Record<string, Offer> | undefined; offersLoading: boolean; offersFailed: boolean
+  busy: boolean; pendingProductId: string | null; platformMode: Store | 'web'; notice: string; failed: boolean; storeEnabled: boolean
+  refresh: () => Promise<PaymentStatus | undefined>; reloadOffers: () => Promise<Record<string, Offer>>
+  buy: (product: Product) => Promise<void>; restore: () => Promise<void>; manage: () => Promise<void>; clearNotice: () => void
 }
 
 const PaymentsSessionContext = createContext<PaymentsSession | null>(null)
-
 const wrapEvents = (events: StoreEvents, onSettle: () => void): StoreEvents => ({
-  deliver: (r) => { onSettle(); return events.deliver(r) },
-  restoreRequired: () => { onSettle(); events.restoreRequired() },
-  pending: () => { onSettle(); events.pending() },
-  cancel: () => { onSettle(); events.cancel() },
-  fail: (e) => { onSettle(); events.fail(e) },
+  deliver: (r) => { onSettle(); return events.deliver(r) }, restoreRequired: () => { onSettle(); events.restoreRequired() },
+  pending: () => { onSettle(); events.pending() }, cancel: () => { onSettle(); events.cancel() }, fail: (e) => { onSettle(); events.fail(e) },
 })
 
-export function usePayments({ api, catalog: _catalog, store, enabled = true }: {
-  api: PaymentsApi; catalog: PaymentsCatalog; store?: NativeStore; enabled?: boolean
-}): PaymentsSession {
+export function usePayments({ api, catalog: _catalog, store, enabled = true }: { api: PaymentsApi; catalog: PaymentsCatalog; store?: NativeStore; enabled?: boolean }): PaymentsSession {
   const current = useAction(api.current), open = useAction(api.open), prepare = useAction(api.prepare), sync = useAction(api.sync)
   const [status, setStatus] = useState<PaymentStatus>(), [offers, setOffers] = useState<Record<string, Offer>>()
   const [offersLoading, setOffersLoading] = useState(false), [offersFailed, setOffersFailed] = useState(false)
   const [opBusy, setOpBusy] = useState(false), [awaitingStore, setAwaitingStore] = useState(false)
-  const [pendingProductId, setPendingProductId] = useState<string | null>(null)
-  const [notice, setNotice] = useState(''), [failed, setFailed] = useState(false)
-
+  const [pendingProductId, setPendingProductId] = useState<string | null>(null), [notice, setNotice] = useState(''), [failed, setFailed] = useState(false)
   const opActiveRef = useRef(false), awaitingStoreRef = useRef(false), offersLoadIdRef = useRef(0)
-  const busy = opBusy || awaitingStore, platformMode: Store | 'web' = store ? store.id : 'web'
-  const storeEnabled = Boolean(enabled && store && status?.[store.id])
+  const busy = opBusy || awaitingStore, platformMode: Store | 'web' = store ? store.id : 'web', storeEnabled = Boolean(enabled && store && status?.[store.id])
 
   const startOp = useCallback((productId: string | null = null) => {
     if (opActiveRef.current || awaitingStoreRef.current) return false
-    opActiveRef.current = true; setOpBusy(true); setPendingProductId(productId)
-    return true
+    opActiveRef.current = true; setOpBusy(true); setPendingProductId(productId); return true
   }, [])
-  const finishOp = useCallback(() => {
-    opActiveRef.current = false; setOpBusy(false)
-    if (!awaitingStoreRef.current) setPendingProductId(null)
-  }, [])
+  const finishOp = useCallback(() => { opActiveRef.current = false; setOpBusy(false); if (!awaitingStoreRef.current) setPendingProductId(null) }, [])
   const clearAwaitingStore = useCallback(() => {
     if (awaitingStoreRef.current) { awaitingStoreRef.current = false; setAwaitingStore(false) }
     if (!opActiveRef.current) setPendingProductId(null)
@@ -67,8 +53,7 @@ export function usePayments({ api, catalog: _catalog, store, enabled = true }: {
     try {
       const items = await store.load()
       if (offersLoadIdRef.current !== loadId) return items
-      if (Object.keys(items).length) { setOffers(items); setOffersFailed(false) }
-      else setOffersFailed(true)
+      if (Object.keys(items).length) { setOffers(items); setOffersFailed(false) } else setOffersFailed(true)
       return items
     } catch { if (offersLoadIdRef.current === loadId) setOffersFailed(true); return {} }
     finally { if (offersLoadIdRef.current === loadId) setOffersLoading(false) }
@@ -76,12 +61,8 @@ export function usePayments({ api, catalog: _catalog, store, enabled = true }: {
 
   const refresh = useCallback(async () => {
     if (!enabled) return undefined
-    try {
-      const raw = await current({})
-      const result = { ...raw, credits: roundCredits(raw.credits) }
-      setStatus(result); setFailed(false)
-      return result
-    } catch { setFailed(true); return undefined }
+    try { const raw = await current({}), result = { ...raw, credits: roundCredits(raw.credits) }; setStatus(result); setFailed(false); return result }
+    catch { setFailed(true); return undefined }
   }, [current, enabled])
 
   const events = useMemo<StoreEvents>(() => ({
@@ -113,19 +94,15 @@ export function usePayments({ api, catalog: _catalog, store, enabled = true }: {
         let settled = false
         await store.buy(product, offer, account, wrapEvents(events, () => { settled = true }))
         if (!settled) { awaitingStoreRef.current = true; setAwaitingStore(true) }
-      } else {
-        await openCheckout((await open({ productId: product.id })).url)
-      }
-    } catch (error) { events.fail(error) }
-    finally { finishOp() }
+      } else await openCheckout((await open({ productId: product.id })).url)
+    } catch (error) { events.fail(error) } finally { finishOp() }
   }, [enabled, startOp, finishOp, store, status, refresh, offers, reloadOffers, prepare, events, open])
 
   const restore = useCallback(async () => {
     if (!enabled || !store || !startOp()) return
     setNotice('')
     try { await store.restore(events); await refresh(); setNotice((p) => p || 'Purchases synced.') }
-    catch (error) { events.fail(error) }
-    finally { finishOp() }
+    catch (error) { events.fail(error) } finally { finishOp() }
   }, [enabled, store, startOp, finishOp, events, refresh])
 
   const manage = useCallback(async () => {
@@ -135,23 +112,16 @@ export function usePayments({ api, catalog: _catalog, store, enabled = true }: {
       if (store && status.source === store.id) { await store.manage(); await refresh() }
       else if (!store && status.source === 'web') await openCheckout((await open({})).url)
       else setNotice('Manage this subscription in the store where it was purchased.')
-    } catch { setNotice('Couldn’t open subscription management.') }
-    finally { finishOp() }
+    } catch { setNotice('Couldn’t open subscription management.') } finally { finishOp() }
   }, [enabled, status, startOp, finishOp, store, refresh, open])
 
   const clearNotice = useCallback(() => setNotice(''), [])
-
-  return useMemo(() => ({
-    status, offers, offersLoading, offersFailed, busy, pendingProductId, platformMode,
-    notice, failed, storeEnabled, refresh, reloadOffers, buy, restore, manage, clearNotice,
-  }), [status, offers, offersLoading, offersFailed, busy, pendingProductId, platformMode, notice, failed, storeEnabled, refresh, reloadOffers, buy, restore, manage, clearNotice])
+  return useMemo(() => ({ status, offers, offersLoading, offersFailed, busy, pendingProductId, platformMode, notice, failed, storeEnabled, refresh, reloadOffers, buy, restore, manage, clearNotice }),
+    [status, offers, offersLoading, offersFailed, busy, pendingProductId, platformMode, notice, failed, storeEnabled, refresh, reloadOffers, buy, restore, manage, clearNotice])
 }
 
-export function PaymentsProvider({ api, catalog, store, enabled = true, children }: {
-  api: PaymentsApi; catalog: PaymentsCatalog; store?: NativeStore; enabled?: boolean; children: ReactNode
-}) {
-  const session = usePayments({ api, catalog, store, enabled })
-  const Host = store?.Host
+export function PaymentsProvider({ api, catalog, store, enabled = true, children }: { api: PaymentsApi; catalog: PaymentsCatalog; store?: NativeStore; enabled?: boolean; children: ReactNode }) {
+  const session = usePayments({ api, catalog, store, enabled }), Host = store?.Host
   return <PaymentsSessionContext.Provider value={session}>{Host ? <Host /> : null}{children}</PaymentsSessionContext.Provider>
 }
 

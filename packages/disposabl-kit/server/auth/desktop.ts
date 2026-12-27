@@ -6,8 +6,7 @@ import { sha256Base64, toBase64, toHex } from "../lib/encoding";
 import { authTables } from "./schema";
 
 export const DESKTOP_REQUEST_LIFETIME_MS = 5 * 60_000;
-const id = v.id("desktopRequests");
-const authSchema = defineSchema(authTables);
+const id = v.id("desktopRequests"), authSchema = defineSchema(authTables);
 
 export function createDesktopRequestMachine(enabled = true) {
   return defineMachine(
@@ -17,15 +16,10 @@ export function createDesktopRequestMachine(enabled = true) {
       table: "desktopRequests",
       description: "A desktop or CLI sign-in request, from key exchange through browser approval and one-time session collection.",
       callers: { client: "Desktop sign-in is unavailable.", user: "Sign in to approve a desktop sign-in request." },
-      events: {
-        client: { START: {}, COLLECT: {}, CANCEL: {} },
-        user: { APPROVE: { userId: v.id("users"), sealed: v.bytes() }, FAIL_ATTEMPT: {} },
-      },
+      events: { client: { START: {}, COLLECT: {}, CANCEL: {} }, user: { APPROVE: { userId: v.id("users"), sealed: v.bytes() }, FAIL_ATTEMPT: {} } },
       guards: { notExpired: "This desktop sign-in request has expired.", attemptsRemain: "Too many incorrect approval codes." },
       states: {
-        start: {
-          on: { START: { to: "pending", effect: "start", description: "A desktop or CLI client opens a new sign-in request with a temporary public key." } },
-        },
+        start: { on: { START: { to: "pending", effect: "start", description: "A desktop or CLI client opens a new sign-in request with a temporary public key." } } },
         pending: {
           description: "Waiting for a signed-in browser to verify the 8-character code and seal a session.",
           timers: { EXPIRE: { at: "expiresAt", after: DESKTOP_REQUEST_LIFETIME_MS, description: "Expires an unapproved desktop sign-in request after 5 minutes." } },
@@ -67,76 +61,51 @@ export function createDesktopRequestMachine(enabled = true) {
 }
 
 export type DesktopRequestMachine = ReturnType<typeof createDesktopRequestMachine>;
+type GuardedMutationBuilder = <Args extends PropertyValidators, Returns extends GenericValidator>(definition: { args: Args; returns: Returns; handler: (ctx: any, args: ObjectType<Args>) => Promise<Infer<Returns>> | Infer<Returns> }) => RegisteredMutation<"public", ObjectType<Args>, Promise<Infer<Returns>>>;
 
-type GuardedMutationBuilder = <Args extends PropertyValidators, Returns extends GenericValidator>(definition: {
-  args: Args;
-  returns: Returns;
-  handler: (ctx: any, args: ObjectType<Args>) => Promise<Infer<Returns>> | Infer<Returns>;
-}) => RegisteredMutation<"public", ObjectType<Args>, Promise<Infer<Returns>>>;
-
-export function desktopAuth(
-  machine: DesktopRequestMachine,
-  { mutation, query }: { mutation: GuardedMutationBuilder; query: QueryBuilder<any, "public"> },
-  enabled = true,
-) {
-  const startDesktop = mutation({
-    args: { publicKey: v.bytes() },
-    returns: v.object({ id, proof: v.string(), code: v.string(), expiresAt: v.number() }),
-    handler: async (ctx, { publicKey }) => {
-      if (!enabled || publicKey.byteLength !== 294) throw new ConvexError("Invalid desktop request");
-      const proof = toBase64(crypto.getRandomValues(new Uint8Array(32)));
-      const code = toHex(crypto.getRandomValues(new Uint8Array(4))).toUpperCase();
-      const created = await machine.create(ctx, { publicKey, proofHash: await sha256Base64(proof), codeHash: await sha256Base64(code) }, { type: "START" });
-      const row = await ctx.db.get("desktopRequests", created.id);
-      if (!row || row.state.kind !== "pending") throw new ConvexError("Invalid desktop request");
-      return { id: created.id, proof, code, expiresAt: row.state.expiresAt };
-    },
-  });
-
-  const desktopStatus = query({
-    args: { request: v.string() },
-    returns: v.union(v.null(), v.object({ id, publicKey: v.bytes(), approved: v.boolean() })),
-    handler: async (ctx: GenericQueryCtx<any>, { request }: { request: string }) => {
-      const requestId = enabled ? ctx.db.normalizeId("desktopRequests", request) : null;
-      const row = requestId && (await ctx.db.get("desktopRequests", requestId));
-      if (!row || (row.state.kind !== "pending" && row.state.kind !== "approved")) return null;
-      return { id: requestId, publicKey: row.publicKey, approved: row.state.kind === "approved" };
-    },
-  });
-
-  const approveDesktop = mutation({
-    args: { id, code: v.string(), sealed: v.bytes() },
-    returns: v.union(v.literal("approved"), v.literal("incorrect"), v.literal("expired")),
-    handler: async (ctx, { id: requestId, code, sealed }) => {
-      const userId = await requireUserId(ctx);
-      const row = await ctx.db.get("desktopRequests", requestId);
-      if (!enabled || !row || row.state.kind !== "pending" || row.state.expiresAt <= Date.now()) return "expired" as const;
-      const normalized = code.replace(/[\s-]/g, "").toUpperCase();
-      if (sealed.byteLength !== 256 || normalized.length !== 8 || (await sha256Base64(normalized)) !== row.codeHash) {
-        const res = await machine.trySend(ctx, requestId, { type: "FAIL_ATTEMPT" });
-        return res.status !== "done" || res.to === "locked" ? ("expired" as const) : ("incorrect" as const);
-      }
-      const res = await machine.trySend(ctx, requestId, { type: "APPROVE", userId, sealed });
-      return res.status === "done" ? ("approved" as const) : ("expired" as const);
-    },
-  });
-
-  const takeDesktop = mutation({
-    args: { id, proof: v.string(), cancel: v.boolean() },
-    returns: v.union(v.null(), v.object({ sealed: v.bytes(), userId: v.id("users") })),
-    handler: async (ctx, { id: requestId, proof, cancel }) => {
-      const row = await ctx.db.get("desktopRequests", requestId);
-      if (!enabled || !row || (row.state.kind !== "pending" && row.state.kind !== "approved")) return null;
-      if (row.state.expiresAt <= Date.now() || proof.length !== 44 || (await sha256Base64(proof)) !== row.proofHash) return null;
-      if (cancel) {
-        await machine.trySend(ctx, requestId, { type: "CANCEL" });
-        return null;
-      }
-      if (row.state.kind !== "approved") return null;
-      const approval = { sealed: row.state.sealed, userId: row.state.userId };
-      return (await machine.trySend(ctx, requestId, { type: "COLLECT" })).status === "done" ? approval : null;
-    },
-  });
-
-  return { startDesktop, desktopStatus, approveDesktop, takeDesktop };
+export function desktopAuth(machine: DesktopRequestMachine, { mutation, query }: { mutation: GuardedMutationBuilder; query: QueryBuilder<any, "public"> }, enabled = true) {
+  return {
+    startDesktop: mutation({
+      args: { publicKey: v.bytes() }, returns: v.object({ id, proof: v.string(), code: v.string(), expiresAt: v.number() }),
+      handler: async (ctx, { publicKey }) => {
+        if (!enabled || publicKey.byteLength !== 294) throw new ConvexError("Invalid desktop request");
+        const proof = toBase64(crypto.getRandomValues(new Uint8Array(32))), code = toHex(crypto.getRandomValues(new Uint8Array(4))).toUpperCase();
+        const created = await machine.create(ctx, { publicKey, proofHash: await sha256Base64(proof), codeHash: await sha256Base64(code) }, { type: "START" });
+        const row = await ctx.db.get("desktopRequests", created.id);
+        if (!row || row.state.kind !== "pending") throw new ConvexError("Invalid desktop request");
+        return { id: created.id, proof, code, expiresAt: row.state.expiresAt };
+      },
+    }),
+    desktopStatus: query({
+      args: { request: v.string() }, returns: v.union(v.null(), v.object({ id, publicKey: v.bytes(), approved: v.boolean() })),
+      handler: async (ctx: GenericQueryCtx<any>, { request }: { request: string }) => {
+        const requestId = enabled ? ctx.db.normalizeId("desktopRequests", request) : null, row = requestId && (await ctx.db.get("desktopRequests", requestId));
+        return !row || (row.state.kind !== "pending" && row.state.kind !== "approved") ? null : { id: requestId, publicKey: row.publicKey, approved: row.state.kind === "approved" };
+      },
+    }),
+    approveDesktop: mutation({
+      args: { id, code: v.string(), sealed: v.bytes() }, returns: v.union(v.literal("approved"), v.literal("incorrect"), v.literal("expired")),
+      handler: async (ctx, { id: requestId, code, sealed }) => {
+        const userId = await requireUserId(ctx), row = await ctx.db.get("desktopRequests", requestId);
+        if (!enabled || !row || row.state.kind !== "pending" || row.state.expiresAt <= Date.now()) return "expired" as const;
+        const normalized = code.replace(/[\s-]/g, "").toUpperCase();
+        if (sealed.byteLength !== 256 || normalized.length !== 8 || (await sha256Base64(normalized)) !== row.codeHash) {
+          const res = await machine.trySend(ctx, requestId, { type: "FAIL_ATTEMPT" });
+          return res.status !== "done" || res.to === "locked" ? ("expired" as const) : ("incorrect" as const);
+        }
+        return (await machine.trySend(ctx, requestId, { type: "APPROVE", userId, sealed })).status === "done" ? ("approved" as const) : ("expired" as const);
+      },
+    }),
+    takeDesktop: mutation({
+      args: { id, proof: v.string(), cancel: v.boolean() }, returns: v.union(v.null(), v.object({ sealed: v.bytes(), userId: v.id("users") })),
+      handler: async (ctx, { id: requestId, proof, cancel }) => {
+        const row = await ctx.db.get("desktopRequests", requestId);
+        if (!enabled || !row || (row.state.kind !== "pending" && row.state.kind !== "approved") || row.state.expiresAt <= Date.now() || proof.length !== 44 || (await sha256Base64(proof)) !== row.proofHash) return null;
+        if (cancel) { await machine.trySend(ctx, requestId, { type: "CANCEL" }); return null; }
+        if (row.state.kind !== "approved") return null;
+        const approval = { sealed: row.state.sealed, userId: row.state.userId };
+        return (await machine.trySend(ctx, requestId, { type: "COLLECT" })).status === "done" ? approval : null;
+      },
+    }),
+  };
 }

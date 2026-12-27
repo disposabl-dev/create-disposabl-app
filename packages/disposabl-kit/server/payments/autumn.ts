@@ -22,25 +22,15 @@ type AutumnCustomer = { subscriptions: AutumnSubscription[]; balances: Record<st
 
 export type VerifiedPurchase = { store: Store; account: string; sandbox?: boolean; product: StoreProduct; order: string; expires?: number; revoked: boolean };
 export type TrackOptions = { idempotencyKey?: string; properties?: Record<string, unknown>; async?: boolean };
-export type BillingConfig = {
-  catalog: PaymentsCatalog;
-  autumnPlanId?: (product: StoreProduct, sandbox: boolean) => string;
-  fallbackPlanIds?: (product: StoreProduct, sandbox: boolean) => string[];
-  successPath?: string;
-};
+export type BillingConfig = { catalog: PaymentsCatalog; autumnPlanId?: (product: StoreProduct, sandbox: boolean) => string; fallbackPlanIds?: (product: StoreProduct, sandbox: boolean) => string[]; successPath?: string };
 
-export function autumnPlanId(product: StoreProduct, sandbox: boolean, config?: Pick<BillingConfig, "autumnPlanId">): string {
-  if (config?.autumnPlanId) return config.autumnPlanId(product, sandbox);
-  return (sandbox && product.sandboxAutumnPlanId) || product.autumnPlanId || product.id;
-}
+export const autumnPlanId = (product: StoreProduct, sandbox: boolean, config?: Pick<BillingConfig, "autumnPlanId">): string =>
+  config?.autumnPlanId ? config.autumnPlanId(product, sandbox) : (sandbox && product.sandboxAutumnPlanId) || product.autumnPlanId || product.id;
 
 function candidatePlanIds(product: StoreProduct, sandbox: boolean, config: Pick<BillingConfig, "autumnPlanId" | "fallbackPlanIds">): string[] {
   const primary = autumnPlanId(product, sandbox, config);
-  const fallbacks = config.fallbackPlanIds
-    ? config.fallbackPlanIds(product, sandbox)
-    : sandbox && isSubscription(product)
-      ? [...(product.fallbackSandboxAutumnPlanIds ?? []), ...(product.sandboxAutumnPlanId && (product.autumnPlanId ?? product.id) !== primary ? [product.autumnPlanId ?? product.id] : [])]
-      : [];
+  const fallbacks = config.fallbackPlanIds ? config.fallbackPlanIds(product, sandbox)
+    : sandbox && isSubscription(product) ? [...(product.fallbackSandboxAutumnPlanIds ?? []), ...(product.sandboxAutumnPlanId && (product.autumnPlanId ?? product.id) !== primary ? [product.autumnPlanId ?? product.id] : [])] : [];
   return [...new Set([primary, ...fallbacks].filter(Boolean))];
 }
 
@@ -59,39 +49,27 @@ function errorText(err: unknown): string {
   return "Billing service unavailable.";
 }
 
-function isDuplicateIdempotencyError(err: unknown): boolean {
+const isDuplicateIdempotencyError = (err: unknown): boolean => {
   if (!err || typeof err !== "object") return false;
   const { statusCode, body, message } = err as { statusCode?: unknown; body?: unknown; message?: unknown };
-  return Number(statusCode) === 409 || (typeof body === "string" && /duplicate_idempotency_key/i.test(body)) || (typeof message === "string" && /duplicate_idempotency_key/i.test(message));
-}
+  return Number(statusCode) === 409 || [body, message].some((x) => typeof x === "string" && /duplicate_idempotency_key/i.test(x));
+};
 
 const unwrap = <T>(res: { ok: true; value: T } | { ok: false; error: unknown }): T => { if (res.ok) return res.value; throw new ConvexError(errorText(res.error)); };
 
 function planMatchesProduct(plan: CatalogPlan, product: StoreProduct, expectedId: string, creditFeature: string): boolean {
-  const credits = plan.items[0], price = credits?.price;
-  const interval = isSubscription(product) ? (product.interval ?? "month") : "one_off";
+  const credits = plan.items[0], price = credits?.price, interval = isSubscription(product) ? (product.interval ?? "month") : "one_off";
   const resetMatches = credits?.reset?.interval === interval || (interval === "year" && credits?.reset?.interval === "month");
   const matches = isSubscription(product)
-    ? !plan.addOn && plan.price?.amount === product.dollars && plan.price?.interval === interval &&
-      plan.items.length === 1 && credits?.featureId === creditFeature && credits.included === product.credits && resetMatches && !price
-    : plan.addOn && !plan.price && plan.items.length === 1 && credits?.featureId === creditFeature &&
-      credits.included === 0 && credits.reset?.interval === "one_off" && price?.billingMethod === "prepaid" &&
-      price.interval === "one_off" && price.billingUnits > 0 && price.amount !== undefined &&
-      product.credits % price.billingUnits === 0 && (product.credits / price.billingUnits) * price.amount === product.dollars;
+    ? !plan.addOn && plan.price?.amount === product.dollars && plan.price?.interval === interval && plan.items.length === 1 && credits?.featureId === creditFeature && credits.included === product.credits && resetMatches && !price
+    : plan.addOn && !plan.price && plan.items.length === 1 && credits?.featureId === creditFeature && credits.included === 0 && credits.reset?.interval === "one_off" && price?.billingMethod === "prepaid" && price.interval === "one_off" && price.billingUnits > 0 && price.amount !== undefined && product.credits % price.billingUnits === 0 && (product.credits / price.billingUnits) * price.amount === product.dollars;
   return plan.id === expectedId && Boolean(plan.active) && !plan.archived && Boolean(matches);
 }
 
 export function billing(secretKey: string, customerId: string, config: BillingConfig) {
-  const { catalog } = config, creditFeature = catalog.creditFeature;
-  const sandbox = secretKey.startsWith("am_sk_test_");
-  const client = new AutumnCore({ secretKey, xApiVersion: API_VERSION });
-
-  const knownPlanToProduct = new Map<string, string>();
-  for (const plan of catalog.subscriptions) {
-    for (const candidateId of candidatePlanIds(plan, sandbox, config)) {
-      if (!knownPlanToProduct.has(candidateId)) knownPlanToProduct.set(candidateId, plan.id);
-    }
-  }
+  const { catalog } = config, creditFeature = catalog.creditFeature, sandbox = secretKey.startsWith("am_sk_test_");
+  const client = new AutumnCore({ secretKey, xApiVersion: API_VERSION }), knownPlanToProduct = new Map<string, string>();
+  for (const plan of catalog.subscriptions) for (const id of candidatePlanIds(plan, sandbox, config)) if (!knownPlanToProduct.has(id)) knownPlanToProduct.set(id, plan.id);
 
   const isActiveSub = (s: AutumnSubscription) => knownPlanToProduct.has(s.planId) && s.status === "active" && !s.pastDue && (s.expiresAt === null || s.expiresAt > Date.now());
   const active = (state: AutumnCustomer) => state.subscriptions.find((s) => isActiveSub(s) && !isSandboxSub(s)) ?? state.subscriptions.find(isActiveSub);
@@ -115,8 +93,7 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
   async function checkProduct(id: string, targetSource?: Status["source"]) {
     const product = catalog.productFor(id);
     if (!product) throw new ConvexError("Unknown product.");
-    const subscription = active(await customer());
-    const planId = await resolveCatalogPlanId(product);
+    const subscription = active(await customer()), planId = await resolveCatalogPlanId(product);
     if (isSubscription(product) && subscription) {
       if (targetSource && sourceOf(subscription) !== targetSource) throw new ConvexError("Manage your active plan in its original store.");
       if (subscription.planId === planId) throw new ConvexError("You already have this plan.");
@@ -131,10 +108,7 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
     await cancelSub(previous.id, previous.planId);
     try { unwrap(await billingAttach(client, next)); }
     catch (err) {
-      await billingAttach(client, {
-        customerId, subscriptionId: previous.id, noBillingChanges: true, planId: previous.planId, ...CARRY_OVER,
-        ...(previous.expiresAt !== null ? { endsAt: previous.expiresAt } : {}),
-      }).catch(() => {});
+      await billingAttach(client, { customerId, subscriptionId: previous.id, noBillingChanges: true, planId: previous.planId, ...CARRY_OVER, ...(previous.expiresAt !== null ? { endsAt: previous.expiresAt } : {}) }).catch(() => {});
       throw err;
     }
   };
@@ -143,11 +117,7 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
     check: async (id: string, targetSource?: Status["source"]) => (await checkProduct(id, targetSource)).product,
     async status(env: PaymentEnv): Promise<Status> {
       const state = await customer(), sub = active(state);
-      return {
-        credits: roundCredits(state.balances[creditFeature]?.remaining ?? 0),
-        plan: sub ? (knownPlanToProduct.get(sub.planId) ?? null) : null,
-        source: sub ? sourceOf(sub) : null, sandbox, apple: storeReady(env, "apple"), google: storeReady(env, "google"),
-      };
+      return { credits: roundCredits(state.balances[creditFeature]?.remaining ?? 0), plan: sub ? (knownPlanToProduct.get(sub.planId) ?? null) : null, source: sub ? sourceOf(sub) : null, sandbox, apple: storeReady(env, "apple"), google: storeReady(env, "google") };
     },
     async checkCredits(requiredBalance = 1): Promise<{ allowed: boolean; balance: number }> {
       const required = Number.isFinite(requiredBalance) && requiredBalance > 0 ? requiredBalance : 1e-6;
@@ -156,25 +126,17 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
       return { allowed: Boolean(res.value.allowed), balance: res.value.balance?.remaining ?? 0 };
     },
     async trackCredits(value: number, optsOrKey?: string | TrackOptions): Promise<{ balance: number | null; duplicate: boolean }> {
-      if (!Number.isFinite(value) || value <= 0) return { balance: null, duplicate: false };
-      const amount = Math.round(value * 1e6) / 1e6;
+      const amount = Number.isFinite(value) && value > 0 ? Math.round(value * 1e6) / 1e6 : 0;
       if (amount <= 0) return { balance: null, duplicate: false };
       const opts: TrackOptions = typeof optsOrKey === "string" ? { idempotencyKey: optsOrKey } : (optsOrKey ?? {});
-      const res = await autumnTrack(client, {
-        customerId, featureId: creditFeature, value: amount, overageBehavior: "cap", async: opts.async ?? false,
-        ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}), ...(opts.properties ? { properties: opts.properties } : {}),
-      });
-      if (!res.ok) {
-        if (isDuplicateIdempotencyError(res.error)) return { balance: null, duplicate: true };
-        throw new ConvexError(errorText(res.error));
-      }
+      const res = await autumnTrack(client, { customerId, featureId: creditFeature, value: amount, overageBehavior: "cap", async: opts.async ?? false, ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}), ...(opts.properties ? { properties: opts.properties } : {}) });
+      if (!res.ok) { if (isDuplicateIdempotencyError(res.error)) return { balance: null, duplicate: true }; throw new ConvexError(errorText(res.error)); }
       return { balance: res.value.balance?.remaining ?? null, duplicate: false };
     },
     async checkout(id: string, site: string) {
       const { product, planId } = await checkProduct(id, "web");
       return requireHttpsUrl(unwrap(await billingAttach(client, {
-        customerId, planId, redirectMode: "always", enablePlan: "on_payment",
-        successUrl: new URL(config.successPath ?? "/?billing=success", site).href,
+        customerId, planId, redirectMode: "always", enablePlan: "on_payment", successUrl: new URL(config.successPath ?? "/?billing=success", site).href,
         ...(isSubscription(product) ? {} : { featureQuantities: [{ featureId: creditFeature, quantity: product.credits }] }),
       })).paymentUrl);
     },
@@ -184,8 +146,7 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
       return requireHttpsUrl(unwrap(await billingOpenCustomerPortal(client, { customerId, returnUrl: site })).url);
     },
     async sync(purchase: VerifiedPurchase) {
-      const { store, product, order, expires, revoked } = purchase;
-      const subscriptionId = purchase.sandbox ? `${store}_sandbox_${order}` : `${store}_${order}`;
+      const { store, product, order, expires, revoked } = purchase, subscriptionId = `${store}_${purchase.sandbox ? "sandbox_" : ""}${order}`;
       const state = await customer(), existing = state.subscriptions.find((s) => s.id === subscriptionId);
       if (revoked || (expires !== undefined && expires <= Date.now())) {
         if (existing || !isSubscription(product)) await cancelSub(subscriptionId, existing?.planId ?? autumnPlanId(product, sandbox, config));
@@ -208,11 +169,7 @@ export function billing(secretKey: string, customerId: string, config: BillingCo
           if (isSandboxSub(sub) === Boolean(purchase.sandbox) && sub.planId === planId && sub.expiresAt && sub.expiresAt >= expires) return;
         }
       }
-      const attachReq: Parameters<typeof billingAttach>[1] = {
-        customerId, subscriptionId, noBillingChanges: true, planId,
-        ...(isSubscription(product) ? {} : { featureQuantities: [{ featureId: creditFeature, quantity: product.credits }] }),
-        ...(expires !== undefined ? { endsAt: expires } : {}),
-      };
+      const attachReq: Parameters<typeof billingAttach>[1] = { customerId, subscriptionId, noBillingChanges: true, planId, ...(isSubscription(product) ? {} : { featureQuantities: [{ featureId: creditFeature, quantity: product.credits }] }), ...(expires !== undefined ? { endsAt: expires } : {}) };
       if (isSubscription(product) && sub) await replaceSub(sub, attachReq);
       else unwrap(await billingAttach(client, attachReq));
     },

@@ -5,7 +5,6 @@ import type { NativeStore, PlayBillingBridge, PlayReceipt, StoreEvents } from '.
 
 export function createGoogleStore(catalog: PaymentsCatalog, bridge: PlayBillingBridge, Host?: () => ReactNode): NativeStore {
   const pending = new Map<string, Promise<void>>()
-
   async function deliver(item: PlayReceipt, events: StoreEvents) {
     const product = catalog.storeProductFor(item.productId)
     if (!product) return
@@ -17,17 +16,14 @@ export function createGoogleStore(catalog: PaymentsCatalog, bridge: PlayBillingB
     pending.set(item.token, work)
     try { await work } finally { pending.delete(item.token) }
   }
-
   async function restore(events: StoreEvents, active?: () => boolean) {
     for (const item of await bridge.restore()) {
       if (active && !active()) return
       try { await deliver(item, events) } catch (err) { if (!active || active()) events.fail(err) }
     }
   }
-
   return {
-    id: 'google',
-    ...(Host ? { Host } : {}),
+    id: 'google', ...(Host ? { Host } : {}),
     listen(events) {
       let active = true
       const recover = () => void restore(events, () => active).catch(() => { if (active) events.fail() })
@@ -44,11 +40,7 @@ export function createGoogleStore(catalog: PaymentsCatalog, bridge: PlayBillingB
       const prices = await bridge.prices(catalog.plans.map((p) => p.id), catalog.plans.map((p) => googleBasePlanId(p)), catalog.topups.map((p) => p.id))
       return Object.fromEntries(Object.entries(prices).map(([id, price]) => [id, { price }]))
     },
-    async buy(product, offer, account) {
-      const sub = isSubscription(product)
-      await bridge.buy(product.id, sub, sub ? googleBasePlanId(product) : '', offer.price, account)
-    },
-    restore,
-    manage: () => openExternalUrl('https://play.google.com/store/account/subscriptions'),
+    async buy(product, offer, account) { const sub = isSubscription(product); await bridge.buy(product.id, sub, sub ? googleBasePlanId(product) : '', offer.price, account) },
+    restore, manage: () => openExternalUrl('https://play.google.com/store/account/subscriptions'),
   }
 }

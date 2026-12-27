@@ -2,34 +2,23 @@ import { $ } from "bun";
 import { join } from "node:path";
 import { findRepoRoot, readProjectManifest, RUNTIME_PATTERN, sha256 } from "./_util";
 
-async function run(name: string, args = {}) {
-  return JSON.parse((await $`bunx convex run --component otaHosting lib:${name} ${JSON.stringify(args)}`.text()).trim() || "null");
-}
+const run = async (name: string, args = {}) => JSON.parse((await $`bunx convex run --component otaHosting lib:${name} ${JSON.stringify(args)}`.text()).trim() || "null");
 
 const { siteUrl } = await run("getUrls");
-if (siteUrl.replace(/\/$/, "") !== process.env.CONVEX_SITE_URL?.replace(/\/$/, "") + "/ota") {
-  throw new Error("The OTA host does not match the production site.");
-}
+if (siteUrl.replace(/\/$/, "") !== process.env.CONVEX_SITE_URL?.replace(/\/$/, "") + "/ota") throw new Error("The OTA host does not match the production site.");
 
-const dist = process.argv[2]!;
-const files = [...new Bun.Glob("**/*").scanSync({ cwd: dist, dot: true })], fileSet = new Set(files);
-const project = readProjectManifest(findRepoRoot());
+const dist = process.argv[2]!, files = [...new Bun.Glob("**/*").scanSync({ cwd: dist, dot: true })], fileSet = new Set(files);
+const project = readProjectManifest(findRepoRoot()), hash = (b: Uint8Array) => sha256(b, "base64url"), replace = new Set<string>();
 const key = await crypto.subtle.importKey("raw", Buffer.from(process.env.ONE_UPDATES_PUBLIC_KEY!, "base64"), "Ed25519", false, ["verify"]);
-const hash = (b: Uint8Array) => sha256(b, "base64url");
-const replace = new Set<string>();
 
 for (const file of files) {
   const m = /^(ios|android)\/([^/]+)\/manifest\.json$/.exec(file);
   if (!m) continue;
   const scope = `${m[1]}/${m[2]}`, bytes = await Bun.file(join(dist, file)).bytes();
-  const sig = await Bun.file(join(dist, scope, "assets", hash(bytes) + ".sig")).bytes();
-  const manifest = JSON.parse(Buffer.from(bytes).toString());
-  if (!(await crypto.subtle.verify("Ed25519", key, sig, bytes)) || manifest.runtimeVersion !== m[2] || manifest.format !== `one-${m[1]}-source-v1`) {
-    throw new Error(`Invalid OTA release for ${scope}`);
-  }
+  const sig = await Bun.file(join(dist, scope, "assets", hash(bytes) + ".sig")).bytes(), manifest = JSON.parse(Buffer.from(bytes).toString());
+  if (!(await crypto.subtle.verify("Ed25519", key, sig, bytes)) || manifest.runtimeVersion !== m[2] || manifest.format !== `one-${m[1]}-source-v1`) throw new Error(`Invalid OTA release for ${scope}`);
   const appId = m[1] === "android" ? manifest.applicationId : manifest.bundleIdentifier;
-  const expectedAppId = m[1] === "android" ? (project.androidId ?? project.id) : project.id;
-  if (!appId || appId !== expectedAppId) throw new Error(`Wrong OTA app for ${scope}`);
+  if (!appId || appId !== (m[1] === "android" ? project.androidId ?? project.id : project.id)) throw new Error(`Wrong OTA app for ${scope}`);
   if (process.env.GITHUB_SHA && manifest.metadata?.gitCommit !== process.env.GITHUB_SHA) throw new Error(`Wrong OTA commit for ${scope}`);
   for (const asset of [manifest.launchAsset, ...(manifest.assets ?? [])]) {
     const path = `${scope}/${asset.url}`;
@@ -40,15 +29,12 @@ for (const file of files) {
 if (!replace.size || !fileSet.has("index.html")) throw new Error("Incomplete OTA release");
 for (const scope of project.updates?.retire ?? []) {
   const [plat, rt, extra] = scope.split("/");
-  if ((plat !== "ios" && plat !== "android") || !rt || extra !== undefined || !RUNTIME_PATTERN.test(rt) || replace.has(scope)) {
-    throw new Error(`Invalid or active OTA retirement: ${scope}`);
-  }
+  if ((plat !== "ios" && plat !== "android") || !rt || extra !== undefined || !RUNTIME_PATTERN.test(rt) || replace.has(scope)) throw new Error(`Invalid or active OTA retirement: ${scope}`);
   replace.add(scope);
 }
 
 type Asset = { path: string; contentType: string; storageId: string; deploymentId: string };
-const deploymentId = crypto.randomUUID();
-const live: Asset[] = await run("listAssets", { limit: 1801 });
+const deploymentId = crypto.randomUUID(), live: Asset[] = await run("listAssets", { limit: 1801 });
 if (!Array.isArray(live) || live.length > 1800) throw new Error("Invalid OTA inventory");
 const prefixes = [...replace].map((s) => `/${s}/`), assets: Asset[] = [];
 for (const { path, contentType, storageId } of live) {
@@ -63,12 +49,10 @@ for (let i = 0; i < files.length; i += 100) {
   let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(16, batch.length) }, async () => {
     while (cursor < batch.length) {
-      const idx = cursor++, path = batch[idx]!, body = Bun.file(join(dist, path));
-      const contentType = path.includes("/assets/") ? "application/octet-stream" : body.type;
+      const idx = cursor++, path = batch[idx]!, body = Bun.file(join(dist, path)), contentType = path.includes("/assets/") ? "application/octet-stream" : body.type;
       const res = await fetch(urls[idx], { method: "POST", headers: { "Content-Type": contentType, "Content-Length": String(body.size) }, body: body.stream() });
       if (!res.ok) throw new Error(`Upload failed for ${path}: ${res.status}`);
-      const { storageId } = (await res.json()) as { storageId: string };
-      uploaded[idx] = { path: "/" + path, storageId, contentType, deploymentId };
+      uploaded[idx] = { path: "/" + path, storageId: ((await res.json()) as { storageId: string }).storageId, contentType, deploymentId };
     }
   }));
   assets.push(...uploaded);
