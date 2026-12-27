@@ -8,6 +8,35 @@ export async function installation() {
   return value
 }
 
+const seenOpens = new Set<string>()
+const MAX_SEEN_OPENS = 100
+
+function rememberOpen(nonce: string) {
+  if (seenOpens.has(nonce)) return false
+  if (seenOpens.size >= MAX_SEEN_OPENS) {
+    const oldest = seenOpens.values().next().value
+    if (oldest !== undefined) seenOpens.delete(oldest)
+  }
+  seenOpens.add(nonce)
+  return true
+}
+
+function acknowledgeOpen(event: MessageEvent, nonce: string) {
+  const message = { type: 'push-open-ack', nonce }
+  if (typeof ServiceWorker !== 'undefined' && event.source instanceof ServiceWorker) {
+    event.source.postMessage(message)
+    return
+  }
+  void navigator.serviceWorker
+    ?.getRegistration('/_notifications/')
+    .then((reg) => {
+      if (reg?.scope === location.origin + '/_notifications/') {
+        reg.active?.postMessage(message)
+      }
+    })
+    .catch(() => {})
+}
+
 export function transport(client: PushClient) {
   return {
     async enable(prompt: boolean) {
@@ -69,20 +98,30 @@ export function transport(client: PushClient) {
       _onError: (error: unknown) => void,
       _onReceive?: (id: unknown, deliveryId?: unknown) => void,
     ) {
+      let disposed = false
       const handler = (event: MessageEvent) => {
-        if (event.data?.type === 'push-open')
-          open(event.data.id, undefined, event.data.action, event.data.deliveryId)
+        if (disposed || event.data?.type !== 'push-open') return
+        const nonce =
+          typeof event.data.nonce === 'string' && event.data.nonce ? event.data.nonce : ''
+        if (nonce) {
+          acknowledgeOpen(event, nonce)
+          if (!rememberOpen(nonce)) return
+        }
+        open(event.data.id, undefined, event.data.action, event.data.deliveryId)
       }
       navigator.serviceWorker?.addEventListener('message', handler)
       void navigator.serviceWorker
         ?.getRegistration('/_notifications/')
         .then((reg) => {
-          if (reg?.scope === location.origin + '/_notifications/') {
+          if (!disposed && reg?.scope === location.origin + '/_notifications/') {
             reg.active?.postMessage({ type: 'push-ready' })
           }
         })
         .catch(() => {})
-      return () => navigator.serviceWorker?.removeEventListener('message', handler)
+      return () => {
+        disposed = true
+        navigator.serviceWorker?.removeEventListener('message', handler)
+      }
     },
   }
 }

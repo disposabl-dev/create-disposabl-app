@@ -1,5 +1,6 @@
 const PENDING_CACHE = 'disposabl-push-opens'
 const PENDING_PREFIX = '/_notifications/pending-opens/'
+const PENDING_TTL_MS = 10 * 60 * 1000
 let pendingOp = Promise.resolve()
 
 function serializePending(fn) {
@@ -11,8 +12,19 @@ function serializePending(fn) {
   return next
 }
 
+function createNonce() {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function pendingKey(nonce) {
+  return new URL(PENDING_PREFIX + encodeURIComponent(nonce), self.location.origin).href
+}
+
 function queuePendingOpen(entry) {
-  if (typeof entry.id !== 'string' || !entry.id) return Promise.resolve()
+  if (typeof entry.id !== 'string' || !entry.id || typeof entry.nonce !== 'string' || !entry.nonce)
+    return Promise.resolve()
   return serializePending(async () => {
     try {
       const cache = await caches.open(PENDING_CACHE)
@@ -21,7 +33,7 @@ function queuePendingOpen(entry) {
         await Promise.all(keys.slice(0, keys.length - 19).map((k) => cache.delete(k)))
       }
       await cache.put(
-        PENDING_PREFIX + encodeURIComponent(entry.id),
+        pendingKey(entry.nonce),
         new Response(JSON.stringify(entry), {
           headers: { 'Content-Type': 'application/json' },
         }),
@@ -32,21 +44,45 @@ function queuePendingOpen(entry) {
   })
 }
 
-function drainPendingOpens() {
+function listPendingOpens() {
   return serializePending(async () => {
     try {
       const cache = await caches.open(PENDING_CACHE)
       const keys = await cache.keys()
+      const now = Date.now()
       const items = []
       for (const req of keys) {
         const res = await cache.match(req)
-        await cache.delete(req)
         const entry = res ? await res.json().catch(() => null) : null
-        if (entry && typeof entry.id === 'string') items.push(entry)
+        const fresh =
+          entry &&
+          typeof entry.id === 'string' &&
+          entry.id &&
+          typeof entry.nonce === 'string' &&
+          entry.nonce &&
+          typeof entry.createdAt === 'number' &&
+          now - entry.createdAt <= PENDING_TTL_MS
+        if (fresh) {
+          items.push(entry)
+        } else {
+          await cache.delete(req)
+        }
       }
       return items
     } catch {
       return []
+    }
+  })
+}
+
+function ackPendingOpen(nonce) {
+  if (typeof nonce !== 'string' || !nonce) return Promise.resolve()
+  return serializePending(async () => {
+    try {
+      const cache = await caches.open(PENDING_CACHE)
+      await cache.delete(pendingKey(nonce))
+    } catch {
+      // Cache API may be unavailable in restricted contexts.
     }
   })
 }
@@ -78,13 +114,18 @@ async function acknowledgeDelivery(deliveryId, receiptToken) {
 
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('message', (event) => {
+  if (event.data?.type === 'push-open-ack') {
+    event.waitUntil(ackPendingOpen(event.data.nonce))
+    return
+  }
   if (event.data?.type !== 'push-ready' || !event.source) return
   const source = event.source
   event.waitUntil(
-    drainPendingOpens().then((items) => {
+    listPendingOpens().then((items) => {
       for (const item of items) {
         source.postMessage({
           type: 'push-open',
+          nonce: item.nonce,
           id: item.id,
           deliveryId: item.deliveryId,
           action: item.action,
@@ -139,19 +180,39 @@ self.addEventListener('notificationclick', (event) => {
   if (target.origin !== self.location.origin) return
   event.waitUntil(
     (async () => {
+      const entry =
+        typeof notificationId === 'string' && notificationId
+          ? {
+              nonce: createNonce(),
+              id: notificationId,
+              deliveryId,
+              action: event.action,
+              createdAt: Date.now(),
+            }
+          : null
+      if (entry) await queuePendingOpen(entry)
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
       const existing = windows.find((client) => client.url === target.href)
       if (existing) {
-        const client = await existing.focus()
-        client?.postMessage({
-          type: 'push-open',
-          id: notificationId,
-          deliveryId,
-          action: event.action,
-        })
-        return
+        let client = null
+        try {
+          client = (await existing.focus()) ?? existing
+        } catch {
+          // Focusing can fail if the tab just closed; fall through to openWindow.
+        }
+        if (client) {
+          if (entry) {
+            client.postMessage({
+              type: 'push-open',
+              nonce: entry.nonce,
+              id: entry.id,
+              deliveryId: entry.deliveryId,
+              action: entry.action,
+            })
+          }
+          return
+        }
       }
-      await queuePendingOpen({ id: notificationId, deliveryId, action: event.action })
       await self.clients.openWindow(target.href)
     })(),
   )
