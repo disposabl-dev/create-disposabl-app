@@ -140,7 +140,7 @@ describe("files security invariants", () => {
       (getFile as any)._handler(ctx, { userId: "u1", fileId: "f1", storageId: "b_bad" }),
     ).rejects.toThrow();
 
-    const api = fileApi({ lib: { deleteFiles: "lib:deleteFiles" } } as any, { public: { getSession: "public:getSession" } } as any);
+    const api = fileApi({ lib: { deleteFiles: "lib:deleteFiles" } } as any);
     await expect(
       (api.deleteFile as any)._handler({ ...ctx, auth: { getUserIdentity: async () => null } }, { fileId: "f1" }),
     ).rejects.toThrow("Sign in required");

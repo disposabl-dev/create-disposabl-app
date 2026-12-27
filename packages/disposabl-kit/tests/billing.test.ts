@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { creditsFromUsage, definePaymentsCatalog, formatCredits, isSubscription, roundCredits } from "../payments";
 import { paymentsApi, storeWebhook } from "../server/payments/api";
 import { billing } from "../server/payments/autumn";
-import { verify, type StoreConfig } from "../server/payments/stores";
+import { applePurchase, googlePurchase, verify, type StoreConfig } from "../server/payments/stores";
 
 const catalog = definePaymentsCatalog({
   creditFeature: "app_credits",
@@ -108,9 +108,47 @@ describe("billing and store security invariants", () => {
   });
 
   test("rejects unbound store receipts and unsigned store webhooks", async () => {
+    expect(() =>
+      applePurchase(
+        {
+          productId: "lite_monthly",
+          transactionId: "1000001",
+          bundleId: "dev.example.mobile",
+          environment: "Sandbox",
+          quantity: 1,
+          type: "Auto-Renewable Subscription",
+          expiresDate: Date.now() + 86_400_000,
+        },
+        "1000001",
+        true,
+        storeConfig,
+      ),
+    ).toThrow(/could not be verified/i);
+
+    expect(() =>
+      googlePurchase(
+        {
+          testPurchase: {},
+          subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+          lineItems: [
+            {
+              productId: "lite_monthly",
+              expiryTime: new Date(Date.now() + 86_400_000).toISOString(),
+              latestSuccessfulOrderId: "GPA.1",
+              offerDetails: { basePlanId: "monthly" },
+            },
+          ],
+        },
+        true,
+        true,
+        "hash_1",
+        storeConfig,
+      ),
+    ).toThrow(/could not be verified/i);
+
     await expect(
-      verify(storeConfig, {}, { store: "apple", jws: "not-a-valid-jws", sandbox: true }),
-    ).rejects.toThrow();
+      verify({}, { store: "apple", token: "1000001", subscription: true }, true, storeConfig),
+    ).rejects.toThrow(/unavailable/i);
 
     const webhook = storeWebhook({
       env: { STORE_WEBHOOK_SECRET: "whsec_test_123" },

@@ -15,7 +15,7 @@ function parseLabels(raw: string | undefined): string[] {
 
 function getChangedFiles(baseRef: string): string[] {
   for (const range of [`origin/${baseRef}...HEAD`, `${baseRef}...HEAD`, "HEAD~1...HEAD"]) {
-    const res = Bun.spawnSync(["git", "diff", "--name-only", range], { cwd: rootDir, stdout: "pipe", stderr: "ignore" });
+    const res = Bun.spawnSync(["git", "diff", "--name-only", "--no-renames", range], { cwd: rootDir, stdout: "pipe", stderr: "ignore" });
     if (res.exitCode === 0) return res.stdout.toString().split("\n").map((l) => l.trim()).filter(Boolean);
   }
   return [];

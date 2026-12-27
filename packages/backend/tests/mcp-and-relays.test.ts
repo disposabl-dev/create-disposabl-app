@@ -42,10 +42,10 @@ describe("MCP security and feedback relay", () => {
     const spoofed = new Request(RESOURCE, {
       headers: {
         [GATEWAY_ORIGIN_HEADER]: "https://evil.example",
-        [GATEWAY_ORIGIN_SIG_HEADER]: "invalid-sig",
+        [GATEWAY_ORIGIN_SIG_HEADER]: "AAAA".repeat(16),
       },
     });
-    expect(await verifyGatewayOrigin(spoofed, SITE_URL)).toBeNull();
+    expect(await verifyGatewayOrigin(spoofed)).toBeNull();
 
     const fakeComponent = {
       tokens: { verify: "tokens:verify", touch: "tokens:touch" },
@@ -169,6 +169,10 @@ describe("MCP security and feedback relay", () => {
         jwks: await t.jwks(),
       });
       expect(verified.reportId).toBe(report.reportId);
+      expect(calls[1].rawBody).not.toContain("secret_token_abcdefghijk");
+      const relayed = JSON.parse(calls[1].rawBody) as { attachments: Array<{ base64: string }> };
+      const decodedAttachment = Buffer.from(relayed.attachments[0].base64, "base64").toString("utf8");
+      expect(decodedAttachment).not.toContain("secret_token_abcdefghijk");
     } finally {
       globalThis.fetch = original;
     }

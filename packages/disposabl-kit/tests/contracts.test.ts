@@ -65,11 +65,11 @@ describe("kit core contracts", () => {
       proxy,
       proxy,
       { CONVEX_SITE_URL: "https://example.convex.site" },
-      false,
+      { enabled: false },
     );
-    await expect(
+    expect(() =>
       (auth.signInWithEmailPassword as any)._handler({}, { email: "a@b.com", password: "password123" }),
-    ).rejects.toThrow();
+    ).toThrow(/unavailable/i);
   });
 
   test("scrubs secrets and produces stable feedback dedup fingerprints", async () => {
