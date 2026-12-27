@@ -40,7 +40,12 @@ mock.module("one", () => ({
     },
   },
 }));
-mock.module("one/ui", () => oneShim);
+mock.module("one/ui", () => ({
+  ...oneShim,
+  Scroll: (props: Parameters<typeof oneShim.Scroll>[0]) => (
+    <oneShim.Scroll data-one-scroll="true" {...props} />
+  ),
+}));
 
 const { PaymentsProvider } = await import("../client/payments/index");
 const { PaymentsPanel, formatProductPrice, resolveFeaturedPlanId } =
@@ -255,7 +260,7 @@ describe("PaymentsPanel & SettingsSheet opt-in slots", () => {
     expect(nativeStoreHtml).toContain("Terms of Use");
   });
 
-  test("SettingsSheet preserves starter defaults and renders opt-in slots and primitives", () => {
+  test("SettingsSheet preserves starter defaults and renders opt-in slots and primitives", async () => {
     expect(resolveProfileLabel({ signedIn: false })).toEqual({
       title: "Sign in or create account",
       subtitle: "Sync your data across devices",
@@ -403,11 +408,19 @@ describe("PaymentsPanel & SettingsSheet opt-in slots", () => {
 
     const frameHtml = renderToStaticMarkup(
       <SettingsSheetFrame open onOpenChange={() => {}} title="Plans">
-        <div>Body</div>
+        <div data-testid="sheet-body">Body</div>
       </SettingsSheetFrame>,
     );
-    expect(frameHtml).toContain("Plans");
-    expect(frameHtml).toContain("Body");
+    const frameWin = new Window();
+    try {
+      frameWin.document.body.innerHTML = frameHtml;
+      const scrollEl = frameWin.document.querySelector('[data-one-scroll="true"]');
+      expect(frameHtml).toContain("Plans");
+      expect(scrollEl?.querySelector('[data-testid="sheet-body"]')?.textContent).toBe("Body");
+      expect(scrollEl?.textContent).not.toContain("Plans");
+    } finally {
+      await frameWin.happyDOM.close();
+    }
 
     const dividedHtml = renderToStaticMarkup(
       <SettingsSection divided>
