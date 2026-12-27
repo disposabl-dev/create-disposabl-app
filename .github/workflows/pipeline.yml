@@ -215,35 +215,86 @@ jobs:
           restore-keys: 'one-ota-${{ runner.os }}-'
       - *install-one
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Sign and publish mobile updates (with 1 retry)
+      - name: Sign mobile updates
         shell: bash
         env:
           PLATFORMS: '${{ needs.plan.outputs.ota_platforms }}'
           RUNTIME: '${{ needs.plan.outputs.runtime }}'
           VITE_CONVEX_URL: '${{ needs.web.outputs.convex_url || needs.plan.outputs.convex_url }}'
           CONVEX_SITE_URL: '${{ needs.web.outputs.site_url || needs.plan.outputs.site_url }}'
-          CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}'
           ONE_UPDATES_PUBLIC_KEY: '${{ needs.plan.outputs.public_key }}'
           OTA_SIGNING_KEY_PEM: '${{ secrets.OTA_SIGNING_KEY_PEM }}'
           ANDROID_DEPS_HASH: '${{ needs.plan.outputs.android_native_deps_hash }}'
           IOS_DEPS_HASH: '${{ needs.plan.outputs.ios_native_deps_hash }}'
         run: |
-          key=$(mktemp "$RUNNER_TEMP/ota.pem.XXXXXX"); trap 'rm -f "$key"' EXIT
-          printf '%s' "$OTA_SIGNING_KEY_PEM" > "$key"; unset OTA_SIGNING_KEY_PEM
-          publish_once() {
-            rm -rf "$RUNNER_TEMP/ota"; mkdir -p "$RUNNER_TEMP/ota"
+          set -euo pipefail
+          key=""
+          cleanup() {
+            if [[ -n "$key" ]]; then
+              rm -f "$key"
+            fi
+          }
+          trap cleanup EXIT
+          if [[ -z "$OTA_SIGNING_KEY_PEM" || -z "$RUNTIME" ]]; then
+            echo "::error::Missing OTA signing key or runtime version."
+            exit 1
+          fi
+          key=$(mktemp "$RUNNER_TEMP/ota.pem.XXXXXX")
+          chmod 600 "$key"
+          printf '%s' "$OTA_SIGNING_KEY_PEM" > "$key"
+          unset OTA_SIGNING_KEY_PEM
+          sign_once() {
+            rm -rf "$RUNNER_TEMP/ota"
+            mkdir -p "$RUNNER_TEMP/ota"
             echo '<!doctype html><title>Updates</title>' > "$RUNNER_TEMP/ota/index.html"
-            pids=()
-            for p in $PLATFORMS; do
-              dep_hash=""; [[ "$p" == android ]] && dep_hash="$ANDROID_DEPS_HASH"; [[ "$p" == ios ]] && dep_hash="$IOS_DEPS_HASH"
-              extra=(); [[ -n "$dep_hash" ]] && extra=(--metadata "nativeDepsHash=$dep_hash")
-              (cd apps/app && one updates publish --target "$p" --out "$RUNNER_TEMP/ota/$p/$RUNTIME" --signing-key "$key" --metadata "gitCommit=$GITHUB_SHA" "${extra[@]}") &
+            local pids=()
+            for platform in $PLATFORMS; do
+              local dep_hash=""
+              if [[ "$platform" == android ]]; then
+                dep_hash="$ANDROID_DEPS_HASH"
+              elif [[ "$platform" == ios ]]; then
+                dep_hash="$IOS_DEPS_HASH"
+              fi
+              local args=(
+                --target "$platform"
+                --out "$RUNNER_TEMP/ota/$platform/$RUNTIME"
+                --signing-key "$key"
+                --metadata "gitCommit=$GITHUB_SHA"
+              )
+              if [[ -n "$dep_hash" ]]; then
+                args+=(--metadata "nativeDepsHash=$dep_hash")
+              fi
+              (
+                cd apps/app && one updates publish "${args[@]}"
+              ) &
               pids+=("$!")
             done
-            failed=0; for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-            (( failed == 0 )) && (cd packages/backend && ../../node_modules/.bin/disposabl-kit publish-ota "$RUNNER_TEMP/ota")
+            local failed=0
+            for pid in "${pids[@]}"; do
+              if ! wait "$pid"; then
+                failed=1
+              fi
+            done
+            return "$failed"
           }
-          publish_once || { echo "::warning::OTA attempt 1 failed; retrying once in 5s..."; sleep 5; publish_once; }
+          if ! sign_once; then
+            echo "::warning::OTA signing attempt 1 failed; retrying once in 5s..."
+            sleep 5
+            sign_once
+          fi
+      - name: Publish updates to Convex
+        working-directory: packages/backend
+        shell: bash
+        env:
+          CONVEX_SITE_URL: '${{ needs.web.outputs.site_url || needs.plan.outputs.site_url }}'
+          CONVEX_DEPLOY_KEY: '${{ secrets.CONVEX_DEPLOY_KEY }}'
+          ONE_UPDATES_PUBLIC_KEY: '${{ needs.plan.outputs.public_key }}'
+        run: |
+          if ! ../../node_modules/.bin/disposabl-kit publish-ota "$RUNNER_TEMP/ota"; then
+            echo "::warning::publish-ota failed on attempt 1; retrying once in 5s..."
+            sleep 5
+            ../../node_modules/.bin/disposabl-kit publish-ota "$RUNNER_TEMP/ota"
+          fi
 
   native:
     name: native-${{ matrix.platform }}
@@ -263,6 +314,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: '0'
+          filter: blob:none
       - uses: oven-sh/setup-bun@v2.2.0
       - name: Restore Bun packages cache (restore-only)
         uses: actions/cache/restore@v5
@@ -333,7 +385,16 @@ jobs:
             [[ -d "$c/Contents/Developer" ]] && { export DEVELOPER_DIR="$c/Contents/Developer"; echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"; break; }
           done
           xcodebuild -version
-      - name: Check, build, and package native app
+      - name: Check native app
+        working-directory: apps/app
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          VITE_CONVEX_URL: ${{ needs.plan.outputs.convex_url }}
+          CONVEX_SITE_URL: ${{ needs.plan.outputs.site_url }}
+          ONE_UPDATES_PUBLIC_KEY: ${{ contains(needs.plan.outputs.mobile, matrix.platform) && needs.plan.outputs.public_key || '' }}
+        run: one check --target "$PLATFORM"
+      - name: Build and package
         id: build
         working-directory: apps/app
         shell: bash
@@ -355,8 +416,11 @@ jobs:
           APP_STORE_CONNECT_PRIVATE_KEY: ${{ github.ref == 'refs/heads/main' && matrix.platform == 'ios' && secrets.APP_STORE_CONNECT_PRIVATE_KEY || '' }}
           GOOGLE_PLAY_SERVICE_ACCOUNT: ${{ github.ref == 'refs/heads/main' && matrix.platform == 'android' && secrets.GOOGLE_PLAY_SERVICE_ACCOUNT || '' }}
         run: |
-          one check --target "$PLATFORM"; export PEACH_MODULE_STORE="$HOME/.one/cache"
-          mkdir -p artifacts; floor=$(jq -r '.version // "1.0.0"' ../../disposabl.json); app_ver="$floor"; build_num=$((30000 + ${GITHUB_RUN_NUMBER:-1}))
+          export PEACH_MODULE_STORE="$HOME/.one/cache"
+          mkdir -p artifacts
+          floor=$(jq -r '.version // "1.0.0"' ../../disposabl.json)
+          app_ver="$floor"
+          build_num=$((30000 + ${GITHUB_RUN_NUMBER:-1}))
           if [[ "$PLATFORM" == macos ]]; then
             ../../node_modules/.bin/disposabl-kit macos-build; unset OTA_SIGNING_KEY_PEM
             if [[ -f .one/native/macos/updates/appcast.xml ]]; then echo "sparkle=true" >> "$GITHUB_OUTPUT"; fi

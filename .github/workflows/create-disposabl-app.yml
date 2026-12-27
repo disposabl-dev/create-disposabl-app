@@ -118,7 +118,7 @@ jobs:
     needs: package
     if: github.event_name == 'push' && needs.package.outputs.version
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     permissions:
       actions: read
       contents: read
@@ -161,18 +161,36 @@ jobs:
           KIT_CHANGED: '${{ needs.package.outputs.kit_changed }}'
         shell: bash
         run: |
-          [[ -n "$KIT_VERSION" && "$KIT_VERSION" != "0.0.0-pending" ]] || { echo "::error::Invalid @disposabl/kit version '${KIT_VERSION}'"; exit 1; }
-          for delay in 0 3 5 8 12 15 20 25 32; do
-            (( delay > 0 )) && sleep "$delay"
-            meta=$(curl -fsSL --max-time 5 -H 'Cache-Control: no-cache' "https://registry.npmjs.org/@disposabl%2Fkit/${KIT_VERSION}?_=$(date +%s)" 2>/dev/null || timeout 10 npm view "@disposabl/kit@${KIT_VERSION}" --prefer-online --fetch-retries=0 --fetch-timeout=5000 --json 2>/dev/null || true)
+          if [[ -z "$KIT_VERSION" || "$KIT_VERSION" == "0.0.0-pending" ]]; then
+            echo "::error::Invalid @disposabl/kit version '${KIT_VERSION}'"
+            exit 1
+          fi
+          # Progressive backoff totaling 300s (0+3+5+8+12+15+20+25+32+45+60+75 = 300s).
+          # Scoped packages return 404 on /<scope>%2F<pkg>/<version>; query the packument instead.
+          for delay in 0 3 5 8 12 15 20 25 32 45 60 75; do
+            if (( delay > 0 )); then
+              sleep "$delay"
+            fi
+            meta=""
+            if packument=$(curl -fsSL --max-time 8 -H 'Cache-Control: no-cache' "https://registry.npmjs.org/@disposabl%2Fkit?_=$(date +%s)" 2>/dev/null); then
+              meta=$(jq -c --arg v "$KIT_VERSION" '.versions[$v] // empty' <<< "$packument" 2>/dev/null || true)
+            fi
+            if [[ -z "$meta" ]]; then
+              meta=$(timeout 10 npm view "@disposabl/kit@${KIT_VERSION}" --prefer-online --fetch-retries=0 --fetch-timeout=5000 --json 2>/dev/null || true)
+            fi
             published=$(jq -r '.version // empty' <<< "$meta" 2>/dev/null || true)
             head=$(jq -r '.gitHead // empty' <<< "$meta" 2>/dev/null || true)
             if [[ "$published" == "$KIT_VERSION" ]]; then
-              [[ "$KIT_CHANGED" != "true" || -z "$head" || "$head" == "$GITHUB_SHA" ]] || { echo "::error::@disposabl/kit@${KIT_VERSION} gitHead=${head} != ${GITHUB_SHA}"; exit 1; }
-              echo "@disposabl/kit@${KIT_VERSION} is live on npm."; exit 0
+              if [[ "$KIT_CHANGED" == "true" && -n "$head" && "$head" != "$GITHUB_SHA" ]]; then
+                echo "::error::@disposabl/kit@${KIT_VERSION} gitHead=${head} != ${GITHUB_SHA}"
+                exit 1
+              fi
+              echo "@disposabl/kit@${KIT_VERSION} is live on npm."
+              exit 0
             fi
           done
-          echo "::error::@disposabl/kit@${KIT_VERSION} not live on npm after 120s."; exit 1
+          echo "::error::@disposabl/kit@${KIT_VERSION} not live on npm after 300s."
+          exit 1
       - name: Reproduce tested CLI, stamp @disposabl/kit, and publish
         env:
           VERSION: '${{ needs.package.outputs.version }}'
