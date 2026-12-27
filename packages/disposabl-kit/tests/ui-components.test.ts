@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { createElement as h } from 'react'
 import { cn, partClassName } from '../../../apps/app/lib/utils'
@@ -470,6 +471,7 @@ describe('app-owned Tailwind + one/ui components', () => {
     const switchSrc = readFileSync(resolve(UI_DIR, 'switch.tsx'), 'utf8')
     expect(switchSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
     expect(switchSrc).toContain("process.env.ONE_PLATFORM === 'android'")
+    expect(switchSrc).toContain('data-[checked]:translate-x-[calc(var(--dir,1)*1.25rem)]')
     expect(switchSrc).not.toContain('border-2 border-transparent')
 
     const sliderSrc = readFileSync(resolve(UI_DIR, 'slider.tsx'), 'utf8')
@@ -479,6 +481,11 @@ describe('app-owned Tailwind + one/ui components', () => {
     const progressSrc = readFileSync(resolve(UI_DIR, 'progress.tsx'), 'utf8')
     expect(progressSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
     expect(progressSrc).toContain('data-[indeterminate]:animate-progress-indeterminate')
+    expect(progressSrc).toContain('motion-reduce:animate-none')
+
+    const globalsCss = readFileSync(resolve(ROOT, 'apps/app/styles/globals.css'), 'utf8')
+    expect(globalsCss).toContain('@keyframes progress-indeterminate')
+    expect(globalsCss).toContain('@utility animate-progress-indeterminate')
 
     const spinnerSrc = readFileSync(resolve(UI_DIR, 'spinner.tsx'), 'utf8')
     expect(spinnerSrc).toContain("color ?? 'currentColor'")
@@ -500,6 +507,8 @@ describe('app-owned Tailwind + one/ui components', () => {
     expect(dateFieldSrc).toContain("process.env.ONE_PLATFORM === 'ios'")
     const dateFieldAndroidSrc = readFileSync(resolve(UI_DIR, 'date-field.android.tsx'), 'utf8')
     expect(dateFieldAndroidSrc).toContain('Intl.DateTimeFormat')
+    expect(dateFieldAndroidSrc).toContain("dateStyle: 'full'")
+    expect(dateFieldAndroidSrc).toContain('aria-label={formatFullDateLabel(viewYear, viewMonth, day)}')
     expect(dateFieldAndroidSrc).toContain('Select date')
     expect(dateFieldAndroidSrc).toContain("adjustTime('minute', 1)")
     expect(dateFieldAndroidSrc).toContain("adjustTime('minute', -1)")
@@ -608,5 +617,32 @@ describe('app-owned Tailwind + one/ui components', () => {
     expect(extracted.actions[0]).toMatchObject({ cancel: true, onClick: onCancel })
     expect(extracted.actions[1]).toMatchObject({ destructive: true, onClick: onDelete })
     expect(extracted.actions[2]).toMatchObject({ destructive: true, onClick: onDelete })
+  })
+
+  test('compiles Tailwind v4 indeterminate progress animation, reduced-motion override, and nested RTL switch direction', async () => {
+    const appRequire = createRequire(resolve(ROOT, 'apps/app/package.json'))
+    const postcss = appRequire('postcss') as (plugins: unknown[]) => {
+      process: (css: string, opts: { from: string }) => Promise<{ css: string }>
+    }
+    const tailwindcss = appRequire('@tailwindcss/postcss') as (opts: { base: string }) => unknown
+    const cssPath = resolve(ROOT, 'apps/app/styles/globals.css')
+    const result = await postcss([tailwindcss({ base: resolve(ROOT, 'apps/app') })]).process(
+      readFileSync(cssPath, 'utf8'),
+      { from: cssPath },
+    )
+    const css = result.css
+
+    // Indeterminate progress variant compiles with animation and nested prefers-reduced-motion override
+    expect(css).toMatch(
+      /\.data-\\\[indeterminate\\\]\\:animate-progress-indeterminate\[data-indeterminate\]\s*\{[^{}]*animation:\s*progress-indeterminate\s+1\.2s[^{}]*@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^{}]*animation:\s*none/,
+    )
+    expect(css).toContain('@keyframes progress-indeterminate')
+
+    // Inherited --dir custom property follows nearest [dir='ltr'] / [dir='rtl'] ancestor for nested directions
+    expect(css).toMatch(/\[dir=['"]ltr['"]\]\s*\{[^}]*--dir:\s*1/)
+    expect(css).toMatch(/\[dir=['"]rtl['"]\]\s*\{[^}]*--dir:\s*-1/)
+    expect(css).toMatch(
+      /\.data-\\\[checked\\\]\\:translate-x-\\\[calc\\\(var\\\(--dir\\,1\\\)\\\*1\\\.25rem\\\)\\\]\[data-checked\]\s*\{[^}]*--tw-translate-x:\s*calc\(var\(--dir,\s*1\)\s*\*\s*1\.25rem\)/,
+    )
   })
 })
