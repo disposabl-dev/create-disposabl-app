@@ -159,7 +159,7 @@ export function paymentsApi({
         return {
           enabled: true,
           allowed: false,
-          balance: full?.credits ?? res.balance,
+          balance: res.balance,
           plan: full?.plan ?? null,
         };
       },

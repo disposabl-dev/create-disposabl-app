@@ -4,6 +4,11 @@
 
 ## 2026-12-27
 
+### Whole-number credit balances
+Platforms: iOS, Android, Mac, Web
+
+Credit balances returned by the payments service and client hooks are now always rounded to whole numbers so apps never display fractional credit values.
+
 ### Scheduled notifications with images, links, and delivery insights
 Platforms: iOS, Android, Web
 

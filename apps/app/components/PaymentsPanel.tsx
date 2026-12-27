@@ -4,7 +4,7 @@ import {
   usePaymentsSession,
   type PaymentsSession,
 } from '@disposabl/kit/client/payments'
-import { isSubscription, type Product } from '@disposabl/kit/payments'
+import { formatCredits, isSubscription, type Product } from '@disposabl/kit/payments'
 import { useQuery } from 'convex/react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { catalog } from '../../../payments'
@@ -107,7 +107,7 @@ function PaymentsPanelContent({
             <Skeleton className="mt-0.5 h-6 w-28" />
           ) : (
             <span className="text-xl leading-tight font-semibold tracking-tight text-foreground tabular-nums">
-              {Math.floor(status.credits).toLocaleString()} credits
+              {formatCredits(status.credits)} credits
             </span>
           )}
         </div>

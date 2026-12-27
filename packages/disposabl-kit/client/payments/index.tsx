@@ -9,7 +9,13 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { PaymentsCatalog, Product, Store } from '../../payments'
+import {
+  formatCredits,
+  roundCredits,
+  type PaymentsCatalog,
+  type Product,
+  type Store,
+} from '../../payments'
 import { openExternalUrl, subscribeActive } from './native'
 import { openCheckout } from './open'
 import type {
@@ -21,7 +27,7 @@ import type {
 } from './types'
 
 export { createStore } from './store'
-export { openCheckout, openExternalUrl, subscribeActive }
+export { formatCredits, openCheckout, openExternalUrl, roundCredits, subscribeActive }
 export type {
   NativeStore,
   Offer,
@@ -148,7 +154,8 @@ export function usePayments({
   const refresh = useCallback(async () => {
     if (!enabled) return undefined
     try {
-      const result = await current({})
+      const raw = await current({})
+      const result = { ...raw, credits: roundCredits(raw.credits) }
       setStatus(result)
       setFailed(false)
       return result

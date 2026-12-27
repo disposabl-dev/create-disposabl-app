@@ -96,6 +96,14 @@ export function productFor<P extends PlanProduct, T extends TopupProduct>(
   return catalog.productFor(id)
 }
 
+export function roundCredits(credits: number): number {
+  return Number.isFinite(credits) && credits > 0 ? Math.round(credits) : 0
+}
+
+export function formatCredits(credits: number): string {
+  return roundCredits(credits).toLocaleString()
+}
+
 export type UsagePricing = {
   /** USD per 1M uncached input tokens (default: $1.50). */
   uncachedInputPerMillionUsd?: number

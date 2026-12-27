@@ -1,6 +1,6 @@
 import { paymentsApi, storeWebhook } from "../server/payments/api";
 import { describe, expect, it } from "bun:test";
-import { creditsFromUsage, definePaymentsCatalog, isSubscription } from "../payments";
+import { creditsFromUsage, definePaymentsCatalog, formatCredits, isSubscription, roundCredits } from "../payments";
 import { exposed } from "../server/lib/functions";
 import { owner as resolveStoreOwner, storeAccount } from "../server/payments/accounts";
 import { autumnPlanId, billing } from "../server/payments/autumn";
@@ -306,6 +306,40 @@ describe("Configurable billing catalog and Autumn billing client", () => {
     expect(creditsFromUsage({ costUsd: 0.01 })).toBe(1);
     expect(creditsFromUsage({ costUsd: 0.125 })).toBe(13);
     expect(creditsFromUsage({ inputTokens: 100_000, cachedInputTokens: 50_000, outputTokens: 10_000 })).toBe(15);
+    expect(roundCredits(488.997241)).toBe(489);
+    expect(roundCredits(0.49)).toBe(0);
+    expect(roundCredits(0.5)).toBe(1);
+    expect(roundCredits(-5)).toBe(0);
+    expect(roundCredits(Number.NaN)).toBe(0);
+    expect(formatCredits(9999.789123)).toBe("10,000");
+  });
+
+  it("rounds status credits to whole integers while preserving exact checkCredits gating", async () => {
+    const state = { subscriptions: [], credits: 488.997241 };
+    const restore = mockAutumn(state);
+    try {
+      const customer = billing("am_sk_test_round", "user_round", { catalog });
+      expect((await customer.status({})).credits).toBe(489);
+
+      state.credits = 0.4;
+      expect((await customer.status({})).credits).toBe(0);
+      const api = paymentsApi({
+        env: { AUTUMN_SECRET_KEY: "am_sk_test_round", CONVEX_SITE_URL: "https://app.convex.site" },
+        features: { paymentsEnabled: true, iosBundleId: "dev.app.mobile", androidApplicationId: "dev.app.mobile" },
+        catalog,
+      });
+      const checked = await (api.checkCredits as unknown as {
+        _handler: (ctx: unknown, args: { userId: string; required?: number }) => Promise<{
+          enabled: boolean;
+          allowed: boolean;
+          balance: number;
+          plan: string | null;
+        }>;
+      })._handler({}, { userId: "user_round", required: 1 });
+      expect(checked).toEqual({ enabled: true, allowed: false, balance: 0.4, plan: null });
+    } finally {
+      restore();
+    }
   });
 
   it("supports top-ups, subscriptions, upgrades, and idempotent credit tracking", async () => {
