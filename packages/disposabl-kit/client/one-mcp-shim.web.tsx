@@ -367,6 +367,18 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   );
 }
 
+const openLayerStack: symbol[] = [];
+function isTopmostLayer(id: symbol): boolean {
+  return openLayerStack.length === 0 || openLayerStack[openLayerStack.length - 1] === id;
+}
+function pushOpenLayer(id: symbol): () => void {
+  openLayerStack.push(id);
+  return () => {
+    const idx = openLayerStack.lastIndexOf(id);
+    if (idx >= 0) openLayerStack.splice(idx, 1);
+  };
+}
+
 function createOverlayShim(role: "dialog" | "alertdialog") {
   const Ctx = createContext<{
     open: boolean;
@@ -517,6 +529,8 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
       if (!open || typeof document === "undefined") return;
       const popup = popupRef.current;
       if (!popup) return;
+      const layerId = Symbol(role);
+      const popLayer = pushOpenLayer(layerId);
       const previouslyFocused =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
@@ -526,6 +540,7 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
       }
 
       const onDocumentKeyDown = (e: KeyboardEvent) => {
+        if (!isTopmostLayer(layerId)) return;
         if (e.key === "Escape") {
           if (canDismissRef.current && !e.defaultPrevented) {
             e.preventDefault();
@@ -556,6 +571,7 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
 
       document.addEventListener("keydown", onDocumentKeyDown);
       return () => {
+        popLayer();
         document.removeEventListener("keydown", onDocumentKeyDown);
         if (previouslyFocused && previouslyFocused.isConnected) {
           previouslyFocused.focus();
@@ -1053,11 +1069,15 @@ function MenuRoot({ children }: { children?: ReactNode }) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
+    const layerId = Symbol("menu");
+    const popLayer = pushOpenLayer(layerId);
     const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+      if (isTopmostLayer(layerId) && rootRef.current && !rootRef.current.contains(e.target as Node))
+        setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && isTopmostLayer(layerId) && !e.defaultPrevented) {
+        e.preventDefault();
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -1065,6 +1085,7 @@ function MenuRoot({ children }: { children?: ReactNode }) {
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
+      popLayer();
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
