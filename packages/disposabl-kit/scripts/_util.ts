@@ -45,7 +45,7 @@ export interface ProjectManifest {
     disallow?: string[];
     llmsSummary?: string;
     ogImage?: string;
-    ogTheme?: "light" | "dark";
+    ogTheme?: string;
   };
   updates?: { runtimeVersion?: string; retire?: string[] };
 }

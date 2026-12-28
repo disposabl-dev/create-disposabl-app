@@ -1,7 +1,6 @@
 import { cn } from '@disposabl/kit/client/ui'
 import { useUserScheme } from 'one'
-import iconDark from '../public/app-icon-dark.png'
-import icon from '../public/app-icon.png'
+import { project } from '../lib/features'
 
 const SIZES = {
   24: 'size-6',
@@ -11,6 +10,9 @@ const SIZES = {
   72: 'size-[72px]',
 } as const
 
+const toPublicHref = (path?: string) =>
+  path ? `/${path.replace(/^\.?\/?public\//, '').replace(/^\/+/, '')}` : undefined
+
 export function AppLogo({
   size = 34,
   className,
@@ -19,10 +21,12 @@ export function AppLogo({
   className?: string
 }) {
   const { value: scheme } = useUserScheme()
+  const lightSrc = toPublicHref(project.icon) ?? '/app-icon.png'
+  const darkSrc = toPublicHref(project.iconDark)
   return (
     <img
       className={cn('shrink-0 object-contain', SIZES[size], className)}
-      src={scheme === 'dark' ? iconDark : icon}
+      src={scheme === 'dark' && darkSrc ? darkSrc : lightSrc}
       width={size}
       height={size}
       alt=""

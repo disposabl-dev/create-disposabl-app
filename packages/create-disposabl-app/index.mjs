@@ -258,9 +258,17 @@ try {
   config.name = appName
   config.id = explicitId || defaultPackageId(slug)
   config.scheme = /^[a-z]/.test(slug) ? slug : `a${slug}`
-  config.description = `${appName} — built across iOS, Android, macOS, and the web.`
   if (platforms) config.platforms = [...new Set(['web', ...platforms])]
   if (features) config.features = features
+  const targetNames = { ios: 'iOS', android: 'Android', macos: 'macOS', web: 'the web' }
+  const resolvedTargets = ['ios', 'android', 'macos', 'web']
+    .filter((p) => (config.platforms ?? ['web']).includes(p))
+    .map((p) => targetNames[p])
+  const targetPhrase =
+    resolvedTargets.length <= 1
+      ? (resolvedTargets[0] ?? 'the web')
+      : `${resolvedTargets.slice(0, -1).join(', ')} and ${resolvedTargets[resolvedTargets.length - 1]}`
+  config.description = `${appName} — built for ${targetPhrase}.`
 
   if (iconSource) {
     const publicDir = resolve(target, 'apps/app/public'),
@@ -276,23 +284,13 @@ try {
     ])
       rmSync(resolve(publicDir, stale), { force: true })
     delete config.iconDark
-    const logoPath = resolve(target, 'apps/app/components/AppLogo.tsx')
-    const writeSingleIconLogo = (relIcon) => {
-      if (!existsSync(logoPath)) return
-      writeFileSync(
-        logoPath,
-        `import { cn } from '@disposabl/kit/client/ui'\nimport icon from '${relIcon}'\n\nconst SIZES = {\n  24: 'size-6',\n  26: 'size-[26px]',\n  34: 'size-[34px]',\n  44: 'size-11',\n  72: 'size-[72px]',\n} as const\n\nexport function AppLogo({\n  size = 34,\n  className,\n}: {\n  size?: keyof typeof SIZES\n  className?: string\n}) {\n  return (\n    <img\n      className={cn('shrink-0 object-contain', SIZES[size], className)}\n      src={icon}\n      width={size}\n      height={size}\n      alt=""\n    />\n  )\n}\n`,
-      )
-    }
     if (extname(iconSource).toLowerCase() === '.svg') {
       const svgPath = resolve(publicDir, 'app-icon.svg')
       copyFileSync(iconSource, svgPath)
       if (rasterizeSvgToPng(svgPath, pngPath)) {
         config.icon = './public/app-icon.png'
-        writeSingleIconLogo('../public/app-icon.png')
       } else {
         rmSync(pngPath, { force: true })
-        writeSingleIconLogo('../public/app-icon.svg')
         config.icon = './public/app-icon.svg'
         console.warn(
           'Warning: could not rasterize app-icon.svg to PNG (no SVG rasterizer found). Removed starter app-icon.png and configured SVG fallback; replace with a 1024x1024 PNG before shipping.',
@@ -301,7 +299,6 @@ try {
     } else {
       copyFileSync(iconSource, pngPath)
       config.icon = './public/app-icon.png'
-      writeSingleIconLogo('../public/app-icon.png')
     }
   }
   writeFileSync(manifestFile, JSON.stringify(config, null, 2) + '\n')

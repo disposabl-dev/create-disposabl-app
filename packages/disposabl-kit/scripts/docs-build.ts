@@ -249,6 +249,7 @@ export interface LlmsTxtOptions {
   description?: string;
   changelog?: ChangelogDocument | null;
   pages?: ReadonlyArray<{ title: string; href: string; description?: string }>;
+  includeSitemap?: boolean;
 }
 
 export function formatLlmsTxt(
@@ -258,7 +259,13 @@ export function formatLlmsTxt(
   blog: CollectedBlog | null = null,
   options: LlmsTxtOptions = {},
 ): string | null {
-  const { siteUrl, description, changelog, pages = [] } = options;
+  const {
+    siteUrl,
+    description,
+    changelog,
+    pages = [],
+    includeSitemap = Boolean(siteUrl),
+  } = options;
   const hasChangelog = Boolean(changelog && changelog.days.length > 0);
   if (
     !docs.hasDocs &&
@@ -332,7 +339,9 @@ export function formatLlmsTxt(
     "## Optional",
     "",
     `- [Full Documentation Context](${url("/llms-full.txt")}): Complete single-file Markdown export for LLMs.`,
-    `- [XML Sitemap](${url("/sitemap.xml")}): Canonical indexable URLs.`,
+    ...(includeSitemap
+      ? [`- [XML Sitemap](${url("/sitemap.xml")}): Canonical indexable URLs.`]
+      : []),
     `- [Privacy Policy](${url("/legal/privacy")}): Data handling and privacy commitments.`,
     `- [Terms of Use](${url("/legal/terms-of-use")}): Terms of service.`,
     `- [Support](${url("/legal/support")}): Help and contact details.`,

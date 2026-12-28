@@ -12,7 +12,7 @@ export type DisposablSeoConfig = {
   disallow?: readonly string[];
   llmsSummary?: string;
   ogImage?: string;
-  ogTheme?: "light" | "dark";
+  ogTheme?: string;
 };
 
 export type DisposablProject = {
@@ -156,7 +156,7 @@ export function resolveFeatures(project: DisposablProject): DisposablFeatures {
     appVersion: str(project.version, "1.0.0"),
     developerName: str(project.developerName, project.name),
     supportEmail: optStr(project.supportEmail),
-    siteUrl: resolveSiteUrl(project),
+    siteUrl: normalizeOrigin(project.url),
     description,
     keywords,
     seo,

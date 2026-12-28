@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { platformLabel } from "../client/changelog/helpers";
 import type { ChangelogDocument, FullChangelogDocument } from "../client/changelog/types";
@@ -21,21 +29,15 @@ import { collectBlog, type CollectedBlog } from "./blog-build";
 import { collectChangelogs } from "./changelog-build";
 import { collectDocs, formatLlmsFullTxt, formatLlmsTxt, type CollectedDocs } from "./docs-build";
 import { MONTHS } from "./markdown-utils";
-import {
-  buildIcoFromPng,
-  rasterizeSquarePng,
-  renderOgCardPng,
-  type OgBrandContext,
-  type OgCardSpec,
-  type OgChangelogRow,
-} from "./og-render";
+import { renderOgCardPng, type OgBrandContext, type OgCardSpec, type OgRow } from "./og-render";
 import { collectOpenApiSpec, isApiPlatformEnabled } from "./openapi-build";
 
 export interface ScannedHtmlRoute {
   filePath: string;
-  relHtmlPath: string;
   routePath: string;
   canonicalPath: string;
+  hasCanonical: boolean;
+  hasExternalCanonical: boolean;
   title: string;
   description: string;
   ogTitle?: string;
@@ -43,7 +45,6 @@ export interface ScannedHtmlRoute {
   ogImage?: string;
   noindex: boolean;
   publishedTime?: string;
-  author?: string;
   isAlias: boolean;
 }
 
@@ -54,7 +55,7 @@ export interface SitemapEntry {
   priority: string;
 }
 
-const DEFAULT_ROBOTS_DISALLOW = [
+const DEFAULT_DISALLOW = [
   "/api/",
   "/auth/",
   "/_mcp-apps/",
@@ -68,24 +69,14 @@ const DEFAULT_ROBOTS_DISALLOW = [
   "/download",
   ...emailFlowPaths,
 ];
-
-const AI_SEARCH_BOTS = [
+const AI_BOTS = [
   "OAI-SearchBot",
   "ChatGPT-User",
   "Claude-SearchBot",
   "Claude-User",
   "PerplexityBot",
 ];
-
-const PLATFORM_DISPLAY: Record<string, string> = {
-  ios: "iPhone & iPad",
-  android: "Android",
-  macos: "macOS",
-  web: "Web",
-  api: "API",
-  mcp: "MCP",
-  cli: "CLI",
-};
+const SKIP_DIRS = new Set(["__one", "_mcp-apps", "assets", "c", "og", "ota", "updates"]);
 
 const escXml = (v: string) =>
   v
@@ -94,8 +85,13 @@ const escXml = (v: string) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&apos;");
-
-const decodeEntities = (v: string) =>
+const escAttr = (v: string) =>
+  v
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+const decodeEnt = (v: string) =>
   v
     .replaceAll("&amp;", "&")
     .replaceAll("&lt;", "<")
@@ -105,111 +101,147 @@ const decodeEntities = (v: string) =>
     .replaceAll("&#x27;", "'")
     .replaceAll("&apos;", "'");
 
-const escAttr = (v: string) =>
-  v
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+const attr = (tag: string, name: string) => {
+  const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(tag);
+  const v = m?.[1] ?? m?.[2];
+  return v !== undefined ? decodeEnt(v).trim() : undefined;
+};
 
-function extractHead(html: string): string {
-  const m = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(html);
-  return m ? m[1]! : "";
-}
-
-function readTagAttr(tag: string, attr: string): string | undefined {
-  const re = new RegExp(`\\b${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i");
-  const m = re.exec(tag);
-  const raw = m?.[1] ?? m?.[2];
-  return raw !== undefined ? decodeEntities(raw).trim() : undefined;
-}
-
-function readMetaContent(
-  head: string,
-  attrName: "name" | "property",
-  key: string,
-): string | undefined {
-  const tags = head.match(/<meta\b[^>]*>/gi) ?? [];
-  for (const tag of tags) {
-    if (readTagAttr(tag, attrName)?.toLowerCase() === key.toLowerCase()) {
-      const content = readTagAttr(tag, "content");
-      if (content !== undefined) return content;
+// Last-match lookup so child <Head> always overrides root layout defaults.
+function readMeta(head: string, attrName: "name" | "property", key: string): string | undefined {
+  let found: string | undefined;
+  for (const tag of head.match(/<meta\b[^>]*>/gi) ?? []) {
+    if (attr(tag, attrName)?.toLowerCase() === key.toLowerCase()) {
+      const c = attr(tag, "content");
+      if (c !== undefined) found = c;
     }
   }
-  return undefined;
+  return found;
 }
 
-function readCanonicalHref(head: string): string | undefined {
-  const tags = head.match(/<link\b[^>]*>/gi) ?? [];
-  for (const tag of tags) {
-    if (readTagAttr(tag, "rel")?.toLowerCase() === "canonical") {
-      return readTagAttr(tag, "href");
+function readCanonical(head: string): string | undefined {
+  let found: string | undefined;
+  for (const tag of head.match(/<link\b[^>]*>/gi) ?? []) {
+    if (attr(tag, "rel")?.toLowerCase() === "canonical") {
+      const h = attr(tag, "href");
+      if (h !== undefined) found = h;
     }
   }
-  return undefined;
+  return found;
 }
 
-function readTitle(head: string): string {
-  const m = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(head);
-  return m ? decodeEntities(m[1]!).replace(/\s+/g, " ").trim() : "";
-}
-
-function htmlRelToRoutePath(relHtml: string): string {
-  const posixRel = relHtml.split(sep).join(posix.sep).replace(/^\/+/, "");
-  if (posixRel === "index.html") return "/";
-  if (posixRel.endsWith("/index.html")) return `/${posixRel.slice(0, -"/index.html".length)}`;
-  if (posixRel.endsWith(".html")) return `/${posixRel.slice(0, -".html".length)}`;
-  return `/${posixRel}`;
-}
-
-function extractPathFromHref(href: string): string | undefined {
+function parseSiteBase(siteUrl?: string) {
+  if (!siteUrl) return null;
   try {
-    if (/^https?:\/\//i.test(href)) return normalizeRoutePath(new URL(href).pathname);
-    if (href.startsWith("/")) return normalizeRoutePath(href);
+    const u = new URL(siteUrl);
+    const basePath = u.pathname.replace(/\/+$/, "");
+    return { origin: u.origin, basePath: basePath === "/" ? "" : basePath };
   } catch {
-    /* ignore invalid href */
+    return null;
+  }
+}
+
+export function extractLocalPathFromHref(href: string, siteUrl?: string): string | undefined {
+  const t = href.trim();
+  if (!t) return undefined;
+  const site = parseSiteBase(siteUrl);
+  const strip = (p: string) => {
+    const n = normalizeRoutePath(p);
+    if (!site?.basePath) return n;
+    if (n === site.basePath) return "/";
+    return n.startsWith(`${site.basePath}/`)
+      ? normalizeRoutePath(n.slice(site.basePath.length))
+      : n;
+  };
+  if (t.startsWith("/") && !t.startsWith("//")) return strip(t);
+  if (/^https?:\/\//i.test(t)) {
+    try {
+      const u = new URL(t);
+      if (!site || u.origin !== site.origin) return undefined;
+      if (
+        site.basePath &&
+        u.pathname !== site.basePath &&
+        !u.pathname.startsWith(`${site.basePath}/`)
+      )
+        return undefined;
+      return strip(u.pathname);
+    } catch {
+      return undefined;
+    }
   }
   return undefined;
 }
 
-export function scanStaticHtmlRoutes(distDir: string): ScannedHtmlRoute[] {
+function setTagAttr(
+  html: string,
+  tagName: "meta" | "link",
+  matchAttr: string,
+  matchVal: string,
+  valAttr: string,
+  value: string,
+): string {
+  const headEnd = html.search(/<\/head>/i);
+  const limit = headEnd === -1 ? html.length : headEnd;
+  const re = new RegExp(`<${tagName}\\b[^>]*>`, "gi");
+  let last: RegExpExecArray | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null && m.index < limit) {
+    if (attr(m[0], matchAttr)?.toLowerCase() === matchVal.toLowerCase()) last = m;
+  }
+  if (!last) return html;
+  const v = escAttr(value);
+  const attrRe = new RegExp(`(\\b${valAttr}\\s*=\\s*)(["'])[^"']*\\2`, "i");
+  const updated = attrRe.test(last[0])
+    ? last[0].replace(attrRe, (_, pre) => `${pre}"${v}"`)
+    : last[0].replace(/\/?>$/, (end) => ` ${valAttr}="${v}"${end}`);
+  return html.slice(0, last.index) + updated + html.slice(last.index + last[0].length);
+}
+
+export function scanStaticHtmlRoutes(distDir: string, siteUrl?: string): ScannedHtmlRoute[] {
   if (!existsSync(distDir)) return [];
   const routes: ScannedHtmlRoute[] = [];
-  const skipDirs = new Set(["__one", "_mcp-apps", "assets", "c", "og", "ota", "updates"]);
-
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir).sort()) {
       const full = join(dir, entry);
-      const stat = statSync(full);
-      if (stat.isDirectory()) {
-        if (dir === distDir && skipDirs.has(entry)) continue;
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        if (dir === distDir && SKIP_DIRS.has(entry)) continue;
         walk(full);
         continue;
       }
-      if (!stat.isFile() || !entry.endsWith(".html")) continue;
-      const rel = relative(distDir, full);
-      if (rel === "404.html" || rel === "500.html") continue;
-      const html = readFileSync(full, "utf8");
-      const head = extractHead(html);
-      const routePath = normalizeRoutePath(htmlRelToRoutePath(rel));
-      const canonicalHref = readCanonicalHref(head);
-      const canonicalPath = (canonicalHref && extractPathFromHref(canonicalHref)) || routePath;
-      const robots = readMetaContent(head, "name", "robots") ?? "";
-      const noindex = /\bnoindex\b/i.test(robots);
+      if (!st.isFile() || !entry.endsWith(".html") || entry === "404.html" || entry === "500.html")
+        continue;
+      const rel = relative(distDir, full).split(sep).join(posix.sep);
+      const routePath = normalizeRoutePath(
+        rel === "index.html" ? "/" : `/${rel.replace(/(?:\/index)?\.html$/, "")}`,
+      );
+      const head = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(readFileSync(full, "utf8"))?.[1] ?? "";
+      const titles = [...head.matchAll(/<title\b[^>]*>([\s\S]*?)<\/title>/gi)];
+      const title = titles.length
+        ? decodeEnt(titles[titles.length - 1]![1]!)
+            .replace(/\s+/g, " ")
+            .trim()
+        : "";
+      const canonicalHref = readCanonical(head);
+      const localCanonical = canonicalHref
+        ? extractLocalPathFromHref(canonicalHref, siteUrl)
+        : undefined;
+      const canonicalPath = localCanonical ?? routePath;
+      const hasExternalCanonical = Boolean(canonicalHref && !localCanonical);
       routes.push({
         filePath: full,
-        relHtmlPath: rel,
         routePath,
         canonicalPath,
-        title: readTitle(head),
-        description: readMetaContent(head, "name", "description") ?? "",
-        ogTitle: readMetaContent(head, "property", "og:title"),
-        ogDescription: readMetaContent(head, "property", "og:description"),
-        ogImage: readMetaContent(head, "property", "og:image"),
-        noindex,
-        publishedTime: readMetaContent(head, "property", "article:published_time"),
-        author: readMetaContent(head, "name", "author"),
-        isAlias: canonicalPath !== routePath,
+        hasCanonical: Boolean(canonicalHref),
+        hasExternalCanonical,
+        title,
+        description: readMeta(head, "name", "description") ?? "",
+        ogTitle: readMeta(head, "property", "og:title"),
+        ogDescription: readMeta(head, "property", "og:description"),
+        ogImage: readMeta(head, "property", "og:image"),
+        noindex: /\bnoindex\b/i.test(readMeta(head, "name", "robots") ?? ""),
+        publishedTime: readMeta(head, "property", "article:published_time"),
+        isAlias: hasExternalCanonical || canonicalPath !== routePath,
       });
     }
   };
@@ -221,69 +253,45 @@ export function formatRobotsTxt(opts: {
   siteUrl?: string;
   disallow?: readonly string[];
   preview?: boolean;
-}): string {
+}) {
   if (opts.preview) {
     return [
-      "# Preview deployment — search indexing disabled",
+      "# Preview deployment — pages emit meta robots noindex, nofollow",
       "User-agent: *",
-      "Allow: /og/",
-      "Disallow: /",
+      "Allow: /",
       "",
     ].join("\n");
   }
-  const disallow = [...new Set([...DEFAULT_ROBOTS_DISALLOW, ...(opts.disallow ?? [])])];
-  const lines = [
+  const disallow = [...new Set([...DEFAULT_DISALLOW, ...(opts.disallow ?? [])])].map(
+    (p) => `Disallow: ${p}`,
+  );
+  return [
     "User-agent: *",
     "Allow: /",
-    ...disallow.map((p) => `Disallow: ${p}`),
+    ...disallow,
     "",
     "# AI Search & Answer Engines",
-    ...AI_SEARCH_BOTS.map((bot) => `User-agent: ${bot}`),
+    ...AI_BOTS.map((b) => `User-agent: ${b}`),
     "Allow: /",
-    ...disallow.map((p) => `Disallow: ${p}`),
-  ];
-  if (opts.siteUrl) {
-    lines.push("", `Sitemap: ${toAbsoluteUrl("/sitemap.xml", opts.siteUrl)}`);
-  }
-  return lines.join("\n").trimEnd() + "\n";
+    ...disallow,
+    ...(opts.siteUrl ? ["", `Sitemap: ${toAbsoluteUrl("/sitemap.xml", opts.siteUrl)}`] : []),
+    "",
+  ].join("\n");
 }
 
-function routePriority(routePath: string): {
-  priority: string;
-  changefreq: SitemapEntry["changefreq"];
-} {
-  if (routePath === "/") return { priority: "1.0", changefreq: "weekly" };
-  if (routePath === "/changelog") return { priority: "0.9", changefreq: "daily" };
-  if (routePath === "/docs" || routePath === "/blog" || routePath === "/openapi")
-    return { priority: "0.9", changefreq: "weekly" };
-  if (routePath === "/pricing" || routePath === "/downloads" || routePath === "/showcase")
-    return { priority: "0.8", changefreq: "weekly" };
-  if (routePath.startsWith("/docs/") || routePath.startsWith("/blog/"))
-    return { priority: "0.7", changefreq: "weekly" };
-  if (routePath === "/changelog-full") return { priority: "0.5", changefreq: "daily" };
-  if (routePath.startsWith("/legal/")) return { priority: "0.4", changefreq: "monthly" };
-  return { priority: "0.7", changefreq: "weekly" };
-}
-
-export function formatSitemapXml(entries: readonly SitemapEntry[]): string {
-  const body = entries
-    .map((e) =>
-      [
-        "  <url>",
-        `    <loc>${escXml(e.loc)}</loc>`,
-        ...(e.lastmod ? [`    <lastmod>${escXml(e.lastmod)}</lastmod>`] : []),
-        `    <changefreq>${e.changefreq}</changefreq>`,
-        `    <priority>${e.priority}</priority>`,
-        "  </url>",
-      ].join("\n"),
+export function formatSitemapXml(entries: readonly SitemapEntry[]) {
+  const urls = entries
+    .map(
+      (e) =>
+        `  <url>\n    <loc>${escXml(e.loc)}</loc>${e.lastmod ? `\n    <lastmod>${escXml(e.lastmod)}</lastmod>` : ""}\n    <changefreq>${e.changefreq}</changefreq>\n    <priority>${e.priority}</priority>\n  </url>`,
     )
     .join("\n");
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
 }
 
-export function formatChangelogRssXml(changelog: ChangelogDocument, siteUrl = ""): string {
+export function formatChangelogRssXml(changelog: ChangelogDocument, siteUrl = "") {
   const base = siteUrl.replace(/\/+$/, "");
-  const channelLink = `${base}/changelog`;
+  const link = `${base}/changelog`;
   const items = changelog.days
     .flatMap((day) => {
       const pubDate = /^\d{4}-\d{2}-\d{2}$/.test(day.date)
@@ -291,48 +299,18 @@ export function formatChangelogRssXml(changelog: ChangelogDocument, siteUrl = ""
         : new Date().toUTCString();
       return day.entries
         .filter((e) => !e.technical)
-        .map((entry, idx) => {
-          const title = entry.title || `${changelog.appName} update (${day.label})`;
-          const link = `${channelLink}#${day.date}`;
-          const guid = `${channelLink}#${day.date}-${idx + 1}`;
-          const descParts = [
-            entry.summary,
-            ...(entry.bullets.length ? [entry.bullets.map((b) => `• ${b}`).join(" ")] : []),
-          ].filter(Boolean);
-          return [
-            "    <item>",
-            `      <title>${escXml(title)}</title>`,
-            `      <link>${escXml(link)}</link>`,
-            `      <guid isPermaLink="false">${escXml(guid)}</guid>`,
-            `      <pubDate>${pubDate}</pubDate>`,
-            `      <description>${escXml(descParts.join(" ") || title)}</description>`,
-            "    </item>",
-          ].join("\n");
+        .map((e, i) => {
+          const title = e.title || `${changelog.appName} update (${day.label})`;
+          const desc = [e.summary, ...e.bullets].filter(Boolean).join(" ") || title;
+          return `    <item>\n      <title>${escXml(title)}</title>\n      <link>${escXml(`${link}#${day.date}`)}</link>\n      <guid isPermaLink="false">${escXml(`${link}#${day.date}-${i + 1}`)}</guid>\n      <pubDate>${pubDate}</pubDate>\n      <description>${escXml(desc)}</description>\n    </item>`;
         });
     })
     .slice(0, 50)
     .join("\n");
-
-  return [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">',
-    "  <channel>",
-    `    <title>${escXml(changelog.appName)} — What’s new</title>`,
-    `    <link>${escXml(channelLink)}</link>`,
-    `    <description>${escXml(`Latest updates and improvements to ${changelog.appName}.`)}</description>`,
-    ...(base
-      ? [
-          `    <atom:link href="${escXml(`${base}/changelog/rss.xml`)}" rel="self" type="application/rss+xml"/>`,
-        ]
-      : []),
-    ...(items ? [items] : []),
-    "  </channel>",
-    "</rss>",
-    "",
-  ].join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n  <channel>\n    <title>${escXml(changelog.appName)} — What’s new</title>\n    <link>${escXml(link)}</link>\n    <description>${escXml(`Latest updates and improvements to ${changelog.appName}.`)}</description>${base ? `\n    <atom:link href="${escXml(`${base}/changelog/rss.xml`)}" rel="self" type="application/rss+xml"/>` : ""}${items ? `\n${items}` : ""}\n  </channel>\n</rss>\n`;
 }
 
-export function formatWebManifest(manifest: ProjectManifest): string {
+export function formatWebManifest(manifest: ProjectManifest, distDir?: string) {
   const name = manifest.name?.trim() || "App";
   const features = resolveFeatures({
     name,
@@ -340,6 +318,23 @@ export function formatWebManifest(manifest: ProjectManifest): string {
     scheme: manifest.scheme || "app",
     ...manifest,
   } as DisposablProject);
+  const exists = (src: string) => !distDir || existsSync(join(distDir, src.slice(1)));
+  const configured = manifest.icon
+    ? `/${manifest.icon.replace(/^\.?\/?public\//, "").replace(/^\/+/, "")}`
+    : "/app-icon.png";
+  const candidates = [
+    { src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+    { src: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+    configured.endsWith(".svg")
+      ? { src: configured, sizes: "any", type: "image/svg+xml", purpose: "any" }
+      : { src: configured, sizes: "1024x1024", type: "image/png", purpose: "any" },
+    { src: "/app-icon.png", sizes: "1024x1024", type: "image/png", purpose: "any" },
+    { src: "/app-icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+  ];
+  const seen = new Set<string>();
+  const icons = candidates.filter(
+    (c) => !seen.has(c.src) && exists(c.src) && Boolean(seen.add(c.src)),
+  );
   return (
     JSON.stringify(
       {
@@ -350,11 +345,7 @@ export function formatWebManifest(manifest: ProjectManifest): string {
         display: "standalone",
         background_color: features.seo.themeColor,
         theme_color: features.seo.themeColor,
-        icons: [
-          { src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
-          { src: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
-          { src: "/app-icon.png", sizes: "1024x1024", type: "image/png", purpose: "any" },
-        ],
+        icons,
       },
       null,
       2,
@@ -362,320 +353,212 @@ export function formatWebManifest(manifest: ProjectManifest): string {
   );
 }
 
-function formatShortDate(iso: string): string {
+const shortDate = (iso: string) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (!m) return iso;
-  const monthIdx = Number(m[2]) - 1;
-  return `${MONTHS[monthIdx] ?? m[2]} ${Number(m[3])}`;
-}
+  return m ? `${MONTHS[Number(m[2]) - 1] ?? m[2]} ${Number(m[3])}` : iso;
+};
 
-function stripAppSuffix(title: string, appName: string): string {
-  const escaped = appName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return title
-    .replace(new RegExp(`\\s*[·|—-]\\s*${escaped}\\s*$`, "i"), "")
+const stripApp = (title: string, appName: string) =>
+  title
+    .replace(
+      new RegExp(`\\s*[·|—-]\\s*${appName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i"),
+      "",
+    )
     .replace(/\s*[·|]\s*(?:Docs|Blog)\s*$/i, "")
     .trim();
-}
 
-function sectionForRoute(
-  routePath: string,
+function buildCardSpec(
+  route: ScannedHtmlRoute,
+  appName: string,
+  features: ReturnType<typeof resolveFeatures>,
+  domain: string | undefined,
+  changelog: ChangelogDocument,
+  fullChangelog: FullChangelogDocument,
   docs: CollectedDocs,
   blog: CollectedBlog,
-): { section: string; metaLeft?: string } {
-  if (routePath === "/docs" || routePath.startsWith("/docs/")) {
-    const slug = routePath === "/docs" ? "" : routePath.slice("/docs/".length);
-    const page = docs.pages.find((p) => p.slug === slug);
-    return {
-      section: page?.sectionTitle ? `Docs · ${page.sectionTitle}` : "Documentation",
-      metaLeft: page?.badge || "Documentation",
-    };
-  }
-  if (routePath === "/blog") {
-    return {
-      section: "Blog",
-      metaLeft: `${blog.posts.length} ${blog.posts.length === 1 ? "article" : "articles"}`,
-    };
-  }
-  if (routePath.startsWith("/blog/")) {
-    const slug = routePath.slice("/blog/".length);
-    const post = blog.posts.find((p) => p.slug === slug);
-    return {
-      section: "Blog",
-      metaLeft:
-        [post?.dateLabel, post?.readingTime, post?.author].filter(Boolean).join(" · ") || "Article",
-    };
-  }
-  if (routePath === "/openapi") return { section: "API Reference", metaLeft: "OpenAPI 3.1" };
-  if (routePath === "/pricing") return { section: "Pricing", metaLeft: "Plans & Credits" };
-  if (routePath === "/downloads")
-    return { section: "Downloads", metaLeft: "iPhone · Android · Mac · Web" };
-  if (routePath === "/showcase") return { section: "Showcase", metaLeft: "Community Apps" };
-  if (routePath.startsWith("/legal/")) {
-    const legal = storeCompliancePages.find((p) => p.canonicalPath === routePath);
-    return { section: legal?.id === "support" ? "Support" : "Legal", metaLeft: legal?.title };
-  }
-  return { section: routePath.slice(1).split("/")[0]?.replace(/-/g, " ") || "Page" };
-}
-
-function buildOgSpecForRoute(opts: {
-  route: ScannedHtmlRoute;
-  manifest: ProjectManifest;
-  domain?: string;
-  changelog: ChangelogDocument;
-  fullChangelog: FullChangelogDocument;
-  docs: CollectedDocs;
-  blog: CollectedBlog;
-}): OgCardSpec {
-  const { route, manifest, domain, changelog, fullChangelog, docs, blog } = opts;
-  const appName = manifest.name?.trim() || "App";
-  const features = resolveFeatures({
-    name: appName,
-    id: manifest.id || "dev.disposabl.app",
-    scheme: manifest.scheme || "app",
-    ...manifest,
-  } as DisposablProject);
-  const pathLabel = domain
+): OgCardSpec {
+  const footerRight = domain
     ? route.canonicalPath === "/"
       ? domain
       : `${domain}${route.canonicalPath}`
-    : route.canonicalPath;
-
-  if (route.canonicalPath === "/") {
-    const platforms = (manifest.platforms ?? ["web"])
-      .map((p) => PLATFORM_DISPLAY[p.toLowerCase()] ?? p)
-      .filter(Boolean);
-    const headline =
-      features.seo.tagline || stripAppSuffix(route.ogTitle || route.title, appName) || appName;
-    return {
-      kind: "home",
-      title: headline,
-      description: route.ogDescription || route.description || features.seo.description,
-      platforms,
-      pathLabel: domain || "",
-    };
-  }
+    : route.canonicalPath === "/"
+      ? ""
+      : route.canonicalPath;
 
   if (route.canonicalPath === "/changelog") {
-    const rows: OgChangelogRow[] = [];
-    for (const day of changelog.days) {
-      for (const entry of day.entries) {
-        if (entry.technical) continue;
-        const plats = entry.platforms
-          .filter((p) => p !== "general")
-          .map(platformLabel)
-          .slice(0, 4)
-          .join(" · ");
-        rows.push({
-          title: entry.title || entry.summary || `Updates on ${day.label}`,
-          dateLabel: day.label,
-          shortDate: formatShortDate(day.date),
-          meta: plats || normalizeDescription(entry.summary, 78),
-        });
-        if (rows.length >= 3) break;
-      }
-      if (rows.length >= 3) break;
-    }
-    const latestDay = changelog.days[0];
-    const totalPublic = changelog.days.reduce(
-      (sum, d) => sum + d.entries.filter((e) => !e.technical).length,
-      0,
-    );
+    const rows: OgRow[] = changelog.days
+      .flatMap((d) =>
+        d.entries
+          .filter((e) => !e.technical)
+          .map((e) => ({
+            title: e.title || e.summary || `Updates on ${d.label}`,
+            date: shortDate(d.date),
+            meta:
+              e.platforms
+                .filter((p) => p !== "general")
+                .map(platformLabel)
+                .slice(0, 4)
+                .join(" · ") || normalizeDescription(e.summary, 76),
+          })),
+      )
+      .slice(0, 3);
+    const latest = changelog.days[0]?.label;
     return {
-      kind: "changelog",
+      badge: latest ? `What’s new · ${latest}` : "What’s new",
       title: "What’s new",
-      badge: "What’s new",
-      latestDate: latestDay?.label,
+      description: `Latest updates and improvements to ${appName}.`,
       rows,
-      footerLeft:
-        totalPublic > 0
-          ? `${totalPublic} ${totalPublic === 1 ? "release update" : "release updates"}`
-          : `Changelog · ${appName}`,
-      pathLabel,
-      fallbackSubtitle: `Latest updates and improvements to ${appName}.`,
+      footerLeft: rows.length
+        ? `${changelog.totalEntries} release updates`
+        : `Changelog · ${appName}`,
+      footerRight,
     };
   }
 
   if (route.canonicalPath === "/changelog-full") {
-    const rows: OgChangelogRow[] = [];
-    for (const day of fullChangelog.days) {
-      for (const c of day.commits) {
-        rows.push({
+    const rows: OgRow[] = fullChangelog.days
+      .flatMap((d) =>
+        d.commits.map((c) => ({
           title: c.subject,
-          dateLabel: day.label,
-          shortDate: formatShortDate(day.date),
+          date: shortDate(d.date),
           meta: `${c.hash} · ${c.type}${c.scope ? `(${c.scope})` : ""}`,
-        });
-        if (rows.length >= 3) break;
-      }
-      if (rows.length >= 3) break;
-    }
-    const latestDay = fullChangelog.days[0];
+        })),
+      )
+      .slice(0, 3);
     return {
-      kind: "changelog",
-      title: "Full changelog",
       badge: fullChangelog.latestHash
         ? `Full changelog · ${fullChangelog.latestHash}`
         : "Full changelog",
-      latestDate: latestDay?.label,
+      title: "Full changelog",
+      description: `Complete repository changelog for ${appName}.`,
       rows,
-      footerLeft:
-        fullChangelog.totalCommits > 0
-          ? `${fullChangelog.totalCommits} repository ${fullChangelog.totalCommits === 1 ? "commit" : "commits"}`
-          : `Developer changelog · ${appName}`,
-      pathLabel,
-      fallbackSubtitle: `Complete developer and repository changelog for ${appName}.`,
+      footerLeft: fullChangelog.totalCommits ? `${fullChangelog.totalCommits} commits` : appName,
+      footerRight,
     };
   }
 
-  const { section, metaLeft } = sectionForRoute(route.canonicalPath, docs, blog);
-  const rawTitle = route.ogTitle || route.title || section;
-  const cleanPageTitle = stripAppSuffix(rawTitle, appName) || rawTitle;
+  const p = route.canonicalPath;
+  const doc = p.startsWith("/docs") ? docs.pages.find((x) => x.href === p) : undefined;
+  const post = p.startsWith("/blog/") ? blog.posts.find((x) => x.href === p) : undefined;
+  const legal = p.startsWith("/legal/")
+    ? storeCompliancePages.find((x) => x.canonicalPath === p)
+    : undefined;
+  const badge =
+    p === "/"
+      ? (features.project.platforms ?? ["web"])
+          .slice(0, 4)
+          .map((x) => x.toUpperCase())
+          .join(" · ") || "APP"
+      : doc?.sectionTitle
+        ? `Docs · ${doc.sectionTitle}`
+        : p === "/blog" || post
+          ? "Blog"
+          : p === "/openapi"
+            ? "API Reference"
+            : legal
+              ? legal.id === "support"
+                ? "Support"
+                : "Legal"
+              : (p.slice(1).split("/")[0] || "Page").replace(/^\w/, (c) => c.toUpperCase());
+
+  const title =
+    p === "/"
+      ? features.seo.tagline || stripApp(route.ogTitle || route.title, appName) || appName
+      : stripApp(route.ogTitle || route.title, appName) || badge;
   return {
-    kind: "page",
-    section: section.charAt(0).toUpperCase() + section.slice(1),
-    title: cleanPageTitle,
+    badge,
+    title,
     description: route.ogDescription || route.description || features.seo.description,
-    metaLeft:
-      metaLeft || [route.publishedTime, route.author].filter(Boolean).join(" · ") || appName,
-    pathLabel,
+    footerLeft: post
+      ? [post.dateLabel, post.readingTime].filter(Boolean).join(" · ")
+      : legal?.title || appName,
+    footerRight,
   };
 }
 
-function updateMetaTag(
+function rewriteHtml(
   html: string,
-  attrName: "name" | "property",
-  key: string,
-  newValue: string,
-): string {
-  const re = new RegExp(
-    `(<meta\\b[^>]*\\b${attrName}=["']${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["'][^>]*\\bcontent=)(["'])[^"']*\\2`,
-    "i",
-  );
-  if (re.test(html)) {
-    return html.replace(re, `$1"${escAttr(newValue)}"`);
-  }
-  const rev = new RegExp(
-    `(<meta\\b[^>]*\\bcontent=)(["'])[^"']*\\2([^>]*\\b${attrName}=["']${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["'][^>]*>)`,
-    "i",
-  );
-  if (rev.test(html)) {
-    return html.replace(rev, `$1"${escAttr(newValue)}"$3`);
-  }
-  return html;
-}
-
-function updateCanonicalTag(html: string, newHref: string): string {
-  const re = /(<link\b[^>]*\brel=["']canonical["'][^>]*\bhref=)(["'])[^"']*\2/i;
-  if (re.test(html)) return html.replace(re, `$1"${escAttr(newHref)}"`);
-  const rev = /(<link\b[^>]*\bhref=)(["'])[^"']*\2([^>]*\brel=["']canonical["'][^>]*>)/i;
-  if (rev.test(html)) return html.replace(rev, `$1"${escAttr(newHref)}"$3`);
-  return html;
-}
-
-function postProcessHtml(
-  html: string,
+  route: ScannedHtmlRoute,
   opts: {
-    route: ScannedHtmlRoute;
     appName: string;
     siteUrl?: string;
-    ogPath?: string;
-    ogHash?: string;
-    hasFaviconSvg: boolean;
-    defaultDescription: string;
+    ogUrl?: string;
+    defaultDesc: string;
+    preview: boolean;
+    hasSvgFavicon: boolean;
+    hasAppIcon: boolean;
   },
 ): string {
   let out = html;
-  const { route, appName, siteUrl, ogPath, ogHash, hasFaviconSvg, defaultDescription } = opts;
-
-  if (!hasFaviconSvg) {
+  if (!opts.hasSvgFavicon)
     out = out.replace(
       /<link\b[^>]*\bhref=["']\/favicon(?:-(?:light|dark))?\.svg["'][^>]*\/?>/gi,
       "",
     );
+  if (!opts.hasAppIcon)
+    out = out.replace(/<link\b[^>]*\bhref=["']\/app-icon\.png["'][^>]*\/?>/gi, "");
+  if (opts.preview) {
+    out = /<meta\b[^>]*\bname=["']robots["'][^>]*>/i.test(out)
+      ? setTagAttr(out, "meta", "name", "robots", "content", "noindex, nofollow")
+      : out.replace(/<\/head>/i, (m) => `<meta name="robots" content="noindex, nofollow"/>${m}`);
+    out = out.replace(/<link\b[^>]*\brel=["']canonical["'][^>]*\/?>/gi, "");
   }
 
-  const canonicalAbs = toAbsoluteUrl(route.canonicalPath, siteUrl);
-  const ogImageUrl = ogPath
-    ? `${toAbsoluteUrl(ogPath, siteUrl)}${ogHash ? `?v=${ogHash}` : ""}`
-    : route.ogImage
-      ? toAbsoluteUrl(route.ogImage, siteUrl)
-      : undefined;
-
+  const canonicalAbs = toAbsoluteUrl(route.canonicalPath, opts.siteUrl);
   if (route.ogTitle) {
-    if (siteUrl) {
-      if (!route.noindex) out = updateCanonicalTag(out, canonicalAbs);
-      out = updateMetaTag(out, "property", "og:url", canonicalAbs);
+    if (opts.siteUrl && !route.hasExternalCanonical) {
+      if (!route.noindex && !opts.preview && route.hasCanonical) {
+        out = setTagAttr(out, "link", "rel", "canonical", "href", canonicalAbs);
+      }
+      out = setTagAttr(out, "meta", "property", "og:url", "content", canonicalAbs);
     }
-    if (ogImageUrl) {
-      out = updateMetaTag(out, "property", "og:image", ogImageUrl);
-      out = updateMetaTag(out, "name", "twitter:image", ogImageUrl);
+    if (opts.ogUrl) {
+      out = setTagAttr(out, "meta", "property", "og:image", "content", opts.ogUrl);
+      out = setTagAttr(out, "meta", "name", "twitter:image", "content", opts.ogUrl);
     }
     return out;
   }
 
-  // Fallback injection for custom routes that didn't use <SeoHead /> directly.
-  const title = route.title || appName;
-  const description =
-    normalizeDescription(route.description || defaultDescription, 160) || defaultDescription;
-  const injected: string[] = [];
-  if (!route.description)
-    injected.push(`<meta name="description" content="${escAttr(description)}"/>`);
-  if (!route.noindex) injected.push(`<link rel="canonical" href="${escAttr(canonicalAbs)}"/>`);
-  injected.push(
+  const title = route.title || opts.appName;
+  const desc = normalizeDescription(route.description || opts.defaultDesc, 160) || opts.defaultDesc;
+  const tags = [
+    ...(!route.description ? [`<meta name="description" content="${escAttr(desc)}"/>`] : []),
+    ...(!route.noindex && !opts.preview && !route.hasCanonical
+      ? [`<link rel="canonical" href="${escAttr(canonicalAbs)}"/>`]
+      : []),
     `<meta property="og:type" content="website"/>`,
-    `<meta property="og:site_name" content="${escAttr(appName)}"/>`,
+    `<meta property="og:site_name" content="${escAttr(opts.appName)}"/>`,
     `<meta property="og:url" content="${escAttr(canonicalAbs)}"/>`,
     `<meta property="og:title" content="${escAttr(title)}"/>`,
-    `<meta property="og:description" content="${escAttr(description)}"/>`,
-  );
-  if (ogImageUrl) {
-    injected.push(
-      `<meta property="og:image" content="${escAttr(ogImageUrl)}"/>`,
-      `<meta property="og:image:type" content="image/png"/>`,
-      `<meta property="og:image:width" content="1200"/>`,
-      `<meta property="og:image:height" content="630"/>`,
-      `<meta property="og:image:alt" content="${escAttr(title)}"/>`,
-    );
-  }
-  injected.push(
-    `<meta name="twitter:card" content="${ogImageUrl ? "summary_large_image" : "summary"}"/>`,
+    `<meta property="og:description" content="${escAttr(desc)}"/>`,
+    ...(opts.ogUrl
+      ? [
+          `<meta property="og:image" content="${escAttr(opts.ogUrl)}"/>`,
+          `<meta property="og:image:type" content="image/png"/>`,
+          `<meta property="og:image:width" content="1200"/>`,
+          `<meta property="og:image:height" content="630"/>`,
+          `<meta property="og:image:alt" content="${escAttr(title)}"/>`,
+        ]
+      : []),
+    `<meta name="twitter:card" content="${opts.ogUrl ? "summary_large_image" : "summary"}"/>`,
     `<meta name="twitter:title" content="${escAttr(title)}"/>`,
-    `<meta name="twitter:description" content="${escAttr(description)}"/>`,
-  );
-  if (ogImageUrl) {
-    injected.push(
-      `<meta name="twitter:image" content="${escAttr(ogImageUrl)}"/>`,
-      `<meta name="twitter:image:alt" content="${escAttr(title)}"/>`,
-    );
-  }
-  return out.replace(/<\/head>/i, `${injected.join("")}</head>`);
+    `<meta name="twitter:description" content="${escAttr(desc)}"/>`,
+    ...(opts.ogUrl ? [`<meta name="twitter:image" content="${escAttr(opts.ogUrl)}"/>`] : []),
+  ].join("");
+  return out.replace(/<\/head>/i, (m) => `${tags}${m}`);
 }
 
-function readIconBuffer(rootDir: string, relOrDefault: string | undefined): Uint8Array | undefined {
-  if (!relOrDefault) return undefined;
-  const clean = relOrDefault.replace(/^\.\//, "");
-  const candidates = [join(rootDir, "apps/app", clean), join(rootDir, clean)];
-  for (const p of candidates) {
-    if (existsSync(p) && statSync(p).isFile() && p.toLowerCase().endsWith(".png")) {
-      return new Uint8Array(readFileSync(p));
-    }
-  }
-  return undefined;
-}
-
-export interface WriteStaticSeoResult {
-  siteUrl?: string;
-  sitemapCount: number;
-  ogCount: number;
-  preview: boolean;
-}
+const readPng = (rootDir: string, rel?: string): Uint8Array | undefined => {
+  if (!rel?.toLowerCase().endsWith(".png")) return undefined;
+  const p = join(rootDir, "apps/app", rel.replace(/^\.\//, ""));
+  return existsSync(p) && statSync(p).isFile() ? new Uint8Array(readFileSync(p)) : undefined;
+};
 
 export async function writeStaticSeo(
   rootDir = findRepoRoot(),
   distDir = resolve(rootDir, "apps/app/dist/static"),
-): Promise<WriteStaticSeoResult | null> {
+) {
   if (!existsSync(distDir)) return null;
-
   const manifest = readProjectManifest(rootDir);
   const appName = manifest.name?.trim() || "App";
   const features = resolveFeatures({
@@ -686,168 +569,143 @@ export async function writeStaticSeo(
   } as DisposablProject);
   const preview = Boolean(process.env.CONVEX_PREVIEW_NAME);
   const siteUrl = resolveSiteUrl(manifest);
-  const domain = siteUrl ? new URL(siteUrl).host : undefined;
+  const site = parseSiteBase(siteUrl);
+  const domain = site ? `${site.origin.replace(/^https?:\/\//i, "")}${site.basePath}` : undefined;
 
   const { changelog, fullChangelog } = collectChangelogs(rootDir);
   const docs = collectDocs(rootDir);
   const blog = collectBlog(rootDir);
   const openApi = isApiPlatformEnabled(rootDir) ? collectOpenApiSpec(rootDir) : null;
 
-  const iconPng = readIconBuffer(rootDir, manifest.icon ?? "./public/app-icon.png");
-  const iconDarkPng = readIconBuffer(rootDir, manifest.iconDark ?? "./public/app-icon-dark.png");
-
-  // Auto-generate favicon.ico & apple-touch-icon.png if an app customized app-icon.png without committing them.
-  if (iconPng && !existsSync(join(distDir, "favicon.ico"))) {
-    const ico = await buildIcoFromPng(iconPng);
-    mkdirSync(dirname(join(distDir, "favicon.ico")), { recursive: true });
-    writeFileSync(join(distDir, "favicon.ico"), ico);
-  }
-  if (iconPng && !existsSync(join(distDir, "apple-touch-icon.png"))) {
-    const apple = await rasterizeSquarePng(iconPng, 180, features.seo.themeColor);
-    mkdirSync(dirname(join(distDir, "apple-touch-icon.png")), { recursive: true });
-    writeFileSync(join(distDir, "apple-touch-icon.png"), apple);
-  }
-
-  const hasFaviconSvg = existsSync(join(distDir, "favicon.svg"));
-  const routes = scanStaticHtmlRoutes(distDir);
+  const routes = scanStaticHtmlRoutes(distDir, siteUrl);
   const brand: OgBrandContext = {
     appName,
-    domain,
     theme: features.seo.ogTheme,
     accentColor: features.seo.accentColor,
     themeColor: features.seo.themeColor,
     darkThemeColor: features.seo.darkThemeColor,
-    iconPng,
-    iconDarkPng,
+    iconPng: readPng(rootDir, manifest.icon ?? "./public/app-icon.png"),
+    iconDarkPng: readPng(rootDir, manifest.iconDark ?? "./public/app-icon-dark.png"),
   };
 
-  // Render automated 1200x630 OG PNG cards for every indexable canonical route referencing /og/...
   const ogHashes = new Map<string, string>();
-  const renderedPaths = new Set<string>();
-
   for (const route of routes) {
     if (route.noindex || route.isAlias) continue;
-    const explicitPath = route.ogImage ? extractPathFromHref(route.ogImage) : undefined;
-    // Respect custom non-/og/ images (e.g., blog post cover photography)
-    if (explicitPath && !explicitPath.startsWith("/og/")) continue;
-    const targetOgPath = explicitPath || ogPathForRoute(route.canonicalPath);
-    if (renderedPaths.has(targetOgPath)) continue;
-    renderedPaths.add(targetOgPath);
+    const localImg = route.ogImage ? extractLocalPathFromHref(route.ogImage, siteUrl) : undefined;
+    if ((route.ogImage && !localImg) || (localImg && !localImg.startsWith("/og/"))) continue;
+    const ogPath = localImg || ogPathForRoute(route.canonicalPath);
+    if (ogHashes.has(ogPath)) continue;
 
-    const outAbs = join(distDir, targetOgPath.replace(/^\/+/, ""));
-    // If the app already committed a bespoke static image in apps/app/public/og/..., hash and keep it.
-    if (existsSync(join(rootDir, "apps/app/public", targetOgPath.replace(/^\/+/, "")))) {
-      const existing = readFileSync(outAbs);
-      ogHashes.set(targetOgPath, sha256(existing).slice(0, 8));
+    const rel = ogPath.slice(1);
+    const outAbs = join(distDir, rel);
+    const bespoke = join(rootDir, "apps/app/public", rel);
+    if (existsSync(bespoke) && statSync(bespoke).isFile()) {
+      const bytes = readFileSync(bespoke);
+      if (!existsSync(outAbs)) {
+        mkdirSync(dirname(outAbs), { recursive: true });
+        writeFileSync(outAbs, bytes);
+      }
+      ogHashes.set(ogPath, sha256(bytes).slice(0, 8));
       continue;
     }
-
-    const spec = buildOgSpecForRoute({
-      route,
-      manifest,
-      domain,
-      changelog,
-      fullChangelog,
-      docs,
-      blog,
-    });
-    const png = await renderOgCardPng(brand, spec);
+    const png = await renderOgCardPng(
+      brand,
+      buildCardSpec(route, appName, features, domain, changelog, fullChangelog, docs, blog),
+    );
     mkdirSync(dirname(outAbs), { recursive: true });
     writeFileSync(outAbs, png);
-    ogHashes.set(targetOgPath, sha256(png).slice(0, 8));
+    ogHashes.set(ogPath, sha256(png).slice(0, 8));
   }
 
-  // Post-process HTML files: stamp ?v=<hash> onto OG images, resolve origin, inject fallback tags if missing.
+  const hasSvgFavicon = existsSync(join(distDir, "favicon.svg"));
+  const hasAppIcon = existsSync(join(distDir, "app-icon.png"));
   for (const route of routes) {
+    const localImg = route.ogImage ? extractLocalPathFromHref(route.ogImage, siteUrl) : undefined;
+    const autoOg =
+      !route.noindex && !(route.ogImage && !localImg) && (!localImg || localImg.startsWith("/og/"));
+    const ogPath = autoOg ? localImg || ogPathForRoute(route.canonicalPath) : undefined;
+    const ogUrl = ogPath
+      ? `${toAbsoluteUrl(ogPath, siteUrl)}${ogHashes.has(ogPath) ? `?v=${ogHashes.get(ogPath)}` : ""}`
+      : route.ogImage
+        ? toAbsoluteUrl(route.ogImage, siteUrl)
+        : undefined;
     const html = readFileSync(route.filePath, "utf8");
-    const explicitPath = route.ogImage ? extractPathFromHref(route.ogImage) : undefined;
-    const usesAutoOg = !route.noindex && (!explicitPath || explicitPath.startsWith("/og/"));
-    const targetOgPath = usesAutoOg
-      ? explicitPath || ogPathForRoute(route.canonicalPath)
-      : undefined;
-    const updated = postProcessHtml(html, {
-      route,
+    const next = rewriteHtml(html, route, {
       appName,
       siteUrl,
-      ogPath: targetOgPath,
-      ogHash: targetOgPath ? ogHashes.get(targetOgPath) : undefined,
-      hasFaviconSvg,
-      defaultDescription: features.seo.description,
+      ogUrl,
+      defaultDesc: features.seo.description,
+      preview,
+      hasSvgFavicon,
+      hasAppIcon,
     });
-    if (updated !== html) writeFileSync(route.filePath, updated);
+    if (next !== html) writeFileSync(route.filePath, next);
   }
 
-  // Build sitemap.xml from indexable canonical routes
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const latestChangelogDate = changelog.days[0]?.date;
-  const sitemapRoutes = routes
+  const indexable = routes
     .filter((r) => !r.noindex && !r.isAlias)
-    .sort((a, b) => {
-      if (a.canonicalPath === "/") return -1;
-      if (b.canonicalPath === "/") return 1;
-      return a.canonicalPath.localeCompare(b.canonicalPath);
-    });
+    .sort((a, b) =>
+      a.canonicalPath === "/"
+        ? -1
+        : b.canonicalPath === "/"
+          ? 1
+          : a.canonicalPath.localeCompare(b.canonicalPath),
+    );
 
-  const sitemapEntries: SitemapEntry[] = sitemapRoutes.map((r) => {
-    const { priority, changefreq } = routePriority(r.canonicalPath);
-    const lastmod =
-      r.publishedTime?.slice(0, 10) ||
-      ((r.canonicalPath === "/changelog" || r.canonicalPath === "/changelog-full") &&
-      latestChangelogDate
-        ? latestChangelogDate
-        : todayIso);
-    return {
-      loc: toAbsoluteUrl(r.canonicalPath, siteUrl),
-      lastmod,
-      changefreq,
-      priority,
-    };
-  });
+  const publishSitemap = Boolean(siteUrl && !preview);
+  const today = new Date().toISOString().slice(0, 10);
+  const sitemapEntries: SitemapEntry[] = publishSitemap
+    ? indexable.map((r) => ({
+        loc: toAbsoluteUrl(r.canonicalPath, siteUrl),
+        lastmod:
+          r.publishedTime?.slice(0, 10) ||
+          (r.canonicalPath.startsWith("/changelog") && changelog.days[0]?.date) ||
+          today,
+        changefreq: r.canonicalPath.startsWith("/changelog")
+          ? "daily"
+          : r.canonicalPath.startsWith("/legal/")
+            ? "monthly"
+            : "weekly",
+        priority:
+          r.canonicalPath === "/"
+            ? "1.0"
+            : ["/changelog", "/docs", "/blog", "/openapi"].includes(r.canonicalPath)
+              ? "0.9"
+              : r.canonicalPath.startsWith("/legal/")
+                ? "0.4"
+                : "0.7",
+      }))
+    : [];
 
-  writeStaticFile(distDir, "sitemap.xml", formatSitemapXml(sitemapEntries));
+  if (publishSitemap) writeStaticFile(distDir, "sitemap.xml", formatSitemapXml(sitemapEntries));
+  else rmSync(join(distDir, "sitemap.xml"), { force: true });
+
   writeStaticFile(
     distDir,
     "robots.txt",
     formatRobotsTxt({ siteUrl, disallow: features.seo.disallow, preview }),
   );
-  writeStaticFile(distDir, "manifest.webmanifest", formatWebManifest(manifest));
+  writeStaticFile(distDir, "manifest.webmanifest", formatWebManifest(manifest, distDir));
   writeStaticFile(distDir, "changelog/rss.xml", formatChangelogRssXml(changelog, siteUrl ?? ""));
 
-  // Generate AEO-ready llms.txt & llms-full.txt (always present for every app!)
-  const extraPages = sitemapRoutes
-    .filter(
-      (r) =>
-        r.canonicalPath !== "/" &&
-        !r.canonicalPath.startsWith("/docs") &&
-        !r.canonicalPath.startsWith("/blog") &&
-        !r.canonicalPath.startsWith("/changelog") &&
-        r.canonicalPath !== "/openapi" &&
-        !r.canonicalPath.startsWith("/legal/"),
-    )
+  const extraPages = indexable
+    .filter((r) => !/^\/(?:$|docs|blog|changelog|openapi$|legal\/)/.test(r.canonicalPath))
     .map((r) => ({
-      title: stripAppSuffix(r.title, appName) || r.canonicalPath,
+      title: stripApp(r.title, appName) || r.canonicalPath,
       href: r.canonicalPath,
       description: r.description,
     }));
-
-  const llms = formatLlmsTxt(appName, docs, openApi, blog, {
+  const llmsOpts = {
     siteUrl,
     description: features.seo.llmsSummary || features.seo.description,
     changelog,
     pages: extraPages,
-  });
-  const llmsFull = formatLlmsFullTxt(appName, docs, openApi, blog, {
-    siteUrl,
-    description: features.seo.llmsSummary || features.seo.description,
-    changelog,
-  });
+    includeSitemap: publishSitemap,
+  };
+  const llms = formatLlmsTxt(appName, docs, openApi, blog, llmsOpts);
+  const llmsFull = formatLlmsFullTxt(appName, docs, openApi, blog, llmsOpts);
   if (llms) writeStaticFile(distDir, "llms.txt", llms);
   if (llmsFull) writeStaticFile(distDir, "llms-full.txt", llmsFull);
 
-  return {
-    siteUrl,
-    sitemapCount: sitemapEntries.length,
-    ogCount: ogHashes.size,
-    preview,
-  };
+  return { siteUrl, sitemapCount: sitemapEntries.length, ogCount: ogHashes.size, preview };
 }

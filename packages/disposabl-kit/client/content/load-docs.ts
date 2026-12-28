@@ -35,7 +35,7 @@ export async function loadDocsRoute(path: string, apiEnabled: boolean) {
       mdHref,
       title,
       description,
-      excerpt,
+      ...(excerpt ? { excerpt } : {}),
       section,
       badge,
       headings: rendered.headings.length

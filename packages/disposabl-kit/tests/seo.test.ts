@@ -14,8 +14,9 @@ import {
 import { resolveFeatures, resolveSiteUrl } from "../features";
 import { resolveApp } from "../one";
 import { formatLlmsFullTxt, formatLlmsTxt } from "../scripts/docs-build";
-import { OG_HEIGHT, OG_WIDTH, renderOgCardPng } from "../scripts/og-render";
+import { OG_HEIGHT, OG_WIDTH, renderOgCardPng, resolveOgPalette } from "../scripts/og-render";
 import {
+  extractLocalPathFromHref,
   formatChangelogRssXml,
   formatRobotsTxt,
   formatSitemapXml,
@@ -157,9 +158,124 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(prod).toContain("Sitemap: https://www.disposabl.dev/sitemap.xml");
 
     const preview = formatRobotsTxt({ siteUrl: "https://pr-1.convex.site", preview: true });
-    expect(preview).toContain("Allow: /og/");
-    expect(preview).toContain("Disallow: /");
+    expect(preview).toContain("Allow: /");
+    expect(preview).not.toContain("Disallow: /");
     expect(preview).not.toContain("Sitemap:");
+  });
+
+  test("handles base paths, external /og/* URLs, last-match meta overrides, $ patterns, previews, and dynamic manifests", async () => {
+    // resolveFeatures stays pure (never reads process.env) and accepts JSON-widened ogTheme: string
+    const ogThemeFromJson: string = "dark";
+    const pure = resolveFeatures({
+      name: "Orbit",
+      id: "dev.example.orbit",
+      scheme: "orbit",
+      seo: { ogTheme: ogThemeFromJson },
+    });
+    expect(pure.siteUrl).toBeUndefined();
+    expect(pure.seo.ogTheme).toBe("dark");
+
+    // Base-path siteUrl strips prefix cleanly and rejects external origins
+    expect(
+      extractLocalPathFromHref("https://example.com/app/changelog", "https://example.com/app"),
+    ).toBe("/changelog");
+    expect(
+      extractLocalPathFromHref("https://cdn.other.com/og/cover.png", "https://example.com/app"),
+    ).toBeUndefined();
+
+    // Custom accentColor uses high-contrast ink in pill badge (never hardcoded red)
+    const bluePalette = resolveOgPalette({
+      appName: "BlueApp",
+      theme: "light",
+      accentColor: "#2563eb",
+    });
+    expect(bluePalette.accent).toBe("#2563eb");
+    expect(bluePalette.ink).toBe("#101A32");
+
+    const tmp = mkdtempSync(join(tmpdir(), "disposabl-seo-edge-"));
+    try {
+      const distDir = join(tmp, "apps/app/dist/static");
+      mkdirSync(distDir, { recursive: true });
+      writeFileSync(join(distDir, "app-icon.svg"), "<svg/>");
+
+      writeFileSync(
+        join(tmp, "disposabl.json"),
+        JSON.stringify({
+          name: "Orbit",
+          id: "dev.example.orbit",
+          scheme: "orbit",
+          url: "https://example.com/app",
+          icon: "./public/app-icon.svg",
+          platforms: ["web"],
+        }),
+      );
+      // Root layout emitted /app-icon.png, child appended /og/changelog.png (last match must win)
+      writeFileSync(
+        join(distDir, "changelog.html"),
+        `<!doctype html><html><head><title>What’s new</title><meta property="og:image" content="/app-icon.png"/><meta property="og:title" content="What’s new · Orbit"/><meta property="og:image" content="https://example.com/app/og/changelog.png"/><link rel="canonical" href="https://example.com/app/changelog"/></head><body></body></html>`,
+      );
+      // External CDN /og/* cover must NOT be overwritten locally
+      writeFileSync(
+        join(distDir, "blog.html"),
+        `<!doctype html><html><head><title>Blog</title><meta property="og:title" content="Blog · Orbit"/><meta property="og:image" content="https://cdn.other.com/og/hero.png"/></head><body></body></html>`,
+      );
+      // Custom route with `$'` in title + pre-existing canonical (must not corrupt HTML or duplicate canonical)
+      writeFileSync(
+        join(distDir, "pricing.html"),
+        `<!doctype html><html><head><title>Plans from $5 &amp; $'special'</title><link rel="canonical" href="https://example.com/app/pricing"/></head><body><main>BODY_SENTINEL</main></body></html>`,
+      );
+
+      const res = await writeStaticSeo(tmp, distDir);
+      expect(res!.sitemapCount).toBe(3);
+      expect(existsSync(join(distDir, "og/changelog.png"))).toBe(true);
+      expect(existsSync(join(distDir, "og/hero.png"))).toBe(false);
+
+      const blogHtml = readFileSync(join(distDir, "blog.html"), "utf8");
+      expect(blogHtml).toContain("https://cdn.other.com/og/hero.png");
+
+      const pricingHtml = readFileSync(join(distDir, "pricing.html"), "utf8");
+      expect(pricingHtml.match(/rel="canonical"/g)?.length).toBe(1);
+      expect(pricingHtml.match(/BODY_SENTINEL/g)?.length).toBe(1);
+
+      const manifest = JSON.parse(readFileSync(join(distDir, "manifest.webmanifest"), "utf8"));
+      expect(manifest.icons.map((i: { src: string }) => i.src)).toEqual(["/app-icon.svg"]);
+
+      const sitemap = readFileSync(join(distDir, "sitemap.xml"), "utf8");
+      expect(sitemap).toContain("https://example.com/app/changelog");
+      expect(sitemap).not.toContain("/app/app/");
+
+      // Preview build injects noindex, removes canonical, and omits sitemap.xml
+      const prevPreview = process.env.CONVEX_PREVIEW_NAME;
+      process.env.CONVEX_PREVIEW_NAME = "pr-145";
+      try {
+        const previewRes = await writeStaticSeo(tmp, distDir);
+        expect(previewRes!.preview).toBe(true);
+        expect(previewRes!.sitemapCount).toBe(0);
+        expect(existsSync(join(distDir, "sitemap.xml"))).toBe(false);
+        const previewChangelog = readFileSync(join(distDir, "changelog.html"), "utf8");
+        expect(previewChangelog).toContain('content="noindex, nofollow"');
+        expect(previewChangelog).not.toContain('rel="canonical"');
+      } finally {
+        if (prevPreview === undefined) delete process.env.CONVEX_PREVIEW_NAME;
+        else process.env.CONVEX_PREVIEW_NAME = prevPreview;
+      }
+
+      // Without any siteUrl, sitemap.xml is not emitted with invalid relative <loc>
+      writeFileSync(
+        join(tmp, "disposabl.json"),
+        JSON.stringify({
+          name: "Orbit",
+          id: "dev.example.orbit",
+          scheme: "orbit",
+          platforms: ["web"],
+        }),
+      );
+      const noOriginRes = await writeStaticSeo(tmp, distDir);
+      expect(noOriginRes!.sitemapCount).toBe(0);
+      expect(existsSync(join(distDir, "sitemap.xml"))).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   test("sitemap.xml, changelog RSS, manifest, and AEO llms.txt format cleanly", () => {
@@ -255,54 +371,47 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
   test("renderOgCardPng generates valid 1200x630 PNGs for changelog, home, and page cards", async () => {
     const brand = {
       appName: "Disposabl",
-      domain: "www.disposabl.dev",
       theme: "light" as const,
       accentColor: "#FF6B57",
       themeColor: "#F8F5EF",
     };
     const changelogPng = await renderOgCardPng(brand, {
-      kind: "changelog",
+      badge: "What’s new · Dec 27, 2026",
       title: "What’s new",
-      badge: "What’s new",
-      latestDate: "Dec 27, 2026",
       rows: [
         {
           title: "Credit breakdown for AI inference and cloud sandboxes 🚀",
-          dateLabel: "Dec 27, 2026",
-          shortDate: "Dec 27",
+          date: "Dec 27",
           meta: "Web · iOS · Android · Mac",
         },
         {
           title: "Managed push delivery for connected apps",
-          dateLabel: "Dec 27, 2026",
-          shortDate: "Dec 27",
+          date: "Dec 27",
           meta: "iOS · Android · API",
         },
       ],
       footerLeft: "12 release updates",
-      pathLabel: "www.disposabl.dev/changelog",
-      fallbackSubtitle: "Latest updates.",
+      footerRight: "www.disposabl.dev/changelog",
     });
     expect(readPngDimensions(changelogPng)).toEqual({ width: OG_WIDTH, height: OG_HEIGHT });
 
     const homePng = await renderOgCardPng(brand, {
-      kind: "home",
+      badge: "IOS · ANDROID · MACOS · WEB",
       title: "Describe it. Build it everywhere.",
       description: "Turn a plain sentence into a native app, game, or agent.",
-      platforms: ["iPhone & iPad", "Android", "macOS", "Web"],
-      pathLabel: "www.disposabl.dev",
+      footerLeft: "Disposabl",
+      footerRight: "www.disposabl.dev",
     });
     expect(readPngDimensions(homePng)).toEqual({ width: OG_WIDTH, height: OG_HEIGHT });
 
     const darkPagePng = await renderOgCardPng(
       { ...brand, theme: "dark" },
       {
-        kind: "page",
-        section: "Docs · Design Craft",
+        badge: "Docs · Design Craft",
         title: "Design Craft, Motion & Anti-Slop Standard",
         description: "Surface modes, typography, and native motion guidance.",
-        metaLeft: "Documentation",
-        pathLabel: "www.disposabl.dev/docs/agent/design-craft",
+        footerLeft: "Documentation",
+        footerRight: "www.disposabl.dev/docs/agent/design-craft",
       },
     );
     expect(readPngDimensions(darkPagePng)).toEqual({ width: OG_WIDTH, height: OG_HEIGHT });
@@ -350,7 +459,7 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
       );
       writeFileSync(
         join(distDir, "privacy.html"),
-        `<!doctype html><html><head><title>Privacy Policy · Orbit</title><link rel="canonical" href="https://orbit.example.com/legal/privacy"/><meta property="og:title" content="Privacy Policy · Orbit"/></head><body></body></html>`,
+        `<!doctype html><html><head><title>Privacy Policy · Orbit</title><link rel="canonical" href="/legal/privacy"/><meta property="og:title" content="Privacy Policy · Orbit"/><meta property="og:image" content="/root-fallback.png"/><meta content="/og/legal/privacy.png" property="og:image"/></head><body></body></html>`,
       );
       // Auth route marked noindex must be omitted from sitemap and OG generation
       writeFileSync(
@@ -390,6 +499,14 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
       expect(pricingHtml).toContain('property="og:title" content="Pricing · Orbit"');
       expect(pricingHtml).toMatch(/https:\/\/orbit\.example\.com\/og\/pricing\.png\?v=[0-9a-f]{8}/);
       expect(pricingHtml).toContain('rel="canonical" href="https://orbit.example.com/pricing"');
+
+      const privacyAliasHtml = readFileSync(join(distDir, "privacy.html"), "utf8");
+      expect(privacyAliasHtml).toContain(
+        'rel="canonical" href="https://orbit.example.com/legal/privacy"',
+      );
+      expect(privacyAliasHtml).toMatch(
+        /<meta content="https:\/\/orbit\.example\.com\/og\/legal\/privacy\.png\?v=[0-9a-f]{8}" property="og:image"\/>/,
+      );
 
       const llms = readFileSync(join(distDir, "llms.txt"), "utf8");
       expect(llms).toContain("https://orbit.example.com/pricing");
