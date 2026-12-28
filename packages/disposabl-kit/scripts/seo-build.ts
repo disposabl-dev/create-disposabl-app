@@ -60,7 +60,9 @@ const DEFAULT_DISALLOW = [
   ...signupPaths,
   "/device",
   "/connect",
-  "/download",
+  "/download$",
+  "/download?",
+  "/download/",
   ...emailFlowPaths,
 ];
 const AI_BOTS = [
@@ -262,6 +264,7 @@ export function scanStaticHtmlRoutes(
 
 export function formatRobotsTxt(opts: {
   siteUrl?: string;
+  allow?: readonly string[];
   disallow?: readonly string[];
   preview?: boolean;
 }) {
@@ -273,17 +276,18 @@ export function formatRobotsTxt(opts: {
       "",
     ].join("\n");
   }
+  const allow = [...new Set(["/", ...(opts.allow ?? [])])].map((p) => `Allow: ${p}`);
   const disallow = [...new Set([...DEFAULT_DISALLOW, ...(opts.disallow ?? [])])].map(
     (p) => `Disallow: ${p}`,
   );
   return [
     "User-agent: *",
-    "Allow: /",
+    ...allow,
     ...disallow,
     "",
     "# AI Search & Answer Engines",
     ...AI_BOTS.map((b) => `User-agent: ${b}`),
-    "Allow: /",
+    ...allow,
     ...disallow,
     ...(opts.siteUrl ? ["", `Sitemap: ${toAbsoluteUrl("/sitemap.xml", opts.siteUrl)}`] : []),
     "",
@@ -715,10 +719,26 @@ export async function writeStaticSeo(
   if (publishSitemap) writeStaticFile(distDir, "sitemap.xml", formatSitemapXml(sitemapEntries));
   else rmSync(join(distDir, "sitemap.xml"), { force: true });
 
+  const disallowRules = [...new Set([...DEFAULT_DISALLOW, ...features.seo.disallow])];
+  const allowRoutes = indexable
+    .map((r) => r.canonicalPath)
+    .filter(
+      (p) =>
+        p !== "/" &&
+        disallowRules.some(
+          (rule) =>
+            !rule.endsWith("$") &&
+            !rule.endsWith("/") &&
+            !rule.includes("*") &&
+            p.startsWith(rule) &&
+            p.length > rule.length &&
+            p[rule.length] !== "/",
+        ),
+    );
   writeStaticFile(
     distDir,
     "robots.txt",
-    formatRobotsTxt({ siteUrl, disallow: features.seo.disallow, preview }),
+    formatRobotsTxt({ siteUrl, allow: allowRoutes, disallow: features.seo.disallow, preview }),
   );
   writeStaticFile(distDir, "manifest.webmanifest", formatWebManifest(manifest, distDir));
   writeStaticFile(distDir, "changelog/rss.xml", formatChangelogRssXml(changelog, siteUrl ?? ""));

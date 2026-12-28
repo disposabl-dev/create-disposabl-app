@@ -154,8 +154,19 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(prod).toContain("User-agent: OAI-SearchBot");
     expect(prod).toContain("User-agent: PerplexityBot");
     expect(prod).toContain("Disallow: /login");
+    expect(prod).toContain("Disallow: /download$");
+    expect(prod).toContain("Disallow: /download?");
+    expect(prod).toContain("Disallow: /download/");
+    expect(prod).not.toMatch(/Disallow: \/download\r?\n/);
     expect(prod).toContain("Disallow: /settings");
     expect(prod).toContain("Sitemap: https://www.disposabl.dev/sitemap.xml");
+
+    const withOverlap = formatRobotsTxt({
+      siteUrl: "https://www.disposabl.dev",
+      allow: ["/downloads"],
+      disallow: ["/app"],
+    });
+    expect(withOverlap).toContain("Allow: /downloads");
 
     const preview = formatRobotsTxt({ siteUrl: "https://pr-1.convex.site", preview: true });
     expect(preview).toContain("Allow: /");
