@@ -137,7 +137,7 @@ Paywalls are the highest-leverage screen in any app. Generic AI slop, missing pr
 
 ### Core principles (distilled from subscription conversion research, Apple HIG, and Google Play policy)
 
-1. **Earn the ask on Day 0 with concrete proof, not slogans:** Most trials and subscriptions (~80%+) happen on Day 0 while intent is highest — right after onboarding or the first real moment of value, not buried three menus deep. Before listing prices, show **verifiable evidence** of what unlocks: real output/preview of the user's work, concrete quota math (e.g., `"1,000 credits / mo ≈ 100 generations"`), or real ratings/outcomes. Never ship vague filler copy like `"Unlock unlimited possibilities"`.
+1. **Earn the ask on Day 0 with concrete proof, not slogans:** Most trials and subscriptions (~80%+) happen on Day 0 while intent is highest — right after onboarding or the first real moment of value, not buried three menus deep. Before listing prices, show **verifiable evidence** of what unlocks: real output/preview of the user's work, concrete value math (e.g., usage allowances, unlocked workflows/levels, or measurable capabilities), or real ratings/outcomes. Never ship vague filler copy like `"Unlock unlimited possibilities"`.
 2. **Design structure beats panic discounting:** Research consistently shows clear paywall hierarchy and outcome-led framing lift starts far more sustainably than slashing prices (which hurts renewal retention). Lead with:
    - **Outcome headline** — what the user accomplishes, in plain words.
    - **3–4 concrete proof points** — specific capabilities or measurable results included.
@@ -156,7 +156,7 @@ Paywalls are the highest-leverage screen in any app. Generic AI slop, missing pr
    - Refresh balances automatically when returning to the app (`usePayments` subscribes to foreground resume).
 6. **Hold the anti-slop craft floor ([design-craft.md](./design-craft.md)):**
    - Use `tabular-nums` on every price, credit count, and savings figure.
-   - No nested bordered cards inside cards, no `border-l-4` accent stripes, no fake countdown timers, no decorative `"Active"` pills, and no hardcoded light-only hex colors.
+   - No nested bordered cards inside cards, no decorative `border-l-4` accent stripes on cards, no fake countdown timers, no decorative `"Active"` pills, and no hardcoded light-only hex colors.
    - Keep mobile touch targets `>= 44px` (`min-h-11`), including **Restore purchases**, **Terms of Use**, and **Privacy Policy** links.
 
 ### Mandatory Store Review Compliance Checklist (iOS 3.1.2 & Google Play)
