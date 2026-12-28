@@ -6,7 +6,7 @@ import { usePathname } from 'one'
 import { lazy, Suspense } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { AppLogo } from '../components/AppLogo'
-import { authenticationEnabled, features, project } from '../lib/features'
+import { app, authenticationEnabled, features } from '../lib/features'
 
 const LazyPaymentsPanel = lazy(() => import('../components/PaymentsPanel'))
 
@@ -15,7 +15,7 @@ export default function AccountRoute() {
   const redirect = usePageParams()?.get('redirectTo')
   if (!authenticationEnabled) return null
 
-  const title = path === '/connect' ? `Connect an agent · ${project.name}` : project.name
+  const title = path === '/connect' ? `Connect an agent · ${app.name}` : app.name
   const returnTo = sanitizeReturnTo(redirect)
   const logo = <AppLogo size={44} />
   const payments = features.paymentsEnabled ? (
@@ -28,18 +28,18 @@ export default function AccountRoute() {
     <>
       <SeoHead
         title={title}
-        description={`Sign in or manage your ${project.name} account.`}
+        description={`Sign in or manage your ${app.name} account.`}
         path={path}
         siteUrl={features.siteUrl}
-        siteName={project.name}
+        siteName={app.name}
         noindex
       />
       {path === '/connect' ? (
-        <McpConsentPage api={api.platformKeys} appName={project.name} logo={logo} />
+        <McpConsentPage api={api.platformKeys} appName={app.name} logo={logo} />
       ) : (
         <AuthPage
           key={path}
-          appName={project.name}
+          appName={app.name}
           logo={logo}
           enabled={authenticationEnabled}
           returnTo={returnTo}

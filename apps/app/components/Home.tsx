@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { project } from '../lib/features'
+import { app } from '../lib/features'
 import { AppLogo } from './AppLogo'
 
 export type HomeProps = {
@@ -16,7 +16,7 @@ export default function Home({ actions }: HomeProps) {
     <main className="box-border flex min-h-dvh w-full flex-col items-center justify-center bg-background pt-[calc(24px+env(safe-area-inset-top,0px))] pr-[calc(20px+env(safe-area-inset-right,0px))] pb-[calc(24px+env(safe-area-inset-bottom,0px))] pl-[calc(20px+env(safe-area-inset-left,0px))] font-sans text-foreground">
       <AppLogo size={72} />
       <h1 className="mt-3 mb-1.5 text-center text-[42px] font-bold tracking-[-1.8px] wrap-anywhere">
-        {project.name}
+        {app.name}
       </h1>
       <p className="mt-0 mb-7 text-base text-muted-foreground">
         Edit <code className="font-mono text-sm text-foreground">Home.tsx</code> to get started.

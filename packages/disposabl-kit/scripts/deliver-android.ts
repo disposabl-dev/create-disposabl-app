@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { appendStepSummary, readProjectManifest } from "./_util";
+import { appendStepSummary, readAppManifest } from "./_util";
 import {
   createPlayClient,
   maxSemver,
@@ -23,8 +23,8 @@ export async function deliverAndroid(aabArg: string): Promise<void> {
     );
     return;
   }
-  const project = readProjectManifest(process.cwd()),
-    packageName = project.androidId || project.id!;
+  const app = readAppManifest(process.cwd()),
+    packageName = app.androidId || app.id!;
   const versionCode = Number(
     process.env.APP_BUILD_NUMBER || 30000 + Number(process.env.GITHUB_RUN_NUMBER || 1),
   );
@@ -44,7 +44,7 @@ export async function deliverAndroid(aabArg: string): Promise<void> {
     const playVersionInfo = await readPlayStoreVersionInfoFromEdit(api, editPath).catch(() => null);
     const resolved = await resolveStoreVersion({
       platform: "android",
-      floorVersion: maxSemver(project.version || "1.0.0", process.env.APP_VERSION),
+      floorVersion: maxSemver(app.version || "1.0.0", process.env.APP_VERSION),
       bundleId: packageName,
       requestedBuildNumber: versionCode,
       cwd: process.cwd(),

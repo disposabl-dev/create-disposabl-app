@@ -7,7 +7,7 @@ import { formatOpenApiMarkdown } from "../client/openapi/helpers";
 import type { OpenApiSpec } from "../client/openapi/types";
 import { toAbsoluteUrl } from "../client/seo/schema";
 import { resolveSiteUrl } from "../features";
-import { findRepoRoot, readJson, readProjectManifest, writeAtomic, writeStaticFile } from "./_util";
+import { findRepoRoot, readAppManifest, readJson, writeAtomic, writeStaticFile } from "./_util";
 import {
   collectBlog,
   formatBlogIndexMarkdown,
@@ -81,7 +81,7 @@ export const formatDocMarkdown = (
   });
 
 export function collectDocs(rootDir: string): CollectedDocs {
-  const appName = readProjectManifest(rootDir).name?.trim() || "App",
+  const appName = readAppManifest(rootDir).name?.trim() || "App",
     docsDir = join(rootDir, "docs"),
     files = scanMarkdownFiles(docsDir);
   if (!files.length) return { appName, hasDocs: false, pages: [], sections: [], searchIndex: [] };
@@ -374,7 +374,7 @@ export function writeStaticDocsAndOpenApi(
 ) {
   const docs = collectDocs(rootDir),
     blog = collectBlog(rootDir);
-  const manifest = readProjectManifest(rootDir);
+  const manifest = readAppManifest(rootDir);
   const siteUrl = resolveSiteUrl(manifest);
   writeContentFlags(rootDir, docs.hasDocs, blog.hasBlog);
   if (!existsSync(distDir)) return null;

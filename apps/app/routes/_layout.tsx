@@ -6,7 +6,7 @@ import {
 import { buildNotificationsApi, NotificationListener } from '@disposabl/kit/client/notifications/ui'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { environment } from '../generated/push'
-import { features, project } from '../lib/features'
+import { app, features } from '../lib/features'
 
 const notificationsApi = buildNotificationsApi(api.notifications, api.pushWorker.webKey)
 
@@ -16,7 +16,7 @@ export default function Layout() {
       {features.notificationsEnabled && isMobilePlatform && (
         <NotificationListener api={notificationsApi} environment={environment} />
       )}
-      <NativeRootLayout installMacMenu={Boolean(project.platforms?.includes('macos'))} />
+      <NativeRootLayout installMacMenu={Boolean(app.platforms?.includes('macos'))} />
     </NativeAuthProvider>
   )
 }

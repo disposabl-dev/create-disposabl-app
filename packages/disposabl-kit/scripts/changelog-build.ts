@@ -19,7 +19,7 @@ import type {
   FullChangelogDay,
   FullChangelogDocument,
 } from "../client/changelog/types";
-import { readProjectManifest, runGit, writeStaticFile } from "./_util";
+import { readAppManifest, runGit, writeStaticFile } from "./_util";
 import {
   formatIsoDate,
   isValidIsoDate,
@@ -412,7 +412,7 @@ export function collectChangelogs(rootDir: string): {
   changelog: ChangelogDocument;
   fullChangelog: FullChangelogDocument;
 } {
-  const m = readProjectManifest(rootDir),
+  const m = readAppManifest(rootDir),
     appName = m.name?.trim() || "App";
   const defaultPlatforms = Array.isArray(m.platforms)
     ? m.platforms

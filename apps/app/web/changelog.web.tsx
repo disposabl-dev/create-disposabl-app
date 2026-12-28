@@ -1,7 +1,7 @@
 import { ChangelogRoute } from '@disposabl/kit/client/content/ChangelogRoute'
 import { loadChangelogRoute } from '@disposabl/kit/client/content/load-changelog'
 import { useLoader, type LoaderProps } from 'one'
-import { project } from '../lib/features'
+import { app } from '../lib/features'
 import { AppLogo } from '../components/AppLogo'
 
 export const hydrate = 'intent' as const
@@ -11,7 +11,5 @@ export async function loader({ path }: LoaderProps) {
 }
 
 export default function Route() {
-  return (
-    <ChangelogRoute data={useLoader(loader)} appName={project.name} logo={<AppLogo size={26} />} />
-  )
+  return <ChangelogRoute data={useLoader(loader)} appName={app.name} logo={<AppLogo size={26} />} />
 }

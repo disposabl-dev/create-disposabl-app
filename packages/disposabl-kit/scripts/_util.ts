@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 
 export const RUNTIME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
-export interface ProjectManifest {
+export interface AppManifest {
   name?: string;
   developerName?: string;
   supportEmail?: string;
@@ -101,8 +101,14 @@ export function readJson<T>(file: string): T | null {
   }
 }
 
-export const readProjectManifest = (rootDir: string): ProjectManifest =>
-  readJson<ProjectManifest>(join(rootDir, "disposabl.json")) ?? {};
+/** @deprecated Use `AppManifest`. */
+export type ProjectManifest = AppManifest;
+
+export const readAppManifest = (rootDir: string): AppManifest =>
+  readJson<AppManifest>(join(rootDir, "disposabl.json")) ?? {};
+
+/** @deprecated Use `readAppManifest`. */
+export const readProjectManifest = readAppManifest;
 
 export function findRepoRoot(startDir = process.cwd(), maxDepth = 8): string {
   let dir = resolve(startDir);

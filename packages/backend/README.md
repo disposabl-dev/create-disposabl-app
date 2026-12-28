@@ -13,7 +13,7 @@ skills are local to your checkout. Run `bunx convex ai-files install` in this
 package to refresh them. For local development,
 use the [root environment file](../../.env.example). Copy the deployment name
 from Convex’s `CONVEX_DEPLOYMENT` and use its `CONVEX_URL` value for
-`VITE_CONVEX_URL`. Run `bun run dev` from the project root.
+`VITE_CONVEX_URL`. Run `bun run dev` from the app root.
 
 To check the backend
 without creating an account, run the auth query. It should return `false`.

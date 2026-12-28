@@ -2,7 +2,7 @@
 
 ## Deployment URLs and feedback
 
-Set server variables on each Convex deployment. Use `DISPOSABL_SITE_URL` for the app’s public HTTPS origin, for example `https://orbit.disposabl.xyz`. Give previews their own origin. Without this variable the kit uses the deployment’s built-in `CONVEX_SITE_URL`. Checkout and portal returns use the same origin. Keep credentials out of client variables and the project manifest.
+Set server variables on each Convex deployment. Use `DISPOSABL_SITE_URL` for the app’s public HTTPS origin, for example `https://orbit.disposabl.xyz`. Give previews their own origin. Without this variable the kit uses the deployment’s built-in `CONVEX_SITE_URL`. Checkout and portal returns use the same origin. Keep credentials out of client variables and the app manifest.
 
 Choose one delivery mode for GitHub feedback.
 

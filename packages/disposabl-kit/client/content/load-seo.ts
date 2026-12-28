@@ -1,5 +1,5 @@
 import { resolveSiteUrl } from "../../features";
-import { readProjectManifest } from "../../scripts/_util";
+import { readAppManifest } from "../../scripts/_util";
 
 export interface RouteSeoMeta {
   siteUrl?: string;
@@ -8,7 +8,7 @@ export interface RouteSeoMeta {
 }
 
 export function loadRouteSeoMeta(rootDir = "../.."): RouteSeoMeta {
-  const manifest = readProjectManifest(rootDir);
+  const manifest = readAppManifest(rootDir);
   const siteUrl = resolveSiteUrl(manifest);
   const twitterSite =
     typeof manifest.seo?.twitter === "string" && manifest.seo.twitter.trim()

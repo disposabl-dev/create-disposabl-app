@@ -16,15 +16,9 @@ import {
   ogPathForRoute,
   toAbsoluteUrl,
 } from "../client/seo/schema";
-import { resolveFeatures, resolveSiteUrl, type DisposablProject } from "../features";
+import { resolveFeatures, resolveSiteUrl, type DisposablApp } from "../features";
 import { emailFlowPaths, signupPaths, storeCompliancePages } from "../routes";
-import {
-  findRepoRoot,
-  readProjectManifest,
-  sha256,
-  writeStaticFile,
-  type ProjectManifest,
-} from "./_util";
+import { findRepoRoot, readAppManifest, sha256, writeStaticFile, type AppManifest } from "./_util";
 import { collectBlog, type CollectedBlog } from "./blog-build";
 import { collectChangelogs } from "./changelog-build";
 import { collectDocs, formatLlmsFullTxt, formatLlmsTxt, type CollectedDocs } from "./docs-build";
@@ -327,14 +321,14 @@ export function formatChangelogRssXml(changelog: ChangelogDocument, siteUrl = ""
   return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">\n  <channel>\n    <title>${escXml(changelog.appName)} — What’s new</title>\n    <link>${escXml(link)}</link>\n    <description>${escXml(`Latest updates and improvements to ${changelog.appName}.`)}</description>${base ? `\n    <atom:link href="${escXml(`${base}/changelog/rss.xml`)}" rel="self" type="application/rss+xml"/>` : ""}${items ? `\n${items}` : ""}\n  </channel>\n</rss>\n`;
 }
 
-export function formatWebManifest(manifest: ProjectManifest, distDir?: string) {
+export function formatWebManifest(manifest: AppManifest, distDir?: string) {
   const name = manifest.name?.trim() || "App";
   const features = resolveFeatures({
     name,
     id: manifest.id || "dev.disposabl.app",
     scheme: manifest.scheme || "app",
     ...manifest,
-  } as DisposablProject);
+  } as DisposablApp);
   const exists = (src: string) => !distDir || existsSync(join(distDir, src.slice(1)));
   const configured = manifest.icon
     ? `/${manifest.icon.replace(/^\.?\/?public\//, "").replace(/^\/+/, "")}`
@@ -462,7 +456,7 @@ function buildCardSpec(
     : undefined;
   const badge =
     p === "/"
-      ? (features.project.platforms ?? ["web"])
+      ? (features.app.platforms ?? ["web"])
           .slice(0, 4)
           .map((x) => x.toUpperCase())
           .join(" · ") || "APP"
@@ -594,14 +588,14 @@ export async function writeStaticSeo(
   distDir = resolve(rootDir, "apps/app/dist/static"),
 ) {
   if (!existsSync(distDir)) return null;
-  const manifest = readProjectManifest(rootDir);
+  const manifest = readAppManifest(rootDir);
   const appName = manifest.name?.trim() || "App";
   const features = resolveFeatures({
     name: appName,
     id: manifest.id || "dev.disposabl.app",
     scheme: manifest.scheme || "app",
     ...manifest,
-  } as DisposablProject);
+  } as DisposablApp);
   const preview = Boolean(process.env.CONVEX_PREVIEW_NAME);
   const siteUrl = resolveSiteUrl(manifest);
   const ownedUrls = [siteUrl, features.siteUrl];

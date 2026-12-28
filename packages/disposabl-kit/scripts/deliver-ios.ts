@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { appendStepSummary, readProjectManifest, runCapture, runCmd } from "./_util";
+import { appendStepSummary, readAppManifest, runCapture, runCmd } from "./_util";
 import { embedNotificationService } from "./notification-extension";
 import {
   ascRequest,
@@ -880,9 +880,9 @@ export async function deliverIos(ipaArg: string): Promise<void> {
     process.env.IOS_EXTENSION_PROFILES_JSON,
   );
 
-  const project = readProjectManifest(process.cwd()),
-    bundleId = project.id!;
-  const floorVersion = maxSemver(project.version || "1.0.0", process.env.APP_VERSION);
+  const app = readAppManifest(process.cwd()),
+    bundleId = app.id!;
+  const floorVersion = maxSemver(app.version || "1.0.0", process.env.APP_VERSION);
   const buildNumber =
     process.env.APP_BUILD_NUMBER || String(30000 + Number(process.env.GITHUB_RUN_NUMBER || 1));
   const scratch = mkdtempSync(join(tmpdir(), "disposabl-testflight-")),
@@ -943,7 +943,7 @@ export async function deliverIos(ipaArg: string): Promise<void> {
         "Could not find a valid Apple Distribution signing identity inside IOS_DISTRIBUTION_P12_BASE64.",
       );
 
-    const push = Boolean(project.features?.includes("notifications")),
+    const push = Boolean(app.features?.includes("notifications")),
       extensionId = `${bundleId}.NotificationService`;
     const profileCache = new Map<string, Buffer>();
     const profileBytes = await resolveAppStoreProfile(creds, bundleId, identitySha1, {

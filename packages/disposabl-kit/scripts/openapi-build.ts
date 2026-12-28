@@ -9,9 +9,9 @@ import type {
   OpenApiPathItem,
   OpenApiSpec,
 } from "../client/openapi/types";
-import { readJson, readProjectManifest, writeStaticFile } from "./_util";
+import { readAppManifest, readJson, readProjectManifest, writeStaticFile } from "./_util";
 
-export { readProjectManifest };
+export { readAppManifest, readProjectManifest };
 
 export interface OpenApiSourceOperation {
   path: string;
@@ -135,12 +135,12 @@ export function buildOpenApiSpec(
 }
 
 export const isApiPlatformEnabled = (rootDir: string): boolean => {
-  const platforms = readProjectManifest(rootDir).platforms;
+  const platforms = readAppManifest(rootDir).platforms;
   return Array.isArray(platforms) && platforms.includes("api");
 };
 
 export function collectOpenApiSpec(rootDir: string): OpenApiSpec {
-  const m = readProjectManifest(rootDir),
+  const m = readAppManifest(rootDir),
     appName = m.name?.trim() || "App",
     version = m.version?.trim() || "1.0.0";
   const spec = readJson<{

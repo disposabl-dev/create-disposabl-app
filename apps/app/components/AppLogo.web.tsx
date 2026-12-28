@@ -1,5 +1,5 @@
 import { cn } from '@disposabl/kit/client/ui'
-import { project } from '../lib/features'
+import { app } from '../lib/features'
 
 const SIZES = {
   24: 'size-6',
@@ -19,8 +19,8 @@ export function AppLogo({
   size?: keyof typeof SIZES
   className?: string
 }) {
-  const lightSrc = toPublicHref(project.icon) ?? '/app-icon.png'
-  const darkSrc = toPublicHref(project.iconDark)
+  const lightSrc = toPublicHref(app.icon) ?? '/app-icon.png'
+  const darkSrc = toPublicHref(app.iconDark)
   if (!darkSrc || darkSrc === lightSrc) {
     return (
       <img
