@@ -1,8 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { extname, join, posix, relative, resolve, sep } from "node:path";
+import { formatChangelogMd } from "../client/changelog/helpers";
+import type { ChangelogDocument } from "../client/changelog/types";
 import type { DocNavSection, DocSearchEntry } from "../client/docs/types";
 import { formatOpenApiMarkdown } from "../client/openapi/helpers";
 import type { OpenApiSpec } from "../client/openapi/types";
+import { toAbsoluteUrl } from "../client/seo/schema";
+import { resolveSiteUrl } from "../features";
 import { findRepoRoot, readJson, readProjectManifest, writeAtomic, writeStaticFile } from "./_util";
 import {
   collectBlog,
@@ -240,19 +244,48 @@ export function resolveDocByPath(docs: CollectedDocs, pathname: string) {
   return { page: docs.pages[index]!, prev: link(index - 1), next: link(index + 1) };
 }
 
+export interface LlmsTxtOptions {
+  siteUrl?: string;
+  description?: string;
+  changelog?: ChangelogDocument | null;
+  pages?: ReadonlyArray<{ title: string; href: string; description?: string }>;
+}
+
 export function formatLlmsTxt(
   appName: string,
   docs: CollectedDocs,
   openApiSpec: OpenApiSpec | null,
   blog: CollectedBlog | null = null,
+  options: LlmsTxtOptions = {},
 ): string | null {
-  if (!docs.hasDocs && !openApiSpec && !blog?.hasBlog) return null;
+  const { siteUrl, description, changelog, pages = [] } = options;
+  const hasChangelog = Boolean(changelog && changelog.days.length > 0);
+  if (
+    !docs.hasDocs &&
+    !openApiSpec &&
+    !blog?.hasBlog &&
+    !hasChangelog &&
+    !pages.length &&
+    !description
+  )
+    return null;
+
+  const url = (p: string) => toAbsoluteUrl(p, siteUrl);
   const lines = [
     `# ${appName}`,
     "",
-    `> Documentation, articles, and machine-readable references for ${appName}.`,
+    `> ${description || `Documentation, releases, and machine-readable references for ${appName}.`}`,
     "",
   ];
+  if (siteUrl || pages.length) {
+    lines.push("## Site", "");
+    if (siteUrl)
+      lines.push(`- [${appName} Home](${url("/")}): Primary web application and overview.`);
+    for (const p of pages) {
+      lines.push(`- [${p.title}](${url(p.href)})${p.description ? `: ${p.description}` : ""}`);
+    }
+    lines.push("");
+  }
   if (docs.hasDocs)
     for (const sec of docs.sections)
       lines.push(
@@ -260,7 +293,7 @@ export function formatLlmsTxt(
         "",
         ...sec.items.map(
           (i) =>
-            `- [${i.title}](${i.slug ? `/docs/${i.slug}.md` : "/docs.md"})${i.description ? `: ${i.description}` : ""}`,
+            `- [${i.title}](${url(i.slug ? `/docs/${i.slug}.md` : "/docs.md")})${i.description ? `: ${i.description}` : ""}`,
         ),
         "",
       );
@@ -268,25 +301,41 @@ export function formatLlmsTxt(
     lines.push(
       "## Blog",
       "",
-      "- [Blog Index](/blog.md): All published articles and updates.",
+      `- [Blog Index](${url("/blog.md")}): All published articles and updates.`,
       ...blog.posts.map(
-        (p) => `- [${p.title}](${p.mdHref})${p.description ? `: ${p.description}` : ""}`,
+        (p) => `- [${p.title}](${url(p.mdHref)})${p.description ? `: ${p.description}` : ""}`,
       ),
       "",
     );
+  if (hasChangelog) {
+    const latest = changelog!.days[0];
+    lines.push(
+      "## Changelog",
+      "",
+      `- [What’s New (Markdown)](${url("/changelog.md")}): Release notes${latest ? ` (latest: ${latest.label})` : ""}.`,
+      `- [Changelog JSON](${url("/changelog.json")}): Structured release history.`,
+      `- [Changelog RSS](${url("/changelog/rss.xml")}): RSS 2.0 release feed.`,
+      `- [Full Repository Changelog (Markdown)](${url("/changelog-full.md")}): Complete developer commit history.`,
+      "",
+    );
+  }
   if (openApiSpec)
     lines.push(
       "## API Reference",
       "",
-      "- [Interactive OpenAPI Explorer](/openapi): Visual API reference and interactive playground.",
-      "- [OpenAPI 3.1 Specification (JSON)](/openapi.json): Machine-readable OpenAPI 3.1.0 schema.",
-      "- [API Reference (Markdown)](/openapi.md): Complete LLM-friendly API reference.",
+      `- [Interactive OpenAPI Explorer](${url("/openapi")}): Visual API reference and interactive playground.`,
+      `- [OpenAPI 3.1 Specification (JSON)](${url("/openapi.json")}): Machine-readable OpenAPI 3.1.0 schema.`,
+      `- [API Reference (Markdown)](${url("/openapi.md")}): Complete LLM-friendly API reference.`,
       "",
     );
   lines.push(
     "## Optional",
     "",
-    "- [Full Documentation Context](/llms-full.txt): Complete single-file Markdown export for LLMs.",
+    `- [Full Documentation Context](${url("/llms-full.txt")}): Complete single-file Markdown export for LLMs.`,
+    `- [XML Sitemap](${url("/sitemap.xml")}): Canonical indexable URLs.`,
+    `- [Privacy Policy](${url("/legal/privacy")}): Data handling and privacy commitments.`,
+    `- [Terms of Use](${url("/legal/terms-of-use")}): Terms of service.`,
+    `- [Support](${url("/legal/support")}): Help and contact details.`,
   );
   return lines.join("\n").trimEnd() + "\n";
 }
@@ -296,11 +345,16 @@ export function formatLlmsFullTxt(
   docs: CollectedDocs,
   openApiSpec: OpenApiSpec | null,
   blog: CollectedBlog | null = null,
+  options: LlmsTxtOptions = {},
 ): string | null {
-  if (!docs.hasDocs && !openApiSpec && !blog?.hasBlog) return null;
+  const { description, changelog } = options;
+  const hasChangelog = Boolean(changelog && changelog.days.length > 0);
+  if (!docs.hasDocs && !openApiSpec && !blog?.hasBlog && !hasChangelog && !description) return null;
   const parts = [`# ${appName} — Complete Documentation`, ""];
+  if (description) parts.push(`> ${description}`, "");
   if (docs.hasDocs) for (const p of docs.pages) parts.push(p.markdown.trimEnd(), "");
   if (blog?.hasBlog) for (const p of blog.posts) parts.push(p.markdown.trimEnd(), "");
+  if (hasChangelog) parts.push(formatChangelogMd(changelog!).trimEnd(), "");
   if (openApiSpec) parts.push(formatOpenApiMarkdown(openApiSpec).trimEnd(), "");
   return parts.join("\n").trimEnd() + "\n";
 }
@@ -311,6 +365,8 @@ export function writeStaticDocsAndOpenApi(
 ) {
   const docs = collectDocs(rootDir),
     blog = collectBlog(rootDir);
+  const manifest = readProjectManifest(rootDir);
+  const siteUrl = resolveSiteUrl(manifest);
   writeContentFlags(rootDir, docs.hasDocs, blog.hasBlog);
   if (!existsSync(distDir)) return null;
   const openApi = isApiPlatformEnabled(rootDir) ? collectOpenApiSpec(rootDir) : null;
@@ -350,11 +406,11 @@ export function writeStaticDocsAndOpenApi(
         2,
       ) + "\n",
     );
-    writeStaticFile(distDir, "blog/rss.xml", formatBlogRssXml(blog));
+    writeStaticFile(distDir, "blog/rss.xml", formatBlogRssXml(blog, siteUrl ?? ""));
     for (const p of blog.posts) writeStaticFile(distDir, `blog/${p.slug}.md`, p.markdown);
   }
-  const llms = formatLlmsTxt(docs.appName, docs, openApi, blog),
-    llmsFull = formatLlmsFullTxt(docs.appName, docs, openApi, blog);
+  const llms = formatLlmsTxt(docs.appName, docs, openApi, blog, { siteUrl }),
+    llmsFull = formatLlmsFullTxt(docs.appName, docs, openApi, blog, { siteUrl });
   if (llms) writeStaticFile(distDir, "llms.txt", llms);
   if (llmsFull) writeStaticFile(distDir, "llms-full.txt", llmsFull);
   return { docs, blog, openApi };

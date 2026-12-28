@@ -23,7 +23,9 @@ type Project = {
   version?: string;
   scheme: string;
   icon?: string;
+  iconDark?: string;
   iconBackgroundColor?: string;
+  iconDarkBackgroundColor?: string;
   orientation?: string;
   platforms?: string[];
   features?: string[];
@@ -40,7 +42,9 @@ export function resolveApp(
     version,
     scheme,
     icon = "./public/app-icon.png",
+    iconDark,
     iconBackgroundColor = "#F8F5EF",
+    iconDarkBackgroundColor,
     orientation = "default",
     platforms = [],
     features,
@@ -83,7 +87,17 @@ export function resolveApp(
         name,
         ...(version && { version }),
         scheme: scheme.toLowerCase(),
-        icon: { source: icon, backgroundColor: iconBackgroundColor },
+        icon: {
+          source: icon,
+          backgroundColor: iconBackgroundColor,
+          ...(iconDark && {
+            dark: {
+              source: iconDark,
+              ...(iconDarkBackgroundColor && { backgroundColor: iconDarkBackgroundColor }),
+            },
+            tinted: { source: iconDark },
+          }),
+        },
       },
       web: { defaultRenderMode: "ssg", linkPrefetch: "intent", skewProtection: true },
       build: { securityScan: { level: "error" } },

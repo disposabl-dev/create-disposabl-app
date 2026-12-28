@@ -2,6 +2,17 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-28
+
+### Automated link previews, search and AI discovery, and transparent light and dark logos
+Platforms: Web, iOS, Android, Mac
+
+Newly generated apps now include search-engine and AI-agent discovery files, per-page social sharing previews, and transparent light and dark logos automatically on every build.
+
+- Automatically generates social preview cards for every public page, including live release highlights on the changelog page with cache-safe preview links.
+- Generates search crawler rules, an XML sitemap, an RSS release feed, a web app manifest, and AI-readable documentation summaries out of the box.
+- Replaced the white-boxed starter icon with transparent light and dark brand icons and adaptive browser favicons so logos look sharp on both light and dark surfaces.
+
 ## 2026-12-27
 
 ### Segmented device approval codes and expanded sign-in and embedded app UI

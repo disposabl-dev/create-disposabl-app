@@ -11,6 +11,7 @@
     "disposabl-kit": "bin.mjs"
   },
   "files": [
+    "assets",
     "bin.mjs",
     "cli",
     "client-types.d.ts",
@@ -94,6 +95,8 @@
     "./client/auth/ui/*": "./client/auth/ui/*.tsx",
     "./client/settings": "./client/settings/SettingsSheet.tsx",
     "./client/settings/*": "./client/settings/*.tsx",
+    "./client/seo": "./client/seo/SeoHead.web.tsx",
+    "./client/seo/schema": "./client/seo/schema.ts",
     "./client/shell": "./client/shell.tsx",
     "./client/notifications": "./client/notifications/index.ts",
     "./client/notifications/ui": "./client/notifications/NotificationControl.tsx",
@@ -121,6 +124,7 @@
     "@convex-dev/static-hosting": "0.2.2",
     "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/ext-apps": "^2.2.0",
+    "@resvg/resvg-wasm": "2.6.2",
     "@types/web-push": "^3.6.4",
     "@typescript-eslint/eslint-plugin": "^8.77.0",
     "@typescript-eslint/parser": "^8.77.0",

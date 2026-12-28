@@ -1,0 +1,431 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import zlib from "node:zlib";
+import {
+  buildBreadcrumbLd,
+  buildChangelogLd,
+  normalizeDescription,
+  ogPathForRoute,
+  serializeJsonLd,
+  toAbsoluteUrl,
+} from "../client/seo/schema";
+import { resolveFeatures, resolveSiteUrl } from "../features";
+import { resolveApp } from "../one";
+import { formatLlmsFullTxt, formatLlmsTxt } from "../scripts/docs-build";
+import { OG_HEIGHT, OG_WIDTH, renderOgCardPng } from "../scripts/og-render";
+import {
+  formatChangelogRssXml,
+  formatRobotsTxt,
+  formatSitemapXml,
+  formatWebManifest,
+  writeStaticSeo,
+} from "../scripts/seo-build";
+import { resolveChangelogStaticRoute } from "../server/lib/changelog";
+
+const PNG_SIG = "89504e470d0a1a0a";
+
+function readPngDimensions(bytes: Uint8Array): { width: number; height: number } {
+  const buf = Buffer.from(bytes);
+  expect(buf.subarray(0, 8).toString("hex")).toBe(PNG_SIG);
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+function readPngCornerAlpha(filePath: string): number {
+  const buf = readFileSync(filePath);
+  expect(buf.subarray(0, 8).toString("hex")).toBe(PNG_SIG);
+  let pos = 8;
+  const idat: Buffer[] = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.subarray(pos + 4, pos + 8).toString("ascii");
+    if (type === "IDAT") idat.push(buf.subarray(pos + 8, pos + 8 + len));
+    pos += 12 + len;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  return raw[4]!; // row0 filter byte at [0], RGBA pixel (0,0) at [1..4]
+}
+
+describe("SEO, AEO, OG image generation, and light/dark logos", () => {
+  test("resolveSiteUrl prioritizes explicit origin and derives convex.site fallback", () => {
+    expect(
+      resolveSiteUrl(
+        { url: "https://www.disposabl.dev/" },
+        { DISPOSABL_SITE_URL: "https://override.disposabl.dev/" },
+      ),
+    ).toBe("https://override.disposabl.dev");
+    expect(resolveSiteUrl({ url: "https://www.disposabl.dev/" }, {})).toBe(
+      "https://www.disposabl.dev",
+    );
+    expect(
+      resolveSiteUrl({}, { VITE_CONVEX_URL: "https://patient-giraffe-483.convex.cloud" }),
+    ).toBe("https://patient-giraffe-483.convex.site");
+    expect(resolveSiteUrl({ url: "javascript:alert(1)" }, {})).toBeUndefined();
+  });
+
+  test("resolveFeatures and resolveApp wire SEO defaults and dark/tinted native icons", () => {
+    const features = resolveFeatures({
+      name: "Orbit",
+      id: "dev.example.orbit",
+      scheme: "orbit",
+      url: "https://orbit.example.com/",
+      description: "Fast team planner.",
+      keywords: ["planner", "calendar"],
+      platforms: ["web", "ios"],
+      seo: {
+        tagline: "Plan together.",
+        accentColor: "#2563eb",
+        disallow: ["/internal"],
+      },
+    });
+    expect(features.siteUrl).toBe("https://orbit.example.com");
+    expect(features.seo.title).toBe("Orbit — Plan together.");
+    expect(features.seo.description).toBe("Fast team planner.");
+    expect(features.seo.keywords).toEqual(["planner", "calendar"]);
+    expect(features.seo.disallow).toEqual(["/internal"]);
+
+    const app = resolveApp({
+      name: "Orbit",
+      id: "dev.example.orbit",
+      scheme: "orbit",
+      icon: "./public/app-icon.png",
+      iconDark: "./public/app-icon-dark.png",
+      iconBackgroundColor: "#F8F5EF",
+      platforms: ["web", "ios"],
+    });
+    expect(app.options.app.icon).toEqual({
+      source: "./public/app-icon.png",
+      backgroundColor: "#F8F5EF",
+      dark: { source: "./public/app-icon-dark.png" },
+      tinted: { source: "./public/app-icon-dark.png" },
+    });
+  });
+
+  test("schema helpers normalize paths, OG paths, descriptions, and escape JSON-LD safely", () => {
+    expect(ogPathForRoute("/")).toBe("/og/home.png");
+    expect(ogPathForRoute("/changelog/")).toBe("/og/changelog.png");
+    expect(ogPathForRoute("/docs/agent/design-craft.html")).toBe("/og/docs/agent/design-craft.png");
+    expect(toAbsoluteUrl("/changelog", "https://www.disposabl.dev/")).toBe(
+      "https://www.disposabl.dev/changelog",
+    );
+    expect(toAbsoluteUrl("https://cdn.example.com/a.png", "https://www.disposabl.dev")).toBe(
+      "https://cdn.example.com/a.png",
+    );
+
+    const trimmed = normalizeDescription("word ".repeat(60), 80);
+    expect(trimmed!.length).toBeLessThanOrEqual(80);
+    expect(trimmed!.endsWith("…")).toBe(true);
+
+    const ld = serializeJsonLd({
+      "@type": "WebPage",
+      name: "</script><script>alert(1)</script>",
+    });
+    expect(ld).not.toContain("</script>");
+    expect(ld).toContain("\\u003c/script\\u003e");
+
+    const crumbs = buildBreadcrumbLd(
+      [
+        { name: "Disposabl", path: "/" },
+        { name: "Changelog", path: "/changelog" },
+      ],
+      "https://www.disposabl.dev",
+    );
+    expect((crumbs.itemListElement as Array<{ item: string }>)[1]!.item).toBe(
+      "https://www.disposabl.dev/changelog",
+    );
+
+    const cl = buildChangelogLd({
+      name: "What’s new · Disposabl",
+      url: "https://www.disposabl.dev/changelog",
+      entries: [{ date: "2026-12-27", title: "Credit breakdown", summary: "Detailed usage." }],
+    });
+    expect(cl["@type"]).toBe("CollectionPage");
+    expect(cl.dateModified).toBe("2026-12-27");
+  });
+
+  test("robots.txt switches between production AI-friendly rules and preview noindex", () => {
+    const prod = formatRobotsTxt({
+      siteUrl: "https://www.disposabl.dev",
+      disallow: ["/settings", "/apps/"],
+    });
+    expect(prod).toContain("User-agent: *");
+    expect(prod).toContain("User-agent: OAI-SearchBot");
+    expect(prod).toContain("User-agent: PerplexityBot");
+    expect(prod).toContain("Disallow: /login");
+    expect(prod).toContain("Disallow: /settings");
+    expect(prod).toContain("Sitemap: https://www.disposabl.dev/sitemap.xml");
+
+    const preview = formatRobotsTxt({ siteUrl: "https://pr-1.convex.site", preview: true });
+    expect(preview).toContain("Allow: /og/");
+    expect(preview).toContain("Disallow: /");
+    expect(preview).not.toContain("Sitemap:");
+  });
+
+  test("sitemap.xml, changelog RSS, manifest, and AEO llms.txt format cleanly", () => {
+    const sitemap = formatSitemapXml([
+      {
+        loc: "https://www.disposabl.dev/",
+        lastmod: "2026-12-28",
+        changefreq: "weekly",
+        priority: "1.0",
+      },
+      {
+        loc: "https://www.disposabl.dev/changelog",
+        lastmod: "2026-12-27",
+        changefreq: "daily",
+        priority: "0.9",
+      },
+    ]);
+    expect(sitemap).toContain("<loc>https://www.disposabl.dev/changelog</loc>");
+    expect(sitemap).toContain("<lastmod>2026-12-27</lastmod>");
+
+    const rss = formatChangelogRssXml(
+      {
+        appName: "Disposabl",
+        platforms: [],
+        totalEntries: 2,
+        days: [
+          {
+            date: "2026-12-27",
+            label: "Dec 27, 2026",
+            platforms: ["web"],
+            entries: [
+              {
+                title: "Public launch",
+                summary: "Shipped faster builds.",
+                bullets: [],
+                platforms: ["web"],
+                technical: false,
+              },
+              {
+                title: "Internal CLI flag",
+                summary: "Dev only.",
+                bullets: [],
+                platforms: ["cli"],
+                technical: true,
+              },
+            ],
+          },
+        ],
+      },
+      "https://www.disposabl.dev",
+    );
+    expect(rss).toContain("Public launch");
+    expect(rss).not.toContain("Internal CLI flag");
+    expect(rss).toContain("https://www.disposabl.dev/changelog/rss.xml");
+
+    const manifest = JSON.parse(
+      formatWebManifest({ name: "Disposabl", description: "Build everywhere." }),
+    );
+    expect(manifest.name).toBe("Disposabl");
+    expect(manifest.start_url).toBe("/");
+
+    const llms = formatLlmsTxt(
+      "Disposabl",
+      { appName: "Disposabl", hasDocs: false, pages: [], sections: [], searchIndex: [] },
+      null,
+      null,
+      {
+        siteUrl: "https://www.disposabl.dev",
+        description: "Turn a plain sentence into a native app.",
+        pages: [{ title: "Pricing", href: "/pricing", description: "Simple credit plans." }],
+        changelog: {
+          appName: "Disposabl",
+          platforms: [],
+          totalEntries: 1,
+          days: [{ date: "2026-12-27", label: "Dec 27, 2026", platforms: ["web"], entries: [] }],
+        },
+      },
+    );
+    expect(llms).toContain("https://www.disposabl.dev/pricing");
+    expect(llms).toContain("https://www.disposabl.dev/changelog.md");
+    expect(llms).toContain("https://www.disposabl.dev/sitemap.xml");
+
+    const llmsFull = formatLlmsFullTxt(
+      "Disposabl",
+      { appName: "Disposabl", hasDocs: false, pages: [], sections: [], searchIndex: [] },
+      null,
+      null,
+      { description: "Turn a plain sentence into a native app." },
+    );
+    expect(llmsFull).toContain("Disposabl — Complete Documentation");
+  });
+
+  test("renderOgCardPng generates valid 1200x630 PNGs for changelog, home, and page cards", async () => {
+    const brand = {
+      appName: "Disposabl",
+      domain: "www.disposabl.dev",
+      theme: "light" as const,
+      accentColor: "#FF6B57",
+      themeColor: "#F8F5EF",
+    };
+    const changelogPng = await renderOgCardPng(brand, {
+      kind: "changelog",
+      title: "What’s new",
+      badge: "What’s new",
+      latestDate: "Dec 27, 2026",
+      rows: [
+        {
+          title: "Credit breakdown for AI inference and cloud sandboxes 🚀",
+          dateLabel: "Dec 27, 2026",
+          shortDate: "Dec 27",
+          meta: "Web · iOS · Android · Mac",
+        },
+        {
+          title: "Managed push delivery for connected apps",
+          dateLabel: "Dec 27, 2026",
+          shortDate: "Dec 27",
+          meta: "iOS · Android · API",
+        },
+      ],
+      footerLeft: "12 release updates",
+      pathLabel: "www.disposabl.dev/changelog",
+      fallbackSubtitle: "Latest updates.",
+    });
+    expect(readPngDimensions(changelogPng)).toEqual({ width: OG_WIDTH, height: OG_HEIGHT });
+
+    const homePng = await renderOgCardPng(brand, {
+      kind: "home",
+      title: "Describe it. Build it everywhere.",
+      description: "Turn a plain sentence into a native app, game, or agent.",
+      platforms: ["iPhone & iPad", "Android", "macOS", "Web"],
+      pathLabel: "www.disposabl.dev",
+    });
+    expect(readPngDimensions(homePng)).toEqual({ width: OG_WIDTH, height: OG_HEIGHT });
+
+    const darkPagePng = await renderOgCardPng(
+      { ...brand, theme: "dark" },
+      {
+        kind: "page",
+        section: "Docs · Design Craft",
+        title: "Design Craft, Motion & Anti-Slop Standard",
+        description: "Surface modes, typography, and native motion guidance.",
+        metaLeft: "Documentation",
+        pathLabel: "www.disposabl.dev/docs/agent/design-craft",
+      },
+    );
+    expect(readPngDimensions(darkPagePng)).toEqual({ width: OG_WIDTH, height: OG_HEIGHT });
+  });
+
+  test("writeStaticSeo generates OG PNGs, stamps cache hashes, filters sitemap, and builds robots/llms/rss", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "disposabl-seo-test-"));
+    try {
+      const distDir = join(tmp, "apps/app/dist/static");
+      mkdirSync(join(distDir, "legal"), { recursive: true });
+      mkdirSync(join(tmp, "apps/app/public"), { recursive: true });
+
+      writeFileSync(
+        join(tmp, "disposabl.json"),
+        JSON.stringify({
+          name: "Orbit",
+          id: "dev.example.orbit",
+          scheme: "orbit",
+          url: "https://orbit.example.com",
+          description: "Calm workspace for teams.",
+          platforms: ["web", "ios"],
+        }),
+      );
+      writeFileSync(
+        join(tmp, "CHANGELOG.md"),
+        `# Changelog\n\n## 2026-12-27\n\n### Faster live previews\nPlatforms: Web, iOS\n\nPreviews now boot in under a second.\n`,
+      );
+      writeFileSync(
+        join(distDir, "index.html"),
+        `<!doctype html><html><head><title>Orbit</title><meta name="description" content="Calm workspace."/><link rel="canonical" href="https://orbit.example.com/"/><meta property="og:title" content="Orbit"/><meta property="og:image" content="https://orbit.example.com/og/home.png"/><meta name="twitter:image" content="https://orbit.example.com/og/home.png"/></head><body></body></html>`,
+      );
+      writeFileSync(
+        join(distDir, "changelog.html"),
+        `<!doctype html><html><head><title>What’s new · Orbit</title><meta name="description" content="Latest updates."/><link rel="canonical" href="https://orbit.example.com/changelog"/><meta property="og:title" content="What’s new · Orbit"/><meta property="og:image" content="https://orbit.example.com/og/changelog.png"/><meta name="twitter:image" content="https://orbit.example.com/og/changelog.png"/></head><body></body></html>`,
+      );
+      // Custom route without <SeoHead /> should receive automatic fallback OG tags + generated PNG!
+      writeFileSync(
+        join(distDir, "pricing.html"),
+        `<!doctype html><html><head><title>Pricing · Orbit</title><meta name="description" content="Simple pricing."/></head><body></body></html>`,
+      );
+      // Canonical legal page + alias page (/privacy -> /legal/privacy)
+      writeFileSync(
+        join(distDir, "legal/privacy.html"),
+        `<!doctype html><html><head><title>Privacy Policy · Orbit</title><link rel="canonical" href="https://orbit.example.com/legal/privacy"/><meta property="og:title" content="Privacy Policy · Orbit"/><meta property="og:image" content="https://orbit.example.com/og/legal/privacy.png"/></head><body></body></html>`,
+      );
+      writeFileSync(
+        join(distDir, "privacy.html"),
+        `<!doctype html><html><head><title>Privacy Policy · Orbit</title><link rel="canonical" href="https://orbit.example.com/legal/privacy"/><meta property="og:title" content="Privacy Policy · Orbit"/></head><body></body></html>`,
+      );
+      // Auth route marked noindex must be omitted from sitemap and OG generation
+      writeFileSync(
+        join(distDir, "login.html"),
+        `<!doctype html><html><head><title>Sign in · Orbit</title><meta name="robots" content="noindex, nofollow"/></head><body></body></html>`,
+      );
+
+      const res = await writeStaticSeo(tmp, distDir);
+      expect(res).not.toBeNull();
+      expect(res!.siteUrl).toBe("https://orbit.example.com");
+      expect(res!.sitemapCount).toBe(4); // /, /changelog, /pricing, /legal/privacy
+      expect(res!.ogCount).toBe(4);
+
+      expect(existsSync(join(distDir, "robots.txt"))).toBe(true);
+      expect(existsSync(join(distDir, "sitemap.xml"))).toBe(true);
+      expect(existsSync(join(distDir, "llms.txt"))).toBe(true);
+      expect(existsSync(join(distDir, "llms-full.txt"))).toBe(true);
+      expect(existsSync(join(distDir, "manifest.webmanifest"))).toBe(true);
+      expect(existsSync(join(distDir, "changelog/rss.xml"))).toBe(true);
+      expect(existsSync(join(distDir, "og/changelog.png"))).toBe(true);
+      expect(existsSync(join(distDir, "og/pricing.png"))).toBe(true);
+      expect(existsSync(join(distDir, "og/login.png"))).toBe(false);
+
+      const sitemap = readFileSync(join(distDir, "sitemap.xml"), "utf8");
+      expect(sitemap).toContain("https://orbit.example.com/changelog");
+      expect(sitemap).toContain("https://orbit.example.com/pricing");
+      expect(sitemap).toContain("https://orbit.example.com/legal/privacy");
+      expect(sitemap).not.toContain("/login");
+      expect(sitemap).not.toContain(">https://orbit.example.com/privacy<");
+
+      const changelogHtml = readFileSync(join(distDir, "changelog.html"), "utf8");
+      expect(changelogHtml).toMatch(
+        /https:\/\/orbit\.example\.com\/og\/changelog\.png\?v=[0-9a-f]{8}/,
+      );
+
+      const pricingHtml = readFileSync(join(distDir, "pricing.html"), "utf8");
+      expect(pricingHtml).toContain('property="og:title" content="Pricing · Orbit"');
+      expect(pricingHtml).toMatch(/https:\/\/orbit\.example\.com\/og\/pricing\.png\?v=[0-9a-f]{8}/);
+      expect(pricingHtml).toContain('rel="canonical" href="https://orbit.example.com/pricing"');
+
+      const llms = readFileSync(join(distDir, "llms.txt"), "utf8");
+      expect(llms).toContain("https://orbit.example.com/pricing");
+      expect(llms).toContain("https://orbit.example.com/changelog.md");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("starter app-icon.png and app-icon-dark.png have transparent corners", () => {
+    const publicDir = resolve(import.meta.dir, "../../../apps/app/public");
+    expect(readPngCornerAlpha(join(publicDir, "app-icon.png"))).toBe(0);
+    expect(readPngCornerAlpha(join(publicDir, "app-icon-dark.png"))).toBe(0);
+    expect(existsSync(join(publicDir, "favicon.svg"))).toBe(true);
+    expect(existsSync(join(publicDir, "favicon-light.svg"))).toBe(true);
+    expect(existsSync(join(publicDir, "favicon-dark.svg"))).toBe(true);
+    expect(existsSync(join(publicDir, "favicon.ico"))).toBe(true);
+    expect(existsSync(join(publicDir, "apple-touch-icon.png"))).toBe(true);
+  });
+
+  test("resolveChangelogStaticRoute serves /changelog/rss.xml with RSS MIME and CORS", async () => {
+    const calls: Array<{ path: string; ct: string; cors?: boolean }> = [];
+    const res = await resolveChangelogStaticRoute(
+      "/changelog",
+      "/changelog/rss.xml",
+      "*/*",
+      async (assetPath, contentType, _vary, cors) => {
+        calls.push({ path: assetPath, ct: contentType, cors });
+        return new Response("<rss/>", { status: 200, headers: { "Content-Type": contentType } });
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(calls[0]).toEqual({
+      path: "/changelog/rss.xml",
+      ct: "application/rss+xml; charset=utf-8",
+      cors: true,
+    });
+  });
+});

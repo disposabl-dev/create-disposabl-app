@@ -14,16 +14,39 @@ export const RUNTIME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 export interface ProjectManifest {
   name?: string;
+  developerName?: string;
+  supportEmail?: string;
   id?: string;
   androidId?: string;
   macosId?: string;
   version?: string;
   scheme?: string;
+  url?: string;
+  description?: string;
+  keywords?: string[];
   icon?: string;
+  iconDark?: string;
   iconBackgroundColor?: string;
+  iconDarkBackgroundColor?: string;
   orientation?: string;
   features?: string[];
   platforms?: string[];
+  seo?: {
+    title?: string;
+    tagline?: string;
+    description?: string;
+    keywords?: string[];
+    twitter?: string;
+    locale?: string;
+    themeColor?: string;
+    darkThemeColor?: string;
+    accentColor?: string;
+    applicationCategory?: string;
+    disallow?: string[];
+    llmsSummary?: string;
+    ogImage?: string;
+    ogTheme?: "light" | "dark";
+  };
   updates?: { runtimeVersion?: string; retire?: string[] };
 }
 

@@ -161,8 +161,8 @@ export function createHttpRouter(
           base,
           new URL(req.url).pathname,
           req.headers.get("Accept"),
-          (p, ct, varyAccept) =>
-            serveStaticAsset(ctx, req, p, { contentType: ct, publicCache: true, varyAccept }),
+          (p, ct, varyAccept, cors) =>
+            serveStaticAsset(ctx, req, p, { contentType: ct, publicCache: true, varyAccept, cors }),
         ),
       ),
       `${base}/`,
@@ -189,13 +189,19 @@ export function createHttpRouter(
       prefix,
     );
   }
-  for (const llmPath of ["/llms.txt", "/llms-full.txt"] as const) {
+  const discoveryAssets: ReadonlyArray<readonly [string, string]> = [
+    ["/llms.txt", "text/plain; charset=utf-8"],
+    ["/llms-full.txt", "text/plain; charset=utf-8"],
+    ["/robots.txt", "text/plain; charset=utf-8"],
+    ["/sitemap.xml", "application/xml; charset=utf-8"],
+    ["/manifest.webmanifest", "application/manifest+json; charset=utf-8"],
+  ];
+  for (const [assetPath, contentType] of discoveryAssets) {
     routeGet(
-      [llmPath],
+      [assetPath],
       httpActionGeneric(
         async (ctx, req) =>
-          (await publicServe(ctx, req)(llmPath, "text/plain; charset=utf-8", { cors: true })) ??
-          notFound(),
+          (await publicServe(ctx, req)(assetPath, contentType, { cors: true })) ?? notFound(),
       ),
     );
   }

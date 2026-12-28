@@ -23,9 +23,9 @@ All kit code and docs come from `@disposabl/kit` (`node_modules/@disposabl/kit/`
 ## Quick ownership rules
 
 - **App identity, platforms, orientation, features** → edit root `disposabl.json` (source of truth; read via `apps/app/lib/features.ts` / `packages/backend/convex/features.ts`).
-- **App icon & favicon** → replace `apps/app/public/app-icon.png` with a **1024×1024 px opaque square PNG** (**< 1 MB**, ~18% padding, no transparent corners).
+- **App icon, favicon & SEO/AEO** → replace `apps/app/public/app-icon.png` (and optional `app-icon-dark.png` / `favicon*.svg`), set `url`/`description`/`keywords`/`seo` in `disposabl.json`, and use `<SeoHead>` (`@disposabl/kit/client/seo`) per web route so `robots.txt`, `sitemap.xml`, `llms.txt`, RSS, and 1200×630 `/og/*.png` previews build automatically.
 - **Theme tokens & typography** → edit `:root` `light-dark()` tokens in `apps/app/styles/globals.css` (single stylesheet imported once in `apps/app/layout.tsx`).
 - **UI controls** → compose from `@disposabl/kit/client/ui` (19 core `one/ui` + Tailwind v4 primitives + `cn`) and author bespoke widgets directly with `one/ui` + Tailwind v4 inside `apps/app/components/`.
 - **Headless kit plumbing** → `@disposabl/kit/client/auth`, `@disposabl/kit/client/payments`, `@disposabl/kit/client/feedback`, `@disposabl/kit/client/notifications`, `@disposabl/kit/client/mcp-consent`, `@disposabl/kit/client/mcp`.
 - **Content routes & legal URLs** → Markdown in `docs/`, `blog/`, `CHANGELOG.md`; canonical legal paths from `@disposabl/kit/routes`.
-- **Kit CLI** → `disposabl-kit <command>` (`changelog`, `static-docs`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `proof-contract`, `eslint-config`).
+- **Kit CLI** → `disposabl-kit <command>` (`changelog`, `static-docs`, `seo`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `proof-contract`, `eslint-config`).

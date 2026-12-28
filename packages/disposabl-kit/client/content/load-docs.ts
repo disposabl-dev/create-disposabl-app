@@ -2,6 +2,7 @@ import { docsMarkdownComponents } from "../docs/DocsComponents";
 import { collectDocs, resolveDocByPath } from "../../scripts/docs-build";
 import { renderMarkdown } from "one/markdown";
 import { watchFile } from "one";
+import { loadRouteSeoMeta } from "./load-seo";
 
 export async function loadDocsRoute(path: string, apiEnabled: boolean) {
   watchFile("../../docs");
@@ -15,6 +16,7 @@ export async function loadDocsRoute(path: string, apiEnabled: boolean) {
     mdHref,
     title,
     description,
+    excerpt,
     sectionTitle: section,
     badge,
     headings,
@@ -33,6 +35,7 @@ export async function loadDocsRoute(path: string, apiEnabled: boolean) {
       mdHref,
       title,
       description,
+      excerpt,
       section,
       badge,
       headings: rendered.headings.length
@@ -44,5 +47,6 @@ export async function loadDocsRoute(path: string, apiEnabled: boolean) {
       next,
     },
     searchIndex: docs.searchIndex,
+    seo: loadRouteSeoMeta("../.."),
   };
 }

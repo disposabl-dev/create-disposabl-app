@@ -36,6 +36,7 @@ export interface DocPageData<TContent = unknown> {
   mdHref: string;
   title: string;
   description?: string;
+  excerpt?: string;
   section: string;
   badge?: string;
   headings: DocHeading[];

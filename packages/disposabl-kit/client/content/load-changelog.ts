@@ -3,6 +3,7 @@ import type { ChangelogEntry } from "../changelog/types";
 import { collectChangelogs } from "../../scripts/changelog-build";
 import { renderMarkdown } from "one/markdown";
 import { watchFile } from "one";
+import { loadRouteSeoMeta } from "./load-seo";
 
 const renderDays = <Day extends { entries: ChangelogEntry[] }>(days: Day[]) =>
   Promise.all(
@@ -32,5 +33,6 @@ export async function loadChangelogRoute(path: string) {
     fullDocument: fullDays ? { ...fullChangelog, days: fullDays } : null,
     hasFullCommits: fullChangelog.totalCommits > 0,
     fullMarkdown: isFull ? formatFullChangelogMd(fullChangelog) : undefined,
+    seo: loadRouteSeoMeta("../.."),
   };
 }

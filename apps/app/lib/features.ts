@@ -6,8 +6,12 @@ export const {
   apiEnabled,
   authenticationEnabled,
   billingEnabled,
+  description,
   developerName,
+  keywords,
   mobileCallback,
+  seo,
+  siteUrl,
   supportEmail,
 } = features
 export { project }
