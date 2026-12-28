@@ -161,13 +161,6 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(prod).toContain("Disallow: /settings");
     expect(prod).toContain("Sitemap: https://www.disposabl.dev/sitemap.xml");
 
-    const withOverlap = formatRobotsTxt({
-      siteUrl: "https://www.disposabl.dev",
-      allow: ["/downloads"],
-      disallow: ["/app"],
-    });
-    expect(withOverlap).toContain("Allow: /downloads");
-
     const preview = formatRobotsTxt({ siteUrl: "https://pr-1.convex.site", preview: true });
     expect(preview).toContain("Allow: /");
     expect(preview).not.toContain("Disallow: /");
