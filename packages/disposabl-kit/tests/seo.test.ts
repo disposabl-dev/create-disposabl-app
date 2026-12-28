@@ -175,11 +175,19 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(pure.seo.ogTheme).toBe("dark");
 
     expect(
-      extractLocalPathFromHref("https://example.com/app/changelog", [
-        "https://example.com",
-        "https://example.com/app",
-      ]),
+      extractLocalPathFromHref(
+        "https://example.com/app/changelog",
+        ["https://example.com", "https://example.com/app"],
+        "/changelog",
+      ),
     ).toBe("/changelog");
+    expect(
+      extractLocalPathFromHref(
+        "https://example.com/docs/start",
+        ["https://example.com", "https://example.com/docs"],
+        "/docs/start",
+      ),
+    ).toBe("/docs/start");
     expect(
       extractLocalPathFromHref("https://cdn.other.com/og/cover.png", "https://example.com/app"),
     ).toBeUndefined();

@@ -144,6 +144,7 @@ function parseSiteBase(siteUrl?: string) {
 export function extractLocalPathFromHref(
   href: string,
   siteUrl?: string | readonly (string | undefined)[],
+  preferredPath?: string,
 ): string | undefined {
   const t = href.trim();
   if (!t) return undefined;
@@ -157,21 +158,27 @@ export function extractLocalPathFromHref(
     if (n === basePath) return "/";
     return n.startsWith(`${basePath}/`) ? normalizeRoutePath(n.slice(basePath.length)) : n;
   };
+  const pick = (candidates: string[]) =>
+    (preferredPath && candidates.includes(preferredPath) ? preferredPath : candidates[0]) ??
+    undefined;
   if (t.startsWith("/") && !t.startsWith("//")) {
-    const matched = sites.find(
+    const matched = sites.filter(
       (s) => s.basePath && (t === s.basePath || t.startsWith(`${s.basePath}/`)),
     );
-    return strip(t, matched?.basePath ?? sites[0]?.basePath);
+    const candidates = [
+      ...new Set([...matched.map((s) => strip(t, s.basePath)), normalizeRoutePath(t)]),
+    ];
+    return pick(candidates);
   }
   if (/^https?:\/\//i.test(t)) {
     try {
       const u = new URL(t);
-      const matched = sites.find(
+      const matched = sites.filter(
         (s) =>
           u.origin === s.origin &&
           (!s.basePath || u.pathname === s.basePath || u.pathname.startsWith(`${s.basePath}/`)),
       );
-      return matched ? strip(u.pathname, matched.basePath) : undefined;
+      return pick(matched.map((s) => strip(u.pathname, s.basePath)));
     } catch {
       return undefined;
     }
@@ -234,7 +241,7 @@ export function scanStaticHtmlRoutes(
         : "";
       const canonicalHref = readCanonical(head);
       const localCanonical = canonicalHref
-        ? extractLocalPathFromHref(canonicalHref, siteUrl)
+        ? extractLocalPathFromHref(canonicalHref, siteUrl, routePath)
         : undefined;
       const canonicalPath = localCanonical ?? routePath;
       const hasExternalCanonical = Boolean(canonicalHref && !localCanonical);
@@ -620,7 +627,9 @@ export async function writeStaticSeo(
   const ogHashes = new Map<string, string>();
   for (const route of routes) {
     if (route.noindex || route.isAlias) continue;
-    const localImg = route.ogImage ? extractLocalPathFromHref(route.ogImage, ownedUrls) : undefined;
+    const localImg = route.ogImage
+      ? extractLocalPathFromHref(route.ogImage, ownedUrls, ogPathForRoute(route.canonicalPath))
+      : undefined;
     if ((route.ogImage && !localImg) || (localImg && !localImg.startsWith("/og/"))) continue;
     const ogPath = localImg || ogPathForRoute(route.canonicalPath);
     if (ogHashes.has(ogPath)) continue;
@@ -650,7 +659,9 @@ export async function writeStaticSeo(
     ? `/${manifest.icon.replace(/^\.?\/?public\//, "").replace(/^\/+/, "")}`
     : "/app-icon.png";
   for (const route of routes) {
-    const localImg = route.ogImage ? extractLocalPathFromHref(route.ogImage, ownedUrls) : undefined;
+    const localImg = route.ogImage
+      ? extractLocalPathFromHref(route.ogImage, ownedUrls, ogPathForRoute(route.canonicalPath))
+      : undefined;
     const autoOg =
       !route.noindex && !(route.ogImage && !localImg) && (!localImg || localImg.startsWith("/og/"));
     const ogPath = autoOg ? localImg || ogPathForRoute(route.canonicalPath) : undefined;
