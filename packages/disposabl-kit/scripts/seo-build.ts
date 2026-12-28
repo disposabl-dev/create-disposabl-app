@@ -60,7 +60,9 @@ const DEFAULT_DISALLOW = [
   ...signupPaths,
   "/device",
   "/connect",
-  "/download",
+  "/download$",
+  "/download?",
+  "/download/",
   ...emailFlowPaths,
 ];
 const AI_BOTS = [

@@ -154,6 +154,10 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(prod).toContain("User-agent: OAI-SearchBot");
     expect(prod).toContain("User-agent: PerplexityBot");
     expect(prod).toContain("Disallow: /login");
+    expect(prod).toContain("Disallow: /download$");
+    expect(prod).toContain("Disallow: /download?");
+    expect(prod).toContain("Disallow: /download/");
+    expect(prod).not.toMatch(/Disallow: \/download\r?\n/);
     expect(prod).toContain("Disallow: /settings");
     expect(prod).toContain("Sitemap: https://www.disposabl.dev/sitemap.xml");
 
