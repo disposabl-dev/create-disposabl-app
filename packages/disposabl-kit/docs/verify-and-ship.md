@@ -47,16 +47,16 @@ When a repository includes `e2e` (`e2e.config.ts`), use it for real end-to-end u
 
 ## 5. Visual Hill-Climb, Before/After Proof v2 & Customer `CHANGELOG.md`
 
-- **Never ship UI blind — Desktop, Tablet & Phone 9-point audit + re-capture loop:** Before delivery on any web UI change, open a real browser and capture actual screenshots at **desktop (`~1440×900`), tablet (`~768×1024`), and phone (`~390×844`)** viewports (light + dark where themed) and inspect them via `view_image` / `read_file` against both the `Floor → Reflex → Finish` gate in [design-craft.md](./design-craft.md) and these **9 visual checks**:
-  1. **Corner radius:** scaled by component size, consistent per type, concentric when nested, not all pill-shaped.
+- **Never ship UI blind — Multi-device 9-point audit + re-capture loop:** Before delivery on any UI change, capture and inspect actual rendered screenshots via `view_image` / `read_file` across every affected form factor — **desktop (`~1440×900`), tablet (`~768×1024`), and phone (`~390×844`)** in a real browser for Web UI, and **Disposabl Canvas** (`ios-17-pro`, `and-pixel-10`, `ios-ipad-11`, `ios-duo-book`) in light + dark whenever `ios` or `android` is affected — against both the `Floor → Reflex → Finish` gate in [design-craft.md](./design-craft.md) and these **9 visual checks**:
+  1. **Corner radius:** scaled by component size, consistent per type, concentric when nested, not all pill-shaped (respecting native OS chrome such as iOS Liquid Glass bars).
   2. **Spacing & whitespace:** 4px rhythm, tighter inside groups than between, text comfortably inset from card edges, no large dead whitespace voids.
   3. **Alignment & icons:** strict axis/baseline alignment of headings, copy, icons, and buttons; consistent icon size, stroke weight, and text gap; indented nested menus.
   4. **Visual focal points:** one unmistakable focal point per section; weights restrained (not everything bold).
   5. **Decoration & shadows:** no default blue-purple gradients/glows, no colored box behind every icon, minimal nested borders, soft natural shadows only where elevated.
   6. **Information density:** balanced density with varied proportions by importance (not uniform equal-sized card grids).
   7. **Color & states:** readable secondary text (`>= 4.5:1`), restrained accent usage, and non-color cues (icon/label/shape) for every state.
-  8. **Multi-screen adaptation:** clean transitions across desktop, tablet, and phone with zero overflow, clipping, or awkward empty gutters.
-  9. **Product identity:** domain-specific visual style, consistent brand/typography/interaction voice, and real grounded content (no fabricated stats/features).
+  8. **Multi-screen adaptation:** clean transitions across phone, tablet/iPad, foldable, and desktop with zero overflow, clipping, or awkward empty gutters.
+  9. **Product identity & zero boilerplate:** designed from the ground up for this domain (never echoing starter warm-cream `#faf9f6` / dark-navy `#0c1220` / black-button defaults), consistent brand/typography/interaction voice, and real grounded content (no fabricated stats/features).
   - **Fix and re-shoot (never assume a code edit fixed the pixels):** Whenever the audit catches an issue, fix it and capture **fresh screenshots** to verify the fix visually before shipping. For major UI or 3D/motion changes, have a **fresh subagent with zero author context** inspect the screenshots or multi-frame contact sheet and list **what looks fake, generic, or misaligned** (and verify smooth frame-to-frame continuity with no sudden pops).
 - **Proof v2 (`scripts/verify-proof.ts`, when present):**
   - Fast contact sheet: `bun scripts/verify-proof.ts --sheet --routes "/,<changed>" --viewports mobile,desktop` (add `--base origin/main` for side-by-side Before/After).
