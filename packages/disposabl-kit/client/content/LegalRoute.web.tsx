@@ -14,15 +14,15 @@ const DEFAULT_LEGAL = {
 };
 
 export function LegalRoute({ features, logo }: { features: DisposablFeatures; logo: ReactNode }) {
-  const { developerName, project, supportEmail, siteUrl, seo } = features;
+  const { developerName, app, supportEmail, siteUrl, seo } = features;
   const pathname = usePathname();
   const page = resolveLegalPage(pathname) ?? DEFAULT_LEGAL;
   const dataRequest = pathname.includes("privacy-request") || pathname.includes("data-deletion");
   const title =
     page.id === "delete-account" && dataRequest ? "Data & Account Deletion" : page.title;
-  const fullTitle = `${title} · ${project.name}`;
+  const fullTitle = `${title} · ${app.name}`;
   const ogImage = ogPathForRoute(page.canonicalPath);
-  const props = { appName: project.name, developerName, supportEmail, logo };
+  const props = { appName: app.name, developerName, supportEmail, logo };
   return (
     <>
       <ContentHead
@@ -30,7 +30,7 @@ export function LegalRoute({ features, logo }: { features: DisposablFeatures; lo
         description={page.description}
         path={page.canonicalPath}
         siteUrl={siteUrl}
-        siteName={project.name}
+        siteName={app.name}
         twitterSite={seo.twitter}
         image={ogImage}
         jsonLd={[
@@ -43,7 +43,7 @@ export function LegalRoute({ features, logo }: { features: DisposablFeatures; lo
           }),
           buildBreadcrumbLd(
             [
-              { name: project.name, path: "/" },
+              { name: app.name, path: "/" },
               { name: title, path: page.canonicalPath },
             ],
             siteUrl,

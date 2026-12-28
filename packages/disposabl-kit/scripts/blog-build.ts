@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { extname, join, posix, relative, sep } from "node:path";
 import type { BlogPostSummary } from "../client/blog/types";
-import { readProjectManifest } from "./_util";
+import { readAppManifest } from "./_util";
 import {
   buildExcerpt,
   extractFirstHeading,
@@ -100,7 +100,7 @@ export function formatBlogRssXml(blog: CollectedBlog, siteUrl = ""): string {
 }
 
 export function collectBlog(rootDir: string): CollectedBlog {
-  const appName = readProjectManifest(rootDir).name?.trim() || "App",
+  const appName = readAppManifest(rootDir).name?.trim() || "App",
     blogDir = join(rootDir, "blog"),
     files = scanMarkdownFiles(blogDir);
   if (!files.length) return { appName, hasBlog: false, posts: [], tags: [] };

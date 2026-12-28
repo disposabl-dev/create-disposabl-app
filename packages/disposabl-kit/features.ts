@@ -15,7 +15,7 @@ export type DisposablSeoConfig = {
   ogTheme?: string;
 };
 
-export type DisposablProject = {
+export type DisposablApp = {
   name: string;
   id: string;
   androidId?: string;
@@ -37,6 +37,9 @@ export type DisposablProject = {
   [key: string]: unknown;
 };
 
+/** @deprecated Use `DisposablApp`. */
+export type DisposablProject = DisposablApp;
+
 export type ResolvedSeoConfig = {
   title: string;
   tagline?: string;
@@ -55,7 +58,9 @@ export type ResolvedSeoConfig = {
 };
 
 export type DisposablFeatures = {
-  project: DisposablProject;
+  app: DisposablApp;
+  /** @deprecated Use `app`. */
+  project: DisposablApp;
   apiEnabled: boolean;
   notificationsEnabled: boolean;
   paymentsEnabled: boolean;
@@ -95,7 +100,7 @@ function normalizeOrigin(raw: unknown): string | undefined {
 }
 
 export function resolveSiteUrl(
-  project?: Pick<DisposablProject, "url">,
+  app?: Pick<DisposablApp, "url">,
   env?: Record<string, string | undefined>,
 ): string | undefined {
   const sourceEnv =
@@ -105,7 +110,7 @@ export function resolveSiteUrl(
       : {});
   const explicit =
     normalizeOrigin(sourceEnv.DISPOSABL_SITE_URL) ??
-    normalizeOrigin(project?.url) ??
+    normalizeOrigin(app?.url) ??
     normalizeOrigin(sourceEnv.SITE_URL) ??
     normalizeOrigin(sourceEnv.CONVEX_SITE_URL);
   if (explicit) return explicit;
@@ -116,16 +121,15 @@ export function resolveSiteUrl(
   return undefined;
 }
 
-export function resolveFeatures(project: DisposablProject): DisposablFeatures {
-  const features = Array.isArray(project.features) ? project.features : [];
-  const platforms = Array.isArray(project.platforms) ? project.platforms : [];
+export function resolveFeatures(app: DisposablApp): DisposablFeatures {
+  const features = Array.isArray(app.features) ? app.features : [];
+  const platforms = Array.isArray(app.platforms) ? app.platforms : [];
   const paymentsEnabled = features.includes("payments");
-  const rawSeo = project.seo && typeof project.seo === "object" ? project.seo : {};
-  const description =
-    optStr(rawSeo.description) ?? optStr(project.description) ?? `${project.name} app.`;
-  const keywords = strList(rawSeo.keywords ?? project.keywords);
+  const rawSeo = app.seo && typeof app.seo === "object" ? app.seo : {};
+  const description = optStr(rawSeo.description) ?? optStr(app.description) ?? `${app.name} app.`;
+  const keywords = strList(rawSeo.keywords ?? app.keywords);
   const tagline = optStr(rawSeo.tagline);
-  const title = optStr(rawSeo.title) ?? (tagline ? `${project.name} — ${tagline}` : project.name);
+  const title = optStr(rawSeo.title) ?? (tagline ? `${app.name} — ${tagline}` : app.name);
   const seo: ResolvedSeoConfig = {
     title,
     ...(tagline ? { tagline } : {}),
@@ -133,7 +137,7 @@ export function resolveFeatures(project: DisposablProject): DisposablFeatures {
     keywords,
     ...(optStr(rawSeo.twitter) ? { twitter: optStr(rawSeo.twitter) } : {}),
     locale: str(rawSeo.locale, "en_US"),
-    themeColor: str(rawSeo.themeColor, optStr(project.iconBackgroundColor) ?? "#f8f5ef"),
+    themeColor: str(rawSeo.themeColor, optStr(app.iconBackgroundColor) ?? "#f8f5ef"),
     darkThemeColor: str(rawSeo.darkThemeColor, "#0b0c0e"),
     accentColor: str(rawSeo.accentColor, "#ff6b57"),
     applicationCategory: str(rawSeo.applicationCategory, "Application"),
@@ -143,20 +147,21 @@ export function resolveFeatures(project: DisposablProject): DisposablFeatures {
     ogTheme: rawSeo.ogTheme === "dark" ? "dark" : "light",
   };
   return {
-    project,
+    app,
+    project: app,
     apiEnabled: platforms.includes("api"),
     notificationsEnabled: features.includes("notifications"),
     paymentsEnabled,
     authenticationEnabled: paymentsEnabled || features.includes("authentication"),
     billingEnabled: paymentsEnabled || features.includes("billing"),
-    mobileCallback: project.scheme.toLowerCase() + "://auth/callback",
-    iosBundleId: project.id,
-    androidApplicationId: str(project.androidId, project.id),
-    macosBundleId: str(project.macosId, project.id),
-    appVersion: str(project.version, "1.0.0"),
-    developerName: str(project.developerName, project.name),
-    supportEmail: optStr(project.supportEmail),
-    siteUrl: normalizeOrigin(project.url),
+    mobileCallback: app.scheme.toLowerCase() + "://auth/callback",
+    iosBundleId: app.id,
+    androidApplicationId: str(app.androidId, app.id),
+    macosBundleId: str(app.macosId, app.id),
+    appVersion: str(app.version, "1.0.0"),
+    developerName: str(app.developerName, app.name),
+    supportEmail: optStr(app.supportEmail),
+    siteUrl: normalizeOrigin(app.url),
     description,
     keywords,
     seo,

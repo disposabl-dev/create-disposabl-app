@@ -1,6 +1,6 @@
 import type { OneProjectOptions } from 'one'
 import { configurePayments, resolveApp } from '@disposabl/kit/one'
-import project from '../../disposabl.json'
+import app from '../../disposabl.json'
 
-export default resolveApp(project, configurePayments(project, import.meta))
+export default resolveApp(app, configurePayments(app, import.meta))
   .options satisfies OneProjectOptions

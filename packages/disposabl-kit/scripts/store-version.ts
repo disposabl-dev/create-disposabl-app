@@ -7,7 +7,7 @@ import {
   findRepoRoot,
   parseArgs,
   readJson,
-  readProjectManifest,
+  readAppManifest,
   runGit,
 } from "./_util";
 import {
@@ -535,15 +535,16 @@ if (import.meta.main) {
   const rawPlatform = (str("--platform") ?? "").trim().toLowerCase();
   if (rawPlatform !== "ios" && rawPlatform !== "android")
     throw new Error(
-      "Usage: store-version.ts --platform <ios|android> [--floor x.y.z] [--build-number n] [--project path] [--bundle-id id] [--github-output path] [--json] [--strict]",
+      "Usage: store-version.ts --platform <ios|android> [--floor x.y.z] [--build-number n] [--app path] [--bundle-id id] [--github-output path] [--json] [--strict]",
     );
   const cwd = str("--cwd") ? resolve(str("--cwd")!) : process.cwd(),
-    projectPath = str("--project") ? resolve(cwd, str("--project")!) : null;
-  const project = projectPath
-    ? existsSync(projectPath)
-      ? (readJson<{ id?: string; androidId?: string; version?: string }>(projectPath) ?? {})
+    rawAppPath = str("--app") ?? str("--project"),
+    appPath = rawAppPath ? resolve(cwd, rawAppPath) : null;
+  const app = appPath
+    ? existsSync(appPath)
+      ? (readJson<{ id?: string; androidId?: string; version?: string }>(appPath) ?? {})
       : {}
-    : readProjectManifest(findRepoRoot(cwd, 4));
+    : readAppManifest(findRepoRoot(cwd, 4));
   const rawBuild = str("--build-number"),
     requestedBuildNumber = rawBuild?.trim()
       ? Number(rawBuild)
@@ -557,10 +558,8 @@ if (import.meta.main) {
   ].map((v) => v?.trim());
   const resolved = await resolveStoreVersion({
     platform: rawPlatform,
-    floorVersion: str("--floor") || project.version || "1.0.0",
-    bundleId:
-      str("--bundle-id") ||
-      (rawPlatform === "android" ? project.androidId || project.id : project.id),
+    floorVersion: str("--floor") || app.version || "1.0.0",
+    bundleId: str("--bundle-id") || (rawPlatform === "android" ? app.androidId || app.id : app.id),
     cwd,
     strict: args.get("--strict") === true,
     requestedBuildNumber,

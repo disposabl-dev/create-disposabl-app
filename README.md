@@ -1,6 +1,6 @@
 # Create a Disposabl app
 
-Create a [Disposabl](https://github.com/disposabl-dev/disposabl) project with a One app and a Convex backend. Run any one of these commands.
+Create a [Disposabl](https://github.com/disposabl-dev/disposabl) app with a One frontend and a Convex backend. Run any one of these commands.
 
 ```sh
 bunx create-disposabl-app@latest my-app
@@ -27,7 +27,7 @@ Before writing feature code, configure your app identity and icon so iOS, macOS,
 
 ## Run the web app
 
-Install [Bun](https://bun.com), then run these commands from your new project. `bun install` installs the latest [One CLI](https://onestack.dev) automatically.
+Install [Bun](https://bun.com), then run these commands from your new app. `bun install` installs the latest [One CLI](https://onestack.dev) automatically.
 
 ```sh
 bun install
@@ -48,7 +48,7 @@ Set `DISPOSABL_SITE_URL` on Convex for a branded deployment. Feedback is saved t
 
 ## Connect Convex (optional)
 
-Copy [`.env.example`](.env.example) to `.env.local` at the project root. Set `CONVEX_DEPLOYMENT` and `VITE_CONVEX_URL` for the same development deployment. Run `bun run dev` from the root to start both workspaces. Bun loads the file and Turbo passes the values to the app and backend. Only the public URL goes into the app bundle.
+Copy [`.env.example`](.env.example) to `.env.local` at the app root. Set `CONVEX_DEPLOYMENT` and `VITE_CONVEX_URL` for the same development deployment. Run `bun run dev` from the root to start both workspaces. Bun loads the file and Turbo passes the values to the app and backend. Only the public URL goes into the app bundle.
 
 See the [backend guide](packages/backend/README.md) to create a deployment. GitHub Actions gets the production URL from the deployment automatically.
 
@@ -110,7 +110,7 @@ Each native job uses GitHub OIDC to request upload URLs from Disposabl and sends
 - macOS produces a DMG containing the ad hoc signed Apple silicon app alongside an `Applications` shortcut so users can drag it into Applications for updates. The pipeline does not perform Developer ID signing or notarization.
 - Android produces a debug APK by default. With the keystore and password, it produces a release-signed APK and a signed AAB for Google Play. It uses the workflow run number as the Android version code.
 
-Keep the same [Android signing key](https://developer.android.com/studio/publish/app-signing) for future releases. For a new app, run the following outside the project and keep a secure backup of the keystore and password.
+Keep the same [Android signing key](https://developer.android.com/studio/publish/app-signing) for future releases. For a new app, run the following outside the repository and keep a secure backup of the keystore and password.
 
 ```sh
 keytool -genkeypair -alias upload -keyalg RSA -keysize 3072 -validity 10000 -storetype PKCS12 -keystore upload.p12

@@ -14,7 +14,7 @@ import { lazy, Suspense, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import Home from '../components/Home'
 import { hasBlog, hasDocs } from '../content.generated'
-import { apiEnabled, authenticationEnabled, features, project } from '../lib/features'
+import { apiEnabled, app, authenticationEnabled, features } from '../lib/features'
 
 const LazyFeedbackDialog = lazy(() =>
   import('@disposabl/kit/client/feedback/ui').then((m) => ({ default: m.FeedbackDialog })),
@@ -66,24 +66,24 @@ export default function Index() {
         description={features.seo.description}
         path="/"
         siteUrl={features.siteUrl}
-        siteName={project.name}
+        siteName={app.name}
         keywords={features.seo.keywords}
         twitterSite={features.seo.twitter}
         image={features.seo.ogImage ?? '/og/home.png'}
         jsonLd={[
           buildWebSiteLd({
-            name: project.name,
+            name: app.name,
             description: features.seo.description,
             url: features.siteUrl,
             publisherName: features.developerName,
           }),
           buildSoftwareApplicationLd({
-            name: project.name,
+            name: app.name,
             description: features.seo.description,
             url: features.siteUrl,
             image: toAbsoluteUrl(features.seo.ogImage ?? '/og/home.png', features.siteUrl),
             applicationCategory: features.seo.applicationCategory,
-            operatingSystem: (project.platforms ?? ['web']).join(', '),
+            operatingSystem: (app.platforms ?? ['web']).join(', '),
             version: features.appVersion,
             developerName: features.developerName,
           }),

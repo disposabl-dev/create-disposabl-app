@@ -15,7 +15,7 @@ import { api } from '../../../packages/backend/convex/_generated/api'
 import { AppLogo } from '../components/AppLogo'
 import Home from '../components/Home'
 import { environment } from '../generated/push'
-import { features, project } from '../lib/features'
+import { app, features } from '../lib/features'
 
 const LazyPaymentsPanel = lazy(() => import('../components/PaymentsPanel'))
 const notificationsApi = buildNotificationsApi(api.notifications, api.pushWorker.webKey)
@@ -80,7 +80,7 @@ function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & {
           open={panel === 'account'}
           onOpenChange={(open) => (open ? openAccount() : close())}
           api={auth.api}
-          appName={project.name}
+          appName={app.name}
           logo={<AppLogo size={44} />}
           isMobile={isMobilePlatform}
           signedIn={auth.isAuthenticated}

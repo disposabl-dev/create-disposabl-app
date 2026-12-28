@@ -1,7 +1,7 @@
 import { DocsRoute } from '@disposabl/kit/client/content/DocsRoute'
 import { loadDocsRoute } from '@disposabl/kit/client/content/load-docs'
 import { useLoader, type LoaderProps } from 'one'
-import { apiEnabled, project } from '../lib/features'
+import { apiEnabled, app } from '../lib/features'
 import { AppLogo } from '../components/AppLogo'
 
 export const hydrate = 'intent' as const
@@ -11,5 +11,5 @@ export async function loader({ path }: LoaderProps) {
 }
 
 export default function Route() {
-  return <DocsRoute data={useLoader(loader)} appName={project.name} logo={<AppLogo size={24} />} />
+  return <DocsRoute data={useLoader(loader)} appName={app.name} logo={<AppLogo size={24} />} />
 }

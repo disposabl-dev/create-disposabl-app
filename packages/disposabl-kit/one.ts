@@ -15,7 +15,7 @@ const supported = [
 type Orientation = (typeof orientations)[number];
 const isOrientation = (v: string): v is Orientation => orientations.some((a) => a === v);
 
-type Project = {
+type AppManifest = {
   name: string;
   id: string;
   androidId?: string;
@@ -49,7 +49,7 @@ export function resolveApp(
     platforms = [],
     features,
     updates,
-  }: Project,
+  }: AppManifest,
   extras?: ResolveAppExtras,
 ) {
   if (!Array.isArray(platforms)) throw new Error("disposabl.json: platforms must be an array");
@@ -131,7 +131,7 @@ export function resolveApp(
   } as const;
 }
 
-export function configurePayments(project: Project, config: ImportMeta): ResolveAppExtras {
+export function configurePayments(app: AppManifest, config: ImportMeta): ResolveAppExtras {
   const dir = join(config.dir, "generated"),
     billingDir = join(dir, "play-billing");
   mkdirSync(dir, { recursive: true });
@@ -149,7 +149,7 @@ export function configurePayments(project: Project, config: ImportMeta): Resolve
   sync(join(dir, "store.ts"), base);
   rmSync(join(dir, "PlayBilling.kt"), { force: true });
   rmSync(join(dir, "PlayBilling.d.kt.ts"), { force: true });
-  if (!project.platforms?.includes("android") || !project.features?.includes("payments")) {
+  if (!app.platforms?.includes("android") || !app.features?.includes("payments")) {
     sync(join(dir, "store.android.ts"), base);
     rmSync(billingDir, { recursive: true, force: true });
     return {};
