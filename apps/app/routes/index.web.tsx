@@ -1,9 +1,15 @@
 import { useConvexAvailable } from '@disposabl/kit/client/auth'
 import { useWebAuth } from '@disposabl/kit/client/auth/web'
 import { buildNotificationsApi, NotificationControl } from '@disposabl/kit/client/notifications/ui'
+import { SeoHead } from '@disposabl/kit/client/seo'
+import {
+  buildSoftwareApplicationLd,
+  buildWebSiteLd,
+  toAbsoluteUrl,
+} from '@disposabl/kit/client/seo/schema'
 import { Button, buttonVariants } from '@disposabl/kit/client/ui'
 import { useConvexAuth } from 'convex/react'
-import { Head, Link } from 'one'
+import { Link } from 'one'
 import { lazy, Suspense, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import Home from '../components/Home'
@@ -55,9 +61,34 @@ export default function Index() {
 
   return (
     <>
-      <Head>
-        <title>{project.name}</title>
-      </Head>
+      <SeoHead
+        title={features.seo.title}
+        description={features.seo.description}
+        path="/"
+        siteUrl={features.siteUrl}
+        siteName={project.name}
+        keywords={features.seo.keywords}
+        twitterSite={features.seo.twitter}
+        image={features.seo.ogImage ?? '/og/home.png'}
+        jsonLd={[
+          buildWebSiteLd({
+            name: project.name,
+            description: features.seo.description,
+            url: features.siteUrl,
+            publisherName: features.developerName,
+          }),
+          buildSoftwareApplicationLd({
+            name: project.name,
+            description: features.seo.description,
+            url: features.siteUrl,
+            image: toAbsoluteUrl(features.seo.ogImage ?? '/og/home.png', features.siteUrl),
+            applicationCategory: features.seo.applicationCategory,
+            operatingSystem: (project.platforms ?? ['web']).join(', '),
+            version: features.appVersion,
+            developerName: features.developerName,
+          }),
+        ]}
+      />
       <Home
         actions={
           <div className="flex flex-wrap items-center justify-center gap-2">

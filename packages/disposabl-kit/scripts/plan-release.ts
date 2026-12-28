@@ -15,7 +15,9 @@ export type ProjectConfig = {
   version?: string;
   scheme: string;
   icon?: string;
+  iconDark?: string;
   iconBackgroundColor?: string;
+  iconDarkBackgroundColor?: string;
   orientation?: string;
   features?: string[];
   platforms?: string[];
@@ -75,6 +77,7 @@ const IOS_NOTIFICATION_EXT_FILES = new Set([
 ]);
 const SHARED_NATIVE_FILES = new Set([
   "apps/app/public/app-icon.png",
+  "apps/app/public/app-icon-dark.png",
   "apps/app/public/app-icon.svg",
 ]);
 const FRONTEND_SKIP_PREFIXES = [
@@ -114,7 +117,9 @@ const MANIFEST_NATIVE_FIELDS: readonly [
   ["scheme", (p) => p.scheme, "all"],
   ["version", (p) => p.version ?? null, "all"],
   ["icon", (p) => p.icon ?? null, "all"],
+  ["iconDark", (p) => p.iconDark ?? null, "all"],
   ["iconBackgroundColor", (p) => p.iconBackgroundColor ?? null, "all"],
+  ["iconDarkBackgroundColor", (p) => p.iconDarkBackgroundColor ?? null, "all"],
   ["orientation", (p) => p.orientation ?? "default", "mobile"],
   ["features.notifications", (p) => Boolean(p.features?.includes("notifications")), "mobile"],
   ["features.payments", (p) => Boolean(p.features?.includes("payments")), "android"],
@@ -475,6 +480,8 @@ export function detectNativeChanges(options: {
   const iconFiles = new Set(SHARED_NATIVE_FILES);
   const projectIcon = resolveProjectIconPath(headProject.icon);
   if (projectIcon) iconFiles.add(projectIcon);
+  const projectIconDark = resolveProjectIconPath(headProject.iconDark);
+  if (projectIconDark) iconFiles.add(projectIconDark);
   if (baseNativeDepsHash && headNativeDepsHash && baseNativeDepsHash !== headNativeDepsHash)
     triggers.add("@disposabl/kit (nativeDepsHash changed)");
 

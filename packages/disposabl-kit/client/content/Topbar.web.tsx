@@ -1,5 +1,5 @@
-import { Head } from "one";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { SeoHead, type SeoAlternateLink, type SeoHeadProps } from "../seo/SeoHead.web";
 
 export const KC_PAGE_CLASS =
   "box-border min-h-dvh bg-background font-sans text-[15px] leading-[1.65] text-foreground wrap-anywhere";
@@ -110,22 +110,13 @@ export const SearchIcon = ({ size = 14, className }: { size?: number; className?
 );
 
 export const ContentHead = ({
-  title,
-  description,
   links,
-}: {
-  title: string;
-  description: string;
-  links?: ReadonlyArray<readonly [string, string]>;
-}) => (
-  <Head>
-    <title>{title}</title>
-    <meta name="description" content={description} />
-    {links?.map(([type, href]) => (
-      <link key={`${type}:${href}`} rel="alternate" type={type} href={href} />
-    ))}
-  </Head>
-);
+  alternates,
+  ...rest
+}: Omit<SeoHeadProps, "alternates"> & {
+  links?: ReadonlyArray<SeoAlternateLink>;
+  alternates?: ReadonlyArray<SeoAlternateLink>;
+}) => <SeoHead {...rest} alternates={alternates ?? links} />;
 
 export function ContentTopbar({
   appName,

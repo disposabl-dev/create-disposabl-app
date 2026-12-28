@@ -1,14 +1,44 @@
 import { MetaTheme, SchemeProvider, Slot } from "one";
+import type { ReactNode } from "react";
 
-export function RootShell() {
+export interface RootShellProps {
+  lang?: string;
+  lightColor?: string;
+  darkColor?: string;
+  head?: ReactNode;
+}
+
+export function RootShell({
+  lang = "en",
+  lightColor = "#f8f5ef",
+  darkColor = "#0b0c0e",
+  head,
+}: RootShellProps = {}) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang={lang} suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
-        <link rel="icon" href="/app-icon.png" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta name="referrer" content="no-referrer" />
-        <MetaTheme lightColor="#faf9f6" darkColor="#0c1220" />
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+        <link
+          rel="icon"
+          href="/favicon-light.svg"
+          type="image/svg+xml"
+          media="(prefers-color-scheme: light)"
+        />
+        <link
+          rel="icon"
+          href="/favicon-dark.svg"
+          type="image/svg+xml"
+          media="(prefers-color-scheme: dark)"
+        />
+        <link rel="icon" href="/favicon.ico" sizes="48x48" />
+        <link rel="icon" href="/app-icon.png" type="image/png" sizes="1024x1024" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+        <link rel="manifest" href="/manifest.webmanifest" />
+        <MetaTheme lightColor={lightColor} darkColor={darkColor} />
+        {head}
       </head>
       <body>
         <SchemeProvider>

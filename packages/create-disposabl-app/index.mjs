@@ -260,25 +260,37 @@ try {
   config.scheme = /^[a-z]/.test(slug) ? slug : `a${slug}`
   if (platforms) config.platforms = [...new Set(['web', ...platforms])]
   if (features) config.features = features
+  const targetNames = { ios: 'iOS', android: 'Android', macos: 'macOS', web: 'the web' }
+  const resolvedTargets = ['ios', 'android', 'macos', 'web']
+    .filter((p) => (config.platforms ?? ['web']).includes(p))
+    .map((p) => targetNames[p])
+  const targetPhrase =
+    resolvedTargets.length <= 1
+      ? (resolvedTargets[0] ?? 'the web')
+      : `${resolvedTargets.slice(0, -1).join(', ')} and ${resolvedTargets[resolvedTargets.length - 1]}`
+  config.description = `${appName} — built for ${targetPhrase}.`
 
   if (iconSource) {
     const publicDir = resolve(target, 'apps/app/public'),
       pngPath = resolve(publicDir, 'app-icon.png')
+    // Remove starter Disposabl brand icons so custom --icon apps never inherit stale starter assets.
+    for (const stale of [
+      'app-icon-dark.png',
+      'favicon.svg',
+      'favicon-light.svg',
+      'favicon-dark.svg',
+      'favicon.ico',
+      'apple-touch-icon.png',
+    ])
+      rmSync(resolve(publicDir, stale), { force: true })
+    delete config.iconDark
     if (extname(iconSource).toLowerCase() === '.svg') {
       const svgPath = resolve(publicDir, 'app-icon.svg')
       copyFileSync(iconSource, svgPath)
-      if (rasterizeSvgToPng(svgPath, pngPath)) config.icon = './public/app-icon.png'
-      else {
+      if (rasterizeSvgToPng(svgPath, pngPath)) {
+        config.icon = './public/app-icon.png'
+      } else {
         rmSync(pngPath, { force: true })
-        const logoPath = resolve(target, 'apps/app/components/AppLogo.tsx')
-        if (existsSync(logoPath))
-          writeFileSync(
-            logoPath,
-            readFileSync(logoPath, 'utf8').replace(
-              '../public/app-icon.png',
-              '../public/app-icon.svg',
-            ),
-          )
         config.icon = './public/app-icon.svg'
         console.warn(
           'Warning: could not rasterize app-icon.svg to PNG (no SVG rasterizer found). Removed starter app-icon.png and configured SVG fallback; replace with a 1024x1024 PNG before shipping.',

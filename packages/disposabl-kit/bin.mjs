@@ -19,6 +19,7 @@ const BUN_SCRIPTS = {
   platforms: "scripts/platforms.ts",
   "proof-contract": "scripts/proof-contract.ts",
   "publish-ota": "scripts/publish-ota.ts",
+  seo: "scripts/seo.ts",
   "static-docs": "scripts/static-docs.ts",
   "store-version": "scripts/store-version.ts",
   "upload-native": "scripts/upload-native.ts",

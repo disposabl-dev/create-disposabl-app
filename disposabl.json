@@ -2,6 +2,10 @@
   "name": "Disposabl",
   "id": "dev.disposabl.starter",
   "scheme": "disposabl-starter",
+  "description": "Cross-platform app built with Disposabl for iOS, Android, macOS, and the web.",
+  "icon": "./public/app-icon.png",
+  "iconDark": "./public/app-icon-dark.png",
+  "iconBackgroundColor": "#F8F5EF",
   "features": ["authentication"],
   "platforms": ["web", "android", "ios", "macos"],
   "updates": { "runtimeVersion": "1.0" }

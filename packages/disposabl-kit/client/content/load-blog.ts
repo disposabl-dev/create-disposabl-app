@@ -2,6 +2,7 @@ import { docsMarkdownComponents } from "../docs/DocsComponents";
 import { collectBlog, resolveBlogByPath } from "../../scripts/blog-build";
 import { renderMarkdown } from "one/markdown";
 import { watchFile } from "one";
+import { loadRouteSeoMeta } from "./load-seo";
 
 const toSummary = <
   T extends {
@@ -24,10 +25,12 @@ export async function loadBlogRoute(path: string, apiEnabled: boolean, hasDocs: 
   watchFile("../../blog");
   const blog = collectBlog("../..");
   const resolved = resolveBlogByPath(blog, path);
+  const seo = loadRouteSeoMeta("../..");
   if (!resolved.isIndex && !resolved.post) throw new Response("Not Found", { status: 404 });
   if (resolved.isIndex) {
     return {
       isIndex: true as const,
+      seo,
       index: {
         appName: blog.appName,
         posts: blog.posts.map(toSummary),
@@ -41,6 +44,7 @@ export async function loadBlogRoute(path: string, apiEnabled: boolean, hasDocs: 
   const rendered = await renderMarkdown(post.body, { components: docsMarkdownComponents });
   return {
     isIndex: false as const,
+    seo,
     appName: blog.appName,
     hasDocs,
     hasOpenApi: apiEnabled,

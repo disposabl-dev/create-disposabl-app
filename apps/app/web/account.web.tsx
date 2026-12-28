@@ -1,7 +1,8 @@
 import { AuthPage, sanitizeReturnTo } from '@disposabl/kit/client/auth/ui/AuthPage'
 import { McpConsentPage } from '@disposabl/kit/client/auth/ui/McpConsentPage'
 import { usePageParams } from '@disposabl/kit/client/auth/web'
-import { Head, usePathname } from 'one'
+import { SeoHead } from '@disposabl/kit/client/seo'
+import { usePathname } from 'one'
 import { lazy, Suspense } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { AppLogo } from '../components/AppLogo'
@@ -25,9 +26,14 @@ export default function AccountRoute() {
 
   return (
     <>
-      <Head>
-        <title>{title}</title>
-      </Head>
+      <SeoHead
+        title={title}
+        description={`Sign in or manage your ${project.name} account.`}
+        path={path}
+        siteUrl={features.siteUrl}
+        siteName={project.name}
+        noindex
+      />
       {path === '/connect' ? (
         <McpConsentPage api={api.platformKeys} appName={project.name} logo={logo} />
       ) : (
