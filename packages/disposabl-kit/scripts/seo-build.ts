@@ -149,7 +149,8 @@ export function extractLocalPathFromHref(
   if (!t) return undefined;
   const sites = (Array.isArray(siteUrl) ? siteUrl : [siteUrl])
     .map(parseSiteBase)
-    .filter((s): s is NonNullable<typeof s> => s !== null);
+    .filter((s): s is NonNullable<typeof s> => s !== null)
+    .sort((a, b) => b.basePath.length - a.basePath.length);
   const strip = (p: string, basePath?: string) => {
     const n = normalizeRoutePath(p);
     if (!basePath) return n;
@@ -526,11 +527,17 @@ function rewriteHtml(
   }
 
   const canonicalAbs = toAbsoluteUrl(route.canonicalPath, opts.siteUrl);
+  if (
+    opts.siteUrl &&
+    !route.hasExternalCanonical &&
+    !route.noindex &&
+    !opts.preview &&
+    route.hasCanonical
+  ) {
+    out = setTagAttr(out, "link", "rel", "canonical", "href", canonicalAbs);
+  }
   if (route.ogTitle) {
     if (opts.siteUrl && !route.hasExternalCanonical) {
-      if (!route.noindex && !opts.preview && route.hasCanonical) {
-        out = setTagAttr(out, "link", "rel", "canonical", "href", canonicalAbs);
-      }
       out = setTagAttr(out, "meta", "property", "og:url", "content", canonicalAbs);
     }
     if (opts.ogUrl) {

@@ -175,7 +175,10 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(pure.seo.ogTheme).toBe("dark");
 
     expect(
-      extractLocalPathFromHref("https://example.com/app/changelog", "https://example.com/app"),
+      extractLocalPathFromHref("https://example.com/app/changelog", [
+        "https://example.com",
+        "https://example.com/app",
+      ]),
     ).toBe("/changelog");
     expect(
       extractLocalPathFromHref("https://cdn.other.com/og/cover.png", "https://example.com/app"),
@@ -248,6 +251,10 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
       const prevSiteOverride = process.env.DISPOSABL_SITE_URL;
       process.env.DISPOSABL_SITE_URL = "https://staging.example.com";
       try {
+        writeFileSync(
+          join(distDir, "pricing.html"),
+          `<!doctype html><html><head><title>Plans from $5 &amp; $'special'</title><link rel="canonical" href="https://example.com/app/pricing"/></head><body><main>BODY_SENTINEL</main></body></html>`,
+        );
         const overrideRes = await writeStaticSeo(tmp, distDir);
         expect(overrideRes!.sitemapCount).toBe(3);
         const stagingSitemap = readFileSync(join(distDir, "sitemap.xml"), "utf8");
@@ -256,6 +263,10 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
         expect(stagingChangelog).toContain('href="https://staging.example.com/changelog"');
         expect(stagingChangelog).toMatch(
           /https:\/\/staging\.example\.com\/og\/changelog\.png\?v=[0-9a-f]{8}/,
+        );
+        const stagingPricing = readFileSync(join(distDir, "pricing.html"), "utf8");
+        expect(stagingPricing).toContain(
+          'rel="canonical" href="https://staging.example.com/pricing"',
         );
       } finally {
         if (prevSiteOverride === undefined) delete process.env.DISPOSABL_SITE_URL;
@@ -463,12 +474,10 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
         join(distDir, "changelog.html"),
         `<!doctype html><html><head><title>What’s new · Orbit</title><meta name="description" content="Latest updates."/><link rel="canonical" href="https://orbit.example.com/changelog"/><meta property="og:title" content="What’s new · Orbit"/><meta property="og:image" content="https://orbit.example.com/og/changelog.png"/><meta name="twitter:image" content="https://orbit.example.com/og/changelog.png"/></head><body></body></html>`,
       );
-      // Custom route without <SeoHead /> should receive automatic fallback OG tags + generated PNG!
       writeFileSync(
         join(distDir, "pricing.html"),
         `<!doctype html><html><head><title>Pricing · Orbit</title><meta name="description" content="Simple pricing."/></head><body></body></html>`,
       );
-      // Canonical legal page + alias page (/privacy -> /legal/privacy)
       writeFileSync(
         join(distDir, "legal/privacy.html"),
         `<!doctype html><html><head><title>Privacy Policy · Orbit</title><link rel="canonical" href="https://orbit.example.com/legal/privacy"/><meta property="og:title" content="Privacy Policy · Orbit"/><meta property="og:image" content="https://orbit.example.com/og/legal/privacy.png"/></head><body></body></html>`,
@@ -477,7 +486,6 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
         join(distDir, "privacy.html"),
         `<!doctype html><html><head><title>Privacy Policy · Orbit</title><link rel="canonical" href="/legal/privacy"/><meta property="og:title" content="Privacy Policy · Orbit"/><meta property="og:image" content="/root-fallback.png"/><meta content="/og/legal/privacy.png" property="og:image"/></head><body></body></html>`,
       );
-      // Auth route marked noindex must be omitted from sitemap and OG generation
       writeFileSync(
         join(distDir, "login.html"),
         `<!doctype html><html><head><title>Sign in · Orbit</title><meta name="robots" content="noindex, nofollow"/></head><body></body></html>`,
