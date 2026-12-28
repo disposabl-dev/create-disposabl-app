@@ -163,8 +163,7 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(preview).not.toContain("Sitemap:");
   });
 
-  test("handles base paths, external /og/* URLs, last-match meta overrides, $ patterns, previews, and dynamic manifests", async () => {
-    // resolveFeatures stays pure (never reads process.env) and accepts JSON-widened ogTheme: string
+  test("handles base paths, siteUrl overrides, external /og/* URLs, last-match meta overrides, icon pruning, previews, and dynamic manifests", async () => {
     const ogThemeFromJson: string = "dark";
     const pure = resolveFeatures({
       name: "Orbit",
@@ -175,7 +174,6 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(pure.siteUrl).toBeUndefined();
     expect(pure.seo.ogTheme).toBe("dark");
 
-    // Base-path siteUrl strips prefix cleanly and rejects external origins
     expect(
       extractLocalPathFromHref("https://example.com/app/changelog", "https://example.com/app"),
     ).toBe("/changelog");
@@ -183,7 +181,6 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
       extractLocalPathFromHref("https://cdn.other.com/og/cover.png", "https://example.com/app"),
     ).toBeUndefined();
 
-    // Custom accentColor uses high-contrast ink in pill badge (never hardcoded red)
     const bluePalette = resolveOgPalette({
       appName: "BlueApp",
       theme: "light",
@@ -209,17 +206,14 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
           platforms: ["web"],
         }),
       );
-      // Root layout emitted /app-icon.png, child appended /og/changelog.png (last match must win)
       writeFileSync(
         join(distDir, "changelog.html"),
-        `<!doctype html><html><head><title>What’s new</title><meta property="og:image" content="/app-icon.png"/><meta property="og:title" content="What’s new · Orbit"/><meta property="og:image" content="https://example.com/app/og/changelog.png"/><link rel="canonical" href="https://example.com/app/changelog"/></head><body></body></html>`,
+        `<!doctype html><html><head><title>What’s new</title><link rel="icon" href="/favicon.ico"/><link rel="apple-touch-icon" href="/apple-touch-icon.png"/><meta property="og:image" content="/app-icon.png"/><meta property="og:title" content="What’s new · Orbit"/><meta property="og:image" content="https://example.com/app/og/changelog.png"/><link rel="canonical" href="https://example.com/app/changelog"/></head><body></body></html>`,
       );
-      // External CDN /og/* cover must NOT be overwritten locally
       writeFileSync(
         join(distDir, "blog.html"),
         `<!doctype html><html><head><title>Blog</title><meta property="og:title" content="Blog · Orbit"/><meta property="og:image" content="https://cdn.other.com/og/hero.png"/></head><body></body></html>`,
       );
-      // Custom route with `$'` in title + pre-existing canonical (must not corrupt HTML or duplicate canonical)
       writeFileSync(
         join(distDir, "pricing.html"),
         `<!doctype html><html><head><title>Plans from $5 &amp; $'special'</title><link rel="canonical" href="https://example.com/app/pricing"/></head><body><main>BODY_SENTINEL</main></body></html>`,
@@ -229,6 +223,13 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
       expect(res!.sitemapCount).toBe(3);
       expect(existsSync(join(distDir, "og/changelog.png"))).toBe(true);
       expect(existsSync(join(distDir, "og/hero.png"))).toBe(false);
+
+      const changelogHtml = readFileSync(join(distDir, "changelog.html"), "utf8");
+      expect(changelogHtml).not.toContain("/favicon.ico");
+      expect(changelogHtml).not.toContain("/apple-touch-icon.png");
+      expect(changelogHtml).toContain(
+        '<link rel="icon" href="/app-icon.svg" type="image/svg+xml"/>',
+      );
 
       const blogHtml = readFileSync(join(distDir, "blog.html"), "utf8");
       expect(blogHtml).toContain("https://cdn.other.com/og/hero.png");
@@ -244,7 +245,23 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
       expect(sitemap).toContain("https://example.com/app/changelog");
       expect(sitemap).not.toContain("/app/app/");
 
-      // Preview build injects noindex, removes canonical, and omits sitemap.xml
+      const prevSiteOverride = process.env.DISPOSABL_SITE_URL;
+      process.env.DISPOSABL_SITE_URL = "https://staging.example.com";
+      try {
+        const overrideRes = await writeStaticSeo(tmp, distDir);
+        expect(overrideRes!.sitemapCount).toBe(3);
+        const stagingSitemap = readFileSync(join(distDir, "sitemap.xml"), "utf8");
+        expect(stagingSitemap).toContain("https://staging.example.com/changelog");
+        const stagingChangelog = readFileSync(join(distDir, "changelog.html"), "utf8");
+        expect(stagingChangelog).toContain('href="https://staging.example.com/changelog"');
+        expect(stagingChangelog).toMatch(
+          /https:\/\/staging\.example\.com\/og\/changelog\.png\?v=[0-9a-f]{8}/,
+        );
+      } finally {
+        if (prevSiteOverride === undefined) delete process.env.DISPOSABL_SITE_URL;
+        else process.env.DISPOSABL_SITE_URL = prevSiteOverride;
+      }
+
       const prevPreview = process.env.CONVEX_PREVIEW_NAME;
       process.env.CONVEX_PREVIEW_NAME = "pr-145";
       try {
@@ -260,7 +277,6 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
         else process.env.CONVEX_PREVIEW_NAME = prevPreview;
       }
 
-      // Without any siteUrl, sitemap.xml is not emitted with invalid relative <loc>
       writeFileSync(
         join(tmp, "disposabl.json"),
         JSON.stringify({

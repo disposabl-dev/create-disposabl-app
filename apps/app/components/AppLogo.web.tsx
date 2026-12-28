@@ -35,14 +35,16 @@ export function AppLogo({
   return (
     <>
       <img
-        className={cn('shrink-0 object-contain [.t_dark_&]:hidden', SIZES[size], className)}
+        data-theme-only="light"
+        className={cn('shrink-0 object-contain', SIZES[size], className)}
         src={lightSrc}
         width={size}
         height={size}
         alt=""
       />
       <img
-        className={cn('hidden shrink-0 object-contain [.t_dark_&]:block', SIZES[size], className)}
+        data-theme-only="dark"
+        className={cn('shrink-0 object-contain', SIZES[size], className)}
         src={darkSrc}
         width={size}
         height={size}

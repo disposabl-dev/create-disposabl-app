@@ -6,6 +6,23 @@ html.t_dark {
   color-scheme: dark;
 }
 
+html.t_dark [data-theme-only='light'],
+html.t_light [data-theme-only='dark'] {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not(.t_light) [data-theme-only='light'] {
+    display: none;
+  }
+}
+
+@media (prefers-color-scheme: light) {
+  html:not(.t_dark) [data-theme-only='dark'] {
+    display: none;
+  }
+}
+
 [dir='ltr'] {
   --dir: 1;
 }

@@ -141,30 +141,36 @@ function parseSiteBase(siteUrl?: string) {
   }
 }
 
-export function extractLocalPathFromHref(href: string, siteUrl?: string): string | undefined {
+export function extractLocalPathFromHref(
+  href: string,
+  siteUrl?: string | readonly (string | undefined)[],
+): string | undefined {
   const t = href.trim();
   if (!t) return undefined;
-  const site = parseSiteBase(siteUrl);
-  const strip = (p: string) => {
+  const sites = (Array.isArray(siteUrl) ? siteUrl : [siteUrl])
+    .map(parseSiteBase)
+    .filter((s): s is NonNullable<typeof s> => s !== null);
+  const strip = (p: string, basePath?: string) => {
     const n = normalizeRoutePath(p);
-    if (!site?.basePath) return n;
-    if (n === site.basePath) return "/";
-    return n.startsWith(`${site.basePath}/`)
-      ? normalizeRoutePath(n.slice(site.basePath.length))
-      : n;
+    if (!basePath) return n;
+    if (n === basePath) return "/";
+    return n.startsWith(`${basePath}/`) ? normalizeRoutePath(n.slice(basePath.length)) : n;
   };
-  if (t.startsWith("/") && !t.startsWith("//")) return strip(t);
+  if (t.startsWith("/") && !t.startsWith("//")) {
+    const matched = sites.find(
+      (s) => s.basePath && (t === s.basePath || t.startsWith(`${s.basePath}/`)),
+    );
+    return strip(t, matched?.basePath ?? sites[0]?.basePath);
+  }
   if (/^https?:\/\//i.test(t)) {
     try {
       const u = new URL(t);
-      if (!site || u.origin !== site.origin) return undefined;
-      if (
-        site.basePath &&
-        u.pathname !== site.basePath &&
-        !u.pathname.startsWith(`${site.basePath}/`)
-      )
-        return undefined;
-      return strip(u.pathname);
+      const matched = sites.find(
+        (s) =>
+          u.origin === s.origin &&
+          (!s.basePath || u.pathname === s.basePath || u.pathname.startsWith(`${s.basePath}/`)),
+      );
+      return matched ? strip(u.pathname, matched.basePath) : undefined;
     } catch {
       return undefined;
     }
@@ -197,7 +203,10 @@ function setTagAttr(
   return html.slice(0, last.index) + updated + html.slice(last.index + last[0].length);
 }
 
-export function scanStaticHtmlRoutes(distDir: string, siteUrl?: string): ScannedHtmlRoute[] {
+export function scanStaticHtmlRoutes(
+  distDir: string,
+  siteUrl?: string | readonly (string | undefined)[],
+): ScannedHtmlRoute[] {
   if (!existsSync(distDir)) return [];
   const routes: ScannedHtmlRoute[] = [];
   const walk = (dir: string) => {
@@ -485,18 +494,30 @@ function rewriteHtml(
     ogUrl?: string;
     defaultDesc: string;
     preview: boolean;
-    hasSvgFavicon: boolean;
-    hasAppIcon: boolean;
+    distDir: string;
+    iconHref?: string;
   },
 ): string {
   let out = html;
-  if (!opts.hasSvgFavicon)
+  out = out.replace(
+    /<link\b[^>]*\brel=["'](?:icon|shortcut icon|apple-touch-icon)["'][^>]*\/?>/gi,
+    (tag) => {
+      const href = attr(tag, "href");
+      if (!href || !href.startsWith("/") || href.startsWith("//")) return tag;
+      return existsSync(join(opts.distDir, href.slice(1).split(/[?#]/)[0]!)) ? tag : "";
+    },
+  );
+  if (
+    opts.iconHref &&
+    !/<link\b[^>]*\brel=["'](?:icon|shortcut icon)["'][^>]*>/i.test(out) &&
+    existsSync(join(opts.distDir, opts.iconHref.slice(1)))
+  ) {
+    const type = opts.iconHref.endsWith(".svg") ? ' type="image/svg+xml"' : "";
     out = out.replace(
-      /<link\b[^>]*\bhref=["']\/favicon(?:-(?:light|dark))?\.svg["'][^>]*\/?>/gi,
-      "",
+      /<\/head>/i,
+      (m) => `<link rel="icon" href="${escAttr(opts.iconHref!)}"${type}/>${m}`,
     );
-  if (!opts.hasAppIcon)
-    out = out.replace(/<link\b[^>]*\bhref=["']\/app-icon\.png["'][^>]*\/?>/gi, "");
+  }
   if (opts.preview) {
     out = /<meta\b[^>]*\bname=["']robots["'][^>]*>/i.test(out)
       ? setTagAttr(out, "meta", "name", "robots", "content", "noindex, nofollow")
@@ -569,6 +590,7 @@ export async function writeStaticSeo(
   } as DisposablProject);
   const preview = Boolean(process.env.CONVEX_PREVIEW_NAME);
   const siteUrl = resolveSiteUrl(manifest);
+  const ownedUrls = [siteUrl, features.siteUrl];
   const site = parseSiteBase(siteUrl);
   const domain = site ? `${site.origin.replace(/^https?:\/\//i, "")}${site.basePath}` : undefined;
 
@@ -577,7 +599,7 @@ export async function writeStaticSeo(
   const blog = collectBlog(rootDir);
   const openApi = isApiPlatformEnabled(rootDir) ? collectOpenApiSpec(rootDir) : null;
 
-  const routes = scanStaticHtmlRoutes(distDir, siteUrl);
+  const routes = scanStaticHtmlRoutes(distDir, ownedUrls);
   const brand: OgBrandContext = {
     appName,
     theme: features.seo.ogTheme,
@@ -585,13 +607,13 @@ export async function writeStaticSeo(
     themeColor: features.seo.themeColor,
     darkThemeColor: features.seo.darkThemeColor,
     iconPng: readPng(rootDir, manifest.icon ?? "./public/app-icon.png"),
-    iconDarkPng: readPng(rootDir, manifest.iconDark ?? "./public/app-icon-dark.png"),
+    iconDarkPng: readPng(rootDir, manifest.iconDark),
   };
 
   const ogHashes = new Map<string, string>();
   for (const route of routes) {
     if (route.noindex || route.isAlias) continue;
-    const localImg = route.ogImage ? extractLocalPathFromHref(route.ogImage, siteUrl) : undefined;
+    const localImg = route.ogImage ? extractLocalPathFromHref(route.ogImage, ownedUrls) : undefined;
     if ((route.ogImage && !localImg) || (localImg && !localImg.startsWith("/og/"))) continue;
     const ogPath = localImg || ogPathForRoute(route.canonicalPath);
     if (ogHashes.has(ogPath)) continue;
@@ -617,10 +639,11 @@ export async function writeStaticSeo(
     ogHashes.set(ogPath, sha256(png).slice(0, 8));
   }
 
-  const hasSvgFavicon = existsSync(join(distDir, "favicon.svg"));
-  const hasAppIcon = existsSync(join(distDir, "app-icon.png"));
+  const iconHref = manifest.icon
+    ? `/${manifest.icon.replace(/^\.?\/?public\//, "").replace(/^\/+/, "")}`
+    : "/app-icon.png";
   for (const route of routes) {
-    const localImg = route.ogImage ? extractLocalPathFromHref(route.ogImage, siteUrl) : undefined;
+    const localImg = route.ogImage ? extractLocalPathFromHref(route.ogImage, ownedUrls) : undefined;
     const autoOg =
       !route.noindex && !(route.ogImage && !localImg) && (!localImg || localImg.startsWith("/og/"));
     const ogPath = autoOg ? localImg || ogPathForRoute(route.canonicalPath) : undefined;
@@ -636,8 +659,8 @@ export async function writeStaticSeo(
       ogUrl,
       defaultDesc: features.seo.description,
       preview,
-      hasSvgFavicon,
-      hasAppIcon,
+      distDir,
+      iconHref,
     });
     if (next !== html) writeFileSync(route.filePath, next);
   }
