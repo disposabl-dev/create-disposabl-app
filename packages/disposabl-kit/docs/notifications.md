@@ -28,7 +28,7 @@ await ctx.runMutation(internal.notifications.send, {
     badge: 1, sound: "default", priority: "high", collapseId: "pickup",
     data: { orderId },
     ios: { interruption: "active", relevance: 0.8 },
-    android: { channel: "default", color: "#355AC2", sticky: false },
+    android: { channel: "default", sticky: false },
     web: { requireInteraction: true, actions: [{ title: "View orders", url: "/orders" }] },
   },
 })

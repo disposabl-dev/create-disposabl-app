@@ -8,7 +8,7 @@ Start with [what-to-use-when.md](./what-to-use-when.md) to pick the exact guide 
 
 - [what-to-use-when.md](./what-to-use-when.md) — Turn-1 task router and ownership map.
 - [get-started.md](./get-started.md) — Prerequisite checklist and End-to-End Product Completeness Contract.
-- [setup-and-theme.md](./setup-and-theme.md) — `disposabl.json`, 1024×1024 opaque PNG icon (`< 1 MB`), Tailwind v4 `globals.css`, and `@disposabl/kit/client/ui` primitives.
+- [setup-and-theme.md](./setup-and-theme.md) — `disposabl.json`, 1024×1024 PNG icon (`< 1 MB`), Tailwind v4 `globals.css`, and `@disposabl/kit/client/ui` primitives.
 - [design-craft.md](./design-craft.md) — Surface Modes, creative visual worlds, unified HIG/M3/Fluent/Atlassian/Carbon floor, anti-slop rules, native motion/shaders, and `PASS / REVISE` review.
 - [native-and-games.md](./native-and-games.md) — Native iOS Liquid Glass, Android Material 3, Foldables, macOS Desktop (`_desktop.ts`, `_commands.ts`), and `one/game` 3D/2D game craft.
 - [convex-and-mcp.md](./convex-and-mcp.md) — `@convex-dev/state-machines` lifecycles, optimistic Convex updates, and single-line `ui:` MCP Apps.
