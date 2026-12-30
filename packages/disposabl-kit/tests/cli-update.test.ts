@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +20,8 @@ import {
   findCachedInstall,
   managedCacheBaseDir,
   maybeSelfUpdate,
+  pruneOldCacheVersions,
+  resolveRegistry,
   runExplicitUpdate,
   shouldAutoUpdate,
 } from "../cli/update.mjs";
@@ -443,9 +446,50 @@ console.log(String(server.port));
       });
       const cached = findCachedInstall(pkgName, binName, { env: baseEnv });
       expect(cached?.version).toBe("1.3.0");
-      // Old 1.2.0 directory should be pruned
+      // 1.2.0 is retained inside the concurrent-reader grace window, then pruned once aged past grace
       const versionsDir = join(cached!.pkgDir, "../../../..");
-      expect(readdirSync(versionsDir)).toEqual(["1.3.0"]);
+      expect(readdirSync(versionsDir).sort()).toEqual(["1.2.0", "1.3.0"]);
+      const oldTime = new Date(Date.now() - 20 * 60 * 1000);
+      utimesSync(join(versionsDir, "1.2.0"), oldTime, oldTime);
+      // A strictly newer sibling (e.g. from a concurrent install) must never be pruned
+      mkdirSync(join(versionsDir, "1.4.0"), { recursive: true });
+      utimesSync(join(versionsDir, "1.4.0"), oldTime, oldTime);
+      pruneOldCacheVersions(versionsDir, "1.3.0");
+      expect(readdirSync(versionsDir).sort()).toEqual(["1.3.0", "1.4.0"]);
+      rmSync(join(versionsDir, "1.4.0"), { recursive: true, force: true });
+
+      // Run 6: mid-flight deletion of cached version during fetch must not crash on deleted path
+      const cap6 = captureSpawn();
+      const res6 = await maybeSelfUpdate({
+        pkg,
+        pkgDir: localPkgDir,
+        entryPath: localEntry,
+        bin: binName,
+        argv: ["status"],
+        env: baseEnv,
+        fetchImpl: (async () => {
+          rmSync(join(versionsDir, "1.3.0"), { recursive: true, force: true });
+          throw new Error("timeout");
+        }) as unknown as typeof fetch,
+        spawnImpl: cap6.spawnImpl,
+      });
+      expect(res6).toEqual({ updated: false, latest: null });
+      expect(cap6.invocations).toEqual([]);
+
+      // Re-install 1.3.0 via explicit `update` on a project-local install
+      const explicitUpdated = await runExplicitUpdate({
+        pkg,
+        pkgDir: localPkgDir,
+        entryPath: localEntry,
+        bin: binName,
+        env: baseEnv,
+      });
+      expect(explicitUpdated).toEqual({
+        updated: true,
+        previous: "1.0.0",
+        latest: "1.3.0",
+        location: "cache",
+      });
 
       // Explicit `update` reports already up to date at 1.3.0
       const explicitUpToDate = await runExplicitUpdate({
@@ -463,4 +507,91 @@ console.log(String(server.port));
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("hardens registry URLs, empty HOME cache disablement, and synchronous spawn throws", async () => {
+    // Registry URL validation rejects non-HTTP(S) and shell metacharacters
+    expect(resolveRegistry({ DISPOSABL_UPDATE_REGISTRY: "https://registry.example.com/" })).toBe(
+      "https://registry.example.com",
+    );
+    expect(resolveRegistry({ DISPOSABL_UPDATE_REGISTRY: "file:///etc/passwd" })).toBe(
+      "https://registry.npmjs.org",
+    );
+    expect(resolveRegistry({ DISPOSABL_UPDATE_REGISTRY: "https://evil.test/&calc" })).toBe(
+      "https://registry.npmjs.org",
+    );
+
+    // Empty HOME without XDG_CACHE_HOME disables managed cache (never falls back to /tmp)
+    expect(managedCacheBaseDir({ HOME: "" })).toBeNull();
+    expect(managedCacheBaseDir({})).toBeNull();
+
+    const tmp = mkdtempSync(join(tmpdir(), "dsp-harden-"));
+    try {
+      const proj = join(tmp, "app");
+      const localEntry = join(proj, "node_modules/@disposabl/cli/dist/index.mjs");
+      mkdirSync(join(proj, "node_modules/@disposabl/cli/dist"), { recursive: true });
+      writeFileSync(join(proj, "package.json"), "{}");
+      writeFileSync(localEntry, "#!/usr/bin/env node\n");
+
+      // Local install with HOME="" fails open cleanly without touching /tmp
+      const noHomeRes = await maybeSelfUpdate({
+        pkg: { name: "@disposabl/cli", version: "1.0.0" },
+        pkgDir: join(proj, "node_modules/@disposabl/cli"),
+        entryPath: localEntry,
+        bin: "disposabl",
+        argv: ["status"],
+        env: { HOME: "" },
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ version: "2.0.0" }))) as unknown as typeof fetch,
+      });
+      expect(noHomeRes).toEqual({ updated: false });
+
+      // Synchronous spawnSync throw (e.g. Windows EINVAL on .cmd) fails open instead of crashing
+      let errOut = "";
+      const throwingSpawn = (() => {
+        const e: any = new Error("spawnSync npm.cmd EINVAL");
+        e.code = "EINVAL";
+        throw e;
+      }) as unknown as typeof spawnSync;
+      const globalFailOpen = await maybeSelfUpdate({
+        pkg: { name: "@disposabl/cli", version: "1.0.0" },
+        pkgDir: "/usr/local/lib/node_modules/@disposabl/cli",
+        entryPath: "/usr/local/lib/node_modules/@disposabl/cli/dist/index.mjs",
+        bin: "disposabl",
+        argv: ["status"],
+        env: {},
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ version: "2.0.0" }))) as unknown as typeof fetch,
+        spawnImpl: throwingSpawn,
+        stderr: {
+          write: (s: string) => {
+            errOut += s;
+          },
+        } as any,
+      });
+      expect(globalFailOpen).toEqual({ updated: false });
+      expect(errOut).toContain("Auto-update failed");
+
+      let ephErr = "";
+      const ephFailOpen = await maybeSelfUpdate({
+        pkg: { name: "@disposabl/cli", version: "1.0.0" },
+        pkgDir: "/Users/me/.npm/_npx/123/node_modules/@disposabl/cli",
+        entryPath: "/Users/me/.npm/_npx/123/node_modules/@disposabl/cli/dist/index.mjs",
+        bin: "disposabl",
+        argv: ["status"],
+        env: {},
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ version: "2.0.0" }))) as unknown as typeof fetch,
+        spawnImpl: throwingSpawn,
+        stderr: {
+          write: (s: string) => {
+            ephErr += s;
+          },
+        } as any,
+      });
+      expect(ephFailOpen).toEqual({ updated: false });
+      expect(ephErr).toContain("Auto-update skipped");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

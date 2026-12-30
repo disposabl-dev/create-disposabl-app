@@ -258,8 +258,32 @@ try {
   config.name = appName
   config.id = explicitId || defaultPackageId(slug)
   config.scheme = /^[a-z]/.test(slug) ? slug : `a${slug}`
+  const RESERVED_CLI_BINS = new Set([
+    'disposabl',
+    'disposabl-kit',
+    'convex',
+    'turbo',
+    'one',
+    'peach',
+    'e2e',
+    'bun',
+    'bunx',
+    'node',
+    'npm',
+    'npx',
+    'pnpm',
+    'yarn',
+    'git',
+    'eslint',
+    'prettier',
+    'oxlint',
+    'oxfmt',
+    'tsc',
+    'tsgo',
+    'vite',
+  ])
   const cliPkgName = `${config.scheme}-cli`,
-    cliBin = config.scheme === 'disposabl' ? 'disposabl-app' : config.scheme
+    cliBin = RESERVED_CLI_BINS.has(config.scheme) ? `${config.scheme}-app` : config.scheme
   const cliPkgPath = resolve(target, 'packages/cli/package.json')
   if (existsSync(cliPkgPath)) {
     const cliPkg = JSON.parse(readFileSync(cliPkgPath, 'utf8'))

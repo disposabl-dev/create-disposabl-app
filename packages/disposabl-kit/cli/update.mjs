@@ -9,14 +9,18 @@ import {
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { compareSemver as rawCompare, parseSemver } from "../scripts/_semver.mjs";
 import { isWorkspaceCheckout } from "./auth.mjs";
 
 const STALE_TMP_MS = 10 * 60 * 1000;
+const CACHE_PRUNE_GRACE_MS = 10 * 60 * 1000;
+const DEFAULT_REGISTRY = "https://registry.npmjs.org";
+const SHELL_META_RE = /[\r\n\0\s&|;<>^%!"'`$()]/;
 
 const cmdName = (name) =>
   process.platform === "win32" && ["npm", "npx", "pnpm", "yarn"].includes(name)
@@ -32,12 +36,21 @@ const isSafeSemver = (v) =>
   !/[\\/\s]|\.\./.test(v) &&
   Boolean(parseSemver(v));
 
-const resolveRegistry = (env = process.env) =>
-  (
-    env.DISPOSABL_UPDATE_REGISTRY ||
-    env.npm_config_registry ||
-    "https://registry.npmjs.org"
-  ).replace(/\/+$/, "");
+const isSafePkgSpec = (spec) =>
+  typeof spec === "string" && spec.length > 0 && !SHELL_META_RE.test(spec);
+
+export function resolveRegistry(env = process.env) {
+  const raw = (env.DISPOSABL_UPDATE_REGISTRY || env.npm_config_registry || DEFAULT_REGISTRY).trim();
+  if (!raw || SHELL_META_RE.test(raw)) return DEFAULT_REGISTRY;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return DEFAULT_REGISTRY;
+    if (u.search || u.hash) return DEFAULT_REGISTRY;
+    return u.href.replace(/\/+$/, "");
+  } catch {
+    return DEFAULT_REGISTRY;
+  }
+}
 
 const safeRealpath = (p) => {
   if (!p) return "";
@@ -61,30 +74,124 @@ const isPathInside = (target, base) => {
   return normTarget === normBase || normTarget.startsWith(`${normBase}/`);
 };
 
-export const managedCacheBaseDir = (env = process.env) =>
-  join(env.XDG_CACHE_HOME || join(homedir() || tmpdir(), ".cache"), "disposabl", "cli");
-
-const managedCacheRoot = (pkgName, registry, env = process.env) => {
-  const safeName = String(pkgName || "cli").replace(/[^a-zA-Z0-9._-]+/g, "_");
-  const regHash = createHash("sha256").update(registry).digest("hex").slice(0, 12);
-  return join(managedCacheBaseDir(env), `${safeName}-${regHash}`);
+const isTrustedOwnedDir = (dir) => {
+  if (!existsSync(dir)) return true;
+  if (typeof process.getuid !== "function") return true;
+  try {
+    const st = statSync(dir);
+    return st.isDirectory() && st.uid === process.getuid() && (st.mode & 0o002) === 0;
+  } catch {
+    return false;
+  }
 };
 
+export const managedCacheBaseDir = (env = process.env) => {
+  const xdg = typeof env.XDG_CACHE_HOME === "string" ? env.XDG_CACHE_HOME.trim() : "";
+  if (xdg) return join(xdg, "disposabl", "cli");
+  const hasExplicitHome =
+    env.HOME !== undefined || (process.platform === "win32" && env.USERPROFILE !== undefined);
+  const envHome =
+    typeof env.HOME === "string"
+      ? env.HOME.trim()
+      : process.platform === "win32" && typeof env.USERPROFILE === "string"
+        ? env.USERPROFILE.trim()
+        : "";
+  const home = hasExplicitHome ? envHome : env === process.env ? homedir().trim() : "";
+  if (!home) return null;
+  return join(home, ".cache", "disposabl", "cli");
+};
+
+const managedCacheRoot = (pkgName, registry, env = process.env) => {
+  const base = managedCacheBaseDir(env);
+  if (!base) return null;
+  const safeName = String(pkgName || "cli").replace(/[^a-zA-Z0-9._-]+/g, "_");
+  const regHash = createHash("sha256").update(registry).digest("hex").slice(0, 12);
+  return join(base, `${safeName}-${regHash}`);
+};
+
+function safeSpawn(spawnImpl, cmd, args, opts) {
+  try {
+    return spawnImpl(cmd, args, opts);
+  } catch (error) {
+    return { status: null, signal: null, stdout: "", stderr: "", error };
+  }
+}
+
+function resolveWindowsNodeScript(relPath) {
+  if (process.platform !== "win32") return null;
+  const candidate = join(dirname(process.execPath), relPath);
+  return existsSync(candidate) ? candidate : null;
+}
+
 const runInstaller = (inst, spec, env, spawnImpl) => {
-  const [cmd, ...args] = env.DISPOSABL_UPDATE_COMMAND
-    ? JSON.parse(env.DISPOSABL_UPDATE_COMMAND)
-    : [inst.command, ...inst.installArgs(spec)];
-  return spawnImpl(cmd, env.DISPOSABL_UPDATE_COMMAND ? [...args, spec] : args, {
+  if (env.DISPOSABL_UPDATE_COMMAND) {
+    const [cmd, ...args] = JSON.parse(env.DISPOSABL_UPDATE_COMMAND);
+    return safeSpawn(spawnImpl, cmd, [...args, spec], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+  }
+  const installArgs = inst.installArgs(spec);
+  if (process.platform === "win32" && inst.manager === "npm") {
+    const npmCli = resolveWindowsNodeScript("node_modules/npm/bin/npm-cli.js");
+    if (npmCli) {
+      return safeSpawn(spawnImpl, process.execPath, [npmCli, ...installArgs], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      });
+    }
+  }
+  const needsWinShell = process.platform === "win32" && inst.command.toLowerCase().endsWith(".cmd");
+  if (needsWinShell && (!isSafePkgSpec(spec) || installArgs.some((a) => SHELL_META_RE.test(a)))) {
+    return {
+      status: null,
+      signal: null,
+      stdout: "",
+      stderr: "",
+      error: new Error("Refusing to pass unsafe installer arguments through Windows shell."),
+    };
+  }
+  return safeSpawn(spawnImpl, inst.command, installArgs, {
     env,
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
+    ...(needsWinShell ? { shell: true } : {}),
   });
 };
 
-const reexecChild = (cmd, args, childEnv, spawnImpl) =>
-  spawnImpl(cmd, args, { env: childEnv, stdio: "inherit" });
+const reexecChild = (cmd, args, childEnv, spawnImpl) => {
+  if (process.platform === "win32" && String(cmd).toLowerCase().endsWith(".cmd")) {
+    const lower = String(cmd).toLowerCase();
+    if (lower === "npx.cmd") {
+      const npxCli = resolveWindowsNodeScript("node_modules/npm/bin/npx-cli.js");
+      if (npxCli) {
+        return safeSpawn(spawnImpl, process.execPath, [npxCli, ...args], {
+          env: childEnv,
+          stdio: "inherit",
+        });
+      }
+    }
+    return {
+      status: null,
+      signal: null,
+      stdout: "",
+      stderr: "",
+      error: new Error(`Cannot safely execute ${cmd} with user arguments on Windows.`),
+    };
+  }
+  return safeSpawn(spawnImpl, cmd, args, { env: childEnv, stdio: "inherit" });
+};
 
 const childExitCode = (c) => (typeof c.status === "number" ? c.status : c.signal ? 1 : 0);
+
+const touchDirBestEffort = (dir) => {
+  try {
+    const now = new Date();
+    utimesSync(dir, now, now);
+  } catch {}
+};
 
 function resolvePackageBinEntry(pkgDir, pkgJson, preferredBin) {
   let rel = null;
@@ -120,15 +227,17 @@ function readInstalledVersionEntry(versionDir, pkgName, preferredBin) {
     if (!isSafeSemver(pkgJson?.version)) return null;
     const entryPath = resolvePackageBinEntry(pkgDir, pkgJson, preferredBin);
     if (!entryPath) return null;
-    return { version: pkgJson.version, entryPath, pkgDir };
+    return { version: pkgJson.version, entryPath, pkgDir, versionDir };
   } catch {
     return null;
   }
 }
 
 export function findCachedInstall(pkgName, preferredBin, { env = process.env } = {}) {
-  const versionsDir = join(managedCacheRoot(pkgName, resolveRegistry(env), env), "v");
-  if (!existsSync(versionsDir)) return null;
+  const cacheRoot = managedCacheRoot(pkgName, resolveRegistry(env), env);
+  if (!cacheRoot || !isTrustedOwnedDir(cacheRoot)) return null;
+  const versionsDir = join(cacheRoot, "v");
+  if (!existsSync(versionsDir) || !isTrustedOwnedDir(versionsDir)) return null;
   let entries;
   try {
     entries = readdirSync(versionsDir);
@@ -143,7 +252,7 @@ export function findCachedInstall(pkgName, preferredBin, { env = process.env } =
   return null;
 }
 
-function pruneOldCacheVersions(versionsDir, keepVersion) {
+export function pruneOldCacheVersions(versionsDir, keepVersion, graceMs = CACHE_PRUNE_GRACE_MS) {
   let entries;
   try {
     entries = readdirSync(versionsDir);
@@ -153,13 +262,21 @@ function pruneOldCacheVersions(versionsDir, keepVersion) {
   const now = Date.now();
   for (const entry of entries) {
     if (entry === keepVersion) continue;
+    // Never delete strictly newer versions if an older install finishes concurrently.
+    if (
+      isSafeSemver(entry) &&
+      isSafeSemver(keepVersion) &&
+      compareSemver(entry, keepVersion) >= 0
+    ) {
+      continue;
+    }
     const full = join(versionsDir, entry);
-    if (entry.startsWith(".tmp-")) {
-      try {
-        if (now - statSync(full).mtimeMs < STALE_TMP_MS) continue;
-      } catch {
-        continue;
-      }
+    try {
+      const ageMs = now - statSync(full).mtimeMs;
+      const minAgeMs = entry.startsWith(".tmp-") ? STALE_TMP_MS : graceMs;
+      if (ageMs < minAgeMs) continue;
+    } catch {
+      continue;
     }
     try {
       rmSync(full, { recursive: true, force: true });
@@ -170,12 +287,19 @@ function pruneOldCacheVersions(versionsDir, keepVersion) {
 function installIntoManagedCache({ pkgName, preferredBin, version, registry, env, spawnImpl }) {
   if (!isSafeSemver(version)) throw new Error(`Invalid target version "${version}".`);
   const cacheRoot = managedCacheRoot(pkgName, registry, env);
+  if (!cacheRoot) throw new Error("No user cache directory available.");
   const versionsDir = join(cacheRoot, "v");
   mkdirSync(versionsDir, { recursive: true, mode: 0o700 });
+  if (!isTrustedOwnedDir(cacheRoot) || !isTrustedOwnedDir(versionsDir)) {
+    throw new Error("Cache directory ownership or permissions are not trusted.");
+  }
 
   const targetDir = join(versionsDir, version);
   const existing = readInstalledVersionEntry(targetDir, pkgName, preferredBin);
-  if (existing && existing.version === version) return existing;
+  if (existing && existing.version === version) {
+    touchDirBestEffort(targetDir);
+    return existing;
+  }
 
   const stagingDir = join(
     versionsDir,
@@ -183,7 +307,7 @@ function installIntoManagedCache({ pkgName, preferredBin, version, registry, env
   );
   mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
   const spec = `${pkgName}@${version}`;
-  const explicitReg = env.DISPOSABL_UPDATE_REGISTRY || registry;
+  const explicitReg = registry;
   const installEnv = { ...env, npm_config_update_notifier: "false" };
 
   try {
@@ -192,7 +316,8 @@ function installIntoManagedCache({ pkgName, preferredBin, version, registry, env
       JSON.stringify({ name: "disposabl-cli-cache", private: true }),
       { mode: 0o600 },
     );
-    let result = spawnImpl(
+    let result = safeSpawn(
+      spawnImpl,
       cmdName("bun"),
       [
         "add",
@@ -205,19 +330,36 @@ function installIntoManagedCache({ pkgName, preferredBin, version, registry, env
       { cwd: stagingDir, env: installEnv, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
     );
     if (result.error?.code === "ENOENT") {
-      result = spawnImpl(
-        cmdName("npm"),
-        [
-          "install",
-          "--no-audit",
-          "--no-fund",
-          "--no-save",
-          "--ignore-scripts",
-          ...(explicitReg ? ["--registry", explicitReg] : []),
-          spec,
-        ],
-        { cwd: stagingDir, env: installEnv, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
-      );
+      const npmArgs = [
+        "install",
+        "--no-audit",
+        "--no-fund",
+        "--no-save",
+        "--ignore-scripts",
+        ...(explicitReg ? ["--registry", explicitReg] : []),
+        spec,
+      ];
+      const npmCli = resolveWindowsNodeScript("node_modules/npm/bin/npm-cli.js");
+      if (npmCli) {
+        result = safeSpawn(spawnImpl, process.execPath, [npmCli, ...npmArgs], {
+          cwd: stagingDir,
+          env: installEnv,
+          stdio: ["ignore", "pipe", "pipe"],
+          encoding: "utf8",
+        });
+      } else {
+        const needsWinShell = process.platform === "win32";
+        if (needsWinShell && (!isSafePkgSpec(spec) || npmArgs.some((a) => SHELL_META_RE.test(a)))) {
+          throw new Error("Refusing to pass unsafe npm arguments through Windows shell.");
+        }
+        result = safeSpawn(spawnImpl, cmdName("npm"), npmArgs, {
+          cwd: stagingDir,
+          env: installEnv,
+          stdio: ["ignore", "pipe", "pipe"],
+          encoding: "utf8",
+          ...(needsWinShell ? { shell: true } : {}),
+        });
+      }
     }
     if (result.error || result.status !== 0) {
       throw new Error(result.error?.message || result.stderr?.trim() || `exit ${result.status}`);
@@ -230,10 +372,14 @@ function installIntoManagedCache({ pkgName, preferredBin, version, registry, env
       renameSync(stagingDir, targetDir);
     } catch {
       const raced = readInstalledVersionEntry(targetDir, pkgName, preferredBin);
-      if (raced && raced.version === version) return raced;
+      if (raced && raced.version === version) {
+        touchDirBestEffort(targetDir);
+        return raced;
+      }
       rmSync(targetDir, { recursive: true, force: true });
       renameSync(stagingDir, targetDir);
     }
+    touchDirBestEffort(targetDir);
     pruneOldCacheVersions(versionsDir, version);
     const committed = readInstalledVersionEntry(targetDir, pkgName, preferredBin);
     if (!committed || committed.version !== version) {
@@ -280,15 +426,11 @@ export async function fetchLatestVersion(
 }
 
 export function detectInstaller(entryPath, env = process.env) {
-  let resolved = entryPath || "";
-  try {
-    if (resolved && existsSync(resolved)) resolved = realpathSync(resolved);
-  } catch {}
+  const resolved = safeRealpath(entryPath || "");
   const norm = normalizePosix(resolved);
-  const reg = env.DISPOSABL_UPDATE_REGISTRY ? ["--registry", env.DISPOSABL_UPDATE_REGISTRY] : [];
-  const bunReg = env.DISPOSABL_UPDATE_REGISTRY
-    ? [`--registry=${env.DISPOSABL_UPDATE_REGISTRY}`]
-    : [];
+  const customReg = env.DISPOSABL_UPDATE_REGISTRY ? resolveRegistry(env) : null;
+  const reg = customReg ? ["--registry", customReg] : [];
+  const bunReg = customReg ? [`--registry=${customReg}`] : [];
 
   // 1. Ephemeral npx / bunx invocations
   if (norm.includes("/_npx/") || norm.includes("/.npm/_npx/"))
@@ -311,11 +453,8 @@ export function detectInstaller(entryPath, env = process.env) {
     };
 
   // 2. Already executing from our managed user-level auto-update cache
-  let cacheBase = managedCacheBaseDir(env);
-  try {
-    if (existsSync(cacheBase)) cacheBase = realpathSync(cacheBase);
-  } catch {}
-  if (isPathInside(norm, cacheBase)) {
+  const cacheBase = managedCacheBaseDir(env);
+  if (cacheBase && isPathInside(norm, cacheBase)) {
     return { mode: "local", manager: "cache", ephemeral: false, local: true };
   }
 
@@ -430,17 +569,31 @@ export async function maybeSelfUpdate({
   // Project-local node_modules installs self-update into a managed user cache so
   // the user's repository package.json and lockfile stay clean on every run.
   if (inst.local && !env.DISPOSABL_UPDATE_COMMAND) {
-    const cached = findCachedInstall(pkg.name, bin, { env });
-    const hasNewerCache = Boolean(cached && compareSemver(cached.version, pkg.version) > 0);
-    const effectiveVersion = hasNewerCache ? cached.version : pkg.version;
+    if (!managedCacheBaseDir(env)) return { updated: false };
+
+    const delegateToBestCache = () => {
+      const fresh = findCachedInstall(pkg.name, bin, { env });
+      if (
+        !fresh ||
+        compareSemver(fresh.version, pkg.version) <= 0 ||
+        !existsSync(fresh.entryPath)
+      ) {
+        return null;
+      }
+      touchDirBestEffort(fresh.versionDir);
+      const c = reexecChild(process.execPath, [fresh.entryPath, ...argv], childEnv, spawnImpl);
+      return c.error ? null : { updated: true, exitCode: childExitCode(c), latest: fresh.version };
+    };
 
     if (cacheOnly) {
-      if (!hasNewerCache) return { updated: false };
-      const c = reexecChild(process.execPath, [cached.entryPath, ...argv], childEnv, spawnImpl);
-      return c.error
-        ? { updated: false }
-        : { updated: true, exitCode: childExitCode(c), latest: cached.version };
+      return delegateToBestCache() ?? { updated: false };
     }
+
+    const cachedBefore = findCachedInstall(pkg.name, bin, { env });
+    const effectiveVersion =
+      cachedBefore && compareSemver(cachedBefore.version, pkg.version) > 0
+        ? cachedBefore.version
+        : pkg.version;
 
     const reg = resolveRegistry(env);
     const latest = await fetchLatestVersion(pkg.name, { env, fetchImpl });
@@ -464,17 +617,14 @@ export async function maybeSelfUpdate({
           : reexecChild(process.execPath, [installed.entryPath, ...argv], childEnv, spawnImpl);
         if (!c.error) return { updated: true, exitCode: childExitCode(c), latest };
         stderr.write(`Updated to ${latest}, but restart failed (${c.error.message}).\n`);
+        return { updated: false, latest };
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
         stderr.write(`Auto-update failed (${reason}). Continuing with ${effectiveVersion}.\n`);
       }
     }
 
-    if (hasNewerCache) {
-      const c = reexecChild(process.execPath, [cached.entryPath, ...argv], childEnv, spawnImpl);
-      if (!c.error) return { updated: true, exitCode: childExitCode(c), latest: cached.version };
-    }
-    return { updated: false, latest };
+    return delegateToBestCache() ?? { updated: false, latest };
   }
 
   if (cacheOnly) return { updated: false };
@@ -541,6 +691,9 @@ export async function runExplicitUpdate({
 
   const spec = `${pkg.name}@${latest}`;
   if (inst.local && !env.DISPOSABL_UPDATE_COMMAND) {
+    if (!managedCacheBaseDir(env)) {
+      return { updated: false, current, latest, reason: "no-cache-dir" };
+    }
     stderr.write(`Updating ${pkg.name} ${current} -> ${latest}...\n`);
     installIntoManagedCache({
       pkgName: pkg.name,
