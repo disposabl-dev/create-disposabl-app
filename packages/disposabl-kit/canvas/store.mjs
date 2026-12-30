@@ -392,10 +392,21 @@ export function saveSignedInSession(paths, storageState, meta = null) {
   });
 }
 
-export function clearSignedInSession(paths) {
-  if (!existsSync(resolve(paths.sessionPath, ".."))) return;
-  withFileLock(`${paths.sessionPath}.lock`, () => {
+export function clearSignedInSession(paths, opts = {}) {
+  if (!existsSync(resolve(paths.sessionPath, ".."))) return false;
+  const expectedFingerprint =
+    typeof opts?.expectedFingerprint === "string" && opts.expectedFingerprint
+      ? opts.expectedFingerprint
+      : null;
+  return withFileLock(`${paths.sessionPath}.lock`, () => {
+    if (!existsSync(paths.sessionPath)) return false;
+    if (expectedFingerprint) {
+      const raw = readFileSync(paths.sessionPath);
+      const currentFingerprint = sha256Buffer(raw).slice(0, 16);
+      if (currentFingerprint !== expectedFingerprint) return false;
+    }
     rmSync(paths.sessionPath, { force: true });
+    return true;
   });
 }
 

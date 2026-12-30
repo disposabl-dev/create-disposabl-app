@@ -59,6 +59,8 @@ export interface SeedWorktreeConvexEnvOptions {
   runConvex?: ConvexCommandRunner;
   /** Override deployment expiration passed to `convex deployment create` (default: "in 5 days"). */
   expiration?: string;
+  /** Override cross-process lock wait timeout in milliseconds (default: 90_000). */
+  lockWaitMs?: number;
 }
 
 function safeRealpath(dir: string): string {
@@ -173,6 +175,18 @@ function sanitizeRefSegment(raw: string, fallback: string): string {
   return cleaned || fallback;
 }
 
+function readCurrentBranchName(worktreeRoot: string): string {
+  try {
+    return execFileSync("git", ["branch", "--show-current"], {
+      cwd: worktreeRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
 export function buildWorktreeDeploymentRef(
   worktreeRoot: string,
   baseEnv: Record<string, string | undefined> = process.env,
@@ -181,19 +195,18 @@ export function buildWorktreeDeploymentRef(
     0,
     24,
   );
-  const rawName = basename(resolve(worktreeRoot)).replace(/^t3code-/, "");
-  const fallbackHash = createHash("sha256")
+  const pathHash = createHash("sha256")
     .update(safeRealpath(worktreeRoot))
     .digest("hex")
     .slice(0, 8);
-  const wtSlug = sanitizeRefSegment(rawName, `wt-${fallbackHash}`);
+  const branchName = readCurrentBranchName(worktreeRoot);
+  const rawName = branchName || basename(resolve(worktreeRoot)).replace(/^t3code-/, "");
+  const labelSlug = sanitizeRefSegment(rawName, "wt");
   const prefix = `dev/${userSlug}/`;
-  const maxSlugLen = Math.max(8, 100 - prefix.length);
-  const finalSlug =
-    wtSlug.length <= maxSlugLen
-      ? wtSlug
-      : `${wtSlug.slice(0, maxSlugLen - 9).replace(/-+$/g, "")}-${fallbackHash}`;
-  return `${prefix}${finalSlug}`;
+  const hashSuffix = `-${pathHash}`;
+  const maxLabelLen = Math.max(2, 100 - prefix.length - hashSuffix.length);
+  const clippedLabel = labelSlug.slice(0, maxLabelLen).replace(/-+$/g, "") || "wt";
+  return `${prefix}${clippedLabel}${hashSuffix}`;
 }
 
 function isPidAlive(pid: number): boolean {
@@ -206,10 +219,17 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-function withWorktreeLock<T>(root: string, fn: () => T): T {
+const LOCK_WAIT_MS = 90_000;
+
+function withWorktreeLock<T>(
+  root: string,
+  fn: () => T,
+  onUnavailable: () => T,
+  waitMs = LOCK_WAIT_MS,
+): T {
   const hash = createHash("sha256").update(safeRealpath(root)).digest("hex").slice(0, 16);
   const lockPath = join(tmpdir(), `disposabl-worktree-env-${hash}.lock`);
-  const deadline = Date.now() + 60_000;
+  const deadline = Date.now() + waitMs;
   let acquired = false;
   while (Date.now() < deadline) {
     try {
@@ -237,18 +257,17 @@ function withWorktreeLock<T>(root: string, fn: () => T): T {
       } catch {
         /* lock released concurrently */
       }
-      Atomics.wait(LOCK_SLEEP_BUF, 0, 0, 50);
+      Atomics.wait(LOCK_SLEEP_BUF, 0, 0, Math.min(50, Math.max(1, deadline - Date.now())));
     }
   }
+  if (!acquired) return onUnavailable();
   try {
     return fn();
   } finally {
-    if (acquired) {
-      try {
-        unlinkSync(lockPath);
-      } catch {
-        /* ignore */
-      }
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      /* ignore */
     }
   }
 }
@@ -347,12 +366,16 @@ function defaultRunConvex(
     stdio: ["ignore", "pipe", "pipe"],
     timeout: opts.timeoutMs,
   });
+  const errorDetail = res.error ? res.error.message : "";
   return {
     status: res.status,
     stdout: res.stdout ?? "",
-    stderr: res.stderr ?? "",
+    stderr: res.stderr || errorDetail,
   };
 }
+
+const ALREADY_EXISTS_ERROR_RE =
+  /already\s+exists|already\s+in\s+use|duplicate|reference.*(?:exists|taken)|conflict/i;
 
 function extractValidatedLocalDevCoords(
   localFiles: Array<{ kind: "backend" | "root" | "app"; env: Record<string, string> }>,
@@ -424,101 +447,110 @@ export function seedWorktreeConvexEnv(
   if (!mainRoot) return {};
   if (hasAnyNonEmptyKey(baseEnv, OWN_CONVEX_KEYS)) return {};
 
-  return withWorktreeLock(root, () => {
-    const readLocalFiles = () => [
-      { kind: "backend" as const, env: parseEnvFile(join(root, "packages", "backend", ".env")) },
-      {
-        kind: "backend" as const,
-        env: parseEnvFile(join(root, "packages", "backend", ".env.local")),
-      },
-      { kind: "root" as const, env: parseEnvFile(join(root, ".env")) },
-      { kind: "root" as const, env: parseEnvFile(join(root, ".env.local")) },
-      { kind: "app" as const, env: parseEnvFile(join(root, "apps", "app", ".env")) },
-      { kind: "app" as const, env: parseEnvFile(join(root, "apps", "app", ".env.local")) },
-    ];
+  return withWorktreeLock(
+    root,
+    () => {
+      const readLocalFiles = () => [
+        { kind: "backend" as const, env: parseEnvFile(join(root, "packages", "backend", ".env")) },
+        {
+          kind: "backend" as const,
+          env: parseEnvFile(join(root, "packages", "backend", ".env.local")),
+        },
+        { kind: "root" as const, env: parseEnvFile(join(root, ".env")) },
+        { kind: "root" as const, env: parseEnvFile(join(root, ".env.local")) },
+        { kind: "app" as const, env: parseEnvFile(join(root, "apps", "app", ".env")) },
+        { kind: "app" as const, env: parseEnvFile(join(root, "apps", "app", ".env.local")) },
+      ];
 
-    const initialLocal = readLocalFiles();
-    if (initialLocal.some(({ env }) => hasAnyNonEmptyKey(env, OWN_CONVEX_KEYS))) {
-      // Worktree already has its own Convex config (e.g., created by T3 Code's worktree
-      // action or a sibling `turbo run dev` task). Never touch `mainRoot`; mirror only
-      // `VITE_CONVEX_URL` to root `.env.local` if missing so `one dev` sees it too.
-      const coords = extractValidatedLocalDevCoords(initialLocal);
+      const initialLocal = readLocalFiles();
+      if (initialLocal.some(({ env }) => hasAnyNonEmptyKey(env, OWN_CONVEX_KEYS))) {
+        // Worktree already has its own Convex config (e.g., created by T3 Code's worktree
+        // action or a sibling `turbo run dev` task). Never touch `mainRoot`; mirror only
+        // `VITE_CONVEX_URL` to root `.env.local` if missing so `one dev` sees it too.
+        const coords = extractValidatedLocalDevCoords(initialLocal);
+        if (coords.VITE_CONVEX_URL) {
+          writeExclusiveEnvFile(join(root, ".env.local"), [
+            ["VITE_CONVEX_URL", coords.VITE_CONVEX_URL],
+          ]);
+        }
+        return coords;
+      }
+
+      if (isTruthyFlag(baseEnv.CI)) return {};
+
+      // Read ONLY the `# team: <team>, project: <project>` slugs from the main checkout's
+      // dev `packages/backend/.env.local` so we can provision an isolated per-worktree
+      // Convex dev deployment (never sharing main's deployment or copying secrets).
+      const mainBackendDotEnv = parseEnvFile(join(mainRoot, "packages", "backend", ".env"));
+      const mainBackendEnvPath = join(mainRoot, "packages", "backend", ".env.local");
+      const mainBackendEnv = parseEnvFile(mainBackendEnvPath);
+      if (
+        hasAnyNonEmptyKey(mainBackendDotEnv, RESTRICTED_CONVEX_KEYS) ||
+        hasAnyNonEmptyKey(mainBackendEnv, RESTRICTED_CONVEX_KEYS)
+      ) {
+        return {};
+      }
+      const dotEnvDep = (mainBackendDotEnv.CONVEX_DEPLOYMENT || "").trim().split(/\s+/)[0] || "";
+      if (dotEnvDep && !DEV_DEPLOYMENT_RE.test(dotEnvDep)) return {};
+      const projectInfo = parseTeamAndProjectFromEnvFile(mainBackendEnvPath);
+      if (!projectInfo) return {};
+
+      const backendDir = join(root, "packages", "backend");
+      const convexCwd = existsSync(backendDir) ? backendDir : root;
+      const ref = buildWorktreeDeploymentRef(root, baseEnv);
+      const selector = `${projectInfo.team}:${projectInfo.project}:${ref}`;
+      const expiration = opts.expiration ?? "in 5 days";
+      const runConvex = opts.runConvex ?? defaultRunConvex;
+
+      const cliEnv: Record<string, string | undefined> = { ...baseEnv };
+      for (const k of OWN_CONVEX_KEYS) {
+        if (!String(cliEnv[k] ?? "").trim()) delete cliEnv[k];
+      }
+      for (const k of SCRUBBED_CLI_KEYS) cliEnv[k] = "";
+
+      const createResult = runConvex(
+        ["deployment", "create", selector, "--type", "dev", "--expiration", expiration, "--select"],
+        { cwd: convexCwd, env: cliEnv, timeoutMs: 45_000 },
+      );
+
+      let provisioned = createResult.status === 0;
+      if (!provisioned) {
+        const createCombined = `${createResult.stdout}\n${createResult.stderr}`;
+        if (ALREADY_EXISTS_ERROR_RE.test(createCombined)) {
+          const selectResult = runConvex(["deployment", "select", selector], {
+            cwd: convexCwd,
+            env: cliEnv,
+            timeoutMs: 30_000,
+          });
+          provisioned = selectResult.status === 0;
+        }
+      }
+
+      if (!provisioned) {
+        const detail = (createResult.stderr || createResult.stdout || "").trim().split(/\r?\n/)[0];
+        console.error(
+          `[disposabl] Could not auto-provision isolated Convex dev deployment (${selector})${detail ? `: ${detail}` : ""}; continuing with default convex dev.`,
+        );
+        return {};
+      }
+
+      const provisionedLocal = readLocalFiles();
+      const coords = extractValidatedLocalDevCoords(provisionedLocal);
       if (coords.VITE_CONVEX_URL) {
+        // Keep `CONVEX_DEPLOYMENT` exclusively in `packages/backend/.env.local` (written by
+        // Convex `--select`) so root `bun --env-file=.env.local` never shadows backend changes.
         writeExclusiveEnvFile(join(root, ".env.local"), [
           ["VITE_CONVEX_URL", coords.VITE_CONVEX_URL],
         ]);
       }
       return coords;
-    }
-
-    if (isTruthyFlag(baseEnv.CI)) return {};
-
-    // Read ONLY the `# team: <team>, project: <project>` slugs from the main checkout's
-    // dev `packages/backend/.env.local` so we can provision an isolated per-worktree
-    // Convex dev deployment (never sharing main's deployment or copying secrets).
-    const mainBackendDotEnv = parseEnvFile(join(mainRoot, "packages", "backend", ".env"));
-    const mainBackendEnvPath = join(mainRoot, "packages", "backend", ".env.local");
-    const mainBackendEnv = parseEnvFile(mainBackendEnvPath);
-    if (
-      hasAnyNonEmptyKey(mainBackendDotEnv, RESTRICTED_CONVEX_KEYS) ||
-      hasAnyNonEmptyKey(mainBackendEnv, RESTRICTED_CONVEX_KEYS)
-    ) {
-      return {};
-    }
-    const dotEnvDep = (mainBackendDotEnv.CONVEX_DEPLOYMENT || "").trim().split(/\s+/)[0] || "";
-    if (dotEnvDep && !DEV_DEPLOYMENT_RE.test(dotEnvDep)) return {};
-    const projectInfo = parseTeamAndProjectFromEnvFile(mainBackendEnvPath);
-    if (!projectInfo) return {};
-
-    const backendDir = join(root, "packages", "backend");
-    const convexCwd = existsSync(backendDir) ? backendDir : root;
-    const ref = buildWorktreeDeploymentRef(root, baseEnv);
-    const selector = `${projectInfo.team}:${projectInfo.project}:${ref}`;
-    const expiration = opts.expiration ?? "in 5 days";
-    const runConvex = opts.runConvex ?? defaultRunConvex;
-
-    const cliEnv: Record<string, string | undefined> = { ...baseEnv };
-    for (const k of OWN_CONVEX_KEYS) {
-      if (!String(cliEnv[k] ?? "").trim()) delete cliEnv[k];
-    }
-    for (const k of SCRUBBED_CLI_KEYS) cliEnv[k] = "";
-
-    let result = runConvex(
-      ["deployment", "create", selector, "--type", "dev", "--expiration", expiration, "--select"],
-      { cwd: convexCwd, env: cliEnv, timeoutMs: 45_000 },
-    );
-
-    if (result.status !== 0) {
-      const combined = `${result.stdout}\n${result.stderr}`;
-      const skipSelect = /not logged in|log in|unauthorized|econnrefused|enotfound|etimedout/i.test(
-        combined,
-      );
-      if (!skipSelect) {
-        result = runConvex(["deployment", "select", selector], {
-          cwd: convexCwd,
-          env: cliEnv,
-          timeoutMs: 30_000,
-        });
-      }
-    }
-
-    if (result.status !== 0) {
-      const detail = (result.stderr || result.stdout || "").trim().split(/\r?\n/)[0];
+    },
+    () => {
       console.error(
-        `[disposabl] Could not auto-provision isolated Convex dev deployment (${selector})${detail ? `: ${detail}` : ""}; continuing with default convex dev.`,
+        `[disposabl] Timed out waiting for worktree Convex provisioning lock; continuing with default convex dev.`,
       );
       return {};
-    }
-
-    const provisionedLocal = readLocalFiles();
-    const coords = extractValidatedLocalDevCoords(provisionedLocal);
-    if (coords.VITE_CONVEX_URL) {
-      // Keep `CONVEX_DEPLOYMENT` exclusively in `packages/backend/.env.local` (written by
-      // Convex `--select`) so root `bun --env-file=.env.local` never shadows backend changes.
-      writeExclusiveEnvFile(join(root, ".env.local"), [
-        ["VITE_CONVEX_URL", coords.VITE_CONVEX_URL],
-      ]);
-    }
-    return coords;
-  });
+    },
+    opts.lockWaitMs,
+  );
 }

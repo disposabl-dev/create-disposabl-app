@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -69,8 +71,9 @@ describe("worktree Convex provisioning and env safety", () => {
       expect(seedWorktreeConvexEnv(mainRepo, {})).toEqual({});
       expect(seedWorktreeConvexEnv(subDir, {})).toEqual({});
 
-      // 1. Fresh linked worktree invokes `convex deployment create --type dev --expiration "in 5 days" --select`
-      const wt1 = join(sandbox, "t3code-feature-abc");
+      // 1. Fresh linked worktree keys off branch name + deterministic path hash and
+      //    invokes `convex deployment create --type dev --expiration "in 5 days" --select`
+      const wt1 = join(sandbox, "t3code-a1b2c3");
       git(mainRepo, ["worktree", "add", wt1, "-b", "feat/abc"]);
       mkdirSync(join(wt1, "packages", "backend"), { recursive: true });
 
@@ -92,8 +95,21 @@ describe("worktree Convex provisioning and env safety", () => {
         return { status: 1, stdout: "", stderr: "unexpected" };
       };
 
+      const wt1Hash = createHash("sha256").update(realpathSync(wt1)).digest("hex").slice(0, 8);
       const expectedRef = buildWorktreeDeploymentRef(wt1, { USER: "alice" });
-      expect(expectedRef).toBe("dev/alice/feature-abc");
+      expect(expectedRef).toBe(`dev/alice/feat-abc-${wt1Hash}`);
+
+      // Distinct worktrees with colliding normalized names (`feature_one` vs `feature-one`)
+      // ALWAYS get distinct refs via the path hash so they never share one backend.
+      const wtCollideA = join(sandbox, "feature_one");
+      const wtCollideB = join(sandbox, "feature-one");
+      git(mainRepo, ["worktree", "add", wtCollideA, "-b", "feature_one"]);
+      git(mainRepo, ["worktree", "add", wtCollideB, "-b", "feature-one"]);
+      const refA = buildWorktreeDeploymentRef(wtCollideA, { USER: "alice" });
+      const refB = buildWorktreeDeploymentRef(wtCollideB, { USER: "alice" });
+      expect(refA).toMatch(/^dev\/alice\/feature-one-[0-9a-f]{8}$/);
+      expect(refB).toMatch(/^dev\/alice\/feature-one-[0-9a-f]{8}$/);
+      expect(refA).not.toBe(refB);
 
       const first = seedWorktreeConvexEnv(
         wt1,
@@ -104,7 +120,7 @@ describe("worktree Convex provisioning and env safety", () => {
       expect(calls[0]!.args).toEqual([
         "deployment",
         "create",
-        "yast-ai:disposabl-one:dev/alice/feature-abc",
+        `yast-ai:disposabl-one:${expectedRef}`,
         "--type",
         "dev",
         "--expiration",
@@ -170,6 +186,55 @@ describe("worktree Convex provisioning and env safety", () => {
         CONVEX_URL: "https://wt-reused-202.convex.cloud",
         VITE_CONVEX_URL: "https://wt-reused-202.convex.cloud",
       });
+
+      // 2b. Non-conflict create failures (`requires logging in`, `Could not reach`, missing default region)
+      //     must NOT invoke `deployment select` or overwrite the original failure reason.
+      const wtAuthFail = join(sandbox, "wt-auth-fail");
+      git(mainRepo, ["worktree", "add", wtAuthFail, "-b", "feat/auth-fail"]);
+      mkdirSync(join(wtAuthFail, "packages", "backend"), { recursive: true });
+      const authFailCalls: string[][] = [];
+      expect(
+        seedWorktreeConvexEnv(
+          wtAuthFail,
+          { USER: "alice" },
+          {
+            runConvex: (args) => {
+              authFailCalls.push(args);
+              return { status: 1, stdout: "", stderr: "This command requires logging in." };
+            },
+          },
+        ),
+      ).toEqual({});
+      expect(authFailCalls.map((c) => c[1])).toEqual(["create"]);
+
+      // 2c. Lock timeout fails closed without running `runConvex` unlocked
+      const wtLocked = join(sandbox, "wt-locked");
+      git(mainRepo, ["worktree", "add", wtLocked, "-b", "feat/locked"]);
+      mkdirSync(join(wtLocked, "packages", "backend"), { recursive: true });
+      const lockHash = createHash("sha256")
+        .update(realpathSync(wtLocked))
+        .digest("hex")
+        .slice(0, 16);
+      const lockPath = join(tmpdir(), `disposabl-worktree-env-${lockHash}.lock`);
+      writeFileSync(lockPath, `${process.pid}\n`, { mode: 0o600 });
+      try {
+        let calledWhileLocked = false;
+        const lockedResult = seedWorktreeConvexEnv(
+          wtLocked,
+          { USER: "alice" },
+          {
+            lockWaitMs: 60,
+            runConvex: () => {
+              calledWhileLocked = true;
+              return { status: 0, stdout: "", stderr: "" };
+            },
+          },
+        );
+        expect(lockedResult).toEqual({});
+        expect(calledWhileLocked).toBe(false);
+      } finally {
+        rmSync(lockPath, { force: true });
+      }
 
       // 3. Worktree where T3/user already ran `convex deployment create --select` in backend
       //    only mirrors VITE_CONVEX_URL into root `.env.local` without calling Convex.

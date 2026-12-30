@@ -884,9 +884,13 @@ export async function captureWebGroup(
                 const landed = new URL(page.url()).pathname.replace(/\/+$/, "") || "/";
                 if (!AUTH_REDIRECT_RE.test(job.route) && AUTH_REDIRECT_RE.test(landed)) {
                   invalidated = true;
-                  clearSignedInSession(paths);
+                  const cleared = snap.hasSession
+                    ? clearSignedInSession(paths, { expectedFingerprint: snap.fingerprint })
+                    : false;
                   warnings.push(
-                    `Saved sign-in expired (redirected to ${landed}); sign in again to refresh Signed-in frames.`,
+                    cleared
+                      ? `Saved sign-in expired (redirected to ${landed}); sign in again to refresh Signed-in frames.`
+                      : `Skipped ${job.route} (${job.variantKey}): saved sign-in changed during capture.`,
                   );
                   break;
                 }
