@@ -100,9 +100,35 @@ export function useWindowSize() {
 }
 
 export const useKeyboardValues = () => ({ height: 0, progress: 0, visible: 0 });
+
+class ShimOneError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.code = code;
+  }
+}
+class ShimPurchaseConnectionError extends ShimOneError {
+  constructor(message = "Store unavailable", options?: ErrorOptions) {
+    super("E_PURCHASE_CONNECTION", message, options);
+  }
+}
+class ShimNotificationsPermissionError extends ShimOneError {
+  constructor(message = "Notifications permission denied", options?: ErrorOptions) {
+    super("E_NOTIFICATIONS_PERMISSION", message, options);
+  }
+}
+
 export const One = {
   platform,
   Platform: { OS: platform },
+  Error: ShimOneError,
+  Purchases: {
+    ConnectionError: ShimPurchaseConnectionError,
+  },
+  Notifications: {
+    PermissionError: ShimNotificationsPermissionError,
+  },
   Linking: {
     async open(url: string) {
       if (openLinkDelegate) return void (await openLinkDelegate(url));
@@ -654,8 +680,14 @@ function createOverlayShim(role: "dialog" | "alertdialog") {
         className={resolveCls(className)}
         {...rest}
         onClick={(e) => {
-          onClick?.(e);
-          setOpen(false);
+          let prevented = false;
+          const ev = Object.assign(e, {
+            preventOneHandler: () => {
+              prevented = true;
+            },
+          });
+          onClick?.(ev);
+          if (!prevented) setOpen(false);
         }}
       >
         {children}

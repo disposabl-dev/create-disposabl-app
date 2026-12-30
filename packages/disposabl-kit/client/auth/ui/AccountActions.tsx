@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import {
   AlertDialog,
+  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -137,13 +138,18 @@ export function SessionActions({
                 <AlertDialogCancel disabled={state.pending} onClick={state.cancelDeleteAccount}>
                   Cancel
                 </AlertDialogCancel>
-                <Button
-                  variant="destructive"
+                <AlertDialogAction
+                  destructive
                   disabled={state.pending}
-                  onClick={() => void state.deleteAccount(onSignedOut)}
+                  onClick={(event) => {
+                    (
+                      event as { preventOneHandler?: () => void } | undefined
+                    )?.preventOneHandler?.();
+                    void state.deleteAccount(onSignedOut);
+                  }}
                 >
                   {state.deletingAccount ? "Deleting…" : "Delete account"}
-                </Button>
+                </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>

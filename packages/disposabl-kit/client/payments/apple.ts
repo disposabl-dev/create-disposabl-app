@@ -64,7 +64,11 @@ export function createAppleStore(catalog: PaymentsCatalog): NativeStore {
       await deliver(res.transaction, events);
     },
     async restore(events) {
-      await One.Purchases.sync();
+      const { status } = await One.Purchases.sync();
+      if (status === "cancelled") {
+        events.cancel();
+        return;
+      }
       const owned = await One.Purchases.getCurrentEntitlements(),
         unfinished = await One.Purchases.getUnfinishedTransactions(),
         pending = new Set(unfinished.map((i) => i.id));
