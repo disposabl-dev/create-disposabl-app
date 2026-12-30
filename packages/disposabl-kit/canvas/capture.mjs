@@ -1165,8 +1165,60 @@ async function captureLocalPeachBatch(
     // Try the screenshot even if the idle probe timed out.
     await runPeach([...suffix, "wait", "ready", "--max-ms", "15000"], 18_000);
     if (posture) await runPeach(["device", "posture", posture, ...suffix], 5000);
+    let cachedRouterModuleId = null;
+    const navigateLocalPeachRoute = async (route) => {
+      if (!cachedRouterModuleId) {
+        const platform = first.target === "android" ? "android" : "ios";
+        const res = await fetch(
+          `http://127.0.0.1:${dev.port}/native.bundle?host=peach&hot=false&platform=${platform}`,
+          { redirect: "error", signal: AbortSignal.timeout(12_000) },
+        );
+        if (!res.ok) throw new Error(`Native bundle failed (HTTP ${res.status}).`);
+        cachedRouterModuleId =
+          (await res.text()).match(/\{id:"([^"\r\n]+\/router\/routeContext\.tsx?)",format:/)?.[1] ??
+          null;
+        if (!cachedRouterModuleId) throw new Error("Bundle does not expose a One native router.");
+      }
+      const router = `globalThis.__oneNative.require(${JSON.stringify(cachedRouterModuleId)})`;
+      const readJs = async (expr) => {
+        const out = await runPeach(["debug", "js", expr, "--tenant", ...suffix], 6000);
+        if (!out?.stdout) throw new Error("Native router unavailable.");
+        const parsed = JSON.parse(out.stdout);
+        if (!parsed?.ok) throw new Error("Native route could not be opened.");
+        return parsed.value;
+      };
+      const matchesRoute = (cur) =>
+        cur === route || (route === "/" && (cur === "/" || cur === "/index"));
+      const href = `${router}.routerStore.routeInfo.unstable_globalHref`;
+      if (!matchesRoute(await readJs(href))) {
+        await readJs(`(${router}.router.replace(${JSON.stringify(route)}),true)`);
+        for (let attempt = 0; attempt < 8 && !signal?.aborted; attempt++) {
+          await page.waitForTimeout(300);
+          if (matchesRoute(await readJs(href))) {
+            await page.waitForTimeout(350);
+            return;
+          }
+        }
+        throw new Error(`Native app did not open ${route}.`);
+      }
+    };
+    let navigatedAway = false;
     for (const job of jobs) {
       if (signal?.aborted) break;
+      const cleanRoute = job.route ? normalizeRoutePath(job.route) : "/";
+      if (cleanRoute !== "/" || navigatedAway) {
+        try {
+          await navigateLocalPeachRoute(cleanRoute);
+          navigatedAway = true;
+        } catch (err) {
+          if (cleanRoute !== "/") {
+            warnings.push(
+              `Mobile capture failed for ${cleanRoute} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
+            );
+            continue;
+          }
+        }
+      }
       await runPeach(["settings", "--theme", job.theme, ...suffix], 6000);
       await page.waitForTimeout(150);
       const tmp = join(

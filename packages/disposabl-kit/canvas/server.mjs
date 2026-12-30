@@ -264,6 +264,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const warmRuntime = createWarmCaptureRuntime();
   let sandboxLeaseRelease = null;
   let liveLeaseRelease = null;
+  let liveMobileTarget = null;
   const releaseSandboxLease = () => {
     const rel = sandboxLeaseRelease;
     sandboxLeaseRelease = null;
@@ -272,13 +273,19 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const holdSandboxLease = () => {
     if (!sandboxLeaseRelease) sandboxLeaseRelease = warmRuntime.holdLease();
   };
-  const setLiveLease = (active) => {
+  let resumeAfterLive = null;
+  const setLiveLease = (active, targetId = null) => {
     if (active) {
       if (!liveLeaseRelease) liveLeaseRelease = warmRuntime.holdLease();
+      liveMobileTarget =
+        typeof targetId === "string" && TARGET_SPECS[targetId]?.engine === "peach" ? targetId : null;
     } else {
+      const hadLiveMobile = Boolean(liveMobileTarget);
+      liveMobileTarget = null;
       const rel = liveLeaseRelease;
       liveLeaseRelease = null;
       rel?.();
+      if (hadLiveMobile) resumeAfterLive?.();
     }
   };
 
@@ -308,7 +315,6 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   let lastSyncedAt = null;
   let closed = false;
   let activeTheme = "dark";
-  let hasClientTheme = false;
   let activeSessionId = DEFAULT_SESSION_ID;
   const extraRoutes = new Set();
   let mobileQueue = Promise.resolve();
@@ -364,9 +370,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     return [...set];
   };
 
+  const isDeferredForLive = (item) =>
+    Boolean(item.background && liveMobileTarget && item.targets.includes(liveMobileTarget));
+
   const drainSyncQueue = () => {
     if (activeSyncPromise || closed || syncQueue.length === 0) return;
-    const item = syncQueue.shift();
+    const nextIdx = syncQueue.findIndex((q) => !isDeferredForLive(q));
+    if (nextIdx < 0) return;
+    const [item] = syncQueue.splice(nextIdx, 1);
     syncing = true;
     syncError = null;
     activeSyncTargets = item.targets;
@@ -393,11 +404,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         if (!closed && sandboxManager.getStatus().connected) holdSandboxLease();
         activeSyncPromise = null;
         activeSyncTargets = [];
-        if (syncQueue.length === 0 || closed) syncing = false;
+        if (syncQueue.length === 0 || closed || syncQueue.every((q) => isDeferredForLive(q))) {
+          syncing = false;
+        }
         drainSyncQueue();
       }
     })();
   };
+  resumeAfterLive = () => drainSyncQueue();
 
   const triggerSync = (syncOpts = {}) => {
     if (closed) return Promise.resolve(currentSnapshot());
@@ -603,25 +617,6 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }
 
       if (p === "/api/state" && method === "GET") {
-        const reqTheme = url.searchParams.get("theme");
-        if (reqTheme === "light" || reqTheme === "dark") {
-          const changed = reqTheme !== activeTheme;
-          activeTheme = reqTheme;
-          if (!hasClientTheme || changed) {
-            hasClientTheme = true;
-            if (!opts.noSync && changed) {
-              void triggerSync({
-                background: true,
-                targets: ["web-desktop", "web-mobile"],
-                themes: [activeTheme],
-                sessionId: activeSessionId,
-              }).catch(() => {});
-              if (sandboxManager.getStatus().mobileUnlocked) {
-                prewarmAllMobile(activeTheme, viewTargetContext);
-              }
-            }
-          }
-        }
         const snapshot = currentSnapshot();
         const sandbox = sandboxManager.getStatus();
         if (!sandbox.localSandbox && sandbox.signedIn) {
@@ -751,7 +746,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             return sendJson(res, 400, { error: `Unknown target "${body.target}".` });
           }
           nextTarget = body.target;
-          effectiveTarget = body.target === "all" ? viewTargetContext : body.target;
+          effectiveTarget = body.target;
         }
         let nextTheme = null;
         if (body.theme !== undefined) {
@@ -915,17 +910,18 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/dev-server/ensure" && method === "POST") {
         const body = await readJsonBody(req);
+        const targetId = typeof body.target === "string" ? body.target : "web-desktop";
         const localDevPort = await ensureDevPort();
         const devUrl = getDevUrl() || `http://127.0.0.1:${localDevPort}`;
         const live = await resolveInteractiveTargetUrl({
-          target: typeof body.target === "string" ? body.target : "web-desktop",
+          target: targetId,
           orientation: typeof body.orientation === "string" ? body.orientation : "portrait",
           devUrl,
           devPort: localDevPort,
           sandboxStatus: sandboxManager.getStatus(),
           sandboxBrowserUrl: sandboxManager.getBrowserUrl(),
         });
-        if (live.interactive) setLiveLease(true);
+        if (live.interactive || live.kind === "remote-sandbox") setLiveLease(true, targetId);
         return sendJson(res, 200, {
           ok: true,
           devUrl,
@@ -937,7 +933,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/live" && method === "POST") {
         const body = await readJsonBody(req);
-        setLiveLease(Boolean(body.active));
+        setLiveLease(Boolean(body.active), typeof body.target === "string" ? body.target : null);
         return sendJson(res, 200, { ok: true });
       }
 

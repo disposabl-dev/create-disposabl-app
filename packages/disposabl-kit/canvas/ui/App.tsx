@@ -409,7 +409,14 @@ function CanvasApp() {
   const [toast, setToast] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const dragRef = useRef<{ sx: number; sy: number; px: number; py: number } | null>(null);
+  const dragRef = useRef<{
+    sx: number;
+    sy: number;
+    px: number;
+    py: number;
+    pointerId: number;
+    captured: boolean;
+  } | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{
     dist: number;
@@ -439,7 +446,7 @@ function CanvasApp() {
     route: string;
     live: boolean | null;
     target: string;
-    orientation: string;
+    orientation: string | null;
     theme: Theme;
     sessionId: string;
   } | null>(null);
@@ -602,9 +609,10 @@ function CanvasApp() {
         const fallback = defaultCardDimensions(tgt, orient);
         if (res.liveKind === "remote-sandbox") {
           const nextSessionId = ++liveSessionSeqRef.current;
-          void api("/api/live", { method: "POST", body: JSON.stringify({ active: true }) }).catch(
-            () => {},
-          );
+          void api("/api/live", {
+            method: "POST",
+            body: JSON.stringify({ active: true, target: tgt }),
+          }).catch(() => {});
           setHoverNode(null);
           setMobileInputText("");
           mobilePointerRef.current = null;
@@ -641,44 +649,56 @@ function CanvasApp() {
             overrideFrameFile: null,
             overrideRuntimeError: null,
           });
-          // Ensure simulator opens this specific route before first tap
-          void api<{
-            ok: boolean;
-            frameFile?: string;
-            viewportWidth?: number;
-            viewportHeight?: number;
-            devicePtW?: number;
-            devicePtH?: number;
-            runtimeError?: string | null;
-          }>("/api/interact", {
-            method: "POST",
-            body: JSON.stringify({
-              route: screen.route,
-              navigateRoute: true,
-              target: tgt,
-              theme: th,
-              orientation: orient,
-              sessionId: "signed-out",
-              preserveSession: true,
-              steps: [],
-            }),
-          })
-            .then((navRes) => {
-              setLiveCard((prev) =>
-                prev && prev.sessionId === nextSessionId
-                  ? {
-                      ...prev,
-                      overrideFrameFile: navRes.frameFile ?? prev.overrideFrameFile,
-                      overrideRuntimeError: navRes.runtimeError ?? null,
-                      width: navRes.viewportWidth || prev.width,
-                      height: navRes.viewportHeight || prev.height,
-                      devicePtW: navRes.devicePtW || prev.devicePtW,
-                      devicePtH: navRes.devicePtH || prev.devicePtH,
-                    }
-                  : prev,
+          // Ensure simulator opens this specific route before enabling taps
+          setMobileBusy(true);
+          try {
+            const navRes = await api<{
+              ok: boolean;
+              frameFile?: string;
+              viewportWidth?: number;
+              viewportHeight?: number;
+              devicePtW?: number;
+              devicePtH?: number;
+              runtimeError?: string | null;
+            }>("/api/interact", {
+              method: "POST",
+              body: JSON.stringify({
+                route: screen.route,
+                navigateRoute: true,
+                target: tgt,
+                theme: th,
+                orientation: orient,
+                sessionId: "signed-out",
+                preserveSession: true,
+                steps: [],
+              }),
+            });
+            setLiveCard((prev) =>
+              prev && prev.sessionId === nextSessionId
+                ? {
+                    ...prev,
+                    overrideFrameFile: navRes.frameFile ?? prev.overrideFrameFile,
+                    overrideRuntimeError: navRes.runtimeError ?? null,
+                    width: navRes.viewportWidth || prev.width,
+                    height: navRes.viewportHeight || prev.height,
+                    devicePtW: navRes.devicePtW || prev.devicePtW,
+                    devicePtH: navRes.devicePtH || prev.devicePtH,
+                  }
+                : prev,
+            );
+          } catch (navErr) {
+            if (liveSessionSeqRef.current === nextSessionId) {
+              showToast(
+                navErr instanceof Error ? navErr.message : `Failed opening ${screen.route}`,
               );
-            })
-            .catch(() => {});
+              if (screen.route !== "/") {
+                exitLiveCard();
+                return false;
+              }
+            }
+          } finally {
+            if (liveSessionSeqRef.current === nextSessionId) setMobileBusy(false);
+          }
           return true;
         }
         if (!res.interactive || !res.liveUrl) {
@@ -715,7 +735,7 @@ function CanvasApp() {
 
   const loadState = useCallback(async () => {
     try {
-      const next = await api<ApiState>(`/api/state?theme=${encodeURIComponent(theme)}`);
+      const next = await api<ApiState>("/api/state");
       setData(next);
       const events =
         Array.isArray(next.viewEvents) && next.viewEvents.length
@@ -726,7 +746,7 @@ function CanvasApp() {
       if (events.length > 0) {
         const cur = viewDefaultsRef.current;
         let nextTarget = cur.target;
-        let nextOrient = cur.orientation;
+        let nextOrient: string | null = null;
         let nextTheme = cur.theme;
         let nextSession = cur.sessionId;
         let targetChanged = false;
@@ -742,6 +762,7 @@ function CanvasApp() {
           if (ev.target) {
             nextTarget = ev.target;
             targetChanged = true;
+            if (!ev.orientation) nextOrient = null;
           }
           if (ev.theme) {
             nextTheme = ev.theme;
@@ -770,7 +791,9 @@ function CanvasApp() {
         }
         if (targetChanged) setTarget(nextTarget);
         if (themeChanged) setTheme(nextTheme);
-        if (orientChanged && nextTarget !== "all") setTargetOrientation(nextTarget, nextOrient);
+        if (orientChanged && nextOrient && nextTarget !== "all") {
+          setTargetOrientation(nextTarget, nextOrient);
+        }
         if (sessionChanged) setSessionId(nextSession);
         if (nextTool) setTool(nextTool);
         if (shouldExitLive || nextLive === false) exitLiveCard();
@@ -789,7 +812,7 @@ function CanvasApp() {
     } catch {
       return null;
     }
-  }, [exitLiveCard, setTargetOrientation, theme]);
+  }, [exitLiveCard, setTargetOrientation]);
 
   useEffect(() => {
     const pending = pendingViewRef.current;
@@ -797,26 +820,27 @@ function CanvasApp() {
     pendingViewRef.current = null;
     const focusTarget =
       pending.target === "all" ? orderedAllTargets[0]?.id || "web-desktop" : pending.target;
+    const focusSpec = data.snapshot.targets.find((t) => t.id === focusTarget);
+    const liveOrient =
+      pending.orientation && (!focusSpec || focusSpec.orientations.includes(pending.orientation))
+        ? pending.orientation
+        : getOrientation(focusTarget, focusSpec?.orientations);
     focusScreen(pending.route, data.snapshot.screens, focusTarget);
     if (pending.live === true) {
       const match = data.snapshot.screens.find(
         (s) => s.route === pending.route || s.id === pending.route,
       );
       if (match) {
-        const key = variantKey(
-          focusTarget,
-          pending.theme,
-          pending.orientation,
-          pending.sessionId,
-        );
+        const effectiveSess = focusSpec?.engine === "peach" ? "signed-out" : pending.sessionId;
+        const key = variantKey(focusTarget, pending.theme, liveOrient, effectiveSess);
         void openLiveForScreen(match, match.variants[key] ?? null, {
           target: focusTarget,
-          orientation: pending.orientation,
+          orientation: liveOrient,
           theme: pending.theme,
         });
       }
     }
-  }, [data, orderedAllTargets, focusScreen, openLiveForScreen]);
+  }, [data, orderedAllTargets, getOrientation, focusScreen, openLiveForScreen]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -1027,7 +1051,6 @@ function CanvasApp() {
     for (const sec of boardSections) {
       if (sec.targetInfo.locked) continue;
       if (syncingSet.has(sec.targetInfo.id)) continue;
-      if (data.syncing && sec.targetInfo.engine !== "peach") continue;
       const activeSession = data.snapshot.sessions.find((s) => s.id === sec.sessionId);
       if (activeSession && !activeSession.hasSession) continue;
       const missing = sec.screens.some((s) => !s.variants[sec.vk]);
@@ -2090,14 +2113,20 @@ function CanvasApp() {
           const interactiveHit = (e.target as HTMLElement).closest("[data-card-interactive]");
           if (interactiveHit) return;
           if (e.pointerType === "mouse" && e.button !== 0) return;
-          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            /* synthetic event */
+          // In comment mode, leave single-pointer clicks completely uncaptured so click-to-comment hits cards cleanly.
+          if (tool === "comment" && pointersRef.current.size === 0 && e.pointerType === "mouse") {
+            return;
           }
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
           if (pointersRef.current.size === 2) {
             dragRef.current = null;
+            for (const pid of pointersRef.current.keys()) {
+              try {
+                e.currentTarget.setPointerCapture(pid);
+              } catch {
+                /* synthetic event */
+              }
+            }
             const pts = [...pointersRef.current.values()];
             const rect = e.currentTarget.getBoundingClientRect();
             const dist = Math.max(1, Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y));
@@ -2107,7 +2136,15 @@ function CanvasApp() {
             return;
           }
           if (pointersRef.current.size === 1 && tool === "browse") {
-            dragRef.current = { sx: e.clientX, sy: e.clientY, px: view.x, py: view.y };
+            // Delay setPointerCapture until pointer actually moves >= 4px so static card clicks & double-clicks never lose their target.
+            dragRef.current = {
+              sx: e.clientX,
+              sy: e.clientY,
+              px: view.x,
+              py: view.y,
+              pointerId: e.pointerId,
+              captured: false,
+            };
           }
         }}
         onPointerMove={(e) => {
@@ -2130,8 +2167,19 @@ function CanvasApp() {
             return;
           }
           if (pointersRef.current.size === 1 && dragRef.current) {
-            const nextX = dragRef.current.px + (e.clientX - dragRef.current.sx);
-            const nextY = dragRef.current.py + (e.clientY - dragRef.current.sy);
+            const dx = e.clientX - dragRef.current.sx;
+            const dy = e.clientY - dragRef.current.sy;
+            if (!dragRef.current.captured) {
+              if (Math.hypot(dx, dy) < 4) return;
+              dragRef.current.captured = true;
+              try {
+                e.currentTarget.setPointerCapture(dragRef.current.pointerId);
+              } catch {
+                /* synthetic event */
+              }
+            }
+            const nextX = dragRef.current.px + dx;
+            const nextY = dragRef.current.py + dy;
             setView((v) => ({ ...v, x: nextX, y: nextY }));
           }
         }}
@@ -2148,10 +2196,17 @@ function CanvasApp() {
             pinchRef.current = null;
           }
           if (pointersRef.current.size === 1 && tool === "browse") {
-            const [rem] = pointersRef.current.values();
+            const [[remId, rem]] = pointersRef.current.entries();
             if (rem) {
               setView((v) => {
-                dragRef.current = { sx: rem.x, sy: rem.y, px: v.x, py: v.y };
+                dragRef.current = {
+                  sx: rem.x,
+                  sy: rem.y,
+                  px: v.x,
+                  py: v.y,
+                  pointerId: remId,
+                  captured: false,
+                };
                 return v;
               });
             }
@@ -2177,9 +2232,7 @@ function CanvasApp() {
             const secOrient = section.orientation;
             const secSession = section.sessionId;
             const secVk = section.vk;
-            const secSyncing =
-              syncingTargetsSet.has(secTarget.id) ||
-              (Boolean(data?.syncing) && secTarget.engine === "web");
+            const secSyncing = syncingTargetsSet.has(secTarget.id);
             const isSectionLocked = secTarget.engine === "peach" && secTarget.locked;
             const showSectionHeader = target === "all";
 

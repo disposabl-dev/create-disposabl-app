@@ -128,7 +128,7 @@ function humanizeRoute(route) {
 }
 
 const WEB_ONLY_ROUTE_RE =
-  /^\/(?:changelog(?:-full)?|legal(?:\/|$)|openapi(?:\/|$)|docs(?:\/|$)|blog(?:\/|$)|sign-in|get-started|mcp-consent)(?:[/?#]|$)/i;
+  /^\/(?:changelog(?:-full)?|legal|openapi|docs|blog|sign-in|get-started|mcp-consent)(?:[/?#]|$)/i;
 
 function scanRouteDir(rootDir, prefix = "", out = []) {
   if (!existsSync(rootDir)) return out;
@@ -169,7 +169,11 @@ function scanRouteDir(rootDir, prefix = "", out = []) {
 
 export function discoverScreens(worktreeRoot, appDir, config = {}) {
   const byRoute = new Map();
-  const add = (route, sourceFile, { web = true, native = true, keepQuery = false } = {}) => {
+  const add = (
+    route,
+    sourceFile,
+    { web = true, native = true, keepQuery = false, mergeFlags = true } = {},
+  ) => {
     let clean;
     if (keepQuery) {
       try {
@@ -194,7 +198,7 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
         web: Boolean(web),
         native: Boolean(native),
       });
-    } else {
+    } else if (mergeFlags) {
       if (web) existing.web = true;
       if (native) existing.native = true;
       if (!existing.sourceFile && sourceFile) {
@@ -247,7 +251,7 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
         !p.startsWith("/_") &&
         !/\/\([^/]+\)/.test(p)
       ) {
-        add(p, routesDts, { web: true, native: !WEB_ONLY_ROUTE_RE.test(p) });
+        add(p, routesDts, { web: true, native: !WEB_ONLY_ROUTE_RE.test(p), mergeFlags: false });
       }
     }
   }
@@ -259,7 +263,7 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     for (const m of txt.matchAll(/["'](\/[a-zA-Z0-9/_-]+)["']/g)) {
       const p = m[1];
       if (!p.startsWith("/api/") && !p.startsWith("/_")) {
-        add(p, routesTs, { web: true, native: !WEB_ONLY_ROUTE_RE.test(p) });
+        add(p, routesTs, { web: true, native: !WEB_ONLY_ROUTE_RE.test(p), mergeFlags: false });
       }
     }
     const features = new Set(
@@ -267,24 +271,24 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     );
     const hasWebPaths = /\bgetWebPaths\b/.test(txt);
     if (hasWebPaths || /\bchangelogPaths\b/.test(txt)) {
-      add("/changelog", routesTs, { web: true, native: false });
-      add("/changelog-full", routesTs, { web: true, native: false });
+      add("/changelog", routesTs, { web: true, native: false, mergeFlags: false });
+      add("/changelog-full", routesTs, { web: true, native: false, mergeFlags: false });
     }
     if (hasWebPaths || /\blegalPaths\b/.test(txt) || /\bstoreCompliancePages\b/.test(txt)) {
-      add("/legal/privacy", routesTs, { web: true, native: false });
-      add("/legal/terms-of-use", routesTs, { web: true, native: false });
-      add("/legal/delete-account", routesTs, { web: true, native: false });
-      add("/legal/support", routesTs, { web: true, native: false });
+      add("/legal/privacy", routesTs, { web: true, native: false, mergeFlags: false });
+      add("/legal/terms-of-use", routesTs, { web: true, native: false, mergeFlags: false });
+      add("/legal/delete-account", routesTs, { web: true, native: false, mergeFlags: false });
+      add("/legal/support", routesTs, { web: true, native: false, mergeFlags: false });
     }
     if (
       features.has("authentication") &&
       (hasWebPaths || /\bgetAccountPaths\b/.test(txt) || /\bsignupPaths\b/.test(txt))
     ) {
-      add("/sign-in", routesTs, { web: true, native: false });
-      add("/get-started", routesTs, { web: true, native: false });
+      add("/sign-in", routesTs, { web: true, native: false, mergeFlags: false });
+      add("/get-started", routesTs, { web: true, native: false, mergeFlags: false });
     }
     if (features.has("api") && (hasWebPaths || /\bgetOpenApiPaths\b/.test(txt))) {
-      add("/openapi", routesTs, { web: true, native: false });
+      add("/openapi", routesTs, { web: true, native: false, mergeFlags: false });
     }
   }
 

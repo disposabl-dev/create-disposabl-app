@@ -509,9 +509,14 @@ describe("@disposabl/kit slim canvas", () => {
       });
       expect(scopedMobilePlan.jobs.map((j) => j.route)).toEqual(["/pricing"]);
 
-      // Unscoped mobile plan includes all native routes and skips web-only routes
+      // Unscoped mobile plan includes all native routes, excludes nested web-only routes,
+      // and preserves file-based .web.tsx restrictions even when routes.d.ts lists the route
       writeFileSync(join(dir, "routes", "pricing.tsx"), "export default () => null;");
       writeFileSync(join(dir, "routes", "marketing.web.tsx"), "export default () => null;");
+      writeFileSync(
+        join(dir, "routes.d.ts"),
+        `declare module 'one' {\n  export namespace OneRouter {\n    export interface __routes {\n      StaticRoutes:\n        | \`/\`\n        | \`/pricing\`\n        | \`/marketing\`\n        | \`/legal/privacy\`\n        | \`/docs/getting-started\`\n        | \`/blog/launch\`\n    }\n  }\n}\n`,
+      );
       try {
         const multiMobilePlan = buildSyncPlan(dir, {
           targets: ["ios", "web-desktop"],
@@ -526,10 +531,15 @@ describe("@disposabl/kit slim canvas", () => {
         expect(iosRoutes).toContain("/");
         expect(iosRoutes).toContain("/pricing");
         expect(iosRoutes).not.toContain("/marketing");
+        expect(iosRoutes).not.toContain("/legal/privacy");
+        expect(iosRoutes).not.toContain("/docs/getting-started");
+        expect(iosRoutes).not.toContain("/blog/launch");
         expect(webRoutes).toContain("/marketing");
+        expect(webRoutes).toContain("/legal/privacy");
       } finally {
         rmSync(join(dir, "routes", "pricing.tsx"), { force: true });
         rmSync(join(dir, "routes", "marketing.web.tsx"), { force: true });
+        rmSync(join(dir, "routes.d.ts"), { force: true });
       }
 
       // Saved extraRoutes stay included in unscoped refreshes
@@ -754,6 +764,9 @@ describe("@disposabl/kit slim canvas", () => {
           await fetch(`${ctlSrv.url}/api/state?theme=light`, { headers: authHdr })
         ).json();
         expect(Array.isArray(stateWithTheme.syncingTargets)).toBe(true);
+        // GET /api/state must stay read-only and never kick off background syncs
+        expect(stateWithTheme.syncing).toBe(false);
+        expect(stateWithTheme.syncingTargets).toEqual([]);
         expect(
           stateAfterBad.snapshot.screens.some(
             (s: { route: string }) => s.route === "/should-not-persist",
