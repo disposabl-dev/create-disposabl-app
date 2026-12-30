@@ -560,6 +560,16 @@ describe("@disposabl/kit slim canvas", () => {
             })
           ).status,
         ).toBe(400);
+        // Reject unsupported landscape orientation on portrait-only phone simulator slots
+        expect(
+          (
+            await fetch(`${ctlSrv.url}/api/interact`, {
+              method: "POST",
+              headers: authHdr,
+              body: JSON.stringify({ target: "ios", orientation: "landscape", steps: [] }),
+            })
+          ).status,
+        ).toBe(400);
 
         const viewRes = await fetch(`${ctlSrv.url}/api/view`, {
           method: "POST",
@@ -609,6 +619,18 @@ describe("@disposabl/kit slim canvas", () => {
         ).json();
         expect(stateAfterBad.view.seq).toBe(2);
         expect(stateAfterBad.view.theme).toBe("dark");
+        // Consecutive /api/view commands are preserved in viewEvents so polls never drop earlier changes
+        expect(stateAfterBad.viewEvents).toHaveLength(2);
+        expect(stateAfterBad.viewEvents[0]).toMatchObject({
+          seq: 1,
+          target: "web-mobile",
+          orientation: "portrait",
+        });
+        expect(stateAfterBad.viewEvents[1]).toMatchObject({
+          seq: 2,
+          target: null,
+          theme: "dark",
+        });
         expect(
           stateAfterBad.snapshot.screens.some(
             (s: { route: string }) => s.route === "/should-not-persist",
@@ -834,7 +856,7 @@ describe("@disposabl/kit slim canvas", () => {
             const synced = await runCanvasSync(paths, {
               targets: ["android"],
               themes: ["dark"],
-              orientations: ["portrait"],
+              orientations: ["portrait", "landscape"],
               fresh: true,
               attachSandbox: true,
               devPort: localApp.port,
@@ -842,6 +864,9 @@ describe("@disposabl/kit slim canvas", () => {
             });
             expect(passiveMgr.getStatus().connected).toBe(true);
             expect(synced.screens[0].variants["android:dark:portrait"]?.framePath).toBeTruthy();
+            // Landscape on portrait-only remote simulator is skipped with warning instead of mislabeled
+            expect(synced.screens[0].variants["android:dark:landscape"]).toBeUndefined();
+            expect(synced.warnings.join("\n")).toContain("portrait only");
           } finally {
             passiveMgr.disconnect();
             expect(passiveMgr.getBrowserUrl()).toBeNull();

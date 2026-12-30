@@ -111,6 +111,7 @@ type ApiState = {
   comments: CommentItem[];
   sandbox: SandboxState;
   view?: ViewState;
+  viewEvents?: ViewState[];
   devUrl: string | null;
   syncing: boolean;
   syncError: string | null;
@@ -313,23 +314,57 @@ function CanvasApp() {
     try {
       const next = await api<ApiState>("/api/state");
       setData(next);
-      if (next.view && next.view.seq > lastViewSeqRef.current) {
-        lastViewSeqRef.current = next.view.seq;
+      const events =
+        Array.isArray(next.viewEvents) && next.viewEvents.length
+          ? next.viewEvents.filter((ev) => ev.seq > lastViewSeqRef.current)
+          : next.view && next.view.seq > lastViewSeqRef.current
+            ? [next.view]
+            : [];
+      if (events.length > 0) {
         const cur = viewDefaultsRef.current;
-        const nextTarget = next.view.target || cur.target;
-        const nextOrient = next.view.orientation || cur.orientation;
-        const nextTheme = next.view.theme || cur.theme;
-        const nextSession = next.view.sessionId || cur.sessionId;
-        if (next.view.target) setTarget(next.view.target);
-        if (next.view.theme) setTheme(next.view.theme);
-        if (next.view.orientation) setOrientation(next.view.orientation);
-        if (next.view.sessionId) setSessionId(next.view.sessionId);
-        if (next.view.tool) setTool(next.view.tool);
-        if (next.view.live === false) exitLiveCard();
-        if (next.view.route) {
+        let nextTarget = cur.target;
+        let nextOrient = cur.orientation;
+        let nextTheme = cur.theme;
+        let nextSession = cur.sessionId;
+        let targetChanged = false;
+        let themeChanged = false;
+        let orientChanged = false;
+        let sessionChanged = false;
+        let nextTool: "browse" | "comment" | null = null;
+        let nextRoute: string | null = null;
+        let nextLive: boolean | null = null;
+        for (const ev of events) {
+          lastViewSeqRef.current = Math.max(lastViewSeqRef.current, ev.seq);
+          if (ev.target) {
+            nextTarget = ev.target;
+            targetChanged = true;
+          }
+          if (ev.theme) {
+            nextTheme = ev.theme;
+            themeChanged = true;
+          }
+          if (ev.orientation) {
+            nextOrient = ev.orientation;
+            orientChanged = true;
+          }
+          if (ev.sessionId) {
+            nextSession = ev.sessionId;
+            sessionChanged = true;
+          }
+          if (ev.tool) nextTool = ev.tool;
+          if (ev.route) nextRoute = ev.route;
+          if (ev.live !== undefined && ev.live !== null) nextLive = ev.live;
+        }
+        if (targetChanged) setTarget(nextTarget);
+        if (themeChanged) setTheme(nextTheme);
+        if (orientChanged) setOrientation(nextOrient);
+        if (sessionChanged) setSessionId(nextSession);
+        if (nextTool) setTool(nextTool);
+        if (nextLive === false) exitLiveCard();
+        if (nextRoute) {
           pendingViewRef.current = {
-            route: next.view.route,
-            live: next.view.live ?? null,
+            route: nextRoute,
+            live: nextLive,
             target: nextTarget,
             orientation: nextOrient,
             theme: nextTheme,

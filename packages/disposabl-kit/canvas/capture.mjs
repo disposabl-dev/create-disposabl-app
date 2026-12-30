@@ -805,6 +805,12 @@ async function captureRemoteSandboxBatch(
     }
     const spec = TARGET_SPECS[job.target];
     if (!spec?.slotId) continue;
+    if (job.target !== "ios-duo" && job.orientation && job.orientation !== "portrait") {
+      warnings.push(
+        `Skipped ${job.variantKey}: cloud mobile simulator slots capture portrait only (use ios-duo for foldable postures).`,
+      );
+      continue;
+    }
     const slotId =
       job.target === "ios-duo" && job.orientation === "closed" ? "ios-duo-closed" : spec.slotId;
     const posture = job.target === "ios-duo" ? job.orientation : null;
@@ -1477,6 +1483,11 @@ export async function runCanvasInteract(paths, opts = {}) {
     if (route !== "/") {
       throw new Error(
         `Unsupported route "${route}" for native mobile target "${target}". Native mobile apps navigate via UI steps (e.g. {"action":"tap-text","text":"..."}); omit --route (or pass "/") and drive navigation in steps.`,
+      );
+    }
+    if (target !== "ios-duo" && orientation !== "portrait") {
+      throw new Error(
+        `Unsupported orientation "${orientation}" for mobile simulator target "${target}". Simulator slots run in "portrait" (use target "ios-duo" with posture "closed"|"open"|"laptop" for foldable layouts).`,
       );
     }
     if (steps.length > MAX_INTERACT_STEPS) {

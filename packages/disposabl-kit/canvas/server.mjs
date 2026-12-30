@@ -275,6 +275,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     return run;
   };
   let viewTargetContext = "web-desktop";
+  const viewLog = [];
   const viewState = {
     seq: 0,
     target: null,
@@ -480,6 +481,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           comments: readComments(paths),
           sandbox: sandboxManager.getStatus(),
           view: viewState,
+          viewEvents: viewLog,
           devUrl: getDevUrl(),
           syncing,
           syncError,
@@ -626,6 +628,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         viewState.tool = nextTool;
         viewState.route = nextRoute;
         viewState.live = nextLive;
+        viewLog.push({ ...viewState });
+        if (viewLog.length > 32) viewLog.shift();
         return sendJson(res, 200, { ok: true, view: viewState });
       }
 
