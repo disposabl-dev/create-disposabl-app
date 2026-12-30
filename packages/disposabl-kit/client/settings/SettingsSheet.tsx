@@ -578,8 +578,17 @@ export function SettingsSheet({
                   aria-label={`Appearance, ${APPEARANCE_LABELS[scheme.setting]}`}
                 >
                   <span>Appearance</span>
-                  <span className="text-sm text-muted-foreground">
-                    {APPEARANCE_LABELS[scheme.setting]} ⌵
+                  <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                    <span>{APPEARANCE_LABELS[scheme.setting]}</span>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path
+                        d="M5 6.25 8 3.25l3 3M5 9.75l3 3 3-3"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
                   </span>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">

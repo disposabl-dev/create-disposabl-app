@@ -2,6 +2,7 @@ import { Switch as OneSwitch } from "one/ui";
 import type { ComponentProps } from "react";
 import { partClassName } from "./utils";
 
+// Omit custom Thumb classes on iOS/Android so One renders the native UISwitch / Material 3 Switch.
 const IS_NATIVE_SWITCH =
   process.env.ONE_PLATFORM === "ios" || process.env.ONE_PLATFORM === "android";
 export type SwitchProps = ComponentProps<typeof OneSwitch.Root>;

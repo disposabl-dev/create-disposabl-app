@@ -1,4 +1,5 @@
 import { useAction } from "convex/react";
+import { One } from "one";
 import {
   createContext,
   useCallback,
@@ -33,6 +34,10 @@ export type {
 } from "./types";
 
 export function paymentErrorMessage(error: unknown, fallback: string): string {
+  const ConnectionError = One.Purchases?.ConnectionError;
+  if (typeof ConnectionError === "function" && error instanceof ConnectionError) {
+    return "Couldn’t reach the store. Check your connection and try again.";
+  }
   const data =
     error && typeof error === "object" && "data" in error
       ? (error as { data?: unknown }).data
@@ -274,7 +279,15 @@ export function usePayments({
     if (!enabled || !store || !startOp()) return;
     setNotice("");
     try {
-      await store.restore(events);
+      let cancelled = false;
+      await store.restore({
+        ...events,
+        cancel: () => {
+          cancelled = true;
+          events.cancel();
+        },
+      });
+      if (cancelled) return;
       await refresh();
       setNotice((p) => p || "Purchases synced.");
     } catch (error) {
