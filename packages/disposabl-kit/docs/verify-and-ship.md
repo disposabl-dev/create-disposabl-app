@@ -41,7 +41,7 @@ When a repository includes `e2e` (`e2e.config.ts`), use it for real end-to-end u
 ### Targets & Screen Discovery
 
 - **Built-in Canvas Studio targets** (auto-selected from `disposabl.json` `platforms`):
-  - **Local Web (always free, zero setup):** `web-desktop` (`1440×900`, `landscape`) and `web-mobile` (`390×844` `portrait`, `844×390` `landscape`), captured with DOM bounding boxes and One's `data-one-source` (`file:line`) metadata, supporting both `signed-out` and saved local `signed-in` sessions.
+  - **Local Web (always free, zero setup):** `web-desktop` (`1440×900`, `landscape`) and `web-mobile` (`390×844` `portrait`, `844×390` `landscape`), captured with DOM bounding boxes and One's `data-one-source` (`file:line`) metadata, supporting both `signed-out` and automatic dev `signed-in` sessions (automatically creates/reuses a synthetic dev Canvas user via `internal.auth.mintCanvasSession` on `dev:`/`local:` Convex deployments with zero manual sign-in popups).
   - **Native Mobile Simulators (zero Xcode / Android KVM):** `ios` (`iphone-17-pro`), `ios-duo` (`iphone-duo` `closed`/`open`/`laptop`), and `android` (`pixel-10`). Automatically unlocked inside cloud sandboxes, and from laptops automatically attaches for free when a cloud sandbox is already running (never boots or bills on passive status probes; pass `--connect` or run `disposabl canvas start` to boot one).
 - **Zero custom env vars & loopback token security:** Canvas reads zero custom environment variables — use CLI flags (`bun run dev --no-canvas` / `--no-open`, `disposabl canvas open --no-open`, `--dev-port <p>`, `--port <p>`). The local board binds `127.0.0.1` by default and enforces a per-instance `X-Canvas-Token` (stored `0o600` in `.disposabl/canvas/<appId>/instance.json`) plus Host/Origin checks to block cross-port CSRF; prefer the `disposabl canvas` CLI commands which handle the token automatically.
 - **Dynamic `[id]` routes:** Static routes are discovered automatically from `routes/` and `routes.d.ts`. Add concrete sample URLs under `"canvas": { "routes": ["/items/demo-1"] }` in `disposabl.json` or pass `--route /items/demo-1` directly to `sync` / `view` / `interact` (native mobile targets navigate via `--steps` actions such as `tap-text` rather than web URL routes).
@@ -73,7 +73,8 @@ bunx disposabl-kit canvas interact --target ios --theme dark \
 # 6. Pin defects directly onto Canvas (file-locked so parallel verification subagents & humans write safely)
 bunx disposabl-kit canvas comments add --route /pricing --target web-mobile --theme dark \
   --selector "button.upgrade" --label "Upgrade" --source "apps/app/components/PaymentsPanel.tsx:84" \
-  --x 0.5 --y 0.78 --author agent --body "CTA clips at 390px dark mode; switch to min-h-11 and remove truncate."
+  --state "Billing dropdown open" --x 0.5 --y 0.78 --author agent \
+  --body "CTA clips at 390px dark mode; switch to min-h-11 and remove truncate."
 
 # 7. Export all open comments as a prioritized fix prompt for a dedicated fixer subagent
 bunx disposabl-kit canvas comments --open --prompt
@@ -86,6 +87,7 @@ bunx disposabl-kit canvas comments resolve <id> --note "Removed truncate and ver
 bunx disposabl-kit canvas stop   # or `disposabl canvas stop --local`
 ```
 
+- **Interactive open/closed state QA (never static resting screenshots alone):** On both Web and Disposabl Canvas live interactive mode, actively exercise every affected stateful control — open and close dropdowns, menus, popovers, selects, dialogs, sheets, drawers, collapsibles, tabs, and forms — inspecting **open**, **transitioning**, and **closed** states (checking clipping, overflow, z-index/backdrop collisions, alignment, focus return, and Escape/outside-click dismissal). In Disposabl Canvas, double-click a screen to enter live mode, interact to reproduce the state, switch to **Comment** (keeps the live frame mounted without dismissing open dropdowns/modals) to pin defects with their `interactionState` (`--state`), fix them, and re-verify both open and closed states before resolving the comment.
 - **Browser control bridge (`window.__disposablCanvas`):** When driving the Canvas UI directly in a browser, use `setView({ target, theme, orientation, sessionId, tool, route, live })`, `focusScreen(route)`, `openLive(route)`, `exitLive()`, `getNodes(route)` (returns `selector`, `label`, `source`, and `xPct`/`yPct`), `interact(opts)`, `refresh(fresh)`, and full comment CRUD (`getComments`, `getPrompt`, `addComment`, `editComment`, `resolveComment`, `reopenComment`, `deleteComment`).
 - **Cloud mobile sandbox & 10-device native runtime (`ios-ipad-11`, full slot sweeps & MP4 recording):**
   - Headless Web Chromium does **not** catch native iOS/Android layout overlaps, iPadOS floating top-tab collisions, missing native `<Stack.Header>`/`<Stack.Toolbar>` actions, or native input/select clipping — always verify native targets on Disposabl Canvas whenever `ios` or `android` is affected.
@@ -105,7 +107,7 @@ bunx disposabl-kit canvas stop   # or `disposabl canvas stop --local`
   7. **Color & states:** readable secondary text (`>= 4.5:1`), purposeful palette & accent usage, and non-color cues (icon/label/shape) for every state.
   8. **Multi-screen adaptation:** clean transitions across phone, tablet/iPad, foldable, and desktop with zero overflow (`overflowX: false`), clipping, or awkward empty gutters.
   9. **Product identity & zero boilerplate:** designed from the ground up for this domain (never inheriting starter `globals.css` palette/button or layout defaults out of inertia), consistent brand/typography/interaction voice, and real grounded content (no fabricated stats/features).
-  - **Comment → Fix → Re-shoot → Resolve (never assume a code edit fixed the pixels):** Pin every visual or functional finding as a Disposabl Canvas comment (alongside what looks fake, generic, or misaligned in the fresh-subagent audit), run the dedicated comment-fixer subagent to address all open comments (human comments first), re-sync/re-interact to capture **fresh screenshots**, inspect the updated `framePath` visually, and resolve every comment only once verified.
+  - **Comment → Fix → Re-shoot → Resolve (never assume a code edit fixed the pixels):** Pin every visual or functional finding as a Disposabl Canvas comment (including interactive open/closed state defects with `--state` / `interactionState`, alongside what looks fake, generic, or misaligned in the fresh-subagent audit), run the dedicated comment-fixer subagent to address all open comments (human comments first), re-sync/re-interact to capture **fresh screenshots** (covering both open and closed states), inspect the updated `framePath` visually, and resolve every comment only once verified.
 - **Proof v2 (`scripts/verify-proof.ts`, when present):**
   - Fast contact sheet: `bun scripts/verify-proof.ts --sheet --routes "/,<changed>" --viewports mobile,desktop` (add `--base origin/main` for side-by-side Before/After).
   - PR video & SHA-bound manifest: `bun scripts/verify-proof.ts --base origin/main --routes "/<changed>" --steps steps.json --preview-url "<url>" --pr <n> --summary "..." --post-pr`.

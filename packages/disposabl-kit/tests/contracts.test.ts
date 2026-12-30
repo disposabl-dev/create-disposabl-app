@@ -15,7 +15,11 @@ import {
   extractExposedOperations,
   type ExposedDefinition,
 } from "../scripts/platform-contract";
-import { setupEmailPasswordAuth } from "../server/auth/setup";
+import {
+  buildSyntheticCanvasEmail,
+  isNonProdCanvasSite,
+  setupEmailPasswordAuth,
+} from "../server/auth/setup";
 import { computeFeedbackFingerprint, scrubSecrets } from "../server/feedback";
 import { notificationsApi } from "../server/notifications/api";
 
@@ -111,6 +115,79 @@ describe("kit core contracts", () => {
         { email: "a@b.com", password: "password123" },
       ),
     ).toThrow(/unavailable/i);
+
+    expect(isNonProdCanvasSite("http://127.0.0.1:3000")).toBe(true);
+    expect(isNonProdCanvasSite("https://demo-123.convex.site")).toBe(true);
+    expect(isNonProdCanvasSite("https://www.disposabl.dev")).toBe(false);
+    expect(buildSyntheticCanvasEmail("signed-in-abcd1234")).toBe(
+      "canvas-signed-in-abcd1234@canvas.disposabl.local",
+    );
+    expect(() => buildSyntheticCanvasEmail("../bad")).toThrow(/Invalid canvas session key/i);
+
+    // mintCanvasSession refuses when auth is disabled
+    await expect(
+      (auth.mintCanvasSession as any)._handler({}, { sessionKey: "signed-in-1" }),
+    ).rejects.toThrow(/disabled/i);
+
+    // mintCanvasSession refuses in production and mints/reuses a dev user cleanly in non-prod
+    const enabledAuth = setupEmailPasswordAuth(
+      proxy,
+      proxy,
+      { CONVEX_SITE_URL: "https://demo-123.convex.site" },
+      { enabled: true },
+    );
+    const prevDisposablEnv = process.env.DISPOSABL_ENV;
+    const prevSiteUrl = process.env.DISPOSABL_SITE_URL;
+    try {
+      process.env.DISPOSABL_ENV = "production";
+      await expect(
+        (enabledAuth.mintCanvasSession as any)._handler({}, { sessionKey: "signed-in-1" }),
+      ).rejects.toThrow(/production/i);
+      delete process.env.DISPOSABL_ENV;
+
+      process.env.DISPOSABL_SITE_URL = "https://www.disposabl.dev";
+      await expect(
+        (enabledAuth.mintCanvasSession as any)._handler({}, { sessionKey: "signed-in-1" }),
+      ).rejects.toThrow(/production/i);
+      delete process.env.DISPOSABL_SITE_URL;
+
+      const inserted: any[] = [];
+      const mockCtx = {
+        db: {
+          get: async () => null,
+          query: () => ({
+            withIndex: () => ({ first: async () => null }),
+          }),
+          insert: async (_table: string, doc: any) => {
+            inserted.push(doc);
+            return "user_dev_1";
+          },
+        },
+        runMutation: async () => ({
+          accessToken: "jwt-dev-1",
+          refreshToken: "ref-dev-1",
+          refreshTokenExpiresAt: 9_999_999_999_999,
+        }),
+      };
+      const res = await (enabledAuth.mintCanvasSession as any)._handler(mockCtx, {
+        sessionKey: "signed-in-abcd1234",
+        role: "Default user",
+      });
+      expect(inserted).toEqual([
+        {
+          provider: "google",
+          verifiedEmail: "canvas-signed-in-abcd1234@canvas.disposabl.local",
+        },
+      ]);
+      expect(res.userId).toBe("user_dev_1");
+      expect(res.email).toBe("canvas-signed-in-abcd1234@canvas.disposabl.local");
+      expect(res.accessToken).toBe("jwt-dev-1");
+    } finally {
+      if (prevDisposablEnv === undefined) delete process.env.DISPOSABL_ENV;
+      else process.env.DISPOSABL_ENV = prevDisposablEnv;
+      if (prevSiteUrl === undefined) delete process.env.DISPOSABL_SITE_URL;
+      else process.env.DISPOSABL_SITE_URL = prevSiteUrl;
+    }
   });
 
   test("scrubs secrets and produces stable feedback dedup fingerprints", async () => {

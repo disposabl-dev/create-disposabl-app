@@ -47,6 +47,7 @@ Options:
   --tool <browse|comment>  Active board tool for \`view\`
   --live / --no-live       Enter or exit live interactive mode for \`view\`
   --x <0..1> --y <0..1>    Comment pin coordinates for \`comments add\`
+  --state <label>          Interaction state label for \`comments add\` (e.g. "Dropdown open")
   --connect                Connect cloud mobile sandbox if stopped during \`sync\`/\`interact\`
   --fresh                  Bypass cache and recapture frames
   --no-open                Do not open browser tab automatically
@@ -72,6 +73,7 @@ const VALUE_FLAGS = new Set([
   "--session",
   "--steps",
   "--tool",
+  "--state",
   "--x",
   "--y",
 ]);
@@ -155,6 +157,7 @@ export function parseCanvasArgs(argv = []) {
     stepsRaw: null,
     tool: null,
     live: null,
+    interactionState: null,
     xPct: null,
     yPct: null,
     positional: [],
@@ -207,6 +210,7 @@ export function parseCanvasArgs(argv = []) {
     } else if (a === "--session") opts.sessionId = args[++i];
     else if (a === "--steps") opts.stepsRaw = args[++i];
     else if (a === "--tool") opts.tool = args[++i];
+    else if (a === "--state") opts.interactionState = args[++i];
     else if (a === "--x") opts.xPct = parseUnitCoord(args[++i], "--x");
     else if (a === "--y") opts.yPct = parseUnitCoord(args[++i], "--y");
     else if (!a.startsWith("-")) {
@@ -436,6 +440,7 @@ export async function runCanvasCommand(
         label: opts.label,
         sourceFile: opts.sourceFile,
         sourceLocation: opts.sourceLocation,
+        ...(opts.interactionState ? { interactionState: opts.interactionState } : {}),
         author: opts.author,
         target: opts.target,
         theme: opts.theme,

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync, watch } from "node:fs";
 import http from "node:http";
 import { dirname, join } from "node:path";
@@ -8,6 +8,7 @@ import {
   buildLiveSnapshot,
   captureSessionLogin,
   createWarmCaptureRuntime,
+  ensureAutoSignedInSession,
   loadWorktreeDevEnv,
   resolveInteractiveTargetUrl,
   resolveSourceKey,
@@ -27,6 +28,7 @@ import {
   formatCommentsPrompt,
   pickAvailablePort,
   readComments,
+  readOrCreateCanvasToken,
   sha256String,
   SIGNED_IN_SESSION_ID,
   updateComment,
@@ -237,11 +239,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const sandboxManager = createSandboxManager({
     onDisconnect: () => releaseSandboxLease(),
   });
-  // Always bind loopback by default and ALWAYS enforce a per-instance token (even on loopback)
-  // so other localhost apps/tabs cannot trigger Canvas actions via cross-port CSRF.
+  // Always bind loopback by default and ALWAYS enforce a per-worktree token (even on loopback)
+  // so other localhost apps/tabs cannot trigger Canvas actions via cross-port CSRF, while
+  // restarting the board in the same worktree preserves open Canvas tabs without 401 token errors.
   const bindHost = opts.host || "127.0.0.1";
   const isLoopbackBind = LOOPBACK_HOSTS.has(bindHost);
-  const authToken = opts.authToken || randomBytes(24).toString("hex");
+  const authToken = opts.authToken || readOrCreateCanvasToken(paths);
   const port =
     opts.port !== undefined
       ? Number(opts.port)
@@ -740,14 +743,50 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             error: "Invalid loginPath; expected a relative path starting with /.",
           });
         }
-        const snap = await captureSessionLogin(paths, {
-          devPort: opts.devPort,
-          devUrl: opts.devUrl,
-          warmRuntime,
-          loginPath,
-          signal: shutdownController.signal,
+        if (body.mode === "browser") {
+          const snap = await captureSessionLogin(paths, {
+            devPort: opts.devPort,
+            devUrl: opts.devUrl,
+            warmRuntime,
+            loginPath,
+            signal: shutdownController.signal,
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            method: "browser",
+            session: {
+              id: SIGNED_IN_SESSION_ID,
+              hasSession: snap.hasSession,
+              email: snap.meta?.email ?? null,
+              fingerprint: snap.fingerprint,
+            },
+          });
+        }
+        const auto = await ensureAutoSignedInSession(
+          paths,
+          getDevUrl() || "http://127.0.0.1:3000",
+          { force: Boolean(body.force), appDir },
+        );
+        if (!auto.ok) {
+          const status = auto.code === "non-dev" || auto.code === "missing-env" ? 400 : 422;
+          return sendJson(res, status, {
+            ok: false,
+            error: auto.reason,
+            code: auto.code,
+            canManualLogin: auto.code !== "non-dev",
+          });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          method: "auto",
+          provisioned: auto.provisioned,
+          session: {
+            id: SIGNED_IN_SESSION_ID,
+            hasSession: auto.session.hasSession,
+            email: auto.session.meta?.email ?? null,
+            fingerprint: auto.session.fingerprint,
+          },
         });
-        return sendJson(res, 200, { ok: true, session: snap });
       }
 
       if (p === "/api/session" && method === "DELETE") {

@@ -174,7 +174,27 @@ export function resolveCanvasPaths(appId, cwd = process.cwd()) {
     commentsPath: join(appRoot, "comments.json"),
     sessionPath: join(appRoot, "session.json"),
     instancePath: join(appRoot, "instance.json"),
+    tokenPath: join(appRoot, "token"),
   };
+}
+
+const CANVAS_TOKEN_RE = /^[a-f0-9]{48,128}$/;
+
+export function readOrCreateCanvasToken(paths) {
+  ensureCanvasDirs(paths);
+  if (existsSync(paths.tokenPath)) {
+    try {
+      const existing = readFileSync(paths.tokenPath, "utf8").trim();
+      if (CANVAS_TOKEN_RE.test(existing)) return existing;
+    } catch {
+      /* regenerate below */
+    }
+  }
+  const fresh = randomBytes(24).toString("hex");
+  const tmp = `${paths.tokenPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  writeFileSync(tmp, `${fresh}\n`, { mode: 0o600 });
+  renameSync(tmp, paths.tokenPath);
+  return fresh;
 }
 
 export function ensureCanvasDirs(paths) {
@@ -265,6 +285,8 @@ export function writeCacheEntry(paths, inputHash, entry) {
 
 // ── Optional local Signed-in browser storageState (zero prod backend changes) ──
 
+const SESSION_EXPIRY_BUFFER_MS = 10 * 60 * 1000;
+
 export function hasAuthState(st) {
   if (!st || typeof st !== "object") return false;
   if (Array.isArray(st.cookies) && st.cookies.length > 0) return true;
@@ -274,13 +296,27 @@ export function hasAuthState(st) {
   return false;
 }
 
-export function readSessionSnapshot(paths, sessionId = DEFAULT_SESSION_ID) {
+function isConvexMintStale(meta, convexUrl = null, now = Date.now()) {
+  if (!meta || meta.source !== "convex-mint") return false;
+  if (convexUrl && meta.convexUrl && meta.convexUrl !== convexUrl) return true;
+  if (
+    typeof meta.refreshTokenExpiresAt === "number" &&
+    Number.isFinite(meta.refreshTokenExpiresAt) &&
+    meta.refreshTokenExpiresAt <= now + SESSION_EXPIRY_BUFFER_MS
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function readSessionSnapshot(paths, sessionId = DEFAULT_SESSION_ID, opts = {}) {
   if (!sessionId || sessionId === DEFAULT_SESSION_ID) {
     return {
       sessionId: DEFAULT_SESSION_ID,
       hasSession: true,
       fingerprint: DEFAULT_SESSION_ID,
       storageState: null,
+      meta: null,
     };
   }
   const raw = existsSync(paths.sessionPath) ? readFileSync(paths.sessionPath) : null;
@@ -290,6 +326,7 @@ export function readSessionSnapshot(paths, sessionId = DEFAULT_SESSION_ID) {
       hasSession: false,
       fingerprint: "unauth:signed-in",
       storageState: null,
+      meta: null,
     };
   }
   try {
@@ -298,12 +335,27 @@ export function readSessionSnapshot(paths, sessionId = DEFAULT_SESSION_ID) {
       cookies: Array.isArray(parsed?.cookies) ? parsed.cookies : [],
       origins: Array.isArray(parsed?.origins) ? parsed.origins : [],
     };
-    const valid = hasAuthState(st);
+    const meta =
+      parsed?.meta && typeof parsed.meta === "object"
+        ? {
+            source: typeof parsed.meta.source === "string" ? parsed.meta.source : null,
+            userId: typeof parsed.meta.userId === "string" ? parsed.meta.userId : null,
+            email: typeof parsed.meta.email === "string" ? parsed.meta.email : null,
+            convexUrl: typeof parsed.meta.convexUrl === "string" ? parsed.meta.convexUrl : null,
+            refreshTokenExpiresAt:
+              typeof parsed.meta.refreshTokenExpiresAt === "number"
+                ? parsed.meta.refreshTokenExpiresAt
+                : null,
+          }
+        : null;
+    const stale = isConvexMintStale(meta, opts.convexUrl ?? null, opts.now ?? Date.now());
+    const valid = hasAuthState(st) && !stale;
     return {
       sessionId: SIGNED_IN_SESSION_ID,
       hasSession: valid,
       fingerprint: valid ? sha256Buffer(raw).slice(0, 16) : "unauth:signed-in",
       storageState: valid ? st : null,
+      meta,
     };
   } catch {
     return {
@@ -311,11 +363,12 @@ export function readSessionSnapshot(paths, sessionId = DEFAULT_SESSION_ID) {
       hasSession: false,
       fingerprint: "unauth:signed-in",
       storageState: null,
+      meta: null,
     };
   }
 }
 
-export function saveSignedInSession(paths, storageState) {
+export function saveSignedInSession(paths, storageState, meta = null) {
   if (!hasAuthState(storageState)) {
     throw new Error("No signed-in browser session detected. Complete sign-in and try again.");
   }
@@ -325,11 +378,14 @@ export function saveSignedInSession(paths, storageState) {
     {
       cookies: Array.isArray(storageState.cookies) ? storageState.cookies : [],
       origins: Array.isArray(storageState.origins) ? storageState.origins : [],
+      ...(meta && typeof meta === "object" ? { meta } : {}),
       updatedAt: new Date().toISOString(),
     },
     0o600,
   );
-  return readSessionSnapshot(paths, SIGNED_IN_SESSION_ID);
+  return readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, {
+    convexUrl: meta?.convexUrl ?? null,
+  });
 }
 
 export function clearSignedInSession(paths) {
@@ -407,6 +463,9 @@ export function addComment(paths, input) {
         : 0.5,
       selector: input.selector ? String(input.selector).slice(0, 240) : null,
       label: input.label ? String(input.label).slice(0, 140) : null,
+      interactionState: input.interactionState
+        ? String(input.interactionState).trim().slice(0, 160)
+        : null,
       body: body.slice(0, 4000),
       author: input.author === "agent" ? "agent" : "user",
       status: "open",
@@ -477,7 +536,9 @@ export function formatCommentsPrompt(comments, { appName = "App", openOnly = tru
     lines.push(
       `${i + 1}. [${c.id}] ${c.route} (${ctx}${c.author === "agent" ? ", by agent" : ""})`,
     );
-    lines.push(`   Source: ${loc}${elem ? ` | Element: ${elem}` : ""}`);
+    lines.push(
+      `   Source: ${loc}${elem ? ` | Element: ${elem}` : ""}${c.interactionState ? ` | State: ${c.interactionState}` : ""}`,
+    );
     lines.push(`   Feedback: ${c.body}`);
     if (c.resolutionNote) lines.push(`   Note: ${c.resolutionNote}`);
   });
