@@ -142,18 +142,6 @@ const tryReloadOnStaleToken = (): boolean => {
   return false;
 };
 
-class ApiError extends Error {
-  status: number;
-  code?: string;
-  canManualLogin?: boolean;
-  constructor(message: string, status: number, code?: string, canManualLogin?: boolean) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.canManualLogin = canManualLogin;
-  }
-}
-
 const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
   const res = await fetch(path, {
@@ -166,21 +154,13 @@ const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     const reloading = tryReloadOnStaleToken();
-    throw new ApiError(
+    throw new Error(
       reloading
         ? "Canvas session refreshed — reconnecting…"
         : "Canvas session expired — reload this tab to reconnect.",
-      401,
     );
   }
-  if (!res.ok) {
-    throw new ApiError(
-      data.error || `HTTP ${res.status}`,
-      res.status,
-      typeof data.code === "string" ? data.code : undefined,
-      Boolean(data.canManualLogin),
-    );
-  }
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data as T;
 };
 
@@ -300,10 +280,6 @@ function CanvasApp() {
   const zoom = view.zoom;
   const mainRef = useRef<HTMLElement | null>(null);
   const [signingIn, setSigningIn] = useState(false);
-  const [sessionFallback, setSessionFallback] = useState<{
-    message: string;
-    canManualLogin: boolean;
-  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -722,6 +698,7 @@ function CanvasApp() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
         if (composer) {
           setComposer(null);
           return;
@@ -732,10 +709,6 @@ function CanvasApp() {
         }
         if (sandboxModalOpen) {
           setSandboxModalOpen(false);
-          return;
-        }
-        if (sessionFallback) {
-          setSessionFallback(null);
           return;
         }
         if (liveCard && tool === "comment") {
@@ -774,17 +747,7 @@ function CanvasApp() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [
-    composer,
-    editingId,
-    sandboxModalOpen,
-    sessionFallback,
-    liveCard,
-    tool,
-    exitLiveCard,
-    zoomAt,
-    resetView,
-  ]);
+  }, [composer, editingId, sandboxModalOpen, liveCard, tool, exitLiveCard, zoomAt, resetView]);
 
   // Requirement #4 & #7: Click mobile -> auto-attach FREE if sandbox already running; else prompt Connect/Billing
   const handleSelectPlatform = useCallback(
@@ -840,7 +803,6 @@ function CanvasApp() {
 
   const handleAutoSignIn = useCallback(async () => {
     setSigningIn(true);
-    setSessionFallback(null);
     showToast("Creating Canvas dev user…");
     try {
       const res = await api<{
@@ -854,32 +816,7 @@ function CanvasApp() {
         res.session?.email ? `Signed in as ${res.session.email}` : "Signed in as Canvas dev user",
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed creating Canvas dev user";
-      if (err instanceof ApiError && err.canManualLogin) {
-        setSessionFallback({ message: msg, canManualLogin: true });
-      } else {
-        showToast(msg);
-      }
-    } finally {
-      setSigningIn(false);
-    }
-  }, [loadState, showToast]);
-
-  const handleManualBrowserSignIn = useCallback(async () => {
-    setSigningIn(true);
-    setSessionFallback(null);
-    showToast("Complete sign-in in the opened browser window…");
-    try {
-      await api("/api/session/login", {
-        method: "POST",
-        body: JSON.stringify({ mode: "browser" }),
-      });
-      lastAutoSyncRef.current = "";
-      await loadState();
-      setSessionId("signed-in");
-      showToast("Signed-in session saved");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Sign-in cancelled");
+      showToast(err instanceof Error ? err.message : "Failed creating Canvas dev user");
     } finally {
       setSigningIn(false);
     }
@@ -1525,10 +1462,29 @@ function CanvasApp() {
                       />
                       {tool === "comment" && (
                         <div
+                          role="button"
+                          tabIndex={0}
                           data-card-interactive="1"
                           aria-label={`Comment overlay for live ${screen.label}`}
-                          className="absolute inset-0 z-20 cursor-crosshair bg-transparent"
+                          className="absolute inset-0 z-20 cursor-crosshair bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
                           onMouseDown={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => {
+                            if (e.key !== "Enter" && e.key !== " ") return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setComposer({
+                              screen,
+                              xPct: 0.5,
+                              yPct: Math.max(0, Math.min(1, viewportH / (2 * fullH))),
+                              selector: null,
+                              label: null,
+                              sourceLocation: screen.sourceFile ?? null,
+                              liveInteractive: true,
+                            });
+                            setDraftBody("");
+                            setDraftInteractionState("");
+                          }}
                           onClick={(e) => {
                             e.stopPropagation();
                             const rect = e.currentTarget.getBoundingClientRect();
@@ -1746,7 +1702,11 @@ function CanvasApp() {
                       onValueChange={setEditingBody}
                       rows={2}
                       onKeyDown={(e) => {
-                        if (e.key === "Escape") setEditingId(null);
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setEditingId(null);
+                        }
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
                           void api(`/api/comments/${c.id}`, {
@@ -1856,7 +1816,7 @@ function CanvasApp() {
               value={draftInteractionState}
               onChange={(e) => setDraftInteractionState(e.target.value)}
               placeholder="Interaction state (optional, e.g. Dropdown open, Menu closed)"
-              className="flex h-9 w-full rounded-lg border border-input bg-card px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="flex min-h-11 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             />
           )}
           <Textarea
@@ -1870,7 +1830,11 @@ function CanvasApp() {
                 : "Describe what should change… (Enter to post, Esc to dismiss)"
             }
             onKeyDown={(e) => {
-              if (e.key === "Escape") setComposer(null);
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setComposer(null);
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void handleAddComment();
@@ -1884,41 +1848,6 @@ function CanvasApp() {
             <Button onClick={() => void handleAddComment()} disabled={!draftBody.trim()}>
               Add Comment
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Automatic Dev Sign-in Fallback Dialog (shown only on recoverable auto-provision errors) */}
-      <Dialog open={Boolean(sessionFallback)} onOpenChange={(o) => !o && setSessionFallback(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Automatic Canvas Dev Sign-in Unavailable</DialogTitle>
-            <DialogDescription>
-              Canvas could not auto-create a local dev user yet. Fix the local Convex dev setup and
-              retry, or sign in manually in a browser window.
-            </DialogDescription>
-          </DialogHeader>
-          {sessionFallback?.message && (
-            <p className="m-0 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {sessionFallback.message}
-            </p>
-          )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setSessionFallback(null)}>
-              Cancel
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={signingIn}
-              onClick={() => void handleAutoSignIn()}
-            >
-              Retry Auto Sign-in
-            </Button>
-            {sessionFallback?.canManualLogin && (
-              <Button disabled={signingIn} onClick={() => void handleManualBrowserSignIn()}>
-                Sign in in browser
-              </Button>
-            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

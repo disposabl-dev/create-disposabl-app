@@ -1,9 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { buildSyncPlan, findAppDir, normalizeRoutePath, TARGET_SPECS } from "./planner.mjs";
 import { createSandboxManager, isSandboxEnvironment, mapMobileSimStep } from "./sandbox.mjs";
@@ -72,8 +72,40 @@ function parseEnvFile(filePath) {
   return out;
 }
 
+function resolveMainWorktreeRoot(worktreeRoot) {
+  try {
+    const common = execFileSync("git", ["rev-parse", "--git-common-dir"], {
+      cwd: worktreeRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!common) return null;
+    const absCommon = resolve(worktreeRoot, common);
+    const parent = resolve(absCommon, "..");
+    return parent !== resolve(worktreeRoot) ? parent : null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadWorktreeDevEnv(worktreeRoot, appDir, baseEnv = process.env) {
+  // Linked worktrees don't track gitignored `.env.local`; inherit ONLY dev Convex
+  // deployment coordinates from the main checkout when the worktree lacks its own.
+  const mainRoot = resolveMainWorktreeRoot(worktreeRoot);
+  const mainFallback = {};
+  if (mainRoot && !existsSync(join(worktreeRoot, "packages", "backend", ".env.local"))) {
+    const rawMain = {
+      ...parseEnvFile(join(mainRoot, "packages", "backend", ".env.local")),
+      ...parseEnvFile(join(mainRoot, ".env.local")),
+    };
+    if (isDevConvexDeployment(rawMain.CONVEX_DEPLOYMENT)) {
+      for (const k of ["CONVEX_DEPLOYMENT", "CONVEX_URL", "VITE_CONVEX_URL", "CONVEX_SITE_URL"]) {
+        if (rawMain[k]) mainFallback[k] = rawMain[k];
+      }
+    }
+  }
   const merged = {
+    ...mainFallback,
     ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env")),
     ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env.local")),
     ...parseEnvFile(join(worktreeRoot, ".env")),
@@ -1218,21 +1250,44 @@ export async function ensureAutoSignedInSession(
     };
 
     const mintArgs = ["run", "auth:mintCanvasSession", JSON.stringify(fnArgs)];
+    const runMintWithBootstrap = async () => {
+      try {
+        return await runConvexCli(mintArgs);
+      } catch (err) {
+        const msg =
+          (err?.stderr && String(err.stderr).trim()) ||
+          (err?.stdout && String(err.stdout).trim()) ||
+          (err instanceof Error ? err.message : String(err));
+        // Only auto-set DISPOSABL_ENV=development when genuinely unset — never overwrite
+        // an explicitly configured mode such as `staging` or `production`.
+        if (/DISPOSABL_ENV is unset/i.test(msg)) {
+          await runConvexCli(["env", "set", "DISPOSABL_ENV", "development"]);
+          return await runConvexCli(mintArgs);
+        }
+        throw err;
+      }
+    };
     try {
       let stdout = "";
       let stderr = "";
       try {
-        ({ stdout, stderr } = await runConvexCli(mintArgs));
+        ({ stdout, stderr } = await runMintWithBootstrap());
       } catch (firstErr) {
         const firstMsg =
           (firstErr?.stderr && String(firstErr.stderr).trim()) ||
           (firstErr?.stdout && String(firstErr.stdout).trim()) ||
           (firstErr instanceof Error ? firstErr.message : String(firstErr));
-        // Only auto-set DISPOSABL_ENV=development when genuinely unset — never overwrite
-        // an explicitly configured mode such as `staging` or `production`.
-        if (/DISPOSABL_ENV is unset/i.test(firstMsg)) {
-          await runConvexCli(["env", "set", "DISPOSABL_ENV", "development"]);
-          ({ stdout, stderr } = await runConvexCli(mintArgs));
+        if (
+          /Could not find function for ['"]?auth:mintCanvasSession['"]?/i.test(firstMsg) &&
+          existsSync(join(backendDir, "convex", "auth.ts")) &&
+          /\bmintCanvasSession\b/.test(readFileSync(join(backendDir, "convex", "auth.ts"), "utf8"))
+        ) {
+          // Dev backend may still be finishing its initial `convex dev` push — retry once.
+          const delayMs = Number.isFinite(Number(opts.retryDelayMs))
+            ? Number(opts.retryDelayMs)
+            : 2000;
+          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+          ({ stdout, stderr } = await runMintWithBootstrap());
         } else {
           throw firstErr;
         }

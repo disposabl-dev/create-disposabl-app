@@ -393,7 +393,7 @@ export function saveSignedInSession(paths, storageState, meta = null) {
 }
 
 export function clearSignedInSession(paths) {
-  if (!existsSync(paths.sessionPath)) return;
+  if (!existsSync(resolve(paths.sessionPath, ".."))) return;
   withFileLock(`${paths.sessionPath}.lock`, () => {
     rmSync(paths.sessionPath, { force: true });
   });

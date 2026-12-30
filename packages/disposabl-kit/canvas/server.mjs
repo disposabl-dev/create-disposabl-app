@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildLiveSnapshot,
-  captureSessionLogin,
   createWarmCaptureRuntime,
   ensureAutoSignedInSession,
   loadWorktreeDevEnv,
@@ -737,29 +736,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/session/login" && method === "POST") {
         const body = await readJsonBody(req);
-        const loginPath = typeof body.loginPath === "string" ? body.loginPath : "/sign-in";
-        if (!/^\/(?!\/)/.test(loginPath)) {
+        if (
+          body.loginPath !== undefined &&
+          (typeof body.loginPath !== "string" || !/^\/(?!\/)/.test(body.loginPath))
+        ) {
           return sendJson(res, 400, {
             error: "Invalid loginPath; expected a relative path starting with /.",
-          });
-        }
-        if (body.mode === "browser") {
-          const snap = await captureSessionLogin(paths, {
-            devPort: opts.devPort,
-            devUrl: opts.devUrl,
-            warmRuntime,
-            loginPath,
-            signal: shutdownController.signal,
-          });
-          return sendJson(res, 200, {
-            ok: true,
-            method: "browser",
-            session: {
-              id: SIGNED_IN_SESSION_ID,
-              hasSession: snap.hasSession,
-              email: snap.meta?.email ?? null,
-              fingerprint: snap.fingerprint,
-            },
           });
         }
         const auto = await ensureAutoSignedInSession(
@@ -773,7 +755,6 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             ok: false,
             error: auto.reason,
             code: auto.code,
-            canManualLogin: auto.code !== "non-dev",
           });
         }
         return sendJson(res, 200, {
