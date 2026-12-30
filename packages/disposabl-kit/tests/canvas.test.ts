@@ -917,17 +917,26 @@ describe("@disposabl/kit slim canvas", () => {
             ),
           ).toBe(true);
 
-          // preserveSession skips /api/load when /health reports slot is already ready on tunnelPort
+          // preserveSession skips /api/load when /health reports slot is already ready on tunnelPort,
+          // while still applying the requested theme so theme switches never capture under the wrong appearance.
           const loadsBeforePreserve = seenReqs.filter((r) => r.path === "/api/load").length;
           const preserved = await remoteMgr.interactRemote({
             slotId: "and-pixel-10",
-            theme: "dark",
+            theme: "light",
             appName: "SecApp",
             preserveSession: true,
             steps: [{ action: "tap", x: 100, y: 200 }],
           });
           expect(preserved.png.toString("utf8")).toBe("fake-png-bytes");
           expect(seenReqs.filter((r) => r.path === "/api/load").length).toBe(loadsBeforePreserve);
+          expect(
+            seenReqs.some(
+              (r) =>
+                r.path === "/api/sim" &&
+                JSON.stringify((r.body as Record<string, unknown>)?.args) ===
+                  JSON.stringify(["settings", "--theme", "light"]),
+            ),
+          ).toBe(true);
 
           // Failed mobile step records ok:false, stops subsequent steps, and still captures frame & errors
           const softFail = await remoteMgr.interactRemote({

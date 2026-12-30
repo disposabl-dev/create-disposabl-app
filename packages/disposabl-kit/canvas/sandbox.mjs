@@ -449,12 +449,7 @@ export function createSandboxManager(callbacks = {}) {
       balanceCache = null;
       return getStatus();
     }
-    if (
-      !force &&
-      balanceCache &&
-      Date.now() - balanceCache.checkedAt < 15_000 &&
-      !balanceCache.error
-    ) {
+    if (!force && balanceCache && Date.now() - balanceCache.checkedAt < 15_000) {
       return getStatus();
     }
     if (!force && inFlightBalance) {
@@ -880,7 +875,7 @@ export function createSandboxManager(callbacks = {}) {
     if (posture && (!alreadyLoaded || slotPosture !== posture)) {
       await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
     }
-    if (theme && !alreadyLoaded) {
+    if (theme) {
       await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
     }
     const stepResults = [];

@@ -1956,7 +1956,7 @@ async function runLocalCanvasServiceInteract({
   if (posture && (!alreadyLoaded || slotPosture !== posture)) {
     await postLocal("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
   }
-  if (theme && !alreadyLoaded) {
+  if (theme) {
     await postLocal("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
   }
   const stepResults = [];

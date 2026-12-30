@@ -279,6 +279,7 @@ function CanvasApp() {
     sessionId: number;
     screenId: string;
     target: string;
+    theme: Theme;
     orientation: string;
     kind: "iframe" | "mobile-remote";
     url: string | null;
@@ -286,9 +287,8 @@ function CanvasApp() {
     height: number;
     devicePtW?: number;
     devicePtH?: number;
-    baselineFrameFile?: string | null;
     overrideFrameFile?: string | null;
-    runtimeError?: string | null;
+    overrideRuntimeError?: string | null;
   } | null>(null);
   const liveSessionSeqRef = useRef(0);
   const [mobileInputText, setMobileInputText] = useState("");
@@ -435,6 +435,7 @@ function CanvasApp() {
             sessionId: nextSessionId,
             screenId: screen.id,
             target: tgt,
+            theme,
             orientation: orient,
             kind: "mobile-remote",
             url: null,
@@ -458,9 +459,8 @@ function CanvasApp() {
                   : tgt === "android"
                     ? 808
                     : 874),
-            baselineFrameFile: frame?.frameFile ?? null,
             overrideFrameFile: null,
-            runtimeError: frame?.runtimeError ?? null,
+            overrideRuntimeError: null,
           });
           return true;
         }
@@ -478,6 +478,7 @@ function CanvasApp() {
           sessionId: nextSessionId,
           screenId: screen.id,
           target: tgt,
+          theme,
           orientation: orient,
           kind: "iframe",
           url: liveUrl,
@@ -490,7 +491,7 @@ function CanvasApp() {
         return false;
       }
     },
-    [target, orientation, showToast],
+    [target, theme, orientation, showToast],
   );
 
   const loadState = useCallback(async () => {
@@ -643,10 +644,8 @@ function CanvasApp() {
       if (mobileBusy || !liveCard || liveCard.kind !== "mobile-remote") return;
       const reqSessionId = liveCard.sessionId;
       const reqTarget = liveCard.target;
+      const reqTheme = liveCard.theme;
       const reqOrientation = liveCard.orientation;
-      const curScreen = data?.snapshot.screens.find((s) => s.id === liveCard.screenId);
-      const curVk = variantKey(reqTarget, theme, reqOrientation, "signed-out");
-      const baselineBefore = curScreen?.variants[curVk]?.frameFile ?? null;
       setMobileBusy(true);
       try {
         const res = await api<{
@@ -662,7 +661,7 @@ function CanvasApp() {
           method: "POST",
           body: JSON.stringify({
             target: reqTarget,
-            theme,
+            theme: reqTheme,
             orientation: reqOrientation,
             sessionId: "signed-out",
             preserveSession: true,
@@ -674,34 +673,41 @@ function CanvasApp() {
           prev.kind === "mobile-remote" &&
           prev.sessionId === reqSessionId &&
           prev.target === reqTarget &&
+          prev.theme === reqTheme &&
           prev.orientation === reqOrientation
             ? {
                 ...prev,
-                baselineFrameFile: baselineBefore,
                 overrideFrameFile: res.frameFile ?? prev.overrideFrameFile,
+                overrideRuntimeError: res.runtimeError ?? null,
                 width: res.viewportWidth || prev.width,
                 height: res.viewportHeight || prev.height,
                 devicePtW: res.devicePtW || prev.devicePtW,
                 devicePtH: res.devicePtH || prev.devicePtH,
-                runtimeError: res.runtimeError ?? null,
               }
             : prev,
         );
-        await loadState();
+        const refreshed = await loadState();
+        if (refreshed) {
+          setLiveCard((prev) =>
+            prev && prev.kind === "mobile-remote" && prev.sessionId === reqSessionId
+              ? { ...prev, overrideFrameFile: null, overrideRuntimeError: null }
+              : prev,
+          );
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Mobile simulator interaction failed");
       } finally {
         setMobileBusy(false);
       }
     },
-    [mobileBusy, liveCard, data, theme, loadState, showToast],
+    [mobileBusy, liveCard, loadState, showToast],
   );
 
-  // Exit live card whenever target, orientation, or theme changes so live coordinates/posture never go stale
+  // Exit live card whenever target, theme, or orientation changes so live coordinates/posture/theme never go stale
   useEffect(() => {
     setLiveCard((prev) => {
       if (!prev) return prev;
-      if (prev.target !== target || prev.orientation !== orientation) {
+      if (prev.target !== target || prev.theme !== theme || prev.orientation !== orientation) {
         liveSessionSeqRef.current += 1;
         mobilePointerRef.current = null;
         void api("/api/live", { method: "POST", body: JSON.stringify({ active: false }) }).catch(
@@ -711,7 +717,7 @@ function CanvasApp() {
       }
       return prev;
     });
-  }, [target, orientation]);
+  }, [target, theme, orientation]);
 
   const activeTargetInfo = useMemo(
     () => data?.snapshot.targets.find((t) => t.id === target) ?? data?.snapshot.targets[0] ?? null,
@@ -1285,7 +1291,7 @@ function CanvasApp() {
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-background text-foreground select-none">
       {/* Top Floating Islands */}
-      <header className="pointer-events-none fixed inset-x-4 top-3 z-40 flex items-center justify-between gap-2">
+      <header className="pointer-events-none fixed inset-x-4 top-3 z-40 flex flex-wrap items-center justify-between gap-2">
         {/* Left Island: App Brand + Branch + Sandbox Status */}
         <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-border bg-card/90 px-3 py-1.5 shadow-md backdrop-blur-md">
           <a
@@ -1370,8 +1376,8 @@ function CanvasApp() {
         </div>
 
         {/* Center Island: Platforms, Theme, Orientation, Session */}
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
-          <div className="flex items-center gap-0.5">
+        <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
+          <div className="flex flex-wrap items-center gap-0.5">
             {(data?.snapshot.targets ?? []).map((t) => {
               const active = t.id === target;
               const isNative = t.engine === "peach";
@@ -1590,20 +1596,13 @@ function CanvasApp() {
             const isExpanded = canExpand && Boolean(expandedScreens[screen.id]);
             const h = isLive && liveCard ? liveCard.height : isExpanded ? fullH : viewportH;
             const hovered = hoverNode?.screenId === screen.id ? hoverNode.node : null;
-            const cacheAdvanced = Boolean(
-              isMobileRemoteLive &&
-              frame?.frameFile &&
-              frame.frameFile !== liveCard?.baselineFrameFile,
-            );
             const activeRuntimeError =
-              (isMobileRemoteLive && !cacheAdvanced
-                ? (liveCard?.runtimeError ?? frame?.runtimeError)
+              (isMobileRemoteLive
+                ? (liveCard?.overrideRuntimeError ?? frame?.runtimeError)
                 : frame?.runtimeError) || null;
             const activeFrameFile =
               (isMobileRemoteLive
-                ? cacheAdvanced
-                  ? frame?.frameFile
-                  : (liveCard?.overrideFrameFile ?? frame?.frameFile)
+                ? (liveCard?.overrideFrameFile ?? frame?.frameFile)
                 : frame?.frameFile) || null;
 
             return (
