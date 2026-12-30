@@ -275,17 +275,18 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   };
   let resumeAfterLive = null;
   const setLiveLease = (active, targetId = null) => {
+    const prevLiveMobile = liveMobileTarget;
     if (active) {
       if (!liveLeaseRelease) liveLeaseRelease = warmRuntime.holdLease();
       liveMobileTarget =
         typeof targetId === "string" && TARGET_SPECS[targetId]?.engine === "peach" ? targetId : null;
+      if (prevLiveMobile && prevLiveMobile !== liveMobileTarget) resumeAfterLive?.();
     } else {
-      const hadLiveMobile = Boolean(liveMobileTarget);
       liveMobileTarget = null;
       const rel = liveLeaseRelease;
       liveLeaseRelease = null;
       rel?.();
-      if (hadLiveMobile) resumeAfterLive?.();
+      if (prevLiveMobile) resumeAfterLive?.();
     }
   };
 
@@ -362,16 +363,17 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     return snap;
   };
 
+  const isDeferredForLive = (item) =>
+    Boolean(item.background && liveMobileTarget && item.targets.includes(liveMobileTarget));
+
   const getSyncingTargets = () => {
     const set = new Set(activeSyncTargets);
     for (const q of syncQueue) {
+      if (isDeferredForLive(q)) continue;
       for (const t of q.targets) set.add(t);
     }
     return [...set];
   };
-
-  const isDeferredForLive = (item) =>
-    Boolean(item.background && liveMobileTarget && item.targets.includes(liveMobileTarget));
 
   const drainSyncQueue = () => {
     if (activeSyncPromise || closed || syncQueue.length === 0) return;
@@ -439,6 +441,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         const firstBg = syncQueue.findIndex((q) => q.background);
         if (firstBg >= 0) syncQueue.splice(firstBg, 0, existing);
         else syncQueue.push(existing);
+        drainSyncQueue();
       }
       return existing.promise;
     }

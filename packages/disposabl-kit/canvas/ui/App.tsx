@@ -691,10 +691,8 @@ function CanvasApp() {
               showToast(
                 navErr instanceof Error ? navErr.message : `Failed opening ${screen.route}`,
               );
-              if (screen.route !== "/") {
-                exitLiveCard();
-                return false;
-              }
+              exitLiveCard();
+              return false;
             }
           } finally {
             if (liveSessionSeqRef.current === nextSessionId) setMobileBusy(false);
@@ -760,9 +758,9 @@ function CanvasApp() {
         for (const ev of events) {
           lastViewSeqRef.current = Math.max(lastViewSeqRef.current, ev.seq);
           if (ev.target) {
+            if (ev.target !== nextTarget && !ev.orientation) nextOrient = null;
             nextTarget = ev.target;
             targetChanged = true;
-            if (!ev.orientation) nextOrient = null;
           }
           if (ev.theme) {
             nextTheme = ev.theme;
@@ -1050,6 +1048,7 @@ function CanvasApp() {
     const syncingSet = new Set(data.syncingTargets ?? []);
     for (const sec of boardSections) {
       if (sec.targetInfo.locked) continue;
+      if (liveCard?.target === sec.targetInfo.id) continue;
       if (syncingSet.has(sec.targetInfo.id)) continue;
       const activeSession = data.snapshot.sessions.find((s) => s.id === sec.sessionId);
       if (activeSession && !activeSession.hasSession) continue;
@@ -1068,7 +1067,7 @@ function CanvasApp() {
         });
       }
     }
-  }, [data, boardSections, triggerSync]);
+  }, [data, boardSections, liveCard?.target, triggerSync]);
 
   // Preload DOM nodes for inspect mode across all visible sections
   useEffect(() => {
@@ -1091,6 +1090,24 @@ function CanvasApp() {
       }
     }
   }, [tool, data, boardSections, nodesCache]);
+
+  // Clear uncaptured pointer drags/touches if released over a floating overlay or outside <main>
+  useEffect(() => {
+    const onGlobalPointerEnd = (e: PointerEvent) => {
+      if (!pointersRef.current.has(e.pointerId)) return;
+      pointersRef.current.delete(e.pointerId);
+      if (pointersRef.current.size < 2) pinchRef.current = null;
+      if (pointersRef.current.size === 0 || dragRef.current?.pointerId === e.pointerId) {
+        dragRef.current = null;
+      }
+    };
+    window.addEventListener("pointerup", onGlobalPointerEnd);
+    window.addEventListener("pointercancel", onGlobalPointerEnd);
+    return () => {
+      window.removeEventListener("pointerup", onGlobalPointerEnd);
+      window.removeEventListener("pointercancel", onGlobalPointerEnd);
+    };
+  }, []);
 
   // Native non-passive wheel & Safari gesture handlers for smooth cursor-anchored zoom and pan
   useEffect(() => {
@@ -2167,6 +2184,11 @@ function CanvasApp() {
             return;
           }
           if (pointersRef.current.size === 1 && dragRef.current) {
+            if (e.pointerType === "mouse" && (e.buttons & 1) === 0) {
+              pointersRef.current.delete(e.pointerId);
+              dragRef.current = null;
+              return;
+            }
             const dx = e.clientX - dragRef.current.sx;
             const dy = e.clientY - dragRef.current.sy;
             if (!dragRef.current.captured) {

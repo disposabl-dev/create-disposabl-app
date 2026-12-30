@@ -1211,7 +1211,7 @@ async function captureLocalPeachBatch(
           await navigateLocalPeachRoute(cleanRoute);
           navigatedAway = true;
         } catch (err) {
-          if (cleanRoute !== "/") {
+          if (cleanRoute !== "/" || navigatedAway) {
             warnings.push(
               `Mobile capture failed for ${cleanRoute} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
             );
