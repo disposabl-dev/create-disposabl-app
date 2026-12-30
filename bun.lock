@@ -5,6 +5,7 @@
     "": {
       "name": "disposabl-starter",
       "devDependencies": {
+        "@disposabl/cli": "^7.34.3",
         "@disposabl/kit": "workspace:*",
         "convex": "^1.52.0",
         "turbo": "2.11.17",
@@ -45,7 +46,7 @@
       },
     },
     "packages/cli": {
-      "name": "@disposabl/cli",
+      "name": "disposabl-starter-cli",
       "version": "0.1.0",
       "bin": {
         "disposabl-starter": "./index.mjs",
@@ -117,7 +118,7 @@
 
     "@convex-dev/static-hosting": ["@convex-dev/static-hosting@0.2.2", "", { "peerDependencies": { "convex": "^1.37.0", "react": "^18.3.1 || ^19.0.0" }, "bin": { "static-hosting": "dist/cli/index.js" } }, "sha512-lLg3RIlRN3JazGrQPhGUJZm1zD986JKunnM7XFZsGcZfULN8CFByXaHzphPq7WRq3BBo8IbOxum9RhrsVrwpAA=="],
 
-    "@disposabl/cli": ["@disposabl/cli@workspace:packages/cli"],
+    "@disposabl/cli": ["@disposabl/cli@7.34.3", "", { "bin": { "disposabl": "index.mjs" } }, "sha512-zfjT5SQcgBx2Pnmo5F7WfACkNrIM6V1y/A04PQDZA+r1E6lF1UnV+GOSrmV9PYKq5SUCm0VbUm99U0cC2dL9Mg=="],
 
     "@disposabl/kit": ["@disposabl/kit@workspace:packages/disposabl-kit"],
 
@@ -394,6 +395,8 @@
     "deep-is": ["deep-is@0.1.4", "", {}, "sha512-oIPzksmTg4/MriiaYGO+okXDT7ztn/w3Eptv/+gSIdMdKsJo0u4CfYNFJPy+4SKMuCqGw2wxnA+URMg3t8a/bQ=="],
 
     "detect-libc": ["detect-libc@2.1.2", "", {}, "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="],
+
+    "disposabl-starter-cli": ["disposabl-starter-cli@workspace:packages/cli"],
 
     "ecdsa-sig-formatter": ["ecdsa-sig-formatter@1.0.11", "", { "dependencies": { "safe-buffer": "^5.0.1" } }, "sha512-nagl3RYrbNv6kQkeJIpt6NJZy8twLB/2vtz6yN9Z4vRKHN4/QZJIEbqohALSgwKdnksuY3k5Addp5lg8sVoVcQ=="],
 

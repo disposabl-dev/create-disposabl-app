@@ -7,7 +7,7 @@
   },
   "cli": {
     "name": "Disposabl",
-    "packageName": "@disposabl/cli",
+    "packageName": "disposabl-starter-cli",
     "bin": "disposabl-starter",
     "scheme": "disposabl-starter",
     "private": true

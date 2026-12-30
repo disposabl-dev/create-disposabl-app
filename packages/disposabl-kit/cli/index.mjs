@@ -28,7 +28,7 @@ export async function runCliMain(entryUrl, options = {}) {
     argv = options.argv ?? process.argv.slice(2);
   try {
     const flags = extractGlobalFlags(argv);
-    if (!flags.version && !flags.help && flags.rest[0] !== "update" && flags.rest[0] !== "help") {
+    if (flags.rest[0] !== "update") {
       const u = await maybeSelfUpdate({
         pkg,
         pkgDir,
@@ -36,6 +36,7 @@ export async function runCliMain(entryUrl, options = {}) {
         bin: manifest.bin,
         argv,
         flags,
+        cacheOnly: Boolean(flags.version || flags.help || flags.rest[0] === "help"),
       });
       if (u.updated) process.exit(u.exitCode ?? 0);
     }

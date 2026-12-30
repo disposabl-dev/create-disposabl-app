@@ -466,7 +466,8 @@ export async function runCli({
     };
     if (showHelp) return console.log(`Usage: ${m.bin} ${first}\n\n${desc[first]}`);
     if (tail.length) throw new Error(`Unexpected argument "${tail[0]}".`);
-    if (first === "update") return output(await runExplicitUpdate({ pkg, pkgDir, entryPath, env }));
+    if (first === "update")
+      return output(await runExplicitUpdate({ pkg, pkgDir, entryPath, bin: m.bin, env }));
     const origin = getOrigin(),
       authOpts = getAuthOpts(origin);
     if (first === "logout") return output(await logout(origin, authOpts));

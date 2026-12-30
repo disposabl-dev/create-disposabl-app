@@ -258,6 +258,54 @@ try {
   config.name = appName
   config.id = explicitId || defaultPackageId(slug)
   config.scheme = /^[a-z]/.test(slug) ? slug : `a${slug}`
+  const RESERVED_CLI_BINS = new Set([
+    'disposabl',
+    'disposabl-kit',
+    'convex',
+    'turbo',
+    'one',
+    'peach',
+    'e2e',
+    'bun',
+    'bunx',
+    'node',
+    'npm',
+    'npx',
+    'pnpm',
+    'yarn',
+    'git',
+    'eslint',
+    'prettier',
+    'oxlint',
+    'oxfmt',
+    'tsc',
+    'tsgo',
+    'vite',
+  ])
+  const cliPkgName = `${config.scheme}-cli`,
+    cliBin = RESERVED_CLI_BINS.has(config.scheme) ? `${config.scheme}-app` : config.scheme
+  const cliPkgPath = resolve(target, 'packages/cli/package.json')
+  if (existsSync(cliPkgPath)) {
+    const cliPkg = JSON.parse(readFileSync(cliPkgPath, 'utf8'))
+    cliPkg.name = cliPkgName
+    cliPkg.bin = { [cliBin]: './index.mjs' }
+    writeFileSync(cliPkgPath, JSON.stringify(cliPkg, null, 2) + '\n')
+  }
+  const platformsSpecPath = resolve(target, 'packages/backend/platforms.generated.json')
+  if (existsSync(platformsSpecPath)) {
+    const spec = JSON.parse(readFileSync(platformsSpecPath, 'utf8'))
+    if (spec.app && typeof spec.app === 'object') {
+      spec.app.name = appName
+      spec.app.scheme = config.scheme
+    }
+    if (spec.cli && typeof spec.cli === 'object') {
+      spec.cli.name = appName
+      spec.cli.packageName = cliPkgName
+      spec.cli.bin = cliBin
+      spec.cli.scheme = config.scheme
+    }
+    writeFileSync(platformsSpecPath, JSON.stringify(spec, null, 2) + '\n')
+  }
   if (platforms) config.platforms = [...new Set(['web', ...platforms])]
   if (features) config.features = features
   const targetNames = { ios: 'iOS', android: 'Android', macos: 'macOS', web: 'the web' }
