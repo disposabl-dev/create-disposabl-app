@@ -501,13 +501,46 @@ describe("@disposabl/kit slim canvas", () => {
       expect(scopedPlan.screens[0].id).not.toBe(scopedPlan.screens[1].id);
       expect(scopedPlan.jobs).toHaveLength(2);
 
-      // Scoped mobile plan anchors peach jobs to root "/" so buildLiveSnapshot finds cached frames
+      // Scoped mobile plan preserves requested routes (multi-screen mobile support)
       const scopedMobilePlan = buildSyncPlan(dir, {
         routes: ["/pricing"],
         targets: ["ios"],
         themes: ["dark"],
       });
-      expect(scopedMobilePlan.jobs.every((j) => j.route === "/")).toBe(true);
+      expect(scopedMobilePlan.jobs.map((j) => j.route)).toEqual(["/pricing"]);
+
+      // Unscoped mobile plan includes all native routes, excludes nested web-only routes,
+      // and preserves file-based .web.tsx restrictions even when routes.d.ts lists the route
+      writeFileSync(join(dir, "routes", "pricing.tsx"), "export default () => null;");
+      writeFileSync(join(dir, "routes", "marketing.web.tsx"), "export default () => null;");
+      writeFileSync(
+        join(dir, "routes.d.ts"),
+        `declare module 'one' {\n  export namespace OneRouter {\n    export interface __routes {\n      StaticRoutes:\n        | \`/\`\n        | \`/pricing\`\n        | \`/marketing\`\n        | \`/legal/privacy\`\n        | \`/docs/getting-started\`\n        | \`/blog/launch\`\n    }\n  }\n}\n`,
+      );
+      try {
+        const multiMobilePlan = buildSyncPlan(dir, {
+          targets: ["ios", "web-desktop"],
+          themes: ["dark"],
+        });
+        const iosRoutes = multiMobilePlan.jobs
+          .filter((j) => j.target === "ios")
+          .map((j) => j.route);
+        const webRoutes = multiMobilePlan.jobs
+          .filter((j) => j.target === "web-desktop")
+          .map((j) => j.route);
+        expect(iosRoutes).toContain("/");
+        expect(iosRoutes).toContain("/pricing");
+        expect(iosRoutes).not.toContain("/marketing");
+        expect(iosRoutes).not.toContain("/legal/privacy");
+        expect(iosRoutes).not.toContain("/docs/getting-started");
+        expect(iosRoutes).not.toContain("/blog/launch");
+        expect(webRoutes).toContain("/marketing");
+        expect(webRoutes).toContain("/legal/privacy");
+      } finally {
+        rmSync(join(dir, "routes", "pricing.tsx"), { force: true });
+        rmSync(join(dir, "routes", "marketing.web.tsx"), { force: true });
+        rmSync(join(dir, "routes.d.ts"), { force: true });
+      }
 
       // Saved extraRoutes stay included in unscoped refreshes
       const unscopedWithExtra = buildSyncPlan(dir, {
@@ -535,6 +568,11 @@ describe("@disposabl/kit slim canvas", () => {
         "posture",
         "open",
       ]);
+      expect(mapMobileSimStep({ action: "goto", route: "/rooms?code=ABC" })).toEqual([
+        "canvas-route",
+        "/rooms?code=ABC",
+      ]);
+      expect(() => mapMobileSimStep({ action: "goto", route: "//evil.example" })).toThrow();
       expect(() => mapMobileSimStep({ action: "orientation", orientation: "landscape" })).toThrow();
       expect(() => mapMobileSimStep({ action: "shell", cmd: "id" })).toThrow();
       expect(() => validateWebInteractSteps([{ action: "eval", code: "1" }])).toThrow();
@@ -622,7 +660,7 @@ describe("@disposabl/kit slim canvas", () => {
             })
           ).status,
         ).toBe(400);
-        // Reject malformed non-array steps and unsupported non-root mobile routes
+        // Reject malformed non-array steps and invalid mobile routes
         expect(
           (
             await fetch(`${ctlSrv.url}/api/interact`, {
@@ -637,7 +675,7 @@ describe("@disposabl/kit slim canvas", () => {
             await fetch(`${ctlSrv.url}/api/interact`, {
               method: "POST",
               headers: authHdr,
-              body: JSON.stringify({ target: "ios", route: "/pricing", steps: [] }),
+              body: JSON.stringify({ target: "ios", route: "//evil.example", steps: [] }),
             })
           ).status,
         ).toBe(400);
@@ -712,6 +750,23 @@ describe("@disposabl/kit slim canvas", () => {
           target: null,
           theme: "dark",
         });
+
+        const viewAllRes = await fetch(`${ctlSrv.url}/api/view`, {
+          method: "POST",
+          headers: authHdr,
+          body: JSON.stringify({ target: "all" }),
+        });
+        expect(viewAllRes.status).toBe(200);
+        const viewAllData = await viewAllRes.json();
+        expect(viewAllData.view.seq).toBe(3);
+        expect(viewAllData.view.target).toBe("all");
+        const stateWithTheme = await (
+          await fetch(`${ctlSrv.url}/api/state?theme=light`, { headers: authHdr })
+        ).json();
+        expect(Array.isArray(stateWithTheme.syncingTargets)).toBe(true);
+        // GET /api/state must stay read-only and never kick off background syncs
+        expect(stateWithTheme.syncing).toBe(false);
+        expect(stateWithTheme.syncingTargets).toEqual([]);
         expect(
           stateAfterBad.snapshot.screens.some(
             (s: { route: string }) => s.route === "/should-not-persist",
@@ -974,6 +1029,8 @@ describe("@disposabl/kit slim canvas", () => {
               throw new Error(`unexpected ${p}`);
             },
           });
+          writeFileSync(join(dir, "routes", "rooms.tsx"), "export default () => null;");
+          const reqCountBeforeSync = seenReqs.length;
           try {
             const synced = await runCanvasSync(paths, {
               targets: ["android"],
@@ -985,11 +1042,37 @@ describe("@disposabl/kit slim canvas", () => {
               sandboxManager: passiveMgr,
             });
             expect(passiveMgr.getStatus().connected).toBe(true);
-            expect(synced.screens[0].variants["android:dark:portrait"]?.framePath).toBeTruthy();
+            // Multi-screen mobile capture renders ALL native screens, loading the simulator ONCE
+            const syncedRoutes = synced.screens
+              .filter((s) => Boolean(s.variants["android:dark:portrait"]?.framePath))
+              .map((s) => s.route);
+            expect(syncedRoutes).toContain("/");
+            expect(syncedRoutes).toContain("/rooms");
+            const syncReqs = seenReqs.slice(reqCountBeforeSync);
+            const loadCallsForSync = syncReqs.filter(
+              (r) =>
+                r.path === "/api/load" &&
+                Array.isArray((r.body as Record<string, unknown>)?.slots) &&
+                ((r.body as Record<string, unknown>).slots as string[]).includes("and-pixel-10"),
+            );
+            const routeCallsForSync = syncReqs.filter(
+              (r) =>
+                r.path === "/api/sim" &&
+                Array.isArray((r.body as Record<string, unknown>)?.args) &&
+                ((r.body as Record<string, unknown>).args as string[])[0] === "canvas-route",
+            );
+            expect(
+              routeCallsForSync.some(
+                (r) => ((r.body as Record<string, unknown>).args as string[])[1] === "/rooms",
+              ),
+            ).toBe(true);
+            // Cold load happens only once for the slot; second screen reuses session via canvas-route
+            expect(loadCallsForSync).toHaveLength(1);
             // Portrait-only phone simulators never queue landscape jobs or spam capture warnings
             expect(synced.screens[0].variants["android:dark:landscape"]).toBeUndefined();
             expect(synced.warnings).toEqual([]);
           } finally {
+            rmSync(join(dir, "routes", "rooms.tsx"), { force: true });
             passiveMgr.disconnect();
             expect(passiveMgr.getBrowserUrl()).toBeNull();
             writeFileSync(

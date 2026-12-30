@@ -264,6 +264,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const warmRuntime = createWarmCaptureRuntime();
   let sandboxLeaseRelease = null;
   let liveLeaseRelease = null;
+  let liveMobileTarget = null;
   const releaseSandboxLease = () => {
     const rel = sandboxLeaseRelease;
     sandboxLeaseRelease = null;
@@ -272,13 +273,20 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const holdSandboxLease = () => {
     if (!sandboxLeaseRelease) sandboxLeaseRelease = warmRuntime.holdLease();
   };
-  const setLiveLease = (active) => {
+  let resumeAfterLive = null;
+  const setLiveLease = (active, targetId = null) => {
+    const prevLiveMobile = liveMobileTarget;
     if (active) {
       if (!liveLeaseRelease) liveLeaseRelease = warmRuntime.holdLease();
+      liveMobileTarget =
+        typeof targetId === "string" && TARGET_SPECS[targetId]?.engine === "peach" ? targetId : null;
+      if (prevLiveMobile && prevLiveMobile !== liveMobileTarget) resumeAfterLive?.();
     } else {
+      liveMobileTarget = null;
       const rel = liveLeaseRelease;
       liveLeaseRelease = null;
       rel?.();
+      if (prevLiveMobile) resumeAfterLive?.();
     }
   };
 
@@ -302,6 +310,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   let syncing = false;
   let syncError = null;
   let activeSyncPromise = null;
+  let activeSyncTargets = [];
   const syncQueue = [];
   let lastSnapshot = null;
   let lastSyncedAt = null;
@@ -354,11 +363,26 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     return snap;
   };
 
+  const isDeferredForLive = (item) =>
+    Boolean(item.background && liveMobileTarget && item.targets.includes(liveMobileTarget));
+
+  const getSyncingTargets = () => {
+    const set = new Set(activeSyncTargets);
+    for (const q of syncQueue) {
+      if (isDeferredForLive(q)) continue;
+      for (const t of q.targets) set.add(t);
+    }
+    return [...set];
+  };
+
   const drainSyncQueue = () => {
     if (activeSyncPromise || closed || syncQueue.length === 0) return;
-    const item = syncQueue.shift();
+    const nextIdx = syncQueue.findIndex((q) => !isDeferredForLive(q));
+    if (nextIdx < 0) return;
+    const [item] = syncQueue.splice(nextIdx, 1);
     syncing = true;
     syncError = null;
+    activeSyncTargets = item.targets;
     activeSyncPromise = (async () => {
       try {
         const snap = await runCanvasSync(paths, {
@@ -381,25 +405,48 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       } finally {
         if (!closed && sandboxManager.getStatus().connected) holdSandboxLease();
         activeSyncPromise = null;
-        if (syncQueue.length === 0 || closed) syncing = false;
+        activeSyncTargets = [];
+        if (syncQueue.length === 0 || closed || syncQueue.every((q) => isDeferredForLive(q))) {
+          syncing = false;
+        }
         drainSyncQueue();
       }
     })();
   };
+  resumeAfterLive = () => drainSyncQueue();
 
   const triggerSync = (syncOpts = {}) => {
     if (closed) return Promise.resolve(currentSnapshot());
+    const background = Boolean(syncOpts.background);
+    const { background: _bg, ...cleanOpts } = syncOpts;
+    const targets =
+      Array.isArray(cleanOpts.targets) && cleanOpts.targets.length
+        ? cleanOpts.targets
+        : currentSnapshot().targets.map((t) => t.id);
     const key = JSON.stringify({
-      fresh: Boolean(syncOpts.fresh),
-      routes: syncOpts.routes ?? null,
-      targets: syncOpts.targets ?? null,
-      themes: syncOpts.themes ?? null,
-      orientations: syncOpts.orientations ?? null,
-      sessionId: syncOpts.sessionId ?? null,
+      fresh: Boolean(cleanOpts.fresh),
+      routes: cleanOpts.routes ?? null,
+      targets: cleanOpts.targets ?? null,
+      themes: cleanOpts.themes ?? null,
+      orientations: cleanOpts.orientations ?? null,
+      sessionId: cleanOpts.sessionId ?? null,
     });
-    const existing = syncQueue.find((q) => q.key === key);
-    if (existing) return existing.promise;
-    if (syncQueue.length >= 8) {
+    const existingIdx = syncQueue.findIndex((q) => q.key === key);
+    if (existingIdx >= 0) {
+      const existing = syncQueue[existingIdx];
+      // Promote a background item ahead of other background items when requested directly
+      if (!background && existing.background) {
+        existing.background = false;
+        syncQueue.splice(existingIdx, 1);
+        const firstBg = syncQueue.findIndex((q) => q.background);
+        if (firstBg >= 0) syncQueue.splice(firstBg, 0, existing);
+        else syncQueue.push(existing);
+        drainSyncQueue();
+      }
+      return existing.promise;
+    }
+    const foregroundCount = syncQueue.filter((q) => !q.background).length;
+    if (!background && foregroundCount >= 8) {
       return Promise.reject(new HttpError(429, "Sync queue is full; try again shortly."));
     }
     let resolveFn;
@@ -408,7 +455,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       resolveFn = resolve;
       rejectFn = reject;
     });
-    syncQueue.push({ key, syncOpts, promise, resolve: resolveFn, reject: rejectFn });
+    const entry = { key, syncOpts: cleanOpts, targets, background, promise, resolve: resolveFn, reject: rejectFn };
+    if (background) {
+      syncQueue.push(entry);
+    } else {
+      const firstBg = syncQueue.findIndex((q) => q.background);
+      if (firstBg >= 0) syncQueue.splice(firstBg, 0, entry);
+      else syncQueue.push(entry);
+    }
     drainSyncQueue();
     return promise;
   };
@@ -417,48 +471,57 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     theme = activeTheme,
     preferredTarget = null,
     preferredOrientation = null,
+    { fresh = false } = {},
   ) => {
     if (closed || !sandboxManager.getStatus().mobileUnlocked) return;
-    const snap = currentSnapshot();
-    const nativeTargets = snap.targets
-      .filter((t) => t.engine === "peach" && !t.locked)
+    const mobileTargets = currentSnapshot()
+      .targets.filter((t) => t.engine === "peach" && !t.locked)
       .map((t) => t.id);
-    if (!nativeTargets.length) return;
-    const ordered =
-      preferredTarget && nativeTargets.includes(preferredTarget)
-        ? [preferredTarget, ...nativeTargets.filter((id) => id !== preferredTarget)]
-        : nativeTargets;
-    // Capture the first orientation of the preferred target immediately so the clicked
-    // platform renders without waiting behind all other mobile slots, then prewarm the rest.
-    const primary = ordered[0];
-    const primarySpec = TARGET_SPECS[primary];
-    const firstOrient =
-      preferredOrientation && primarySpec?.orientations.includes(preferredOrientation)
-        ? preferredOrientation
-        : primarySpec?.orientations[0];
-    if (primary && firstOrient) {
+    if (mobileTargets.length === 0) return;
+
+    // Order primary single-posture devices (and any preferred target) first so
+    // iPhone & Android appear immediately, then foldable primary & extra postures.
+    const preferred =
+      preferredTarget && mobileTargets.includes(preferredTarget) ? preferredTarget : null;
+    const primaryOrder = [
+      ...(preferred ? [preferred] : []),
+      ...mobileTargets.filter((id) => id !== preferred && id !== "ios-duo"),
+      ...mobileTargets.filter((id) => id !== preferred && id === "ios-duo"),
+    ];
+    for (const id of primaryOrder) {
+      const spec = TARGET_SPECS[id];
+      if (!spec) continue;
+      const firstOrient =
+        id === preferred && preferredOrientation && spec.orientations.includes(preferredOrientation)
+          ? preferredOrientation
+          : spec.orientations[0];
       void triggerSync({
-        targets: [primary],
+        background: true,
+        fresh,
+        targets: [id],
         themes: [theme],
         orientations: [firstOrient],
         sessionId: DEFAULT_SESSION_ID,
       }).catch(() => {});
     }
-    const remainingOrients = (primarySpec?.orientations || []).filter((o) => o !== firstOrient);
-    if (primary && remainingOrients.length > 0) {
-      void triggerSync({
-        targets: [primary],
-        themes: [theme],
-        orientations: remainingOrients,
-        sessionId: DEFAULT_SESSION_ID,
-      }).catch(() => {});
-    }
-    for (const id of ordered.slice(1)) {
-      void triggerSync({
-        targets: [id],
-        themes: [theme],
-        sessionId: DEFAULT_SESSION_ID,
-      }).catch(() => {});
+    for (const id of primaryOrder) {
+      const spec = TARGET_SPECS[id];
+      if (!spec || spec.orientations.length <= 1) continue;
+      const firstOrient =
+        id === preferred && preferredOrientation && spec.orientations.includes(preferredOrientation)
+          ? preferredOrientation
+          : spec.orientations[0];
+      for (const orient of spec.orientations) {
+        if (orient === firstOrient) continue;
+        void triggerSync({
+          background: true,
+          fresh,
+          targets: [id],
+          themes: [theme],
+          orientations: [orient],
+          sessionId: DEFAULT_SESSION_ID,
+        }).catch(() => {});
+      }
     }
   };
 
@@ -502,14 +565,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         watchTimer = null;
         if (closed) return;
         const targets = ["web-desktop", "web-mobile"];
-        if (sandboxManager.getStatus().mobileUnlocked) {
-          for (const t of currentSnapshot().targets) {
-            if (t.engine === "peach" && !t.locked) targets.push(t.id);
-          }
-        }
         void triggerSync({ targets, themes: [activeTheme], sessionId: activeSessionId }).catch(
           () => {},
         );
+        if (sandboxManager.getStatus().mobileUnlocked) {
+          prewarmAllMobile(activeTheme, viewTargetContext);
+        }
       }, 450);
       watchTimer.unref();
     };
@@ -573,6 +634,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           viewEvents: viewLog,
           devUrl: getDevUrl(),
           syncing,
+          syncingTargets: getSyncingTargets(),
           syncError,
         });
       }
@@ -639,18 +701,38 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         if (body.sessionId === SIGNED_IN_SESSION_ID || body.sessionId === DEFAULT_SESSION_ID) {
           activeSessionId = body.sessionId;
         }
-        const snap = await triggerSync({
-          fresh: Boolean(body.fresh),
-          routes,
-          targets: Array.isArray(body.targets) ? body.targets : undefined,
-          themes: Array.isArray(body.themes)
-            ? body.themes
-            : requestedTheme
-              ? [requestedTheme]
-              : undefined,
-          orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
-          sessionId: activeSessionId,
-        });
+        const snap = body.all
+          ? await (async () => {
+              const webSnap = await triggerSync({
+                fresh: Boolean(body.fresh),
+                routes,
+                targets: ["web-desktop", "web-mobile"],
+                themes: Array.isArray(body.themes)
+                  ? body.themes
+                  : requestedTheme
+                    ? [requestedTheme]
+                    : [activeTheme],
+                sessionId: activeSessionId,
+              });
+              if (sandboxManager.getStatus().mobileUnlocked) {
+                prewarmAllMobile(requestedTheme || activeTheme, viewTargetContext, null, {
+                  fresh: Boolean(body.fresh),
+                });
+              }
+              return webSnap;
+            })()
+          : await triggerSync({
+              fresh: Boolean(body.fresh),
+              routes,
+              targets: Array.isArray(body.targets) ? body.targets : undefined,
+              themes: Array.isArray(body.themes)
+                ? body.themes
+                : requestedTheme
+                  ? [requestedTheme]
+                  : undefined,
+              orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
+              sessionId: activeSessionId,
+            });
         return sendJson(res, 200, {
           ok: true,
           snapshot: snap,
@@ -663,7 +745,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         let nextTarget = null;
         let effectiveTarget = viewTargetContext;
         if (body.target !== undefined) {
-          if (!TARGET_SPECS[body.target]) {
+          if (body.target !== "all" && !TARGET_SPECS[body.target]) {
             return sendJson(res, 400, { error: `Unknown target "${body.target}".` });
           }
           nextTarget = body.target;
@@ -685,7 +767,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             });
           }
           nextOrientation = body.orientation;
-        } else if (nextTarget && nextTarget !== viewTargetContext) {
+        } else if (nextTarget && nextTarget !== "all" && nextTarget !== viewTargetContext) {
           nextOrientation = TARGET_SPECS[nextTarget].orientations[0];
         }
         let nextSessionId = null;
@@ -742,6 +824,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         try {
           const result = await runCanvasInteract(paths, {
             route: body.route,
+            navigateRoute: Boolean(body.navigateRoute),
             target: body.target,
             theme: body.theme,
             orientation: body.orientation,
@@ -830,17 +913,18 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/dev-server/ensure" && method === "POST") {
         const body = await readJsonBody(req);
+        const targetId = typeof body.target === "string" ? body.target : "web-desktop";
         const localDevPort = await ensureDevPort();
         const devUrl = getDevUrl() || `http://127.0.0.1:${localDevPort}`;
         const live = await resolveInteractiveTargetUrl({
-          target: typeof body.target === "string" ? body.target : "web-desktop",
+          target: targetId,
           orientation: typeof body.orientation === "string" ? body.orientation : "portrait",
           devUrl,
           devPort: localDevPort,
           sandboxStatus: sandboxManager.getStatus(),
           sandboxBrowserUrl: sandboxManager.getBrowserUrl(),
         });
-        if (live.interactive) setLiveLease(true);
+        if (live.interactive || live.kind === "remote-sandbox") setLiveLease(true, targetId);
         return sendJson(res, 200, {
           ok: true,
           devUrl,
@@ -852,7 +936,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/live" && method === "POST") {
         const body = await readJsonBody(req);
-        setLiveLease(Boolean(body.active));
+        setLiveLease(Boolean(body.active), typeof body.target === "string" ? body.target : null);
         return sendJson(res, 200, { ok: true });
       }
 
@@ -961,7 +1045,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     ...(authToken ? { authToken } : {}),
   });
 
-  // Startup: passively check if a Disposabl sandbox is ALREADY running (free, never boots) & initial Web capture
+  // Startup: passively check if a Disposabl sandbox is ALREADY running (free, never boots),
+  // capture Web immediately, and automatically prewarm ALL unlocked mobile devices in the background.
   if (!opts.noSync) {
     void (async () => {
       const localDevPort = opts.devPort || null;
@@ -969,12 +1054,17 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         const st = await sandboxManager.checkRunning({ localDevPort }).catch(() => null);
         if (closed) return;
         if (st?.connected) holdSandboxLease();
-        if (st?.mobileUnlocked) prewarmAllMobile(activeTheme);
       }
       if (closed) return;
-      await triggerSync({ targets: ["web-desktop", "web-mobile"], themes: [activeTheme] }).catch(
-        () => {},
-      );
+      await triggerSync({
+        background: true,
+        targets: ["web-desktop", "web-mobile"],
+        themes: [activeTheme],
+      }).catch(() => {});
+      if (closed) return;
+      if (sandboxManager.getStatus().mobileUnlocked) {
+        prewarmAllMobile(activeTheme);
+      }
     })();
   }
 

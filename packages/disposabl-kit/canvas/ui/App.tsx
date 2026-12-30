@@ -49,6 +49,8 @@ type ScreenInfo = {
   label: string;
   route: string;
   sourceFile: string | null;
+  web?: boolean;
+  native?: boolean;
   variants: Record<string, VariantFrame>;
 };
 type DomNode = {
@@ -134,6 +136,7 @@ type ApiState = {
   viewEvents?: ViewState[];
   devUrl: string | null;
   syncing: boolean;
+  syncingTargets?: string[];
   syncError: string | null;
 };
 
@@ -193,6 +196,15 @@ function PlatformIcon({ id }: { id: string }) {
     strokeLinecap: "round" as const,
     strokeLinejoin: "round" as const,
   };
+  if (id === "all")
+    return (
+      <svg {...p}>
+        <rect x="2.5" y="3" width="6.2" height="6.2" rx="1.4" />
+        <rect x="11.3" y="3" width="6.2" height="6.2" rx="1.4" />
+        <rect x="2.5" y="10.8" width="6.2" height="6.2" rx="1.4" />
+        <rect x="11.3" y="10.8" width="6.2" height="6.2" rx="1.4" />
+      </svg>
+    );
   if (id === "web-desktop")
     return (
       <svg {...p}>
@@ -261,23 +273,98 @@ function ExpandCollapseIcon({ expanded, size = 15 }: { expanded: boolean; size?:
   );
 }
 
+function ThemeIcon({ theme }: { theme: Theme }) {
+  const p = {
+    width: 15,
+    height: 15,
+    viewBox: "0 0 20 20",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.6,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+  };
+  return theme === "dark" ? (
+    <svg {...p}>
+      <path d="M15.8 11.7A6.5 6.5 0 0 1 8.3 4.2a6.5 6.5 0 1 0 7.5 7.5Z" />
+    </svg>
+  ) : (
+    <svg {...p}>
+      <circle cx="10" cy="10" r="3.4" />
+      <path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M15.3 4.7 14 6M6 14l-1.3 1.3" />
+    </svg>
+  );
+}
+
+function CommentIcon() {
+  return (
+    <svg
+      width={15}
+      height={15}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h7A2.5 2.5 0 0 1 16 5.5v6A2.5 2.5 0 0 1 13.5 14H8.6L5 17v-3h-.5A2.5 2.5 0 0 1 4 11.5v-6Z" />
+    </svg>
+  );
+}
+
+function defaultOrientationFor(targetId: string, orientations?: string[]) {
+  if (orientations && orientations.length > 0) return orientations[0];
+  if (targetId === "web-desktop") return "landscape";
+  if (targetId === "ios-duo") return "closed";
+  return "portrait";
+}
+
+function screensForTarget(allScreens: ScreenInfo[], targetInfo: TargetInfo): ScreenInfo[] {
+  const list =
+    targetInfo.engine === "peach"
+      ? allScreens.filter((s) => s.native !== false)
+      : allScreens.filter((s) => s.web !== false);
+  return list.length > 0 ? list : allScreens.slice(0, 1);
+}
+
+function defaultCardDimensions(targetId: string, orientation: string) {
+  if (targetId === "web-desktop") return { w: 1440, h: 900 };
+  if (targetId === "ios-duo") {
+    return orientation === "closed" ? { w: 420, h: 611 } : { w: 860, h: 605 };
+  }
+  if (orientation === "landscape") return { w: 844, h: 390 };
+  if (targetId === "android") return { w: 390, h: 875 };
+  if (targetId === "web-mobile") return { w: 390, h: 844 };
+  return { w: 402, h: 874 };
+}
+
 function CanvasApp() {
   const [data, setData] = useState<ApiState | null>(null);
-  const [target, setTarget] = useState("web-desktop");
+  const [target, setTarget] = useState("all");
   const [theme, setTheme] = useState<Theme>(() =>
     window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark",
   );
-  const [orientation, setOrientation] = useState("landscape");
+  const [orientationsByTarget, setOrientationsByTarget] = useState<Record<string, string>>({
+    "web-desktop": "landscape",
+    "web-mobile": "portrait",
+    ios: "portrait",
+    "ios-duo": "closed",
+    android: "portrait",
+  });
   const [sessionId, setSessionId] = useState("signed-out");
   const [tool, setTool] = useState<"browse" | "comment">("browse");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sandboxModalOpen, setSandboxModalOpen] = useState(false);
   const [pendingMobileTarget, setPendingMobileTarget] = useState<string | null>(null);
   const [refreshingBalance, setRefreshingBalance] = useState(false);
   const [appIconFailed, setAppIconFailed] = useState(false);
   const [liveCard, setLiveCard] = useState<{
     sessionId: number;
+    screenKey: string;
     screenId: string;
+    route: string;
     target: string;
     theme: Theme;
     orientation: string;
@@ -297,6 +384,9 @@ function CanvasApp() {
   const mobilePointerRef = useRef<{ x: number; y: number; ptX: number; ptY: number } | null>(null);
   const [composer, setComposer] = useState<{
     screen: ScreenInfo;
+    target: string;
+    orientation: string;
+    sessionId: string;
     xPct: number;
     yPct: number;
     selector: string | null;
@@ -308,26 +398,55 @@ function CanvasApp() {
   const [draftInteractionState, setDraftInteractionState] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
-  const [hoverNode, setHoverNode] = useState<{ screenId: string; node: DomNode } | null>(null);
+  const [hoverNode, setHoverNode] = useState<{ screenKey: string; node: DomNode } | null>(null);
   const [nodesCache, setNodesCache] = useState<Record<string, DomNode[]>>({});
   const [expandedScreens, setExpandedScreens] = useState<Record<string, boolean>>({});
   const [view, setView] = useState({ zoom: 0.72, x: 48, y: 88 });
   const zoom = view.zoom;
   const mainRef = useRef<HTMLElement | null>(null);
+  const hasAutoFitRef = useRef(false);
   const [signingIn, setSigningIn] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const dragRef = useRef<{ sx: number; sy: number; px: number; py: number } | null>(null);
+  const dragRef = useRef<{
+    sx: number;
+    sy: number;
+    px: number;
+    py: number;
+    pointerId: number;
+    captured: boolean;
+  } | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    dist: number;
+    cx: number;
+    cy: number;
+    zoom: number;
+    x: number;
+    y: number;
+  } | null>(null);
   const screenCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastViewSeqRef = useRef(0);
+  const getOrientation = useCallback(
+    (targetId: string, orientations?: string[]) => {
+      const saved = orientationsByTarget[targetId];
+      if (saved && (!orientations || orientations.includes(saved))) return saved;
+      return defaultOrientationFor(targetId, orientations);
+    },
+    [orientationsByTarget],
+  );
+  const setTargetOrientation = useCallback((targetId: string, orient: string) => {
+    setOrientationsByTarget((prev) => (prev[targetId] === orient ? prev : { ...prev, [targetId]: orient }));
+  }, []);
+  const orientation = getOrientation(target);
   const viewDefaultsRef = useRef({ target, orientation, theme, sessionId });
   viewDefaultsRef.current = { target, orientation, theme, sessionId };
   const pendingViewRef = useRef<{
     route: string;
     live: boolean | null;
     target: string;
-    orientation: string;
+    orientation: string | null;
     theme: Theme;
     sessionId: string;
   } | null>(null);
@@ -348,13 +467,85 @@ function CanvasApp() {
     });
   }, []);
 
-  const resetView = useCallback(() => {
-    const el = mainRef.current;
-    const availH = (el ? el.clientHeight : window.innerHeight) - 168;
-    const baseH = target === "web-desktop" ? 900 : 844;
-    const fitZoom = Math.max(0.25, Math.min(0.85, availH / (baseH + 40)));
-    setView({ zoom: fitZoom, x: 48, y: 76 });
-  }, [target]);
+  const orderedAllTargets = useMemo(() => {
+    const list = data?.snapshot.targets ?? [];
+    const hasUnlockedMobile = list.some((t) => t.engine === "peach" && !t.locked);
+    if (!hasUnlockedMobile) return list;
+    const rank = (id: string) =>
+      id === "ios"
+        ? 0
+        : id === "android"
+          ? 1
+          : id === "ios-duo"
+            ? 2
+            : id === "web-mobile"
+              ? 3
+              : 4;
+    return [...list].sort((a, b) => rank(a.id) - rank(b.id));
+  }, [data]);
+
+  const activeTargetInfo = useMemo(() => {
+    if (target === "all") return null;
+    return (
+      data?.snapshot.targets.find((t) => t.id === target) ?? data?.snapshot.targets[0] ?? null
+    );
+  }, [data, target]);
+
+  const boardSections = useMemo(() => {
+    if (!data) return [];
+    const targets =
+      target === "all"
+        ? orderedAllTargets
+        : activeTargetInfo
+          ? [activeTargetInfo]
+          : [];
+    return targets.map((t) => {
+      const orient = getOrientation(t.id, t.orientations);
+      const sid = t.engine === "peach" ? "signed-out" : sessionId;
+      const vk = variantKey(t.id, theme, orient, sid);
+      return {
+        targetInfo: t,
+        orientation: orient,
+        sessionId: sid,
+        vk,
+        screens: screensForTarget(data.snapshot.screens, t),
+      };
+    });
+  }, [data, target, orderedAllTargets, activeTargetInfo, getOrientation, sessionId, theme]);
+
+  const resetView = useCallback(
+    (targetOverride?: string) => {
+      const el = mainRef.current;
+      const vw = el ? el.clientWidth : window.innerWidth;
+      const vh = el ? el.clientHeight : window.innerHeight;
+      const isCompact = vw < 768;
+      const topInset = isCompact ? 62 : 76;
+      const bottomInset = isCompact ? 76 : 92;
+      const availW = Math.max(240, vw - (isCompact ? 24 : 96));
+      const availH = Math.max(240, vh - topInset - bottomInset);
+      const effectiveTarget = targetOverride ?? target;
+      const primaryTarget =
+        effectiveTarget === "all"
+          ? orderedAllTargets[0]?.id || "web-desktop"
+          : effectiveTarget;
+      const primaryOrient = getOrientation(primaryTarget);
+      const dims = defaultCardDimensions(primaryTarget, primaryOrient);
+      const fitW = availW / (dims.w + 32);
+      const fitH = availH / (dims.h + (effectiveTarget === "all" ? 96 : 56));
+      const fitZoom = Math.max(0.2, Math.min(isCompact ? 0.9 : 0.82, Math.min(fitW, fitH)));
+      const padX = isCompact
+        ? Math.max(12, Math.round((vw - dims.w * fitZoom) / 2 - 20 * fitZoom))
+        : 40;
+      setView({ zoom: fitZoom, x: padX, y: topInset });
+    },
+    [target, orderedAllTargets, getOrientation],
+  );
+
+  useEffect(() => {
+    if (!data || hasAutoFitRef.current) return;
+    hasAutoFitRef.current = true;
+    resetView();
+  }, [data, resetView]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -374,21 +565,26 @@ function CanvasApp() {
   }, []);
 
   const focusScreen = useCallback(
-    (routeOrId: string, screensOverride?: ScreenInfo[]) => {
+    (routeOrId: string, screensOverride?: ScreenInfo[], targetOverride?: string) => {
       const list = screensOverride ?? data?.snapshot.screens ?? [];
       const match = list.find((s) => s.route === routeOrId || s.id === routeOrId);
       if (!match) return false;
-      const el = screenCardRefs.current[match.id];
+      const tgt = targetOverride ?? (target === "all" ? orderedAllTargets[0]?.id : target);
+      const el =
+        (tgt ? screenCardRefs.current[`${tgt}:${match.id}`] : null) ??
+        Object.entries(screenCardRefs.current).find(([k, v]) => v && k.endsWith(`:${match.id}`))?.[1] ??
+        null;
       if (!el) return false;
       const viewportW = mainRef.current?.clientWidth || window.innerWidth;
+      const topInset = viewportW < 768 ? 64 : 88;
       setView((v) => ({
         ...v,
         x: Math.round(viewportW / 2 - (el.offsetLeft + el.offsetWidth / 2) * v.zoom),
-        y: Math.round(88 - el.offsetTop * v.zoom),
+        y: Math.round(topInset - el.offsetTop * v.zoom),
       }));
       return true;
     },
-    [data],
+    [data, target, orderedAllTargets],
   );
 
   const openLiveForScreen = useCallback(
@@ -397,9 +593,11 @@ function CanvasApp() {
       frame: VariantFrame | null,
       overrides?: { target?: string; orientation?: string; theme?: Theme },
     ) => {
-      const tgt = overrides?.target ?? target;
-      const orient = overrides?.orientation ?? orientation;
+      const tgt =
+        overrides?.target ?? (target === "all" ? orderedAllTargets[0]?.id || "web-desktop" : target);
+      const orient = overrides?.orientation ?? getOrientation(tgt);
       const th = overrides?.theme ?? theme;
+      const screenKey = `${tgt}:${screen.id}`;
       try {
         const res = await api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
           "/api/dev-server/ensure",
@@ -408,40 +606,28 @@ function CanvasApp() {
             body: JSON.stringify({ target: tgt, orientation: orient }),
           },
         );
-        const fallbackW =
-          tgt === "web-desktop"
-            ? 1440
-            : tgt === "ios-duo" && orient !== "closed"
-              ? 860
-              : orient === "landscape"
-                ? 844
-                : 390;
-        const fallbackH =
-          tgt === "web-desktop"
-            ? 900
-            : tgt === "ios-duo" && orient !== "closed"
-              ? 605
-              : orient === "landscape"
-                ? 390
-                : 844;
+        const fallback = defaultCardDimensions(tgt, orient);
         if (res.liveKind === "remote-sandbox") {
           const nextSessionId = ++liveSessionSeqRef.current;
-          void api("/api/live", { method: "POST", body: JSON.stringify({ active: true }) }).catch(
-            () => {},
-          );
+          void api("/api/live", {
+            method: "POST",
+            body: JSON.stringify({ active: true, target: tgt }),
+          }).catch(() => {});
           setHoverNode(null);
           setMobileInputText("");
           mobilePointerRef.current = null;
           setLiveCard({
             sessionId: nextSessionId,
+            screenKey,
             screenId: screen.id,
+            route: screen.route,
             target: tgt,
             theme: th,
             orientation: orient,
             kind: "mobile-remote",
             url: null,
-            width: frame?.viewportWidth || fallbackW,
-            height: frame?.viewportHeight || fallbackH,
+            width: frame?.viewportWidth || fallback.w,
+            height: frame?.viewportHeight || fallback.h,
             devicePtW:
               frame?.devicePtW ||
               (tgt === "ios-duo" && orient !== "closed"
@@ -463,6 +649,54 @@ function CanvasApp() {
             overrideFrameFile: null,
             overrideRuntimeError: null,
           });
+          // Ensure simulator opens this specific route before enabling taps
+          setMobileBusy(true);
+          try {
+            const navRes = await api<{
+              ok: boolean;
+              frameFile?: string;
+              viewportWidth?: number;
+              viewportHeight?: number;
+              devicePtW?: number;
+              devicePtH?: number;
+              runtimeError?: string | null;
+            }>("/api/interact", {
+              method: "POST",
+              body: JSON.stringify({
+                route: screen.route,
+                navigateRoute: true,
+                target: tgt,
+                theme: th,
+                orientation: orient,
+                sessionId: "signed-out",
+                preserveSession: true,
+                steps: [],
+              }),
+            });
+            setLiveCard((prev) =>
+              prev && prev.sessionId === nextSessionId
+                ? {
+                    ...prev,
+                    overrideFrameFile: navRes.frameFile ?? prev.overrideFrameFile,
+                    overrideRuntimeError: navRes.runtimeError ?? null,
+                    width: navRes.viewportWidth || prev.width,
+                    height: navRes.viewportHeight || prev.height,
+                    devicePtW: navRes.devicePtW || prev.devicePtW,
+                    devicePtH: navRes.devicePtH || prev.devicePtH,
+                  }
+                : prev,
+            );
+          } catch (navErr) {
+            if (liveSessionSeqRef.current === nextSessionId) {
+              showToast(
+                navErr instanceof Error ? navErr.message : `Failed opening ${screen.route}`,
+              );
+              exitLiveCard();
+              return false;
+            }
+          } finally {
+            if (liveSessionSeqRef.current === nextSessionId) setMobileBusy(false);
+          }
           return true;
         }
         if (!res.interactive || !res.liveUrl) {
@@ -477,14 +711,16 @@ function CanvasApp() {
         setHoverNode(null);
         setLiveCard({
           sessionId: nextSessionId,
+          screenKey,
           screenId: screen.id,
+          route: screen.route,
           target: tgt,
           theme: th,
           orientation: orient,
           kind: "iframe",
           url: liveUrl,
-          width: frame?.viewportWidth || fallbackW,
-          height: frame?.viewportHeight || fallbackH,
+          width: frame?.viewportWidth || fallback.w,
+          height: frame?.viewportHeight || fallback.h,
         });
         return true;
       } catch (err) {
@@ -492,7 +728,7 @@ function CanvasApp() {
         return false;
       }
     },
-    [target, theme, orientation, showToast],
+    [target, orderedAllTargets, getOrientation, theme, showToast],
   );
 
   const loadState = useCallback(async () => {
@@ -508,7 +744,7 @@ function CanvasApp() {
       if (events.length > 0) {
         const cur = viewDefaultsRef.current;
         let nextTarget = cur.target;
-        let nextOrient = cur.orientation;
+        let nextOrient: string | null = null;
         let nextTheme = cur.theme;
         let nextSession = cur.sessionId;
         let targetChanged = false;
@@ -522,6 +758,7 @@ function CanvasApp() {
         for (const ev of events) {
           lastViewSeqRef.current = Math.max(lastViewSeqRef.current, ev.seq);
           if (ev.target) {
+            if (ev.target !== nextTarget && !ev.orientation) nextOrient = null;
             nextTarget = ev.target;
             targetChanged = true;
           }
@@ -552,7 +789,9 @@ function CanvasApp() {
         }
         if (targetChanged) setTarget(nextTarget);
         if (themeChanged) setTheme(nextTheme);
-        if (orientChanged) setOrientation(nextOrient);
+        if (orientChanged && nextOrient && nextTarget !== "all") {
+          setTargetOrientation(nextTarget, nextOrient);
+        }
         if (sessionChanged) setSessionId(nextSession);
         if (nextTool) setTool(nextTool);
         if (shouldExitLive || nextLive === false) exitLiveCard();
@@ -571,32 +810,35 @@ function CanvasApp() {
     } catch {
       return null;
     }
-  }, [exitLiveCard]);
+  }, [exitLiveCard, setTargetOrientation]);
 
   useEffect(() => {
     const pending = pendingViewRef.current;
     if (!pending || !data) return;
     pendingViewRef.current = null;
-    focusScreen(pending.route, data.snapshot.screens);
+    const focusTarget =
+      pending.target === "all" ? orderedAllTargets[0]?.id || "web-desktop" : pending.target;
+    const focusSpec = data.snapshot.targets.find((t) => t.id === focusTarget);
+    const liveOrient =
+      pending.orientation && (!focusSpec || focusSpec.orientations.includes(pending.orientation))
+        ? pending.orientation
+        : getOrientation(focusTarget, focusSpec?.orientations);
+    focusScreen(pending.route, data.snapshot.screens, focusTarget);
     if (pending.live === true) {
       const match = data.snapshot.screens.find(
         (s) => s.route === pending.route || s.id === pending.route,
       );
       if (match) {
-        const key = variantKey(
-          pending.target,
-          pending.theme,
-          pending.orientation,
-          pending.sessionId,
-        );
+        const effectiveSess = focusSpec?.engine === "peach" ? "signed-out" : pending.sessionId;
+        const key = variantKey(focusTarget, pending.theme, liveOrient, effectiveSess);
         void openLiveForScreen(match, match.variants[key] ?? null, {
-          target: pending.target,
-          orientation: pending.orientation,
+          target: focusTarget,
+          orientation: liveOrient,
           theme: pending.theme,
         });
       }
     }
-  }, [data, focusScreen, openLiveForScreen]);
+  }, [data, orderedAllTargets, getOrientation, focusScreen, openLiveForScreen]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -642,12 +884,13 @@ function CanvasApp() {
   ]);
 
   const sendMobileSteps = useCallback(
-    async (steps: Record<string, unknown>[]) => {
+    async (steps: Record<string, unknown>[], extra?: { navigateRoute?: boolean }) => {
       if (mobileBusy || !liveCard || liveCard.kind !== "mobile-remote") return;
       const reqSessionId = liveCard.sessionId;
       const reqTarget = liveCard.target;
       const reqTheme = liveCard.theme;
       const reqOrientation = liveCard.orientation;
+      const reqRoute = liveCard.route;
       setMobileBusy(true);
       try {
         const res = await api<{
@@ -662,6 +905,8 @@ function CanvasApp() {
         }>("/api/interact", {
           method: "POST",
           body: JSON.stringify({
+            route: reqRoute,
+            navigateRoute: Boolean(extra?.navigateRoute),
             target: reqTarget,
             theme: reqTheme,
             orientation: reqOrientation,
@@ -705,11 +950,16 @@ function CanvasApp() {
     [mobileBusy, liveCard, loadState, showToast],
   );
 
-  // Exit live card whenever target, theme, or orientation changes so live coordinates/posture/theme never go stale
+  // Exit live card whenever target filter, theme, or its orientation changes so coordinates/posture/theme never go stale
   useEffect(() => {
     setLiveCard((prev) => {
       if (!prev) return prev;
-      if (prev.target !== target || prev.theme !== theme || prev.orientation !== orientation) {
+      const curOrient = getOrientation(prev.target);
+      if (
+        (target !== "all" && prev.target !== target) ||
+        prev.theme !== theme ||
+        prev.orientation !== curOrient
+      ) {
         liveSessionSeqRef.current += 1;
         mobilePointerRef.current = null;
         void api("/api/live", { method: "POST", body: JSON.stringify({ active: false }) }).catch(
@@ -719,19 +969,7 @@ function CanvasApp() {
       }
       return prev;
     });
-  }, [target, theme, orientation]);
-
-  const activeTargetInfo = useMemo(
-    () => data?.snapshot.targets.find((t) => t.id === target) ?? data?.snapshot.targets[0] ?? null,
-    [data, target],
-  );
-
-  useEffect(() => {
-    if (!activeTargetInfo) return;
-    if (!activeTargetInfo.orientations.includes(orientation)) {
-      setOrientation(activeTargetInfo.orientations[0] || "portrait");
-    }
-  }, [activeTargetInfo, orientation]);
+  }, [target, theme, getOrientation]);
 
   const effectiveSessionId = activeTargetInfo?.engine === "peach" ? "signed-out" : sessionId;
 
@@ -766,69 +1004,110 @@ function CanvasApp() {
     ) => {
       const tgt = opts.targetOverride ?? target;
       const th = opts.themeOverride ?? theme;
-      const or = opts.orientOverride ?? orientation;
-      const tgtInfo = data?.snapshot.targets.find((t) => t.id === tgt);
-      const sid =
-        tgtInfo?.engine === "peach" ? "signed-out" : (opts.sessionOverride ?? effectiveSessionId);
       try {
-        await api("/api/sync", {
-          method: "POST",
-          body: JSON.stringify({
-            fresh: Boolean(opts.fresh),
-            targets: [tgt],
-            theme: th,
-            themes: [th],
-            orientations: [or],
-            sessionId: sid,
-          }),
-        });
+        if (tgt === "all") {
+          await api("/api/sync", {
+            method: "POST",
+            body: JSON.stringify({
+              all: true,
+              fresh: Boolean(opts.fresh),
+              theme: th,
+              themes: [th],
+              sessionId: opts.sessionOverride ?? sessionId,
+            }),
+          });
+        } else {
+          const or = opts.orientOverride ?? getOrientation(tgt);
+          const tgtInfo = data?.snapshot.targets.find((t) => t.id === tgt);
+          const sid =
+            tgtInfo?.engine === "peach" ? "signed-out" : (opts.sessionOverride ?? sessionId);
+          await api("/api/sync", {
+            method: "POST",
+            body: JSON.stringify({
+              fresh: Boolean(opts.fresh),
+              targets: [tgt],
+              theme: th,
+              themes: [th],
+              orientations: [or],
+              sessionId: sid,
+            }),
+          });
+        }
         await loadState();
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Sync failed");
       }
     },
-    [data, target, theme, orientation, effectiveSessionId, loadState, showToast],
+    [data, target, theme, getOrientation, sessionId, loadState, showToast],
   );
 
-  // Auto-sync active slice if missing from cache (when unlocked)
-  const lastAutoSyncRef = useRef("");
+  // Auto-sync any visible unlocked section missing cached frames (never capped to 1 screen)
+  const lastAutoSyncRef = useRef<Record<string, string>>({});
   useEffect(() => {
-    if (!data || data.syncing || !activeTargetInfo || activeTargetInfo.locked) return;
-    const activeSession = data.snapshot.sessions.find((s) => s.id === effectiveSessionId);
-    if (activeSession && !activeSession.hasSession) return;
-    const vk = variantKey(activeTargetInfo.id, theme, orientation, effectiveSessionId);
-    const needed =
-      activeTargetInfo.engine === "peach"
-        ? data.snapshot.screens.slice(0, 1)
-        : data.snapshot.screens;
-    const missing = needed.some((s) => !s.variants[vk]);
-    const sig = `${vk}|${data.snapshot.screens.length}|${data.snapshot.appFingerprint || ""}|${activeSession?.fingerprint || ""}`;
-    if (missing && lastAutoSyncRef.current !== sig) {
-      lastAutoSyncRef.current = sig;
-      void triggerSync({ sessionOverride: effectiveSessionId });
-    }
-  }, [data, activeTargetInfo, theme, orientation, effectiveSessionId, triggerSync]);
-
-  // Preload DOM nodes for inspect mode
-  useEffect(() => {
-    if (tool !== "comment" || !data) return;
-    const vk = variantKey(target, theme, orientation, effectiveSessionId);
-    for (const s of data.snapshot.screens) {
-      const f = s.variants[vk]?.nodesFile;
-      if (f && !nodesCache[f]) {
-        const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
-        fetch(
-          `/api/objects/${encodeURIComponent(f)}`,
-          tok ? { headers: { "X-Canvas-Token": tok } } : undefined,
-        )
-          .then((r) => (r.ok ? r.json() : []))
-          .then((nodes) =>
-            setNodesCache((prev) => ({ ...prev, [f]: Array.isArray(nodes) ? nodes : [] })),
-          )
-          .catch(() => {});
+    if (!data) return;
+    const syncingSet = new Set(data.syncingTargets ?? []);
+    for (const sec of boardSections) {
+      if (sec.targetInfo.locked) continue;
+      if (liveCard?.target === sec.targetInfo.id) continue;
+      if (syncingSet.has(sec.targetInfo.id)) continue;
+      const activeSession = data.snapshot.sessions.find((s) => s.id === sec.sessionId);
+      if (activeSession && !activeSession.hasSession) continue;
+      const missing = sec.screens.some((s) => !s.variants[sec.vk]);
+      const sig = `${sec.vk}|${sec.screens.length}|${data.snapshot.appFingerprint || ""}|${activeSession?.fingerprint || ""}`;
+      if (!missing) {
+        delete lastAutoSyncRef.current[sec.targetInfo.id];
+        continue;
+      }
+      if (lastAutoSyncRef.current[sec.targetInfo.id] !== sig) {
+        lastAutoSyncRef.current[sec.targetInfo.id] = sig;
+        void triggerSync({
+          targetOverride: sec.targetInfo.id,
+          orientOverride: sec.orientation,
+          sessionOverride: sec.sessionId,
+        });
       }
     }
-  }, [tool, data, target, theme, orientation, effectiveSessionId, nodesCache]);
+  }, [data, boardSections, liveCard?.target, triggerSync]);
+
+  // Preload DOM nodes for inspect mode across all visible sections
+  useEffect(() => {
+    if (tool !== "comment" || !data) return;
+    for (const sec of boardSections) {
+      for (const s of sec.screens) {
+        const f = s.variants[sec.vk]?.nodesFile;
+        if (f && !nodesCache[f]) {
+          const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
+          fetch(
+            `/api/objects/${encodeURIComponent(f)}`,
+            tok ? { headers: { "X-Canvas-Token": tok } } : undefined,
+          )
+            .then((r) => (r.ok ? r.json() : []))
+            .then((nodes) =>
+              setNodesCache((prev) => ({ ...prev, [f]: Array.isArray(nodes) ? nodes : [] })),
+            )
+            .catch(() => {});
+        }
+      }
+    }
+  }, [tool, data, boardSections, nodesCache]);
+
+  // Clear uncaptured pointer drags/touches if released over a floating overlay or outside <main>
+  useEffect(() => {
+    const onGlobalPointerEnd = (e: PointerEvent) => {
+      if (!pointersRef.current.has(e.pointerId)) return;
+      pointersRef.current.delete(e.pointerId);
+      if (pointersRef.current.size < 2) pinchRef.current = null;
+      if (pointersRef.current.size === 0 || dragRef.current?.pointerId === e.pointerId) {
+        dragRef.current = null;
+      }
+    };
+    window.addEventListener("pointerup", onGlobalPointerEnd);
+    window.addEventListener("pointercancel", onGlobalPointerEnd);
+    return () => {
+      window.removeEventListener("pointerup", onGlobalPointerEnd);
+      window.removeEventListener("pointercancel", onGlobalPointerEnd);
+    };
+  }, []);
 
   // Native non-passive wheel & Safari gesture handlers for smooth cursor-anchored zoom and pan
   useEffect(() => {
@@ -917,6 +1196,10 @@ function CanvasApp() {
           setSandboxModalOpen(false);
           return;
         }
+        if (mobileMenuOpen) {
+          setMobileMenuOpen(false);
+          return;
+        }
         if (liveCard && tool === "comment") {
           setTool("browse");
           return;
@@ -953,14 +1236,32 @@ function CanvasApp() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [composer, editingId, sandboxModalOpen, liveCard, tool, exitLiveCard, zoomAt, resetView]);
+  }, [
+    composer,
+    editingId,
+    sandboxModalOpen,
+    mobileMenuOpen,
+    liveCard,
+    tool,
+    exitLiveCard,
+    zoomAt,
+    resetView,
+  ]);
+
+  const handleSelectAllPlatforms = useCallback(() => {
+    exitLiveCard();
+    setMobileMenuOpen(false);
+    setTarget("all");
+    resetView("all");
+  }, [exitLiveCard, resetView]);
 
   // Requirement #4 & #7: Click mobile -> auto-attach FREE if sandbox already running; else prompt Connect/Billing
   const handleSelectPlatform = useCallback(
     async (t: TargetInfo) => {
       exitLiveCard();
+      setMobileMenuOpen(false);
       if (t.engine === "peach" && t.locked) {
-        const nextOrient = t.orientations[0] || "portrait";
+        const nextOrient = getOrientation(t.id, t.orientations);
         setPendingMobileTarget(t.id);
         showToast(`Checking Disposabl sandbox for ${t.label}…`);
         try {
@@ -974,8 +1275,9 @@ function CanvasApp() {
           await loadState();
           if (check.sandbox.mobileUnlocked) {
             setTarget(t.id);
-            setOrientation(nextOrient);
+            setTargetOrientation(t.id, nextOrient);
             setPendingMobileTarget(null);
+            resetView(t.id);
             showToast(`Connected to running sandbox — loading ${t.label}`);
             return;
           }
@@ -986,9 +1288,11 @@ function CanvasApp() {
         return;
       }
       setTarget(t.id);
-      if (!t.orientations.includes(orientation)) setOrientation(t.orientations[0] || "portrait");
+      const nextOrient = getOrientation(t.id, t.orientations);
+      setTargetOrientation(t.id, nextOrient);
+      resetView(t.id);
     },
-    [orientation, theme, exitLiveCard, loadState, showToast],
+    [getOrientation, setTargetOrientation, theme, exitLiveCard, loadState, resetView, showToast],
   );
 
   const handleConnectSandbox = useCallback(async () => {
@@ -1011,8 +1315,10 @@ function CanvasApp() {
       await loadState();
       if (res.sandbox?.mobileUnlocked) {
         setSandboxModalOpen(false);
-        setTarget(preferredTarget);
-        setOrientation(preferredOrientation);
+        if (pendingMobileTarget) {
+          setTarget(preferredTarget);
+          setTargetOrientation(preferredTarget, preferredOrientation);
+        }
         setPendingMobileTarget(null);
         showToast(
           `Mobile sandbox connected — loading ${preferredSpec?.label || "mobile simulators"}`,
@@ -1022,7 +1328,16 @@ function CanvasApp() {
       await loadState();
       showToast(err instanceof Error ? err.message : "Failed to connect sandbox");
     }
-  }, [theme, pendingMobileTarget, activeTargetInfo, target, data, loadState, showToast]);
+  }, [
+    theme,
+    pendingMobileTarget,
+    activeTargetInfo,
+    target,
+    data,
+    loadState,
+    setTargetOrientation,
+    showToast,
+  ]);
 
   const handleAutoSignIn = useCallback(async () => {
     setSigningIn(true);
@@ -1032,7 +1347,7 @@ function CanvasApp() {
         ok: boolean;
         session?: { email?: string | null };
       }>("/api/session/login", { method: "POST", body: JSON.stringify({}) });
-      lastAutoSyncRef.current = "";
+      lastAutoSyncRef.current = {};
       await loadState();
       setSessionId("signed-in");
       showToast(
@@ -1046,9 +1361,14 @@ function CanvasApp() {
   }, [loadState, showToast]);
 
   const handleDoubleClickCard = useCallback(
-    async (screen: ScreenInfo, frame: VariantFrame) => {
+    async (
+      screen: ScreenInfo,
+      frame: VariantFrame,
+      cardTarget: string,
+      cardOrientation: string,
+    ) => {
       if (tool === "comment") return;
-      await openLiveForScreen(screen, frame);
+      await openLiveForScreen(screen, frame, { target: cardTarget, orientation: cardOrientation });
     },
     [tool, openLiveForScreen],
   );
@@ -1063,10 +1383,10 @@ function CanvasApp() {
           route: composer.screen.route,
           sourceFile: composer.screen.sourceFile,
           sourceLocation: composer.sourceLocation,
-          target,
+          target: composer.target,
           theme,
-          orientation,
-          sessionId: effectiveSessionId,
+          orientation: composer.orientation,
+          sessionId: composer.sessionId,
           xPct: composer.xPct,
           yPct: composer.yPct,
           selector: composer.selector,
@@ -1085,17 +1405,7 @@ function CanvasApp() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed saving comment");
     }
-  }, [
-    composer,
-    draftBody,
-    draftInteractionState,
-    target,
-    theme,
-    orientation,
-    effectiveSessionId,
-    loadState,
-    showToast,
-  ]);
+  }, [composer, draftBody, draftInteractionState, theme, loadState, showToast]);
 
   const handleCopyPrompt = useCallback(async () => {
     try {
@@ -1110,6 +1420,13 @@ function CanvasApp() {
 
   // Full Agent ↔ User browser bridge
   useEffect(() => {
+    const resolvedTarget =
+      target === "all" ? orderedAllTargets[0]?.id || "web-desktop" : target;
+    const resolvedOrient = getOrientation(resolvedTarget);
+    const resolvedSession =
+      data?.snapshot.targets.find((t) => t.id === resolvedTarget)?.engine === "peach"
+        ? "signed-out"
+        : sessionId;
     (window as unknown as Record<string, unknown>).__disposablCanvas = {
       getState: () => loadState(),
       getComments: (openOnly = false) => api(`/api/comments${openOnly ? "?open=1" : ""}`),
@@ -1119,10 +1436,10 @@ function CanvasApp() {
           method: "POST",
           body: JSON.stringify({
             author: "agent",
-            target,
+            target: resolvedTarget,
             theme,
-            orientation,
-            sessionId: effectiveSessionId,
+            orientation: resolvedOrient,
+            sessionId: resolvedSession,
             ...c,
           }),
         }).then(() => loadState()),
@@ -1147,10 +1464,10 @@ function CanvasApp() {
         api("/api/interact", {
           method: "POST",
           body: JSON.stringify({
-            target,
+            target: resolvedTarget,
             theme,
-            orientation,
-            sessionId: effectiveSessionId,
+            orientation: resolvedOrient,
+            sessionId: resolvedSession,
             ...opts,
           }),
         }),
@@ -1160,9 +1477,13 @@ function CanvasApp() {
           (s) => s.route === routeOrId || s.id === routeOrId,
         );
         if (!match) return false;
-        focusScreen(match.route);
-        const key = variantKey(target, theme, orientation, effectiveSessionId);
-        return openLiveForScreen(match, match.variants[key] ?? null);
+        focusScreen(match.route, undefined, resolvedTarget);
+        const key = variantKey(resolvedTarget, theme, resolvedOrient, resolvedSession);
+        return openLiveForScreen(match, match.variants[key] ?? null, {
+          target: resolvedTarget,
+          orientation: resolvedOrient,
+          theme,
+        });
       },
       exitLive: () => exitLiveCard(),
       getNodes: async (routeOrId: string) => {
@@ -1170,7 +1491,7 @@ function CanvasApp() {
           (s) => s.route === routeOrId || s.id === routeOrId,
         );
         if (!match) return [];
-        const key = variantKey(target, theme, orientation, effectiveSessionId);
+        const key = variantKey(resolvedTarget, theme, resolvedOrient, resolvedSession);
         const frame = match.variants[key];
         if (!frame?.nodesFile) return [];
         const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
@@ -1198,21 +1519,24 @@ function CanvasApp() {
       }) => {
         if (v.target) setTarget(v.target);
         if (v.theme) setTheme(v.theme);
-        if (v.orientation) setOrientation(v.orientation);
+        if (v.orientation && (v.target ?? target) !== "all") {
+          setTargetOrientation(v.target ?? target, v.orientation);
+        }
         if (v.sessionId) setSessionId(v.sessionId);
         if (v.tool) setTool(v.tool);
         if (v.live === false) exitLiveCard();
         if (v.route) {
-          focusScreen(v.route);
+          const nextTgt =
+            v.target && v.target !== "all" ? v.target : resolvedTarget;
+          focusScreen(v.route, undefined, nextTgt);
           if (v.live === true) {
             const match = (data?.snapshot.screens ?? []).find(
               (s) => s.route === v.route || s.id === v.route,
             );
             if (match) {
-              const nextTgt = v.target ?? target;
-              const nextOrient = v.orientation ?? orientation;
+              const nextOrient = v.orientation ?? getOrientation(nextTgt);
               const nextTheme = v.theme ?? theme;
-              const nextSess = v.sessionId ?? effectiveSessionId;
+              const nextSess = v.sessionId ?? resolvedSession;
               const key = variantKey(nextTgt, nextTheme, nextOrient, nextSess);
               void openLiveForScreen(match, match.variants[key] ?? null, {
                 target: nextTgt,
@@ -1232,42 +1556,49 @@ function CanvasApp() {
     exitLiveCard,
     data,
     target,
+    orderedAllTargets,
     theme,
-    orientation,
-    effectiveSessionId,
+    getOrientation,
+    setTargetOrientation,
+    sessionId,
   ]);
 
-  const vk = variantKey(target, theme, orientation, effectiveSessionId);
   const openComments = useMemo(
     () => (data?.comments ?? []).filter((c) => c.status !== "resolved"),
     [data],
   );
   const sb = data?.sandbox;
   const isRedSandbox = Boolean(sb && !sb.mobileUnlocked && sb.disconnectedReason);
-  const screens = useMemo(() => {
-    if (!data) return [];
-    return activeTargetInfo?.engine === "peach"
-      ? data.snapshot.screens.slice(0, 1)
-      : data.snapshot.screens;
-  }, [data, activeTargetInfo]);
-  const scrollableScreenIds = useMemo(
-    () => screens.filter((s) => Boolean(s.variants[vk]?.scrollable)).map((s) => s.id),
-    [screens, vk],
+  const syncingTargetsSet = useMemo(
+    () => new Set(data?.syncingTargets ?? []),
+    [data?.syncingTargets],
   );
-  const anyExpanded = scrollableScreenIds.some((id) => Boolean(expandedScreens[id]));
+  const scrollableScreenKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const sec of boardSections) {
+      for (const s of sec.screens) {
+        if (s.variants[sec.vk]?.scrollable) {
+          keys.push(`${sec.targetInfo.id}:${s.id}`);
+        }
+      }
+    }
+    return keys;
+  }, [boardSections]);
+  const anyExpanded = scrollableScreenKeys.some((id) => Boolean(expandedScreens[id]));
   const toggleExpandAll = useCallback(() => {
     if (anyExpanded) {
       setExpandedScreens({});
     } else {
       const next: Record<string, boolean> = {};
-      for (const id of scrollableScreenIds) next[id] = true;
+      for (const id of scrollableScreenKeys) next[id] = true;
       setExpandedScreens(next);
     }
-  }, [anyExpanded, scrollableScreenIds]);
+  }, [anyExpanded, scrollableScreenKeys]);
   const signedInSessionInfo = useMemo(
     () => data?.snapshot.sessions.find((s) => s.id === "signed-in") ?? null,
     [data],
   );
+  const hasAnyWebSection = boardSections.some((sec) => sec.targetInfo.engine === "web");
 
   const findHitNode = (
     screen: ScreenInfo,
@@ -1292,9 +1623,251 @@ function CanvasApp() {
   };
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-background text-foreground select-none">
-      {/* Top Floating Islands */}
-      <header className="pointer-events-none fixed inset-x-4 top-3 z-40 flex flex-wrap items-center justify-between gap-2">
+    <div className="relative h-dvh w-screen overflow-hidden bg-background text-foreground select-none">
+      {/* Compact Mobile Top Bar (< md) — single slim 44px row, never wraps over the canvas */}
+      <header className="fixed inset-x-2 top-2 z-40 flex h-11 items-center justify-between gap-1.5 rounded-xl border border-border bg-card/95 px-2 shadow-md backdrop-blur-md md:hidden">
+        <div className="relative flex min-w-0 items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-expanded={mobileMenuOpen}
+            aria-label="Choose platform"
+            onClick={() => setMobileMenuOpen((o) => !o)}
+            className="h-8 max-w-[190px] gap-1.5 px-2 text-xs font-medium"
+          >
+            <PlatformIcon id={target === "all" ? "all" : activeTargetInfo?.id || target} />
+            <span className="truncate">
+              {target === "all" ? "All screens" : activeTargetInfo?.shortLabel || target}
+            </span>
+            {activeTargetInfo?.engine === "peach" && (
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  !activeTargetInfo.locked
+                    ? "bg-emerald-500"
+                    : isRedSandbox
+                      ? "bg-destructive"
+                      : sb?.sandboxRunning
+                        ? "bg-amber-400"
+                        : "bg-muted-foreground/45",
+                )}
+              />
+            )}
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="shrink-0 opacity-60"
+            >
+              <path d="M4 6.5 8 10.5l4-4" />
+            </svg>
+          </Button>
+          {activeTargetInfo && activeTargetInfo.orientations.length > 1 && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                const list = activeTargetInfo.orientations;
+                const idx = list.indexOf(orientation);
+                setTargetOrientation(activeTargetInfo.id, list[(idx + 1) % list.length]!);
+              }}
+              className="h-7 px-2 text-[11px] capitalize"
+            >
+              {orientation}
+            </Button>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={`Switch to ${theme === "dark" ? "Light" : "Dark"} mode`}
+            onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+            className="h-8 w-8 p-0"
+          >
+            <ThemeIcon theme={theme} />
+          </Button>
+          <Button
+            size="sm"
+            variant={drawerOpen ? "secondary" : "ghost"}
+            aria-label="Comments"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setDrawerOpen((o) => !o);
+            }}
+            className="relative h-8 gap-1 px-2 text-xs"
+          >
+            <CommentIcon />
+            {openComments.length > 0 && (
+              <Badge variant="default" className="px-1 py-0 text-[10px] leading-4">
+                {openComments.length}
+              </Badge>
+            )}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="Refresh screens"
+            disabled={Boolean(data?.syncing)}
+            onClick={() => void triggerSync({ fresh: true })}
+            className="h-8 w-8 p-0 text-xs"
+          >
+            {data?.syncing ? <Spinner size="sm" /> : "↻"}
+          </Button>
+        </div>
+      </header>
+
+      {/* Mobile Platform & Options Popover (sibling of header so backdrop-blur never traps fixed stacking) */}
+      {mobileMenuOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-background/40 backdrop-blur-[1px] md:hidden"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="fixed inset-x-2 top-15 z-50 rounded-2xl border border-border bg-card p-2 shadow-2xl md:hidden">
+            <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-border px-2 pb-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-xs font-semibold text-foreground">
+                  {data?.snapshot.appName || "Disposabl Canvas"}
+                </span>
+                {data?.snapshot.branch && (
+                  <Badge variant="secondary" className="font-mono text-[10px]">
+                    {data.snapshot.branch}
+                  </Badge>
+                )}
+              </div>
+              {sb && !sb.localSandbox && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setSandboxModalOpen(true);
+                  }}
+                  className={cn(
+                    "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                    sb.connected
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+                      : isRedSandbox
+                        ? "border-destructive/40 bg-destructive/15 text-destructive"
+                        : "border-border bg-secondary text-muted-foreground",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      sb.connected
+                        ? "bg-emerald-500"
+                        : isRedSandbox
+                          ? "bg-destructive"
+                          : sb.sandboxRunning
+                            ? "bg-amber-400"
+                            : "bg-muted-foreground/50",
+                    )}
+                  />
+                  {sb.connected ? "Mobile Live" : isRedSandbox ? "Sandbox Off" : "Connect"}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1">
+              <Button
+                size="sm"
+                variant={target === "all" ? "default" : "ghost"}
+                onClick={handleSelectAllPlatforms}
+                className="h-9 justify-start gap-2 px-2.5 text-xs"
+              >
+                <PlatformIcon id="all" />
+                <span>All screens</span>
+              </Button>
+              {(data?.snapshot.targets ?? []).map((t) => {
+                const active = t.id === target;
+                const isNative = t.engine === "peach";
+                const isTargetSyncing = syncingTargetsSet.has(t.id);
+                return (
+                  <Button
+                    key={t.id}
+                    size="sm"
+                    variant={active ? "default" : "ghost"}
+                    onClick={() => void handleSelectPlatform(t)}
+                    className="h-9 justify-start gap-2 px-2.5 text-xs"
+                  >
+                    <PlatformIcon id={t.id} />
+                    <span className="truncate">{t.shortLabel}</span>
+                    {isTargetSyncing ? (
+                      <Spinner size="sm" />
+                    ) : isNative ? (
+                      <span
+                        className={cn(
+                          "ml-auto h-1.5 w-1.5 shrink-0 rounded-full",
+                          !t.locked
+                            ? "bg-emerald-500"
+                            : isRedSandbox
+                              ? "bg-destructive"
+                              : sb?.sandboxRunning
+                                ? "bg-amber-400"
+                                : "bg-muted-foreground/45",
+                        )}
+                      />
+                    ) : null}
+                  </Button>
+                );
+              })}
+            </div>
+
+            {(hasAnyWebSection || scrollableScreenKeys.length > 0) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
+                {hasAnyWebSection && (
+                  <Button
+                    size="sm"
+                    disabled={signingIn}
+                    variant={sessionId === "signed-in" ? "secondary" : "ghost"}
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      if (sessionId === "signed-in") {
+                        setSessionId("signed-out");
+                        return;
+                      }
+                      if (signedInSessionInfo?.hasSession) {
+                        setSessionId("signed-in");
+                        return;
+                      }
+                      void handleAutoSignIn();
+                    }}
+                    className="h-8 gap-1.5 px-2.5 text-xs"
+                  >
+                    {signingIn ? <Spinner size="sm" /> : null}
+                    {sessionId === "signed-in" ? "Signed in" : "Signed out"}
+                  </Button>
+                )}
+                {scrollableScreenKeys.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant={anyExpanded ? "secondary" : "ghost"}
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      toggleExpandAll();
+                    }}
+                    className="h-8 gap-1.5 px-2.5 text-xs"
+                  >
+                    <ExpandCollapseIcon expanded={anyExpanded} size={13} />
+                    <span>{anyExpanded ? "Collapse pages" : "Expand pages"}</span>
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Desktop Top Floating Islands (>= md) */}
+      <header className="pointer-events-none fixed inset-x-4 top-3 z-40 hidden flex-wrap items-center justify-between gap-2 md:flex">
         {/* Left Island: App Brand + Branch + Sandbox Status */}
         <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-border bg-card/90 px-3 py-1.5 shadow-md backdrop-blur-md">
           <a
@@ -1378,18 +1951,31 @@ function CanvasApp() {
             })()}
         </div>
 
-        {/* Center Island: Platforms, Theme, Orientation, Session */}
+        {/* Center Island: All + Platforms, Theme, Orientation, Session */}
         <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
           <div className="flex flex-wrap items-center gap-0.5">
+            <Button
+              size="sm"
+              variant={target === "all" ? "default" : "ghost"}
+              data-tip="Show all platforms and screens together"
+              onClick={handleSelectAllPlatforms}
+              className="h-8 gap-1.5 whitespace-nowrap px-2.5 text-xs"
+            >
+              <PlatformIcon id="all" />
+              <span>All</span>
+            </Button>
             {(data?.snapshot.targets ?? []).map((t) => {
               const active = t.id === target;
               const isNative = t.engine === "peach";
+              const isTargetSyncing = syncingTargetsSet.has(t.id);
               const tip =
                 isNative && t.locked
                   ? isRedSandbox
                     ? `${t.label} — Sandbox disconnected, click to reconnect`
                     : `${t.label} — Click to connect mobile simulator`
-                  : t.label;
+                  : isTargetSyncing
+                    ? `${t.label} — Loading in background`
+                    : t.label;
               return (
                 <Button
                   key={t.id}
@@ -1401,7 +1987,9 @@ function CanvasApp() {
                 >
                   <PlatformIcon id={t.id} />
                   <span>{t.shortLabel}</span>
-                  {isNative && (
+                  {isTargetSyncing ? (
+                    <Spinner size="sm" />
+                  ) : isNative ? (
                     <span
                       className={cn(
                         "h-1.5 w-1.5 shrink-0 rounded-full",
@@ -1414,7 +2002,7 @@ function CanvasApp() {
                               : "bg-muted-foreground/45",
                       )}
                     />
-                  )}
+                  ) : null}
                 </Button>
               );
             })}
@@ -1430,7 +2018,7 @@ function CanvasApp() {
                     size="sm"
                     variant={orientation === o ? "secondary" : "ghost"}
                     data-tip={`Orientation: ${o}`}
-                    onClick={() => setOrientation(o)}
+                    onClick={() => setTargetOrientation(activeTargetInfo.id, o)}
                     className="h-8 px-2 text-xs capitalize"
                   >
                     {o}
@@ -1446,12 +2034,13 @@ function CanvasApp() {
             variant="ghost"
             data-tip={`Switch to ${theme === "dark" ? "Light" : "Dark"} mode`}
             onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-            className="h-8 px-2.5 text-xs"
+            className="h-8 gap-1.5 px-2.5 text-xs"
           >
-            {theme === "dark" ? "Dark" : "Light"}
+            <ThemeIcon theme={theme} />
+            <span>{theme === "dark" ? "Dark" : "Light"}</span>
           </Button>
 
-          {activeTargetInfo?.engine === "web" && (
+          {hasAnyWebSection && (
             <>
               <div className="h-4 w-px bg-border" />
               <Button
@@ -1484,7 +2073,7 @@ function CanvasApp() {
             </>
           )}
 
-          {scrollableScreenIds.length > 0 && (
+          {scrollableScreenKeys.length > 0 && (
             <>
               <div className="h-4 w-px bg-border" />
               <Button
@@ -1529,29 +2118,128 @@ function CanvasApp() {
         </div>
       </header>
 
-      {/* Infinite Pan/Zoom Dot-Grid Canvas */}
+      {/* Infinite Pan/Zoom Dot-Grid Canvas (supports mouse drag, wheel/trackpad, 1-finger touch pan & 2-finger pinch zoom) */}
       <main
         ref={mainRef}
         className={cn(
           "canvas-dot-grid h-full w-full touch-none overscroll-none overflow-hidden",
           tool === "comment" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing",
         )}
-        onMouseDown={(e) => {
-          if (tool !== "browse" || (e.target as HTMLElement).closest("[data-card-interactive]"))
+        onPointerDown={(e) => {
+          if (mobileMenuOpen) setMobileMenuOpen(false);
+          const interactiveHit = (e.target as HTMLElement).closest("[data-card-interactive]");
+          if (interactiveHit) return;
+          if (e.pointerType === "mouse" && e.button !== 0) return;
+          // In comment mode, leave single-pointer clicks completely uncaptured so click-to-comment hits cards cleanly.
+          if (tool === "comment" && pointersRef.current.size === 0 && e.pointerType === "mouse") {
             return;
-          dragRef.current = { sx: e.clientX, sy: e.clientY, px: view.x, py: view.y };
+          }
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (pointersRef.current.size === 2) {
+            dragRef.current = null;
+            for (const pid of pointersRef.current.keys()) {
+              try {
+                e.currentTarget.setPointerCapture(pid);
+              } catch {
+                /* synthetic event */
+              }
+            }
+            const pts = [...pointersRef.current.values()];
+            const rect = e.currentTarget.getBoundingClientRect();
+            const dist = Math.max(1, Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y));
+            const cx = (pts[0]!.x + pts[1]!.x) / 2 - rect.left;
+            const cy = (pts[0]!.y + pts[1]!.y) / 2 - rect.top;
+            pinchRef.current = { dist, cx, cy, zoom: view.zoom, x: view.x, y: view.y };
+            return;
+          }
+          if (pointersRef.current.size === 1 && tool === "browse") {
+            // Delay setPointerCapture until pointer actually moves >= 4px so static card clicks & double-clicks never lose their target.
+            dragRef.current = {
+              sx: e.clientX,
+              sy: e.clientY,
+              px: view.x,
+              py: view.y,
+              pointerId: e.pointerId,
+              captured: false,
+            };
+          }
         }}
-        onMouseMove={(e) => {
-          if (!dragRef.current) return;
-          const nextX = dragRef.current.px + (e.clientX - dragRef.current.sx);
-          const nextY = dragRef.current.py + (e.clientY - dragRef.current.sy);
-          setView((v) => ({ ...v, x: nextX, y: nextY }));
+        onPointerMove={(e) => {
+          if (!pointersRef.current.has(e.pointerId)) return;
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (pointersRef.current.size === 2 && pinchRef.current) {
+            const pts = [...pointersRef.current.values()];
+            const rect = e.currentTarget.getBoundingClientRect();
+            const dist = Math.max(1, Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y));
+            const mx = (pts[0]!.x + pts[1]!.x) / 2 - rect.left;
+            const my = (pts[0]!.y + pts[1]!.y) / 2 - rect.top;
+            const start = pinchRef.current;
+            const nextZoom = Math.max(0.15, Math.min(2.5, start.zoom * (dist / start.dist)));
+            const ratio = nextZoom / start.zoom;
+            setView({
+              zoom: nextZoom,
+              x: mx - (start.cx - start.x) * ratio,
+              y: my - (start.cy - start.y) * ratio,
+            });
+            return;
+          }
+          if (pointersRef.current.size === 1 && dragRef.current) {
+            if (e.pointerType === "mouse" && (e.buttons & 1) === 0) {
+              pointersRef.current.delete(e.pointerId);
+              dragRef.current = null;
+              return;
+            }
+            const dx = e.clientX - dragRef.current.sx;
+            const dy = e.clientY - dragRef.current.sy;
+            if (!dragRef.current.captured) {
+              if (Math.hypot(dx, dy) < 4) return;
+              dragRef.current.captured = true;
+              try {
+                e.currentTarget.setPointerCapture(dragRef.current.pointerId);
+              } catch {
+                /* synthetic event */
+              }
+            }
+            const nextX = dragRef.current.px + dx;
+            const nextY = dragRef.current.py + dy;
+            setView((v) => ({ ...v, x: nextX, y: nextY }));
+          }
         }}
-        onMouseUp={() => {
-          dragRef.current = null;
+        onPointerUp={(e) => {
+          pointersRef.current.delete(e.pointerId);
+          try {
+            if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          } catch {
+            /* ignore */
+          }
+          if (pointersRef.current.size < 2) {
+            pinchRef.current = null;
+          }
+          if (pointersRef.current.size === 1 && tool === "browse") {
+            const [[remId, rem]] = pointersRef.current.entries();
+            if (rem) {
+              setView((v) => {
+                dragRef.current = {
+                  sx: rem.x,
+                  sy: rem.y,
+                  px: v.x,
+                  py: v.y,
+                  pointerId: remId,
+                  captured: false,
+                };
+                return v;
+              });
+            }
+          } else {
+            dragRef.current = null;
+          }
         }}
-        onMouseLeave={() => {
-          dragRef.current = null;
+        onPointerCancel={(e) => {
+          pointersRef.current.delete(e.pointerId);
+          if (pointersRef.current.size < 2) pinchRef.current = null;
+          if (pointersRef.current.size === 0) dragRef.current = null;
         }}
       >
         <div
@@ -1559,582 +2247,743 @@ function CanvasApp() {
             transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})`,
             transformOrigin: "0 0",
           }}
-          className="inline-flex w-max flex-nowrap items-start gap-12 p-8"
+          className="inline-flex w-max flex-col items-start gap-16 p-5 sm:p-8"
         >
-          {screens.map((screen) => {
-            const frame = screen.variants[vk];
-            const cardComments = (data?.comments ?? []).filter(
-              (c) =>
-                c.screenId === screen.id &&
-                c.target === target &&
-                c.theme === theme &&
-                c.orientation === orientation &&
-                c.sessionId === effectiveSessionId &&
-                c.status !== "resolved",
-            );
-            const isLive = liveCard?.screenId === screen.id;
-            const isMobileRemoteLive = isLive && liveCard?.kind === "mobile-remote";
-            const defaultCardW =
-              target === "web-desktop"
-                ? 1440
-                : target === "ios-duo" && orientation !== "closed"
-                  ? 860
-                  : orientation === "landscape"
-                    ? 844
-                    : 402;
-            const defaultCardH =
-              target === "web-desktop"
-                ? 900
-                : target === "ios-duo" && orientation !== "closed"
-                  ? 605
-                  : target === "ios-duo"
-                    ? 611
-                    : orientation === "landscape"
-                      ? 390
-                      : 874;
-            const w = isLive && liveCard ? liveCard.width : frame?.viewportWidth || defaultCardW;
-            const viewportH = frame?.viewportHeight || defaultCardH;
-            const fullH = frame?.contentHeight || viewportH;
-            const canExpand = Boolean(frame?.scrollable && fullH > viewportH);
-            const isExpanded = canExpand && Boolean(expandedScreens[screen.id]);
-            const h = isLive && liveCard ? liveCard.height : isExpanded ? fullH : viewportH;
-            const hovered = hoverNode?.screenId === screen.id ? hoverNode.node : null;
-            const activeRuntimeError =
-              (isMobileRemoteLive
-                ? (liveCard?.overrideRuntimeError ?? frame?.runtimeError)
-                : frame?.runtimeError) || null;
-            const activeFrameFile =
-              (isMobileRemoteLive
-                ? (liveCard?.overrideFrameFile ?? frame?.frameFile)
-                : frame?.frameFile) || null;
+          {boardSections.map((section) => {
+            const secTarget = section.targetInfo;
+            const secOrient = section.orientation;
+            const secSession = section.sessionId;
+            const secVk = section.vk;
+            const secSyncing = syncingTargetsSet.has(secTarget.id);
+            const isSectionLocked = secTarget.engine === "peach" && secTarget.locked;
+            const showSectionHeader = target === "all";
 
             return (
-              <div
-                key={screen.id}
-                data-screen-route={screen.route}
-                ref={(el) => {
-                  screenCardRefs.current[screen.id] = el;
-                }}
-                className="flex shrink-0 flex-col gap-2"
+              <section
+                key={secTarget.id}
+                data-platform-section={secTarget.id}
+                className="flex flex-col gap-4"
               >
-                <div className="flex min-h-6 items-center justify-between gap-3 px-1 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-foreground">{screen.label}</span>
-                    <span className="font-mono text-muted-foreground">{screen.route}</span>
-                    {isLive && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-500">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                        Live
+                {showSectionHeader && (
+                  <div className="flex items-center gap-3 px-1">
+                    <button
+                      type="button"
+                      data-card-interactive="1"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={() => void handleSelectPlatform(secTarget)}
+                      className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border/80 bg-card/85 px-3 py-1.5 text-sm font-semibold text-foreground shadow-xs backdrop-blur-sm transition-colors hover:bg-accent"
+                    >
+                      <PlatformIcon id={secTarget.id} />
+                      <span>{secTarget.label}</span>
+                      <span className="font-mono text-xs font-normal text-muted-foreground">
+                        {section.screens.length} {section.screens.length === 1 ? "screen" : "screens"}
                       </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {isLive ? (
-                      <>
-                        {isMobileRemoteLive && (
-                          <form
-                            data-card-interactive="1"
-                            className="flex items-center gap-1"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              const txt = mobileInputText;
-                              if (!txt.trim()) return;
-                              setMobileInputText("");
-                              void sendMobileSteps([
-                                { action: "type", text: txt },
-                                { action: "key", key: "return" },
-                              ]);
-                            }}
-                          >
-                            <Input
-                              value={mobileInputText}
-                              onValueChange={setMobileInputText}
-                              placeholder="Type into simulator…"
-                              className="h-6 w-36 px-2 text-[11px]"
-                            />
-                            <Button
-                              size="sm"
-                              type="submit"
-                              variant="secondary"
-                              disabled={mobileBusy || !mobileInputText.trim()}
-                              className="h-6 px-2 text-[11px]"
-                            >
-                              Send
-                            </Button>
-                            <Button
-                              size="sm"
-                              type="button"
-                              variant="ghost"
-                              disabled={mobileBusy}
-                              data-tip="Backspace key"
-                              className="h-6 px-1.5 text-[11px]"
-                              onClick={() =>
-                                void sendMobileSteps([{ action: "key", key: "delete" }])
-                              }
-                            >
-                              ⌫
-                            </Button>
-                            <Button
-                              size="sm"
-                              type="button"
-                              variant="ghost"
-                              disabled={mobileBusy}
-                              data-tip="Refresh live frame"
-                              className="h-6 px-1.5 text-[11px]"
-                              onClick={() => void sendMobileSteps([])}
-                            >
-                              {mobileBusy ? <Spinner size="sm" /> : "↻"}
-                            </Button>
-                          </form>
-                        )}
-                        <Button
-                          size="sm"
-                          variant={tool === "browse" ? "default" : "ghost"}
-                          data-card-interactive="1"
-                          className="relative h-6 min-w-11 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
-                          onClick={() => setTool("browse")}
-                        >
-                          Interact
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant={tool === "comment" ? "default" : "ghost"}
-                          data-card-interactive="1"
-                          data-tip="Pin a comment on this live state without closing open dropdowns or modals"
-                          className="relative h-6 min-w-11 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
-                          onClick={() => setTool("comment")}
-                        >
-                          Comment
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          data-card-interactive="1"
-                          className="relative h-6 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
-                          onClick={exitLiveCard}
-                        >
-                          Exit live (Esc)
-                        </Button>
-                      </>
-                    ) : (
-                      <>
-                        {frame && (
-                          <span className="text-[11px] text-muted-foreground">
-                            Double-click to interact
-                          </span>
-                        )}
-                        {canExpand && (
-                          <Button
-                            size="sm"
-                            variant={isExpanded ? "secondary" : "ghost"}
-                            data-card-interactive="1"
-                            aria-label={isExpanded ? "Collapse page" : "Expand full page"}
-                            data-tip={isExpanded ? "Collapse to viewport" : "Expand full page"}
-                            className="relative h-7 w-7 p-0 before:absolute before:-inset-2.5 before:content-['']"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedScreens((prev) => ({
-                                ...prev,
-                                [screen.id]: !prev[screen.id],
-                              }));
-                            }}
-                          >
-                            <ExpandCollapseIcon expanded={isExpanded} size={13} />
-                          </Button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                <div
-                  data-card-interactive={isLive && tool !== "comment" ? "1" : undefined}
-                  style={{ width: w, height: h }}
-                  className={cn(
-                    "relative overflow-hidden border border-border bg-card shadow-2xl",
-                    frame?.hasDeviceFrame
-                      ? "rounded-[36px] border-0 bg-transparent shadow-none"
-                      : "rounded-2xl",
-                    isLive && tool === "comment" && "ring-2 ring-primary/60",
-                  )}
-                  onDoubleClick={() => frame && void handleDoubleClickCard(screen, frame)}
-                  onMouseMove={(e) => {
-                    if (tool !== "comment" || !frame || isLive) return;
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const px = (e.clientX - rect.left) / zoom;
-                    const py = (e.clientY - rect.top) / zoom;
-                    const hit = findHitNode(screen, frame, px, py);
-                    setHoverNode(hit ? { screenId: screen.id, node: hit } : null);
-                  }}
-                  onMouseLeave={() => setHoverNode(null)}
-                  onClick={(e) => {
-                    if (tool !== "comment" || !frame || isLive) return;
-                    e.stopPropagation();
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const px = (e.clientX - rect.left) / zoom;
-                    const py = (e.clientY - rect.top) / zoom;
-                    const xPct = Math.max(0, Math.min(1, px / w));
-                    const yPct = Math.max(0, Math.min(1, py / fullH));
-                    const hit = findHitNode(screen, frame, px, py);
-                    setComposer({
-                      screen,
-                      xPct,
-                      yPct,
-                      selector: hit?.selector ?? null,
-                      label: hit?.label ?? null,
-                      sourceLocation: hit?.source ?? screen.sourceFile ?? null,
-                    });
-                    setDraftBody("");
-                    setDraftInteractionState("");
-                  }}
-                >
-                  {isLive && liveCard ? (
-                    <>
-                      {isMobileRemoteLive ? (
-                        <div
-                          data-card-interactive="1"
+                      {secSyncing ? (
+                        <Spinner size="sm" />
+                      ) : secTarget.engine === "peach" ? (
+                        <span
                           className={cn(
-                            "relative h-full w-full bg-background",
-                            tool === "comment" ? "cursor-crosshair" : "cursor-pointer",
-                          )}
-                          onPointerDown={(e) => {
-                            if (tool === "comment" || mobileBusy || e.button !== 0) return;
-                            e.stopPropagation();
-                            try {
-                              e.currentTarget.setPointerCapture(e.pointerId);
-                            } catch {
-                              /* synthetic pointer event */
-                            }
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            const relX = Math.max(
-                              0,
-                              Math.min(1, (e.clientX - rect.left) / rect.width),
-                            );
-                            const relY = Math.max(
-                              0,
-                              Math.min(1, (e.clientY - rect.top) / rect.height),
-                            );
-                            mobilePointerRef.current = {
-                              x: e.clientX,
-                              y: e.clientY,
-                              ptX: Math.round(relX * (liveCard.devicePtW || w)),
-                              ptY: Math.round(relY * (liveCard.devicePtH || h)),
-                            };
-                          }}
-                          onPointerCancel={() => {
-                            mobilePointerRef.current = null;
-                          }}
-                          onLostPointerCapture={() => {
-                            mobilePointerRef.current = null;
-                          }}
-                          onPointerUp={(e) => {
-                            if (
-                              tool === "comment" ||
-                              !mobilePointerRef.current ||
-                              mobileBusy ||
-                              e.button !== 0
-                            )
-                              return;
-                            e.stopPropagation();
-                            try {
-                              if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-                                e.currentTarget.releasePointerCapture(e.pointerId);
-                              }
-                            } catch {
-                              /* ignore */
-                            }
-                            const start = mobilePointerRef.current;
-                            mobilePointerRef.current = null;
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            const relX = Math.max(
-                              0,
-                              Math.min(1, (e.clientX - rect.left) / rect.width),
-                            );
-                            const relY = Math.max(
-                              0,
-                              Math.min(1, (e.clientY - rect.top) / rect.height),
-                            );
-                            const endPtX = Math.round(relX * (liveCard.devicePtW || w));
-                            const endPtY = Math.round(relY * (liveCard.devicePtH || h));
-                            const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
-                            if (dist >= 18) {
-                              void sendMobileSteps([
-                                {
-                                  action: "swipe",
-                                  x1: start.ptX,
-                                  y1: start.ptY,
-                                  x2: endPtX,
-                                  y2: endPtY,
-                                },
-                              ]);
-                            } else {
-                              setTapRipple({
-                                x: relX * w,
-                                y: relY * h,
-                                key: Date.now(),
-                              });
-                              void sendMobileSteps([{ action: "tap", x: endPtX, y: endPtY }]);
-                            }
-                          }}
-                        >
-                          {activeFrameFile ? (
-                            <img
-                              src={`/api/objects/${encodeURIComponent(activeFrameFile)}`}
-                              alt={`${screen.label} (live)`}
-                              draggable={false}
-                              className="block h-full w-full object-contain"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">
-                              <Spinner />
-                            </div>
-                          )}
-                          {tapRipple && (
-                            <span
-                              key={tapRipple.key}
-                              style={{ left: tapRipple.x, top: tapRipple.y }}
-                              className="mobile-tap-ripple pointer-events-none absolute z-20 h-9 w-9 rounded-full border-2 border-primary bg-primary/25"
-                            />
-                          )}
-                          {mobileBusy && (
-                            <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1.5 rounded-full border border-border bg-card/90 px-2.5 py-1 text-[10px] font-medium text-foreground shadow">
-                              <Spinner size="sm" />
-                              Updating…
-                            </div>
-                          )}
-                        </div>
-                      ) : liveCard.url ? (
-                        <iframe
-                          src={liveCard.url}
-                          style={{ width: liveCard.width, height: liveCard.height }}
-                          className={cn(
-                            "h-full w-full border-0 bg-background",
-                            tool === "comment" && "pointer-events-none",
+                            "h-2 w-2 rounded-full",
+                            !secTarget.locked
+                              ? "bg-emerald-500"
+                              : isRedSandbox
+                                ? "bg-destructive"
+                                : sb?.sandboxRunning
+                                  ? "bg-amber-400"
+                                  : "bg-muted-foreground/45",
                           )}
                         />
                       ) : null}
-                      {tool === "comment" && (
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          data-card-interactive="1"
-                          aria-label={`Comment overlay for live ${screen.label}`}
-                          className="absolute inset-0 z-20 cursor-crosshair bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onKeyDown={(e) => {
-                            if (e.key !== "Enter" && e.key !== " ") return;
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setComposer({
-                              screen,
-                              xPct: 0.5,
-                              yPct: Math.max(0, Math.min(1, viewportH / (2 * fullH))),
-                              selector: null,
-                              label: null,
-                              sourceLocation: screen.sourceFile ?? null,
-                              liveInteractive: true,
-                            });
-                            setDraftBody("");
-                            setDraftInteractionState("");
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            const px = (e.clientX - rect.left) / zoom;
-                            const py = (e.clientY - rect.top) / zoom;
-                            const xPct = Math.max(0, Math.min(1, px / w));
-                            const yPct = Math.max(0, Math.min(1, py / fullH));
-                            setComposer({
-                              screen,
-                              xPct,
-                              yPct,
-                              selector: null,
-                              label: null,
-                              sourceLocation: screen.sourceFile ?? null,
-                              liveInteractive: true,
-                            });
-                            setDraftBody("");
-                            setDraftInteractionState("");
-                          }}
-                        />
-                      )}
-                    </>
-                  ) : frame ? (
-                    <img
-                      src={`/api/objects/${encodeURIComponent(frame.frameFile)}`}
-                      alt={screen.label}
-                      draggable={false}
-                      decoding="async"
-                      className={
-                        activeTargetInfo?.engine === "peach"
-                          ? "block h-full w-full object-contain"
-                          : "block w-full"
-                      }
-                    />
-                  ) : (
-                    <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
-                      {activeTargetInfo?.engine === "peach" && activeTargetInfo.locked ? (
-                        <>
-                          <PlatformIcon id={activeTargetInfo.id} />
-                          <span className="font-medium text-foreground">
-                            {activeTargetInfo.label} simulator not connected
-                          </span>
-                          <span className="max-w-xs text-xs text-muted-foreground">
-                            Connect your Disposabl mobile sandbox to render live iPhone, iPhone Duo,
-                            and Android screens alongside your dev server.
-                          </span>
-                          <Button
-                            size="sm"
-                            data-card-interactive="1"
-                            onClick={() => setSandboxModalOpen(true)}
-                            className="mt-1"
-                          >
-                            Connect Mobile Sandbox
-                          </Button>
-                        </>
-                      ) : (
-                        <>
-                          {data?.syncing ? <Spinner /> : null}
-                          <span>
-                            {data?.syncing
-                              ? activeTargetInfo?.engine === "peach"
-                                ? `Booting ${activeTargetInfo.label} (${orientation}) simulator…`
-                                : `Capturing ${screen.label}…`
-                              : "Not captured yet — click Refresh"}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  )}
+                    </button>
 
-                  {/* Collapsed scrollable fold indicator */}
-                  {canExpand && !isExpanded && !isLive && tool !== "comment" && (
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex h-20 items-end justify-center bg-gradient-to-t from-background/85 via-background/30 to-transparent pb-3">
-                      <Button
-                        size="sm"
-                        variant="outline"
+                    {!isSectionLocked && secTarget.orientations.length > 1 && (
+                      <div
                         data-card-interactive="1"
-                        onDoubleClick={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setExpandedScreens((prev) => ({ ...prev, [screen.id]: true }));
-                        }}
-                        className="pointer-events-auto min-h-11 gap-1.5 rounded-full bg-card/95 px-4 text-xs shadow-md backdrop-blur-md"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-0.5 rounded-lg border border-border/80 bg-card/80 p-0.5 backdrop-blur-sm"
                       >
-                        <ExpandCollapseIcon expanded={false} size={13} />
-                        Expand full page
-                      </Button>
-                    </div>
-                  )}
-
-                  {/* DevTools Element Highlight */}
-                  {tool === "comment" && hovered && (
-                    <div
-                      style={{
-                        left: hovered.rect.x,
-                        top: hovered.rect.y,
-                        width: hovered.rect.w,
-                        height: hovered.rect.h,
-                      }}
-                      className="pointer-events-none absolute z-20 rounded border-2 border-primary bg-primary/10"
-                    >
-                      <div className="absolute -top-6 left-0 whitespace-nowrap rounded bg-primary px-1.5 py-0.5 font-mono text-[10px] text-primary-foreground shadow">
-                        {hovered.source || hovered.label || hovered.tag}
+                        {secTarget.orientations.map((o) => (
+                          <Button
+                            key={o}
+                            size="sm"
+                            variant={secOrient === o ? "secondary" : "ghost"}
+                            onClick={() => setTargetOrientation(secTarget.id, o)}
+                            className="h-7 px-2 text-[11px] capitalize"
+                          >
+                            {o}
+                          </Button>
+                        ))}
                       </div>
-                    </div>
-                  )}
-
-                  {/* Open Comment Pins */}
-                  {(frame || isLive) &&
-                    cardComments.map((c, idx) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDrawerOpen(true);
-                        }}
-                        style={{ left: `${c.xPct * 100}%`, top: `${c.yPct * fullH}px` }}
-                        className="absolute z-30 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-primary text-[11px] font-bold text-primary-foreground shadow-md"
-                      >
-                        {idx + 1}
-                      </button>
-                    ))}
-                </div>
-                {activeRuntimeError && (
-                  <div
-                    style={{ maxWidth: w }}
-                    className="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
-                  >
-                    <div className="font-semibold">
-                      Native runtime error on {activeTargetInfo?.label || target}
-                    </div>
-                    <p className="m-0 mt-0.5 line-clamp-3 font-mono whitespace-pre-wrap opacity-90">
-                      {activeRuntimeError}
-                    </p>
+                    )}
                   </div>
                 )}
-              </div>
+
+                {isSectionLocked && showSectionHeader ? (
+                  <div
+                    data-card-interactive="1"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    className="flex w-[390px] flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-border bg-card/70 px-6 py-10 text-center text-sm text-muted-foreground"
+                  >
+                    <PlatformIcon id={secTarget.id} />
+                    <span className="font-medium text-foreground">
+                      {secTarget.label} simulator not connected
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      Connect your Disposabl mobile sandbox to stream {secTarget.label} screens here.
+                    </span>
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setPendingMobileTarget(secTarget.id);
+                        setSandboxModalOpen(true);
+                      }}
+                    >
+                      Connect Mobile Sandbox
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="inline-flex w-max flex-nowrap items-start gap-10">
+                    {section.screens.map((screen) => {
+                      const screenKey = `${secTarget.id}:${screen.id}`;
+                      const frame = screen.variants[secVk];
+                      const cardComments = (data?.comments ?? []).filter(
+                        (c) =>
+                          c.screenId === screen.id &&
+                          c.target === secTarget.id &&
+                          c.theme === theme &&
+                          c.orientation === secOrient &&
+                          c.sessionId === secSession &&
+                          c.status !== "resolved",
+                      );
+                      const isLive = liveCard?.screenKey === screenKey;
+                      const isMobileRemoteLive = isLive && liveCard?.kind === "mobile-remote";
+                      const defaults = defaultCardDimensions(secTarget.id, secOrient);
+                      const w = isLive && liveCard ? liveCard.width : frame?.viewportWidth || defaults.w;
+                      const viewportH = frame?.viewportHeight || defaults.h;
+                      const fullH = frame?.contentHeight || viewportH;
+                      const canExpand = Boolean(frame?.scrollable && fullH > viewportH);
+                      const isExpanded = canExpand && Boolean(expandedScreens[screenKey]);
+                      const h = isLive && liveCard ? liveCard.height : isExpanded ? fullH : viewportH;
+                      const hovered = hoverNode?.screenKey === screenKey ? hoverNode.node : null;
+                      const activeRuntimeError =
+                        (isMobileRemoteLive
+                          ? (liveCard?.overrideRuntimeError ?? frame?.runtimeError)
+                          : frame?.runtimeError) || null;
+                      const activeFrameFile =
+                        (isMobileRemoteLive
+                          ? (liveCard?.overrideFrameFile ?? frame?.frameFile)
+                          : frame?.frameFile) || null;
+
+                      return (
+                        <div
+                          key={screenKey}
+                          data-screen-route={screen.route}
+                          data-screen-target={secTarget.id}
+                          ref={(el) => {
+                            screenCardRefs.current[screenKey] = el;
+                          }}
+                          className="flex shrink-0 flex-col gap-2"
+                        >
+                          <div className="flex min-h-6 items-center justify-between gap-3 px-1 text-xs">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="truncate font-semibold text-foreground">
+                                {screen.label}
+                              </span>
+                              <span className="truncate font-mono text-muted-foreground">
+                                {screen.route}
+                              </span>
+                              {isLive && (
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-500">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                  Live
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {isLive ? (
+                                <>
+                                  {isMobileRemoteLive && (
+                                    <form
+                                      data-card-interactive="1"
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onMouseDown={(e) => e.stopPropagation()}
+                                      className="flex items-center gap-1"
+                                      onSubmit={(e) => {
+                                        e.preventDefault();
+                                        const txt = mobileInputText;
+                                        if (!txt.trim()) return;
+                                        setMobileInputText("");
+                                        void sendMobileSteps([
+                                          { action: "type", text: txt },
+                                          { action: "key", key: "return" },
+                                        ]);
+                                      }}
+                                    >
+                                      <Input
+                                        value={mobileInputText}
+                                        onValueChange={setMobileInputText}
+                                        placeholder="Type into simulator…"
+                                        className="h-6 w-36 px-2 text-[11px]"
+                                      />
+                                      <Button
+                                        size="sm"
+                                        type="submit"
+                                        variant="secondary"
+                                        disabled={mobileBusy || !mobileInputText.trim()}
+                                        className="h-6 px-2 text-[11px]"
+                                      >
+                                        Send
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        type="button"
+                                        variant="ghost"
+                                        disabled={mobileBusy}
+                                        data-tip="Backspace key"
+                                        className="h-6 px-1.5 text-[11px]"
+                                        onClick={() =>
+                                          void sendMobileSteps([{ action: "key", key: "delete" }])
+                                        }
+                                      >
+                                        ⌫
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        type="button"
+                                        variant="ghost"
+                                        disabled={mobileBusy}
+                                        data-tip="Refresh live frame"
+                                        className="h-6 px-1.5 text-[11px]"
+                                        onClick={() => void sendMobileSteps([])}
+                                      >
+                                        {mobileBusy ? <Spinner size="sm" /> : "↻"}
+                                      </Button>
+                                    </form>
+                                  )}
+                                  <Button
+                                    size="sm"
+                                    variant={tool === "browse" ? "default" : "ghost"}
+                                    data-card-interactive="1"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    className="relative h-6 min-w-11 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
+                                    onClick={() => setTool("browse")}
+                                  >
+                                    Interact
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant={tool === "comment" ? "default" : "ghost"}
+                                    data-card-interactive="1"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    data-tip="Pin a comment on this live state without closing open dropdowns or modals"
+                                    className="relative h-6 min-w-11 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
+                                    onClick={() => setTool("comment")}
+                                  >
+                                    Comment
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    data-card-interactive="1"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    className="relative h-6 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
+                                    onClick={exitLiveCard}
+                                  >
+                                    Exit live
+                                  </Button>
+                                </>
+                              ) : (
+                                <>
+                                  {frame && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      data-card-interactive="1"
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onMouseDown={(e) => e.stopPropagation()}
+                                      className="h-6 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                                      onClick={() =>
+                                        void openLiveForScreen(screen, frame, {
+                                          target: secTarget.id,
+                                          orientation: secOrient,
+                                        })
+                                      }
+                                    >
+                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                      Live
+                                    </Button>
+                                  )}
+                                  {canExpand && (
+                                    <Button
+                                      size="sm"
+                                      variant={isExpanded ? "secondary" : "ghost"}
+                                      data-card-interactive="1"
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onMouseDown={(e) => e.stopPropagation()}
+                                      aria-label={
+                                        isExpanded ? "Collapse page" : "Expand full page"
+                                      }
+                                      data-tip={
+                                        isExpanded ? "Collapse to viewport" : "Expand full page"
+                                      }
+                                      className="relative h-7 w-7 p-0 before:absolute before:-inset-2.5 before:content-['']"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setExpandedScreens((prev) => ({
+                                          ...prev,
+                                          [screenKey]: !prev[screenKey],
+                                        }));
+                                      }}
+                                    >
+                                      <ExpandCollapseIcon expanded={isExpanded} size={13} />
+                                    </Button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div
+                            data-card-interactive={isLive && tool !== "comment" ? "1" : undefined}
+                            style={{ width: w, height: h }}
+                            className={cn(
+                              "relative overflow-hidden border border-border bg-card shadow-2xl",
+                              frame?.hasDeviceFrame
+                                ? "rounded-[36px] border-0 bg-transparent shadow-none"
+                                : "rounded-2xl",
+                              isLive && tool === "comment" && "ring-2 ring-primary/60",
+                            )}
+                            onDoubleClick={() =>
+                              frame &&
+                              void handleDoubleClickCard(screen, frame, secTarget.id, secOrient)
+                            }
+                            onMouseMove={(e) => {
+                              if (tool !== "comment" || !frame || isLive) return;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const px = (e.clientX - rect.left) / zoom;
+                              const py = (e.clientY - rect.top) / zoom;
+                              const hit = findHitNode(screen, frame, px, py);
+                              setHoverNode(hit ? { screenKey, node: hit } : null);
+                            }}
+                            onMouseLeave={() => setHoverNode(null)}
+                            onClick={(e) => {
+                              if (tool !== "comment" || !frame || isLive) return;
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const px = (e.clientX - rect.left) / zoom;
+                              const py = (e.clientY - rect.top) / zoom;
+                              const xPct = Math.max(0, Math.min(1, px / w));
+                              const yPct = Math.max(0, Math.min(1, py / fullH));
+                              const hit = findHitNode(screen, frame, px, py);
+                              setComposer({
+                                screen,
+                                target: secTarget.id,
+                                orientation: secOrient,
+                                sessionId: secSession,
+                                xPct,
+                                yPct,
+                                selector: hit?.selector ?? null,
+                                label: hit?.label ?? null,
+                                sourceLocation: hit?.source ?? screen.sourceFile ?? null,
+                              });
+                              setDraftBody("");
+                              setDraftInteractionState("");
+                            }}
+                          >
+                            {isLive && liveCard ? (
+                              <>
+                                {isMobileRemoteLive ? (
+                                  <div
+                                    data-card-interactive="1"
+                                    className={cn(
+                                      "relative h-full w-full bg-background",
+                                      tool === "comment" ? "cursor-crosshair" : "cursor-pointer",
+                                    )}
+                                    onPointerDown={(e) => {
+                                      if (tool === "comment" || mobileBusy || e.button !== 0)
+                                        return;
+                                      e.stopPropagation();
+                                      try {
+                                        e.currentTarget.setPointerCapture(e.pointerId);
+                                      } catch {
+                                        /* synthetic pointer event */
+                                      }
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      const relX = Math.max(
+                                        0,
+                                        Math.min(1, (e.clientX - rect.left) / rect.width),
+                                      );
+                                      const relY = Math.max(
+                                        0,
+                                        Math.min(1, (e.clientY - rect.top) / rect.height),
+                                      );
+                                      mobilePointerRef.current = {
+                                        x: e.clientX,
+                                        y: e.clientY,
+                                        ptX: Math.round(relX * (liveCard.devicePtW || w)),
+                                        ptY: Math.round(relY * (liveCard.devicePtH || h)),
+                                      };
+                                    }}
+                                    onPointerCancel={() => {
+                                      mobilePointerRef.current = null;
+                                    }}
+                                    onLostPointerCapture={() => {
+                                      mobilePointerRef.current = null;
+                                    }}
+                                    onPointerUp={(e) => {
+                                      if (
+                                        tool === "comment" ||
+                                        !mobilePointerRef.current ||
+                                        mobileBusy ||
+                                        e.button !== 0
+                                      )
+                                        return;
+                                      e.stopPropagation();
+                                      try {
+                                        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                                          e.currentTarget.releasePointerCapture(e.pointerId);
+                                        }
+                                      } catch {
+                                        /* ignore */
+                                      }
+                                      const start = mobilePointerRef.current;
+                                      mobilePointerRef.current = null;
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      const relX = Math.max(
+                                        0,
+                                        Math.min(1, (e.clientX - rect.left) / rect.width),
+                                      );
+                                      const relY = Math.max(
+                                        0,
+                                        Math.min(1, (e.clientY - rect.top) / rect.height),
+                                      );
+                                      const endPtX = Math.round(relX * (liveCard.devicePtW || w));
+                                      const endPtY = Math.round(relY * (liveCard.devicePtH || h));
+                                      const dist = Math.hypot(
+                                        e.clientX - start.x,
+                                        e.clientY - start.y,
+                                      );
+                                      if (dist >= 18) {
+                                        void sendMobileSteps([
+                                          {
+                                            action: "swipe",
+                                            x1: start.ptX,
+                                            y1: start.ptY,
+                                            x2: endPtX,
+                                            y2: endPtY,
+                                          },
+                                        ]);
+                                      } else {
+                                        setTapRipple({
+                                          x: relX * w,
+                                          y: relY * h,
+                                          key: Date.now(),
+                                        });
+                                        void sendMobileSteps([
+                                          { action: "tap", x: endPtX, y: endPtY },
+                                        ]);
+                                      }
+                                    }}
+                                  >
+                                    {activeFrameFile ? (
+                                      <img
+                                        src={`/api/objects/${encodeURIComponent(activeFrameFile)}`}
+                                        alt={`${screen.label} (live)`}
+                                        draggable={false}
+                                        className="block h-full w-full object-contain"
+                                      />
+                                    ) : (
+                                      <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">
+                                        <Spinner />
+                                      </div>
+                                    )}
+                                    {tapRipple && (
+                                      <span
+                                        key={tapRipple.key}
+                                        style={{ left: tapRipple.x, top: tapRipple.y }}
+                                        className="mobile-tap-ripple pointer-events-none absolute z-20 h-9 w-9 rounded-full border-2 border-primary bg-primary/25"
+                                      />
+                                    )}
+                                    {mobileBusy && (
+                                      <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1.5 rounded-full border border-border bg-card/90 px-2.5 py-1 text-[10px] font-medium text-foreground shadow">
+                                        <Spinner size="sm" />
+                                        Updating…
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : liveCard.url ? (
+                                  <iframe
+                                    src={liveCard.url}
+                                    style={{ width: liveCard.width, height: liveCard.height }}
+                                    className={cn(
+                                      "h-full w-full border-0 bg-background",
+                                      tool === "comment" && "pointer-events-none",
+                                    )}
+                                  />
+                                ) : null}
+                                {tool === "comment" && (
+                                  <div
+                                    role="button"
+                                    tabIndex={0}
+                                    data-card-interactive="1"
+                                    aria-label={`Comment overlay for live ${screen.label}`}
+                                    className="absolute inset-0 z-20 cursor-crosshair bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onKeyDown={(e) => {
+                                      if (e.key !== "Enter" && e.key !== " ") return;
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      setComposer({
+                                        screen,
+                                        target: secTarget.id,
+                                        orientation: secOrient,
+                                        sessionId: secSession,
+                                        xPct: 0.5,
+                                        yPct: Math.max(0, Math.min(1, viewportH / (2 * fullH))),
+                                        selector: null,
+                                        label: null,
+                                        sourceLocation: screen.sourceFile ?? null,
+                                        liveInteractive: true,
+                                      });
+                                      setDraftBody("");
+                                      setDraftInteractionState("");
+                                    }}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      const px = (e.clientX - rect.left) / zoom;
+                                      const py = (e.clientY - rect.top) / zoom;
+                                      const xPct = Math.max(0, Math.min(1, px / w));
+                                      const yPct = Math.max(0, Math.min(1, py / fullH));
+                                      setComposer({
+                                        screen,
+                                        target: secTarget.id,
+                                        orientation: secOrient,
+                                        sessionId: secSession,
+                                        xPct,
+                                        yPct,
+                                        selector: null,
+                                        label: null,
+                                        sourceLocation: screen.sourceFile ?? null,
+                                        liveInteractive: true,
+                                      });
+                                      setDraftBody("");
+                                      setDraftInteractionState("");
+                                    }}
+                                  />
+                                )}
+                              </>
+                            ) : frame ? (
+                              <img
+                                src={`/api/objects/${encodeURIComponent(frame.frameFile)}`}
+                                alt={screen.label}
+                                draggable={false}
+                                decoding="async"
+                                className={
+                                  secTarget.engine === "peach"
+                                    ? "block h-full w-full object-contain"
+                                    : "block w-full"
+                                }
+                              />
+                            ) : (
+                              <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+                                {isSectionLocked ? (
+                                  <>
+                                    <PlatformIcon id={secTarget.id} />
+                                    <span className="font-medium text-foreground">
+                                      {secTarget.label} simulator not connected
+                                    </span>
+                                    <span className="max-w-xs text-xs text-muted-foreground">
+                                      Connect your Disposabl mobile sandbox to render live iPhone,
+                                      iPhone Duo, and Android screens alongside your dev server.
+                                    </span>
+                                    <Button
+                                      size="sm"
+                                      data-card-interactive="1"
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onMouseDown={(e) => e.stopPropagation()}
+                                      onClick={() => setSandboxModalOpen(true)}
+                                      className="mt-1"
+                                    >
+                                      Connect Mobile Sandbox
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <>
+                                    {secSyncing ? <Spinner /> : null}
+                                    <span>
+                                      {secSyncing
+                                        ? secTarget.engine === "peach"
+                                          ? `Loading ${secTarget.label} (${secOrient})…`
+                                          : `Capturing ${screen.label}…`
+                                        : "Not captured yet — click Refresh"}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Collapsed scrollable fold indicator */}
+                            {canExpand && !isExpanded && !isLive && tool !== "comment" && (
+                              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex h-20 items-end justify-center bg-gradient-to-t from-background/85 via-background/30 to-transparent pb-3">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  data-card-interactive="1"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedScreens((prev) => ({
+                                      ...prev,
+                                      [screenKey]: true,
+                                    }));
+                                  }}
+                                  className="pointer-events-auto min-h-11 gap-1.5 rounded-full bg-card/95 px-4 text-xs shadow-md backdrop-blur-md"
+                                >
+                                  <ExpandCollapseIcon expanded={false} size={13} />
+                                  Expand full page
+                                </Button>
+                              </div>
+                            )}
+
+                            {/* DevTools Element Highlight */}
+                            {tool === "comment" && hovered && (
+                              <div
+                                style={{
+                                  left: hovered.rect.x,
+                                  top: hovered.rect.y,
+                                  width: hovered.rect.w,
+                                  height: hovered.rect.h,
+                                }}
+                                className="pointer-events-none absolute z-20 rounded border-2 border-primary bg-primary/10"
+                              >
+                                <div className="absolute -top-6 left-0 whitespace-nowrap rounded bg-primary px-1.5 py-0.5 font-mono text-[10px] text-primary-foreground shadow">
+                                  {hovered.source || hovered.label || hovered.tag}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Open Comment Pins */}
+                            {(frame || isLive) &&
+                              cardComments.map((c, idx) => (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  data-card-interactive="1"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDrawerOpen(true);
+                                  }}
+                                  style={{ left: `${c.xPct * 100}%`, top: `${c.yPct * fullH}px` }}
+                                  className="absolute z-30 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-primary text-[11px] font-bold text-primary-foreground shadow-md"
+                                >
+                                  {idx + 1}
+                                </button>
+                              ))}
+                          </div>
+                          {activeRuntimeError && (
+                            <div
+                              style={{ maxWidth: w }}
+                              className="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
+                            >
+                              <div className="font-semibold">
+                                Native runtime error on {secTarget.label}
+                              </div>
+                              <p className="m-0 mt-0.5 line-clamp-3 font-mono whitespace-pre-wrap opacity-90">
+                                {activeRuntimeError}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             );
           })}
         </div>
       </main>
 
-      {/* Bottom Floating Dock */}
-      <div className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-2xl border border-border bg-card/95 p-1.5 shadow-xl backdrop-blur-md">
+      {/* Bottom Floating Dock — fits cleanly on 360px+ mobile web with no overflow */}
+      <div className="fixed bottom-2.5 left-1/2 z-40 flex max-w-[calc(100vw-16px)] -translate-x-1/2 items-center gap-1 rounded-2xl border border-border bg-card/95 p-1 shadow-xl backdrop-blur-md sm:bottom-4 sm:gap-1.5 sm:p-1.5">
         <Button
           size="sm"
           variant={tool === "browse" ? "default" : "ghost"}
           onClick={() => setTool("browse")}
-          className="h-8 px-3 text-xs"
+          className="h-8 px-2.5 text-xs sm:px-3"
         >
-          {liveCard ? "Interact" : "Browse"} <span className="ml-1 opacity-60">V</span>
+          {liveCard ? "Interact" : "Browse"}
+          <span className="ml-1 hidden opacity-60 sm:inline">V</span>
         </Button>
         <Button
           size="sm"
           variant={tool === "comment" ? "default" : "ghost"}
           onClick={() => setTool("comment")}
-          className="h-8 px-3 text-xs"
+          className="h-8 px-2.5 text-xs sm:px-3"
         >
-          Comment <span className="ml-1 opacity-60">C</span>
+          Comment
+          <span className="ml-1 hidden opacity-60 sm:inline">C</span>
         </Button>
-        <div className="mx-1 h-4 w-px bg-border" />
+        <div className="mx-0.5 h-4 w-px bg-border sm:mx-1" />
         <Button
           size="sm"
           variant="ghost"
+          aria-label="Zoom out"
           onClick={() => zoomAt(1 / 1.25)}
-          className="h-8 w-8 p-0 text-xs"
+          className="h-8 w-7 p-0 text-xs sm:w-8"
         >
           −
         </Button>
-        <span className="w-11 text-center font-mono text-xs text-muted-foreground">
+        <button
+          type="button"
+          onClick={() => resetView()}
+          aria-label="Reset zoom to fit"
+          className="w-10 cursor-pointer border-0 bg-transparent p-0 text-center font-mono text-xs text-muted-foreground hover:text-foreground sm:w-11"
+        >
           {Math.round(zoom * 100)}%
-        </span>
+        </button>
         <Button
           size="sm"
           variant="ghost"
+          aria-label="Zoom in"
           onClick={() => zoomAt(1.25)}
-          className="h-8 w-8 p-0 text-xs"
+          className="h-8 w-7 p-0 text-xs sm:w-8"
         >
           +
         </Button>
-        <Button size="sm" variant="ghost" onClick={resetView} className="h-8 px-2 text-xs">
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => resetView()}
+          className="hidden h-8 px-2 text-xs sm:inline-flex"
+        >
           Fit
         </Button>
         {openComments.length > 0 && (
           <>
-            <div className="mx-1 h-4 w-px bg-border" />
+            <div className="mx-0.5 h-4 w-px bg-border sm:mx-1" />
             <Button
               size="sm"
               variant="default"
               id="dock-copy-btn"
               onClick={() => void handleCopyPrompt()}
-              className="h-8 px-3 text-xs"
+              className="h-8 whitespace-nowrap px-2.5 text-xs sm:px-3"
             >
               {copied
                 ? "Copied ✓"
-                : `Copy ${openComments.length} Comment${openComments.length === 1 ? "" : "s"}`}
+                : `Copy ${openComments.length}`}
             </Button>
           </>
         )}
@@ -2142,7 +2991,7 @@ function CanvasApp() {
 
       {/* Comments Drawer */}
       {drawerOpen && (
-        <aside className="fixed top-16 right-4 bottom-20 z-40 flex w-88 flex-col overflow-hidden rounded-2xl border border-border bg-card/95 shadow-2xl backdrop-blur-md">
+        <aside className="fixed inset-x-2 top-15 bottom-16 z-40 flex flex-col overflow-hidden rounded-2xl border border-border bg-card/95 shadow-2xl backdrop-blur-md sm:left-auto sm:top-16 sm:right-4 sm:bottom-20 sm:w-88">
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <span className="text-sm font-semibold">Comments ({openComments.length} open)</span>
             <Button
@@ -2589,7 +3438,7 @@ function CanvasApp() {
         const bannerText = data?.syncError || data?.snapshot.warnings?.[0] || null;
         if (!bannerText || bannerText === dismissedError) return null;
         return (
-          <div className="fixed bottom-20 left-4 z-40 max-w-md rounded-xl border border-destructive/40 bg-card/95 px-3.5 py-2.5 text-xs text-foreground shadow-lg backdrop-blur-md">
+          <div className="fixed inset-x-2 bottom-16 z-40 rounded-xl border border-destructive/40 bg-card/95 px-3.5 py-2.5 text-xs text-foreground shadow-lg backdrop-blur-md sm:right-auto sm:left-4 sm:bottom-20 sm:max-w-md">
             <div className="mb-1 flex items-center justify-between gap-3">
               <span className="font-semibold text-destructive">
                 {data?.syncError
@@ -2613,7 +3462,7 @@ function CanvasApp() {
       })()}
 
       {toast && (
-        <div className="fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground shadow-lg">
+        <div className="fixed top-15 left-1/2 z-50 max-w-[calc(100vw-24px)] -translate-x-1/2 truncate rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground shadow-lg sm:top-16">
           {toast}
         </div>
       )}

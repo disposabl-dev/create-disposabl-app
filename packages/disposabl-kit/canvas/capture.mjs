@@ -994,7 +994,7 @@ export async function captureWebGroup(
   return results;
 }
 
-async function captureRemoteSandboxBatch(
+async function captureSandboxBatch(
   sandboxManager,
   jobs,
   paths,
@@ -1003,7 +1003,25 @@ async function captureRemoteSandboxBatch(
   signal = null,
 ) {
   const results = [];
-  for (const job of jobs) {
+  // Group jobs by slotId so each simulator cold-loads once and reuses its
+  // session to navigate between screens quickly via canvas-route.
+  const orderedJobs = [...jobs].sort((a, b) => {
+    const sa =
+      a.target === "ios-duo" && a.orientation === "closed"
+        ? "ios-duo-closed"
+        : TARGET_SPECS[a.target]?.slotId || a.target;
+    const sb =
+      b.target === "ios-duo" && b.orientation === "closed"
+        ? "ios-duo-closed"
+        : TARGET_SPECS[b.target]?.slotId || b.target;
+    if (sa !== sb) return sa.localeCompare(sb);
+    if (a.orientation !== b.orientation) return String(a.orientation).localeCompare(String(b.orientation));
+    if (a.route === "/" && b.route !== "/") return -1;
+    if (b.route === "/" && a.route !== "/") return 1;
+    return a.route.localeCompare(b.route);
+  });
+  const loadedSlots = new Set();
+  for (const job of orderedJobs) {
     if (signal?.aborted) break;
     if (job.sessionId !== DEFAULT_SESSION_ID) {
       warnings.push(`Skipped ${job.variantKey}: mobile simulators capture Signed-out view only.`);
@@ -1020,6 +1038,7 @@ async function captureRemoteSandboxBatch(
     const slotId =
       job.target === "ios-duo" && job.orientation === "closed" ? "ios-duo-closed" : spec.slotId;
     const posture = job.target === "ios-duo" ? job.orientation : null;
+    const reuseSlot = loadedSlots.has(slotId);
     try {
       const captured =
         typeof sandboxManager.captureRemoteFrameWithDiagnostics === "function"
@@ -1028,6 +1047,9 @@ async function captureRemoteSandboxBatch(
               theme: job.theme,
               posture,
               appName,
+              route: job.route,
+              preserveSession: reuseSlot,
+              navigateRoute: reuseSlot || job.route !== "/",
             })
           : {
               png: await sandboxManager.captureRemoteFrame({
@@ -1035,9 +1057,13 @@ async function captureRemoteSandboxBatch(
                 theme: job.theme,
                 posture,
                 appName,
+                route: job.route,
+                preserveSession: reuseSlot,
+                navigateRoute: reuseSlot || job.route !== "/",
               }),
               errors: "",
             };
+      loadedSlots.add(slotId);
       const png = captured.png;
       if (signal?.aborted) break;
       const vp = job.viewport;
@@ -1057,7 +1083,7 @@ async function captureRemoteSandboxBatch(
     } catch (err) {
       if (!signal?.aborted) {
         warnings.push(
-          `Mobile capture failed for ${job.variantKey}: ${err instanceof Error ? err.message : String(err)}`,
+          `Mobile capture failed for ${job.route} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
         );
       }
       if (!sandboxManager.getStatus().connected) break;
@@ -1113,7 +1139,7 @@ async function captureLocalPeachBatch(
       renderResolution: "medium",
       orientation: orient,
       landscapeSide: "left",
-      bundle: `http://127.0.0.1:${dev.port}/native.bundle?host=peach&hot=false`,
+      bundle: `http://127.0.0.1:${dev.port}/native.bundle?host=peach&hot=false&platform=${first.target === "android" ? "android" : "ios"}`,
       ...(posture ? { posture, rest: posture } : {}),
       ...(meta.fetchProxyOrigin ? { fetchProxyOrigin: meta.fetchProxyOrigin } : {}),
     });
@@ -1130,12 +1156,69 @@ async function captureLocalPeachBatch(
       }
       await page.waitForTimeout(200);
     }
-    if (!simId) return [];
+    if (!simId) {
+      warnings.push(`No simulator connected for ${first.variantKey}. Retry with Refresh.`);
+      return [];
+    }
     const suffix = ["--sim", simId, "--port", String(meta.bridgePort)];
-    if (!(await runPeach([...suffix, "wait", "ready", "--max-ms", "15000"], 18_000))) return [];
+    // Continuously animated apps may keep painting after the first frame.
+    // Try the screenshot even if the idle probe timed out.
+    await runPeach([...suffix, "wait", "ready", "--max-ms", "15000"], 18_000);
     if (posture) await runPeach(["device", "posture", posture, ...suffix], 5000);
+    let cachedRouterModuleId = null;
+    const navigateLocalPeachRoute = async (route) => {
+      if (!cachedRouterModuleId) {
+        const platform = first.target === "android" ? "android" : "ios";
+        const res = await fetch(
+          `http://127.0.0.1:${dev.port}/native.bundle?host=peach&hot=false&platform=${platform}`,
+          { redirect: "error", signal: AbortSignal.timeout(12_000) },
+        );
+        if (!res.ok) throw new Error(`Native bundle failed (HTTP ${res.status}).`);
+        cachedRouterModuleId =
+          (await res.text()).match(/\{id:"([^"\r\n]+\/router\/routeContext\.tsx?)",format:/)?.[1] ??
+          null;
+        if (!cachedRouterModuleId) throw new Error("Bundle does not expose a One native router.");
+      }
+      const router = `globalThis.__oneNative.require(${JSON.stringify(cachedRouterModuleId)})`;
+      const readJs = async (expr) => {
+        const out = await runPeach(["debug", "js", expr, "--tenant", ...suffix], 6000);
+        if (!out?.stdout) throw new Error("Native router unavailable.");
+        const parsed = JSON.parse(out.stdout);
+        if (!parsed?.ok) throw new Error("Native route could not be opened.");
+        return parsed.value;
+      };
+      const matchesRoute = (cur) =>
+        cur === route || (route === "/" && (cur === "/" || cur === "/index"));
+      const href = `${router}.routerStore.routeInfo.unstable_globalHref`;
+      if (!matchesRoute(await readJs(href))) {
+        await readJs(`(${router}.router.replace(${JSON.stringify(route)}),true)`);
+        for (let attempt = 0; attempt < 8 && !signal?.aborted; attempt++) {
+          await page.waitForTimeout(300);
+          if (matchesRoute(await readJs(href))) {
+            await page.waitForTimeout(350);
+            return;
+          }
+        }
+        throw new Error(`Native app did not open ${route}.`);
+      }
+    };
+    let navigatedAway = false;
     for (const job of jobs) {
       if (signal?.aborted) break;
+      const cleanRoute = job.route ? normalizeRoutePath(job.route) : "/";
+      if (cleanRoute !== "/" || navigatedAway) {
+        try {
+          await navigateLocalPeachRoute(cleanRoute);
+          navigatedAway = true;
+        } catch (err) {
+          if (cleanRoute !== "/" || navigatedAway) {
+            warnings.push(
+              `Mobile capture failed for ${cleanRoute} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
+            );
+            continue;
+          }
+        }
+      }
       await runPeach(["settings", "--theme", job.theme, ...suffix], 6000);
       await page.waitForTimeout(150);
       const tmp = join(
@@ -1144,7 +1227,10 @@ async function captureLocalPeachBatch(
       );
       try {
         await runPeach(["screenshot", "--output", tmp, ...suffix], 12_000);
-        if (!existsSync(tmp)) continue;
+        if (!existsSync(tmp)) {
+          warnings.push(`No screenshot returned for ${job.variantKey}. Retry with Refresh.`);
+          continue;
+        }
         const png = readFileSync(tmp);
         if (png.byteLength < 1000) continue;
         const errOut = await runPeach(["get", "errors", "5", ...suffix], 6000);
@@ -1710,7 +1796,11 @@ export async function runCanvasSync(paths, opts = {}) {
     if (pending.length > 0 && !opts.signal?.aborted) {
       const webJobs = pending.filter((j) => j.engine === "web");
       const nativeJobs = pending.filter((j) => j.engine === "peach");
-      const meta = localSandbox && nativeJobs.length ? readPeachBridgeMeta() : null;
+      // Prefer the same platform-specific slot used by /api/interact. A
+      // second, temporary simulator can stall waiting for a game to go idle.
+      const useLocalService = localSandbox && nativeJobs.length && !opts.devUrl &&
+        await localCanvasAvailable();
+      const meta = localSandbox && nativeJobs.length && !useLocalService ? readPeachBridgeMeta() : null;
       const localPeachReady = meta ? await isPeachBridgeAlive(meta) : false;
       const peachBin = localPeachReady
         ? resolveExecutable("peach", [plan.appDir, paths.worktreeRoot])
@@ -1788,9 +1878,14 @@ export async function runCanvasSync(paths, opts = {}) {
                 }
               }
               if (opts.signal?.aborted) return;
-              if (remoteConnected) {
-                await captureRemoteSandboxBatch(
-                  sandboxManager,
+              if (remoteConnected || (useLocalService && dev.port)) {
+                const service = remoteConnected ? sandboxManager : {
+                  getStatus: () => ({ connected: true }),
+                  captureRemoteFrameWithDiagnostics: (args) =>
+                    runLocalCanvasServiceInteract({ ...args, port: dev.port, steps: [] }),
+                };
+                await captureSandboxBatch(
+                  service,
                   nativeJobs,
                   paths,
                   plan.appName,
@@ -1906,12 +2001,22 @@ function resolveWebLocator(page, step) {
   return step.first === false ? loc : loc.first();
 }
 
+async function localCanvasAvailable() {
+  return fetch("http://127.0.0.1:7670/health", {
+    signal: AbortSignal.timeout(1500),
+  })
+    .then(async (r) => r.ok && (await r.json())?.apiSim === true)
+    .catch(() => false);
+}
+
 async function runLocalCanvasServiceInteract({
   port,
   slotId,
   theme,
   posture,
   appName,
+  route = "/",
+  navigateRoute = false,
   steps,
   preserveSession = false,
 }) {
@@ -1958,6 +2063,20 @@ async function runLocalCanvasServiceInteract({
   }
   if (theme) {
     await postLocal("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
+  }
+  const cleanRoute = route ? normalizeRoutePath(route) : "/";
+  if (navigateRoute || (!alreadyLoaded && cleanRoute !== "/")) {
+    const navRes = await postLocal(
+      "/api/sim",
+      { id: slotId, args: ["canvas-route", cleanRoute] },
+      20_000,
+      { allowSoftFailure: true },
+    );
+    if (navRes?.ok === false && cleanRoute !== "/") {
+      throw new Error(
+        navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
+      );
+    }
   }
   const stepResults = [];
   for (const { step, cmd } of mapped) {
@@ -2044,11 +2163,6 @@ export async function runCanvasInteract(paths, opts = {}) {
   });
 
   if (spec.engine === "peach") {
-    if (route !== "/") {
-      throw new Error(
-        `Unsupported route "${route}" for native mobile target "${target}". Native mobile apps navigate via UI steps (e.g. {"action":"tap-text","text":"..."}); omit --route (or pass "/") and drive navigation in steps.`,
-      );
-    }
     if (target !== "ios-duo" && orientation !== "portrait") {
       throw new Error(
         `Unsupported orientation "${orientation}" for mobile simulator target "${target}". Simulator slots run in "portrait" (use target "ios-duo" with posture "closed"|"open"|"laptop" for foldable layouts).`,
@@ -2118,6 +2232,8 @@ export async function runCanvasInteract(paths, opts = {}) {
             theme,
             posture,
             appName: plan.appName,
+            route,
+            navigateRoute: Boolean(opts.navigateRoute),
             steps,
             preserveSession: Boolean(opts.preserveSession),
           });
@@ -2127,6 +2243,8 @@ export async function runCanvasInteract(paths, opts = {}) {
             theme,
             posture,
             appName: plan.appName,
+            route,
+            navigateRoute: Boolean(opts.navigateRoute),
             steps,
             preserveSession: Boolean(opts.preserveSession),
           });
@@ -2140,6 +2258,7 @@ export async function runCanvasInteract(paths, opts = {}) {
         const sourceKey = resolveSourceKey(opts, devEnv);
         const cachePlan = buildSyncPlan(paths.worktreeRoot, {
           invocationDir: paths.invocationDir,
+          routes: [route],
           targets: [target],
           themes: [theme],
           orientations: [orientation],
@@ -2147,8 +2266,9 @@ export async function runCanvasInteract(paths, opts = {}) {
           sessionId: DEFAULT_SESSION_ID,
           sessionFingerprint: DEFAULT_SESSION_ID,
         });
-        if (cachePlan.jobs[0]) {
-          writeCacheEntry(paths, cachePlan.jobs[0].inputHash, {
+        const cacheJob = cachePlan.jobs.find((j) => j.route === route) ?? cachePlan.jobs[0];
+        if (cacheJob) {
+          writeCacheEntry(paths, cacheJob.inputHash, {
             frameHash: frameBlob.hash,
             frameFile: frameBlob.fileName,
             nodesFile: null,
@@ -2161,6 +2281,7 @@ export async function runCanvasInteract(paths, opts = {}) {
         const allStepsOk = out.stepResults.every((r) => r.ok !== false);
         return {
           ok: allStepsOk,
+          route,
           target,
           slotId,
           theme,

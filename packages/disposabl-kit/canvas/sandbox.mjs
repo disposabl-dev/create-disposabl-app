@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import http from "node:http";
 import { loadSession, loginBrowser, normalizeOrigin, rotateCliApiKey } from "../cli/auth.mjs";
+import { normalizeRoutePath } from "./store.mjs";
 
 const DEFAULT_API_ORIGIN = "https://www.disposabl.dev";
 const DEFAULT_CLOUD_ORIGIN = "https://patient-giraffe-483.convex.cloud";
@@ -329,12 +330,16 @@ export function mapMobileSimStep(step) {
   if (action === "describe") {
     return ["describe"];
   }
+  if (action === "goto") {
+    const route = normalizeRoutePath(step.route || "/");
+    return ["canvas-route", route];
+  }
   if (action === "wait") {
     const ms = Math.max(0, Math.min(10_000, Math.trunc(Number(step.ms ?? 300) || 0)));
     return { waitMs: ms };
   }
   throw new Error(
-    `Unsupported mobile interaction action "${action}". Allowed: tap-text, tap, swipe, type, key, posture, theme, errors, describe, wait.`,
+    `Unsupported mobile interaction action "${action}". Allowed: tap-text, tap, swipe, type, key, posture, theme, errors, describe, goto, wait.`,
   );
 }
 
@@ -788,16 +793,57 @@ export function createSandboxManager(callbacks = {}) {
     return Buffer.from(b64, "base64");
   };
 
-  const captureRemoteFrameWithDiagnostics = async ({ slotId, theme, posture, appName }) => {
-    await remotePost(
-      "/api/load",
-      { target: String(state.tunnelPort), slots: [slotId], appName },
-      60_000,
-    );
-    if (posture) {
+  const captureRemoteFrameWithDiagnostics = async ({
+    slotId,
+    theme,
+    posture,
+    appName,
+    route = "/",
+    preserveSession = false,
+    navigateRoute = false,
+  }) => {
+    let alreadyLoaded = false;
+    let slotPosture = null;
+    if (preserveSession) {
+      const health = await remoteGet("/health", 6_000);
+      const item = Array.isArray(health?.items)
+        ? health.items.find((it) => it?.id === slotId)
+        : null;
+      if (
+        item &&
+        item.status === "ready" &&
+        item.simId &&
+        String(item.appTarget || "") === String(state.tunnelPort)
+      ) {
+        alreadyLoaded = true;
+        slotPosture = item.posture ?? null;
+      }
+    }
+    if (!alreadyLoaded) {
+      await remotePost(
+        "/api/load",
+        { target: String(state.tunnelPort), slots: [slotId], appName },
+        60_000,
+      );
+    }
+    if (posture && (!alreadyLoaded || slotPosture !== posture)) {
       await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
     }
     await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
+    const cleanRoute = route ? normalizeRoutePath(route) : "/";
+    if (navigateRoute || cleanRoute !== "/" || alreadyLoaded) {
+      const navRes = await remotePost(
+        "/api/sim",
+        { id: slotId, args: ["canvas-route", cleanRoute] },
+        20_000,
+        { allowSoftFailure: true },
+      );
+      if (navRes?.ok === false && cleanRoute !== "/") {
+        throw new Error(
+          navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
+        );
+      }
+    }
     const [cap, errRes] = await Promise.all([
       remotePost("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
       remotePost("/api/sim", { id: slotId, args: ["get", "errors", "5"] }, 12_000, {
@@ -844,6 +890,8 @@ export function createSandboxManager(callbacks = {}) {
     theme,
     posture,
     appName,
+    route = "/",
+    navigateRoute = false,
     steps = [],
     preserveSession = false,
   }) => {
@@ -877,6 +925,20 @@ export function createSandboxManager(callbacks = {}) {
     }
     if (theme) {
       await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
+    }
+    const cleanRoute = route ? normalizeRoutePath(route) : "/";
+    if (navigateRoute || (!alreadyLoaded && cleanRoute !== "/")) {
+      const navRes = await remotePost(
+        "/api/sim",
+        { id: slotId, args: ["canvas-route", cleanRoute] },
+        20_000,
+        { allowSoftFailure: true },
+      );
+      if (navRes?.ok === false && cleanRoute !== "/") {
+        throw new Error(
+          navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
+        );
+      }
     }
     const stepResults = [];
     for (const { step, cmd } of mapped) {
