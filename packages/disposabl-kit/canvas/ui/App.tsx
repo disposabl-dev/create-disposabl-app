@@ -93,7 +93,7 @@ type ApiState = {
     headSha: string;
     syncedAt?: string | null;
     targets: TargetInfo[];
-    sessions: { id: string; label: string; hasSession: boolean }[];
+    sessions: { id: string; label: string; hasSession: boolean; fingerprint?: string }[];
     screens: ScreenInfo[];
     warnings: string[];
   };
@@ -316,13 +316,15 @@ function CanvasApp() {
   const lastAutoSyncRef = useRef("");
   useEffect(() => {
     if (!data || data.syncing || !activeTargetInfo || activeTargetInfo.locked) return;
+    const activeSession = data.snapshot.sessions.find((s) => s.id === effectiveSessionId);
+    if (activeSession && !activeSession.hasSession) return;
     const vk = variantKey(activeTargetInfo.id, theme, orientation, effectiveSessionId);
     const needed =
       activeTargetInfo.engine === "peach"
         ? data.snapshot.screens.slice(0, 1)
         : data.snapshot.screens;
     const missing = needed.some((s) => !s.variants[vk]);
-    const sig = `${vk}|${data.snapshot.screens.length}|${data.snapshot.appFingerprint || ""}`;
+    const sig = `${vk}|${data.snapshot.screens.length}|${data.snapshot.appFingerprint || ""}|${activeSession?.fingerprint || ""}`;
     if (missing && lastAutoSyncRef.current !== sig) {
       lastAutoSyncRef.current = sig;
       void triggerSync({ sessionOverride: effectiveSessionId });
@@ -741,6 +743,7 @@ function CanvasApp() {
                   showToast("Complete sign-in in the browser window…");
                   try {
                     await api("/api/session/login", { method: "POST", body: JSON.stringify({}) });
+                    lastAutoSyncRef.current = "";
                     await loadState();
                     setSessionId("signed-in");
                   } catch (err) {

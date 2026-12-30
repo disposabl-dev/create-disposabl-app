@@ -179,6 +179,7 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     "/privacy-policy",
     "/legal/terms",
     "/terms",
+    "/terms-of-use",
     "/terms-of-service",
     "/delete-account",
     "/account-deletion",
