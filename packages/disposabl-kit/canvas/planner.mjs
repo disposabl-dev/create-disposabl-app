@@ -127,6 +127,9 @@ function humanizeRoute(route) {
   return query ? `${base} (${query})` : base;
 }
 
+const WEB_ONLY_ROUTE_RE =
+  /^\/(?:changelog(?:-full)?|legal(?:\/|$)|openapi(?:\/|$)|docs(?:\/|$)|blog(?:\/|$)|sign-in|get-started|mcp-consent)(?:[/?#]|$)/i;
+
 function scanRouteDir(rootDir, prefix = "", out = []) {
   if (!existsSync(rootDir)) return out;
   for (const entry of readdirSync(rootDir, { withFileTypes: true }).sort((a, b) =>
@@ -142,9 +145,11 @@ function scanRouteDir(rootDir, prefix = "", out = []) {
     }
     if (!/\.(tsx|ts|jsx|js)$/.test(entry.name)) continue;
     if (/\+(api|middleware)\./.test(entry.name) || /\.(test|spec|d)\./.test(entry.name)) continue;
-    if (/\.(ios|android|macos)\.(tsx|ts|jsx|js)$/.test(entry.name)) continue;
+    if (/\.macos\.(tsx|ts|jsx|js)$/.test(entry.name)) continue;
+    const isWebOnly = /\.web\.(tsx|ts|jsx|js)$/.test(entry.name);
+    const isNativeOnly = /\.(ios|android)\.(tsx|ts|jsx|js)$/.test(entry.name);
     const stem = entry.name
-      .replace(/\.web\.(tsx|ts|jsx|js)$/, "")
+      .replace(/\.(web|ios|android)\.(tsx|ts|jsx|js)$/, "")
       .replace(/\.(tsx|ts|jsx|js)$/, "");
     if (stem.startsWith("_") || stem === "layout" || stem === "loading" || stem === "error")
       continue;
@@ -152,31 +157,56 @@ function scanRouteDir(rootDir, prefix = "", out = []) {
     const rawRoute = isIndex ? prefix || "/" : `${prefix}/${stem}`;
     if (rawRoute.includes("[") || rawRoute.includes(":") || rawRoute.includes("*")) continue;
     const route = rawRoute.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
-    out.push({ route, sourceFile: full });
+    out.push({
+      route,
+      sourceFile: full,
+      web: !isNativeOnly,
+      native: !isWebOnly,
+    });
   }
   return out;
 }
 
 export function discoverScreens(worktreeRoot, appDir, config = {}) {
   const byRoute = new Map();
-  const add = (route, sourceFile) => {
-    const clean =
-      String(route || "/")
-        .split(/[?#]/)[0]
-        .replace(/\/+$/, "") || "/";
+  const add = (route, sourceFile, { web = true, native = true, keepQuery = false } = {}) => {
+    let clean;
+    if (keepQuery) {
+      try {
+        clean = normalizeRoutePath(route);
+      } catch {
+        return;
+      }
+    } else {
+      clean =
+        String(route || "/")
+          .split(/[?#]/)[0]
+          .replace(/\/+$/, "") || "/";
+    }
     if (clean.includes("[") || clean.includes(":") || clean.includes("*")) return;
-    if (!byRoute.has(clean)) {
+    const existing = byRoute.get(clean);
+    if (!existing) {
       byRoute.set(clean, {
         id: routeToScreenId(clean),
         label: humanizeRoute(clean),
         route: clean,
         sourceFile: sourceFile ? relative(worktreeRoot, sourceFile).replaceAll("\\", "/") : null,
+        web: Boolean(web),
+        native: Boolean(native),
       });
+    } else {
+      if (web) existing.web = true;
+      if (native) existing.native = true;
+      if (!existing.sourceFile && sourceFile) {
+        existing.sourceFile = relative(worktreeRoot, sourceFile).replaceAll("\\", "/");
+      }
     }
   };
 
   for (const dir of [join(appDir, "routes"), join(appDir, "app"), join(appDir, "src", "app")]) {
-    for (const hit of scanRouteDir(dir)) add(hit.route, hit.sourceFile);
+    for (const hit of scanRouteDir(dir)) {
+      add(hit.route, hit.sourceFile, { web: hit.web, native: hit.native });
+    }
   }
 
   // Prefer One's generated resolved StaticRoutes union (`routes.d.ts`) so routes built from imported
@@ -217,7 +247,7 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
         !p.startsWith("/_") &&
         !/\/\([^/]+\)/.test(p)
       ) {
-        add(p, routesDts);
+        add(p, routesDts, { web: true, native: !WEB_ONLY_ROUTE_RE.test(p) });
       }
     }
   }
@@ -228,45 +258,51 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     const txt = readFileSync(routesTs, "utf8");
     for (const m of txt.matchAll(/["'](\/[a-zA-Z0-9/_-]+)["']/g)) {
       const p = m[1];
-      if (!p.startsWith("/api/") && !p.startsWith("/_")) add(p, routesTs);
+      if (!p.startsWith("/api/") && !p.startsWith("/_")) {
+        add(p, routesTs, { web: true, native: !WEB_ONLY_ROUTE_RE.test(p) });
+      }
     }
     const features = new Set(
       (Array.isArray(config?.features) ? config.features : []).map((f) => String(f).toLowerCase()),
     );
     const hasWebPaths = /\bgetWebPaths\b/.test(txt);
     if (hasWebPaths || /\bchangelogPaths\b/.test(txt)) {
-      add("/changelog", routesTs);
-      add("/changelog-full", routesTs);
+      add("/changelog", routesTs, { web: true, native: false });
+      add("/changelog-full", routesTs, { web: true, native: false });
     }
     if (hasWebPaths || /\blegalPaths\b/.test(txt) || /\bstoreCompliancePages\b/.test(txt)) {
-      add("/legal/privacy", routesTs);
-      add("/legal/terms-of-use", routesTs);
-      add("/legal/delete-account", routesTs);
-      add("/legal/support", routesTs);
+      add("/legal/privacy", routesTs, { web: true, native: false });
+      add("/legal/terms-of-use", routesTs, { web: true, native: false });
+      add("/legal/delete-account", routesTs, { web: true, native: false });
+      add("/legal/support", routesTs, { web: true, native: false });
     }
     if (
       features.has("authentication") &&
       (hasWebPaths || /\bgetAccountPaths\b/.test(txt) || /\bsignupPaths\b/.test(txt))
     ) {
-      add("/sign-in", routesTs);
-      add("/get-started", routesTs);
+      add("/sign-in", routesTs, { web: true, native: false });
+      add("/get-started", routesTs, { web: true, native: false });
     }
     if (features.has("api") && (hasWebPaths || /\bgetOpenApiPaths\b/.test(txt))) {
-      add("/openapi", routesTs);
+      add("/openapi", routesTs, { web: true, native: false });
     }
   }
 
   // Respect optional explicit canvas.routes list in disposabl.json (e.g. concrete sample [id] URLs)
   if (Array.isArray(config?.canvas?.routes)) {
     for (const r of config.canvas.routes) {
-      if (typeof r === "string" && r.startsWith("/")) add(r, null);
+      if (typeof r === "string" && r.startsWith("/")) {
+        add(r, null, { web: true, native: !WEB_ONLY_ROUTE_RE.test(r), keepQuery: true });
+      }
     }
   }
 
-  if (byRoute.size === 0) add("/", null);
-  return [...byRoute.values()].sort((a, b) =>
+  if (byRoute.size === 0) add("/", null, { web: true, native: true });
+  const sorted = [...byRoute.values()].sort((a, b) =>
     a.route === "/" ? -1 : b.route === "/" ? 1 : a.route.localeCompare(b.route),
   );
+  if (!sorted.some((s) => s.native) && sorted[0]) sorted[0].native = true;
+  return sorted;
 }
 
 /**
@@ -553,11 +589,14 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
       }
       if (!byRoute.has(clean)) {
         const pathOnly = clean.split("?")[0];
+        const baseScreen = byRoute.get(pathOnly);
         byRoute.set(clean, {
           id: routeToScreenId(clean),
           label: humanizeRoute(clean),
           route: clean,
-          sourceFile: byRoute.get(pathOnly)?.sourceFile ?? null,
+          sourceFile: baseScreen?.sourceFile ?? null,
+          web: baseScreen ? baseScreen.web : true,
+          native: baseScreen ? baseScreen.native : !WEB_ONLY_ROUTE_RE.test(clean),
         });
       }
     }
@@ -566,7 +605,8 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
     a.route === "/" ? -1 : b.route === "/" ? 1 : a.route.localeCompare(b.route),
   );
   let screens = mergedScreens;
-  if (Array.isArray(opts.routes) && opts.routes.length) {
+  const hasExplicitRoutes = Array.isArray(opts.routes) && opts.routes.length > 0;
+  if (hasExplicitRoutes) {
     const requested = [];
     const seen = new Set();
     for (const raw of opts.routes) {
@@ -574,12 +614,15 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
       if (seen.has(clean)) continue;
       seen.add(clean);
       const pathOnly = clean.split("?")[0];
+      const baseScreen = byRoute.get(pathOnly);
       requested.push(
         byRoute.get(clean) ?? {
           id: routeToScreenId(clean),
           label: humanizeRoute(clean),
           route: clean,
-          sourceFile: byRoute.get(pathOnly)?.sourceFile ?? null,
+          sourceFile: baseScreen?.sourceFile ?? null,
+          web: true,
+          native: true,
         },
       );
     }
@@ -612,8 +655,12 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
       Array.isArray(opts.orientations) && opts.orientations.length
         ? spec.orientations.filter((o) => opts.orientations.includes(o))
         : spec.orientations;
-    const rootScreen = mergedScreens[0] ?? screens[0];
-    const screenList = spec.engine === "peach" ? (rootScreen ? [rootScreen] : []) : screens;
+    const filteredScreens = hasExplicitRoutes
+      ? screens
+      : spec.engine === "peach"
+        ? screens.filter((s) => s.native !== false)
+        : screens.filter((s) => s.web !== false);
+    const screenList = filteredScreens.length > 0 ? filteredScreens : screens.slice(0, 1);
     for (const screen of screenList) {
       for (const theme of themes) {
         for (const orientation of orientations) {

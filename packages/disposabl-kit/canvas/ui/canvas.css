@@ -5,6 +5,30 @@
 
 :root {
   color-scheme: light dark;
+  --background: light-dark(#fafaf9, #0c0c0e);
+  --foreground: light-dark(#141416, #f4f4f5);
+  --card: light-dark(#ffffff, #16161a);
+  --card-foreground: light-dark(#141416, #f4f4f5);
+  --popover: light-dark(#ffffff, #16161a);
+  --popover-foreground: light-dark(#141416, #f4f4f5);
+  --primary: light-dark(#18181b, #fafafa);
+  --primary-foreground: light-dark(#fafafa, #18181b);
+  --secondary: light-dark(#f1f1f3, #232329);
+  --secondary-foreground: light-dark(#18181b, #f4f4f5);
+  --muted: light-dark(#f4f4f5, #1f1f24);
+  --muted-foreground: light-dark(#6b6b73, #a1a1aa);
+  --accent: light-dark(#ededf0, #27272e);
+  --accent-foreground: light-dark(#18181b, #fafafa);
+  --destructive: light-dark(#dc2626, #ef4444);
+  --destructive-foreground: #ffffff;
+  --border: light-dark(#e4e4e7, #27272e);
+  --input: light-dark(#e4e4e7, #27272e);
+  --ring: light-dark(#18181b, #d4d4d8);
+  --radius: 0.75rem;
+}
+
+.dark {
+  color-scheme: dark;
 }
 
 .canvas-dot-grid {
@@ -18,22 +42,24 @@
 [data-tip] {
   position: relative;
 }
-[data-tip]:hover::after {
-  content: attr(data-tip);
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  z-index: 80;
-  pointer-events: none;
-  padding: 4px 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 500;
-  background: var(--foreground);
-  color: var(--background);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+@media (hover: hover) and (pointer: fine) {
+  [data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    z-index: 80;
+    pointer-events: none;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--foreground);
+    color: var(--background);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  }
 }
 
 /* 3D iPhone Duo Showcase Hero inside Connect Mobile Sandbox Modal */
