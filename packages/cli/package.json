@@ -1,5 +1,5 @@
 {
-  "name": "@disposabl/cli",
+  "name": "disposabl-starter-cli",
   "version": "0.1.0",
   "private": true,
   "description": "Command-line client for your Disposabl app",

@@ -16,7 +16,11 @@ export const envPrefix = (bin) =>
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, "_")
     .replace(/^_|_$/g, "");
-export const isWorkspaceCheckout = (pkgDir) => existsSync(join(pkgDir, "../../disposabl.json"));
+export const isWorkspaceCheckout = (pkgDir) =>
+  !String(pkgDir || "")
+    .replaceAll("\\", "/")
+    .split("/")
+    .includes("node_modules") && existsSync(join(pkgDir, "../../disposabl.json"));
 export const envApiKey = (bin, env = process.env) =>
   env[`${envPrefix(bin)}_API_KEY`] || env.DISPOSABL_API_KEY || "";
 

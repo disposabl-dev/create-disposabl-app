@@ -138,6 +138,8 @@ jobs:
           bun scripts/install-one.ts --strict && export PATH="$HOME/.local/bin:$PATH" && one version
           bun install
           test -s node_modules/@disposabl/kit/docs/what-to-use-when.md && test -s node_modules/@disposabl/kit/docs/index.md
+          test -x node_modules/.bin/disposabl && ./node_modules/.bin/disposabl --version
+          grep -q '"name": "starter-cli"' packages/cli/package.json && grep -q '"starter": "./index.mjs"' packages/cli/package.json
           bun run check && bun run lint && DISPOSABL_SITE_URL=https://starter.example.com bun run build
           test -s apps/app/dist/static/index.html && test -s apps/app/generated/play-billing/PlayBilling.kt && test -s apps/app/generated/play-billing/one.android.json
           grep -q 'Welcome to the guide' apps/app/dist/static/docs.html && grep -q 'Welcome to the blog' apps/app/dist/static/blog/release.html
