@@ -25,7 +25,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 const HOME = os.homedir();
-const PEACH_HOME = process.env.PEACH_HOME || join(HOME, ".peach");
+const PEACH_HOME = join(HOME, ".peach");
 const IS_WIN = process.platform === "win32";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const AUTH_REDIRECT_RE = /^\/(sign-in|signin|login|log-in|get-started|auth)(\/|$)/i;
@@ -120,6 +120,7 @@ function resolveExecutable(name, searchDirs = []) {
   const exts = IS_WIN ? [".exe", ".cmd", ".bat", ""] : [""];
   const dirs = [
     ...searchDirs.filter(Boolean).map((d) => join(d, "node_modules", ".bin")),
+    join(PEACH_HOME, "bin"),
     join(HOME, ".local", "bin"),
     join(HOME, ".bun", "bin"),
     ...(IS_WIN ? [] : ["/opt/homebrew/bin", "/usr/local/bin"]),
@@ -135,26 +136,30 @@ function resolveExecutable(name, searchDirs = []) {
 }
 
 export function findChromeExecutable(platform = process.platform, env = process.env) {
-  for (const key of ["CHROME_PATH", "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]) {
-    if (env[key]?.trim() && existsSync(env[key].trim())) return env[key].trim();
-  }
   const list =
     platform === "darwin"
       ? [
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
           "/Applications/Chromium.app/Contents/MacOS/Chromium",
+          "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+          "/Applications/Arc.app/Contents/MacOS/Arc",
         ]
       : platform === "win32"
         ? [
             env.PROGRAMFILES && join(env.PROGRAMFILES, "Google/Chrome/Application/chrome.exe"),
+            env["PROGRAMFILES(X86)"] &&
+              join(env["PROGRAMFILES(X86)"], "Google/Chrome/Application/chrome.exe"),
             env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Google/Chrome/Application/chrome.exe"),
             env.PROGRAMFILES && join(env.PROGRAMFILES, "Microsoft/Edge/Application/msedge.exe"),
+            env["PROGRAMFILES(X86)"] &&
+              join(env["PROGRAMFILES(X86)"], "Microsoft/Edge/Application/msedge.exe"),
           ].filter(Boolean)
         : [
             "/usr/bin/google-chrome-stable",
             "/usr/bin/google-chrome",
             "/usr/bin/chromium",
             "/usr/bin/chromium-browser",
+            "/usr/bin/brave-browser",
           ];
   return list.find((p) => existsSync(p)) ?? null;
 }
@@ -397,6 +402,9 @@ async function resolveOrStartDevServer(appDir, worktreeRoot, opts = {}) {
   if (signal?.aborted) throw new Error("Capture aborted.");
   if (opts.devUrl) {
     const parsed = new URL(opts.devUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(`Unsupported dev server URL protocol "${parsed.protocol}".`);
+    }
     const url = parsed.toString().replace(/\/+$/, "");
     const chk = await waitForHttp(url, 8000, () => (signal?.aborted ? "aborted" : null));
     if (!chk.ok) throw new Error(`Dev server at ${url} is not reachable (${chk.reason}).`);
@@ -442,7 +450,6 @@ async function resolveOrStartDevServer(appDir, worktreeRoot, opts = {}) {
       ...loadWorktreeDevEnv(worktreeRoot, appDir),
       CI: "1",
       BROWSER: "none",
-      DISPOSABL_CANVAS: "0",
     },
   });
   let exited = null;
@@ -909,8 +916,8 @@ async function captureLocalPeachBatch(
       await runPeach(["settings", "--theme", job.theme, ...suffix], 6000);
       await page.waitForTimeout(150);
       const tmp = join(
-        os.tmpdir(),
-        `canvas-peach-${process.pid}-${randomBytes(4).toString("hex")}.png`,
+        paths.appRoot,
+        `.peach-${process.pid}-${randomBytes(4).toString("hex")}.png`,
       );
       try {
         await runPeach(["screenshot", "--output", tmp, ...suffix], 12_000);
@@ -964,8 +971,12 @@ export async function captureSessionLogin(paths, opts = {}) {
     });
     const ctx = await browser.newContext({ viewport: { width: 1180, height: 800 } });
     const page = await ctx.newPage();
+    const loginPath = typeof opts.loginPath === "string" ? opts.loginPath : "/sign-in";
+    if (!/^\/(?!\/)/.test(loginPath)) {
+      throw new Error("Invalid loginPath; expected a relative path starting with /.");
+    }
     await page
-      .goto(`${dev.url.replace(/\/+$/, "")}${opts.loginPath || "/sign-in"}`, {
+      .goto(`${dev.url.replace(/\/+$/, "")}${loginPath}`, {
         waitUntil: "domcontentloaded",
       })
       .catch(() => {});

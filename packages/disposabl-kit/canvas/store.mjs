@@ -5,7 +5,6 @@ import {
   existsSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -142,9 +141,9 @@ export function resolveCanvasPaths(appId, cwd = process.cwd()) {
 }
 
 export function ensureCanvasDirs(paths) {
-  for (const dir of [paths.appRoot, paths.objectsDir, paths.indexDir]) {
-    mkdirSync(dir, { recursive: true });
-  }
+  mkdirSync(paths.appRoot, { recursive: true, mode: 0o700 });
+  mkdirSync(paths.objectsDir, { recursive: true });
+  mkdirSync(paths.indexDir, { recursive: true });
   const gi = join(paths.worktreeRoot, ".disposabl", ".gitignore");
   if (!existsSync(gi)) {
     mkdirSync(join(paths.worktreeRoot, ".disposabl"), { recursive: true });
@@ -210,7 +209,10 @@ export function lookupCacheEntry(paths, inputHash) {
   const entry = readJsonSafe(f, null);
   if (!entry?.frameFile || !FILE_RE.test(entry.frameFile)) return null;
   if (!existsSync(join(paths.objectsDir, entry.frameFile))) return null;
-  if (entry.nodesFile && !existsSync(join(paths.objectsDir, entry.nodesFile))) {
+  if (
+    entry.nodesFile &&
+    (!FILE_RE.test(entry.nodesFile) || !existsSync(join(paths.objectsDir, entry.nodesFile)))
+  ) {
     entry.nodesFile = null;
   }
   return entry;
@@ -449,11 +451,6 @@ export function formatCommentsPrompt(comments, { appName = "App", openOnly = tru
 export const readInstance = (paths) => readJsonSafe(paths.instancePath, null);
 export const writeInstance = (paths, info) => {
   ensureCanvasDirs(paths);
-  writeJsonAtomic(paths.instancePath, { ...info, updatedAt: new Date().toISOString() });
+  writeJsonAtomic(paths.instancePath, { ...info, updatedAt: new Date().toISOString() }, 0o600);
 };
 export const clearInstance = (paths) => rmSync(paths.instancePath, { force: true });
-
-export function pruneEmptyObjectsDir(paths) {
-  if (!existsSync(paths.objectsDir)) return 0;
-  return readdirSync(paths.objectsDir).length;
-}

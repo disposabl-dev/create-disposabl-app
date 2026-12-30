@@ -132,11 +132,11 @@ export async function buildCanvasUi(opts?: { appDir?: string; outFile?: string }
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Disposabl Canvas</title>
-<style>${css.replaceAll("</style", "<\\/style")}</style>
+<style>${css.replace(/<\/style/gi, "<\\/style")}</style>
 </head>
 <body class="m-0 overflow-hidden bg-background text-foreground antialiased">
 <div id="root"></div>
-<script type="module">${js.replaceAll("</script", "<\\/script")}</script>
+<script type="module">${js.replace(/<\/script/gi, "<\\/script")}</script>
 </body>
 </html>
 `;

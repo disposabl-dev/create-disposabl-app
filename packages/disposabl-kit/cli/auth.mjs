@@ -233,8 +233,32 @@ export async function loginPassword(origin, id, opts) {
   return saveWithCliKey(origin, res.tokens, opts);
 }
 
+export function openHttpUrl(rawUrl) {
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+  try {
+    const [cmd, ...args] =
+      process.platform === "darwin"
+        ? ["open", u.href]
+        : process.platform === "win32"
+          ? ["rundll32.exe", "url.dll,FileProtocolHandler", u.href]
+          : ["xdg-open", u.href];
+    const c = spawn(cmd, args, { stdio: "ignore", detached: true });
+    c.on("error", () => {});
+    c.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function loginBrowser(origin, opts) {
-  const { openBrowser = true, pollIntervalMs = 1500, cloudOrigin } = opts;
+  const { openBrowser = true, pollIntervalMs = 1500, cloudOrigin, signal } = opts;
   const { publicKey, privateKey } = await globalThis.crypto.subtle.generateKey(
     { ...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
     false,
@@ -260,26 +284,16 @@ export async function loginBrowser(origin, opts) {
   process.stderr.write(
     `Open this URL to sign in:\n  ${url.href}\nCode: ${device.code.slice(0, 4)}-${device.code.slice(4)}\n`,
   );
-  if (openBrowser)
-    try {
-      const [cmd, ...a] =
-        process.platform === "darwin"
-          ? ["open", url.href]
-          : process.platform === "win32"
-            ? ["cmd", "/c", "start", "", url.href]
-            : ["xdg-open", url.href];
-      const c = spawn(cmd, a, { stdio: "ignore", detached: true });
-      c.on("error", () => {});
-      c.unref();
-    } catch {}
+  if (openBrowser) openHttpUrl(url.href);
   let cancelled = false;
   const onSig = () => {
     cancelled = true;
   };
   process.on("SIGINT", onSig);
   process.on("SIGTERM", onSig);
+  signal?.addEventListener("abort", onSig, { once: true });
   try {
-    while (!cancelled && Date.now() < device.expiresAt) {
+    while (!cancelled && !signal?.aborted && Date.now() < device.expiresAt) {
       const st = await convexRpc(
         origin,
         "query",
@@ -292,7 +306,7 @@ export async function loginBrowser(origin, opts) {
       if (st.approved) break;
       await new Promise((r) => setTimeout(r, pollIntervalMs));
     }
-    if (cancelled) {
+    if (cancelled || signal?.aborted) {
       await convexRpc(
         origin,
         "mutation",
@@ -328,6 +342,7 @@ export async function loginBrowser(origin, opts) {
   } finally {
     process.removeListener("SIGINT", onSig);
     process.removeListener("SIGTERM", onSig);
+    signal?.removeEventListener("abort", onSig);
   }
 }
 

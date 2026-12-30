@@ -204,6 +204,7 @@ function CanvasApp() {
   const [zoom, setZoom] = useState(0.72);
   const [pan, setPan] = useState({ x: 48, y: 88 });
   const [toast, setToast] = useState<string | null>(null);
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const dragRef = useRef<{ sx: number; sy: number; px: number; py: number } | null>(null);
 
@@ -440,7 +441,9 @@ function CanvasApp() {
           },
         );
         if (res.liveKind === "remote-sandbox" && res.liveUrl) {
-          window.open(res.liveUrl, "_blank", "noopener");
+          if (/^https?:\/\//i.test(res.liveUrl)) {
+            window.open(res.liveUrl, "_blank", "noopener,noreferrer");
+          }
           return;
         }
         if (!res.interactive || !res.liveUrl) {
@@ -917,7 +920,7 @@ function CanvasApp() {
                     />
                   ) : frame ? (
                     <img
-                      src={`/api/objects/${encodeURIComponent(frame.frameFile)}${(window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__ ? `?token=${encodeURIComponent((window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__!)}` : ""}`}
+                      src={`/api/objects/${encodeURIComponent(frame.frameFile)}`}
                       alt={screen.label}
                       draggable={false}
                       className="block w-full"
@@ -1250,7 +1253,11 @@ function CanvasApp() {
               <>
                 <Button
                   variant="secondary"
-                  onClick={() => window.open(sb.billingUrl, "_blank", "noopener")}
+                  onClick={() => {
+                    if (/^https?:\/\//i.test(sb.billingUrl)) {
+                      window.open(sb.billingUrl, "_blank", "noopener,noreferrer");
+                    }
+                  }}
                 >
                   Add Credits ↗
                 </Button>
@@ -1288,6 +1295,33 @@ function CanvasApp() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {(() => {
+        const bannerText = data?.syncError || data?.snapshot.warnings?.[0] || null;
+        if (!bannerText || bannerText === dismissedError) return null;
+        return (
+          <div className="fixed bottom-20 left-4 z-40 max-w-md rounded-xl border border-destructive/40 bg-card/95 px-3.5 py-2.5 text-xs text-foreground shadow-lg backdrop-blur-md">
+            <div className="mb-1 flex items-center justify-between gap-3">
+              <span className="font-semibold text-destructive">
+                {data?.syncError
+                  ? "Canvas capture issue"
+                  : `${data?.snapshot.warnings.length} capture warning${data?.snapshot.warnings.length === 1 ? "" : "s"}`}
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss capture notice"
+                onClick={() => setDismissedError(bannerText)}
+                className="cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="m-0 line-clamp-4 whitespace-pre-wrap text-muted-foreground">
+              {bannerText}
+            </p>
+          </div>
+        );
+      })()}
 
       {toast && (
         <div className="fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground shadow-lg">

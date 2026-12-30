@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,10 +20,10 @@ import {
 } from "../canvas/planner.mjs";
 import {
   createSandboxManager,
-  isRemoteSandboxHost,
   isSandboxEnvironment,
   resolveSandboxTunnelPort,
 } from "../canvas/sandbox.mjs";
+import { openHttpUrl } from "../cli/auth.mjs";
 import { startCanvasBoardServer } from "../canvas/server.mjs";
 import {
   addComment,
@@ -61,7 +61,7 @@ describe("@disposabl/kit slim canvas", () => {
       writeFileSync(join(dir, "routes", "pricing.tsx"), "export default function Pricing() {}");
       writeFileSync(
         join(dir, "styles", "globals.css"),
-        `:root { --primary: #ff5500; --radius: 0.875rem; --ignored: url(evil); }\n.dark { --background: #090d16; }\n`,
+        `:root { --primary: #ff5500; --success: #16a34a; --radius: 0.875rem; --ignored: url(evil); }\n@theme inline { --font-display: "Geist", sans-serif; }\n.dark { --background: #090d16; }\n`,
       );
 
       expect(inferDefaultAppId(dir, dir)).toBe("Orbit-Studio");
@@ -120,6 +120,8 @@ describe("@disposabl/kit slim canvas", () => {
 
       const css = extractAppThemeCss(dir, dir);
       expect(css).toContain("--primary: #ff5500;");
+      expect(css).toContain("--success: #16a34a;");
+      expect(css).toContain('--font-display: "Geist", sans-serif;');
       expect(css).toContain("--background: #090d16;");
       expect(css).not.toContain("--ignored");
 
@@ -131,13 +133,34 @@ describe("@disposabl/kit slim canvas", () => {
         devPort: 4355,
       });
       try {
-        const html = await (await fetch(srv.url)).text();
+        // Loopback instance always mints a per-instance token and protects instance.json with 0o600
+        expect(srv.authToken).toBeTruthy();
+        if (process.platform !== "win32") {
+          expect(statSync(paths.instancePath).mode & 0o777).toBe(0o600);
+        }
+
+        const htmlRes = await fetch(srv.url);
+        expect(htmlRes.headers.get("x-frame-options")).toBe("DENY");
+        expect(htmlRes.headers.get("x-content-type-options")).toBe("nosniff");
+        const setCookie = htmlRes.headers.get("set-cookie") || "";
+        expect(setCookie).toContain(`canvas_token_${srv.port}=`);
+        expect(setCookie).toContain("HttpOnly");
+        expect(setCookie).toContain("SameSite=Strict");
+        const html = await htmlRes.text();
         expect(html).toContain("Orbit Studio · Disposabl Canvas");
         expect(html).toContain("--primary: #ff5500;");
         expect(html).toContain('id="canvas-app-theme"');
 
+        const authHeaders = { "X-Canvas-Token": srv.authToken };
+
+        // Unauthenticated API read on loopback is blocked
+        expect((await fetch(`${srv.url}/api/state`)).status).toBe(401);
+
         // Health & state APIs
-        const stateRes = await (await fetch(`${srv.url}/api/state`)).json();
+        expect((await fetch(`${srv.url}/api/health`)).status).toBe(200);
+        const stateRes = await (
+          await fetch(`${srv.url}/api/state`, { headers: authHeaders })
+        ).json();
         expect(stateRes.snapshot.appName).toBe("Orbit Studio");
         expect(stateRes.devUrl).toBe("http://127.0.0.1:4355");
         expect(stateRes.sandbox.mobileUnlocked).toBe(false);
@@ -177,7 +200,7 @@ describe("@disposabl/kit slim canvas", () => {
         // HTTP comment edit / resolve / delete
         const patchRes = await fetch(`${srv.url}/api/comments/${c1.id}`, {
           method: "PATCH",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify({
             body: "Make CTA bold",
             status: "resolved",
@@ -191,13 +214,47 @@ describe("@disposabl/kit slim canvas", () => {
         expect(deleteComment(paths, c2.id)).toBe(true);
         expect(readComments(paths)).toHaveLength(1);
 
-        // Cross-origin CSRF protection
+        // Cross-origin & cross-port loopback CSRF protection + Content-Type enforcement
         const csrfRes = await fetch(`${srv.url}/api/comments`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://evil.example",
+            ...authHeaders,
+          },
           body: JSON.stringify({ route: "/", body: "xss" }),
         });
         expect(csrfRes.status).toBe(403);
+        const crossPortRes = await fetch(`${srv.url}/api/comments`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "http://127.0.0.1:3000",
+            ...authHeaders,
+          },
+          body: JSON.stringify({ route: "/", body: "cross-port" }),
+        });
+        expect(crossPortRes.status).toBe(403);
+        const plainCtRes = await fetch(`${srv.url}/api/comments`, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain", ...authHeaders },
+          body: JSON.stringify({ route: "/", body: "form" }),
+        });
+        expect(plainCtRes.status).toBe(415);
+        // Authority override rejected on /api/session/login
+        const badLoginRes = await fetch(`${srv.url}/api/session/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({ loginPath: "//evil.example/phish" }),
+        });
+        expect(badLoginRes.status).toBe(400);
+        // Non-http(s) URL schemes refused by openHttpUrl
+        expect(openHttpUrl("javascript:alert(1)")).toBe(false);
+        expect(openHttpUrl("file:///etc/passwd")).toBe(false);
+        // Malformed percent-encoding returns 400 (never 500)
+        expect(
+          (await fetch(`${srv.url}/api/objects/%E0%A4%A`, { headers: authHeaders })).status,
+        ).toBe(400);
       } finally {
         await srv.close();
       }
@@ -214,13 +271,11 @@ describe("@disposabl/kit slim canvas", () => {
     expect(resolveSandboxTunnelPort(10000)).toBeGreaterThanOrEqual(4320);
     expect(resolveSandboxTunnelPort(10000)).toBeLessThan(4820);
 
-    // Local Peach unlocks mobile locally without exposing 0.0.0.0 bind
-    expect(isSandboxEnvironment({ DISPOSABL_CANVAS_LOCAL_PEACH: "1" })).toBe(true);
-    expect(isRemoteSandboxHost({ DISPOSABL_CANVAS_LOCAL_PEACH: "1" })).toBe(false);
-    expect(isRemoteSandboxHost({ DISPOSABL_SANDBOX: "1" })).toBe(true);
+    // Zero-env sandbox detection (never reads DISPOSABL_SANDBOX / DISPOSABL_CANVAS_LOCAL_PEACH)
+    expect(typeof isSandboxEnvironment()).toBe("boolean");
 
     // Red disconnect / out-of-credits status (never auto-restarts idle sandbox)
-    const mgr = createSandboxManager({} as NodeJS.ProcessEnv);
+    const mgr = createSandboxManager({ localSandbox: false });
     expect(mgr.getStatus().disconnectedReason).toBeNull();
     mgr.markDisconnected("stopped", "Sandbox stopped");
     expect(mgr.getStatus().disconnectedReason).toBe("stopped");
@@ -327,7 +382,7 @@ describe("@disposabl/kit slim canvas", () => {
       clearSignedInSession(paths);
       expect(readSessionSnapshot(paths, "signed-in").hasSession).toBe(false);
 
-      // Non-loopback bind requires a per-instance bearer token (never exposes unauthenticated board)
+      // Non-loopback bind requires a per-instance bearer token on BOTH `/` and `/api/*`
       const netSrv = await startCanvasBoardServer(paths, {
         host: "0.0.0.0",
         port: 0,
@@ -336,8 +391,11 @@ describe("@disposabl/kit slim canvas", () => {
       });
       try {
         expect(netSrv.authToken).toBeTruthy();
-        const unauth = await fetch(`${netSrv.url}/api/state`);
-        expect(unauth.status).toBe(401);
+        expect((await fetch(netSrv.url)).status).toBe(401);
+        expect((await fetch(`${netSrv.url}/api/state`)).status).toBe(401);
+        const authedHtml = await fetch(`${netSrv.url}/?token=${netSrv.authToken}`);
+        expect(authedHtml.status).toBe(200);
+        expect(authedHtml.headers.get("set-cookie")).toContain(`canvas_token_${netSrv.port}=`);
         const authed = await fetch(`${netSrv.url}/api/state`, {
           headers: { Authorization: `Bearer ${netSrv.authToken}` },
         });

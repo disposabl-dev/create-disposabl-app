@@ -75,7 +75,7 @@ function loadBoardHtmlTemplate(paths, appDir) {
 }
 
 function renderHtmlWithTheme(template, { appName, themeCss, authToken }) {
-  const safeTheme = String(themeCss || "").replaceAll("</style", "<\\/style");
+  const safeTheme = String(themeCss || "").replace(/<\/style/gi, "<\\/style");
   const title = `${String(appName || "App").replace(/[<>&"]/g, "")} · Disposabl Canvas`;
   const tokenScript = authToken
     ? `<script>window.__CANVAS_TOKEN__=${JSON.stringify(authToken)};</script>\n`
@@ -88,35 +88,73 @@ function renderHtmlWithTheme(template, { appName, themeCss, authToken }) {
     );
 }
 
-function sendJson(res, status, data) {
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+};
+
+function parseCookieValue(header, name) {
+  for (const part of String(header || "").split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0 && part.slice(0, eq).trim() === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return "";
+}
+
+function sendJson(res, status, data, extraHeaders = {}) {
   const body = Buffer.from(JSON.stringify(data), "utf8");
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": body.byteLength,
     "Cache-Control": "no-store",
+    ...SECURITY_HEADERS,
+    ...extraHeaders,
   });
   res.end(body);
 }
 
 function readJsonBody(req, maxBytes = 256 * 1024) {
+  const ct = String(req.headers["content-type"] || "").toLowerCase();
+  const contentLength = Number(req.headers["content-length"] || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return Promise.reject(new HttpError(413, "Request body too large"));
+  }
+  if (contentLength > 0 && !ct.includes("application/json")) {
+    return Promise.reject(new HttpError(415, "Expected Content-Type: application/json"));
+  }
   return new Promise((resolve, reject) => {
     let size = 0;
+    let rejected = false;
     const chunks = [];
     req.on("data", (c) => {
+      if (rejected) return;
       size += c.byteLength;
-      if (size > maxBytes) return reject(new HttpError(413, "Request body too large"));
+      if (size > maxBytes) {
+        rejected = true;
+        req.pause();
+        return reject(new HttpError(413, "Request body too large"));
+      }
       chunks.push(c);
     });
     req.on("end", () => {
+      if (rejected) return;
       const raw = Buffer.concat(chunks).toString("utf8").trim();
       if (!raw) return resolve({});
+      if (!ct.includes("application/json")) {
+        return reject(new HttpError(415, "Expected Content-Type: application/json"));
+      }
       try {
         resolve(JSON.parse(raw));
       } catch {
         reject(new HttpError(400, "Invalid JSON body"));
       }
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      if (!rejected) reject(err);
+    });
   });
 }
 
@@ -127,20 +165,11 @@ function tokenMatches(provided, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function validateRequest(req, url, { isLoopbackBind, authToken }) {
+function validateRequest(req, url, { isLoopbackBind, authToken, cookieName }) {
   const host = String(req.headers.host || "").trim();
   const hostName = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];
-  if (isLoopbackBind) {
-    if (!host || !LOOPBACK_HOSTS.has(hostName)) {
-      throw new HttpError(403, "Forbidden Host header");
-    }
-  } else if (authToken) {
-    const authHdr = String(req.headers.authorization || "");
-    const bearer = authHdr.toLowerCase().startsWith("bearer ") ? authHdr.slice(7).trim() : "";
-    const provided = req.headers["x-canvas-token"] || bearer || url.searchParams.get("token") || "";
-    if (!tokenMatches(provided, authToken)) {
-      throw new HttpError(401, "Missing or invalid Canvas access token");
-    }
+  if (isLoopbackBind && (!host || !LOOPBACK_HOSTS.has(hostName))) {
+    throw new HttpError(403, "Forbidden Host header");
   }
   const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
   if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
@@ -154,8 +183,26 @@ function validateRequest(req, url, { isLoopbackBind, authToken }) {
     } catch {
       throw new HttpError(403, "Invalid Origin");
     }
-    if (parsed.host !== host && !(isLoopbackBind && LOOPBACK_HOSTS.has(parsed.hostname))) {
+    if (parsed.host !== host) {
       throw new HttpError(403, "Cross-origin requests are blocked");
+    }
+  }
+  const p = url.pathname;
+  const method = req.method || "GET";
+  // Exempt `/api/health` always, and `GET /` ONLY on loopback (on non-loopback binds `GET /`
+  // must authenticate so remote clients cannot fetch the token out of the HTML).
+  const isExempt = p === "/api/health" || (isLoopbackBind && p === "/" && method === "GET");
+  if (authToken && !isExempt) {
+    const authHdr = String(req.headers.authorization || "");
+    const bearer = authHdr.toLowerCase().startsWith("bearer ") ? authHdr.slice(7).trim() : "";
+    const allowCookie =
+      method === "GET" && (p.startsWith("/api/objects/") || (!isLoopbackBind && p === "/"));
+    const cookieTok = allowCookie ? parseCookieValue(req.headers.cookie, cookieName) : "";
+    const queryTok =
+      !isLoopbackBind && p === "/" && method === "GET" ? url.searchParams.get("token") || "" : "";
+    const provided = req.headers["x-canvas-token"] || bearer || cookieTok || queryTok || "";
+    if (!tokenMatches(provided, authToken)) {
+      throw new HttpError(401, "Missing or invalid Canvas access token");
     }
   }
 }
@@ -186,14 +233,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     }
   };
 
-  const sandboxManager = createSandboxManager(opts.env ?? process.env, {
+  const sandboxManager = createSandboxManager({
     onDisconnect: () => releaseSandboxLease(),
   });
-  // Always bind loopback by default (even in sandboxes, where authenticated proxies forward to 127.0.0.1).
-  // If explicitly bound to a non-loopback host, enforce a per-instance bearer token on every route.
+  // Always bind loopback by default and ALWAYS enforce a per-instance token (even on loopback)
+  // so other localhost apps/tabs cannot trigger Canvas actions via cross-port CSRF.
   const bindHost = opts.host || "127.0.0.1";
   const isLoopbackBind = LOOPBACK_HOSTS.has(bindHost);
-  const authToken = isLoopbackBind ? null : opts.authToken || randomBytes(24).toString("hex");
+  const authToken = opts.authToken || randomBytes(24).toString("hex");
   const port =
     opts.port !== undefined
       ? Number(opts.port)
@@ -269,6 +316,9 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     });
     const existing = syncQueue.find((q) => q.key === key);
     if (existing) return existing.promise;
+    if (syncQueue.length >= 8) {
+      return Promise.reject(new HttpError(429, "Sync queue is full; try again shortly."));
+    }
     let resolveFn;
     let rejectFn;
     const promise = new Promise((resolve, reject) => {
@@ -360,10 +410,11 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     }
   }
 
+  let cookieName = "canvas_token";
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
-      validateRequest(req, url, { isLoopbackBind, authToken });
+      validateRequest(req, url, { isLoopbackBind, authToken, cookieName });
       const p = url.pathname;
       const method = req.method || "GET";
 
@@ -379,6 +430,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           "Content-Type": "text/html; charset=utf-8",
           "Content-Length": buf.byteLength,
           "Cache-Control": "no-store",
+          "Set-Cookie": `${cookieName}=${authToken}; HttpOnly; SameSite=Strict; Path=/`,
+          ...SECURITY_HEADERS,
         });
         return res.end(buf);
       }
@@ -400,7 +453,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }
 
       if (p.startsWith("/api/objects/") && method === "GET") {
-        const fileName = decodeURIComponent(p.slice("/api/objects/".length));
+        let fileName;
+        try {
+          fileName = decodeURIComponent(p.slice("/api/objects/".length));
+        } catch {
+          return sendJson(res, 400, { error: "Invalid object path" });
+        }
         if (!SAFE_FILE_RE.test(fileName))
           return sendJson(res, 400, { error: "Invalid object path" });
         const full = join(paths.objectsDir, fileName);
@@ -412,6 +470,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             : "application/json; charset=utf-8",
           "Content-Length": buf.byteLength,
           "Cache-Control": "public, max-age=31536000, immutable",
+          ...SECURITY_HEADERS,
         });
         return res.end(buf);
       }
@@ -516,11 +575,17 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/session/login" && method === "POST") {
         const body = await readJsonBody(req);
+        const loginPath = typeof body.loginPath === "string" ? body.loginPath : "/sign-in";
+        if (!/^\/(?!\/)/.test(loginPath)) {
+          return sendJson(res, 400, {
+            error: "Invalid loginPath; expected a relative path starting with /.",
+          });
+        }
         const snap = await captureSessionLogin(paths, {
           devPort: opts.devPort,
           devUrl: opts.devUrl,
           warmRuntime,
-          loginPath: typeof body.loginPath === "string" ? body.loginPath : "/sign-in",
+          loginPath,
           signal: shutdownController.signal,
         });
         return sendJson(res, 200, { ok: true, session: snap });
@@ -567,7 +632,13 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       return sendJson(res, 404, { error: "Not found" });
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
-      return sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
+      const extraHeaders = status === 413 ? { Connection: "close" } : {};
+      return sendJson(
+        res,
+        status,
+        { error: err instanceof Error ? err.message : String(err) },
+        extraHeaders,
+      );
     }
   });
 
@@ -578,6 +649,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : port;
+  cookieName = `canvas_token_${actualPort}`;
   const serverUrl = `http://${bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost}:${actualPort}`;
   writeInstance(paths, {
     pid: process.pid,
@@ -592,31 +664,38 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   if (!opts.noSync) {
     void (async () => {
       const localDevPort = opts.devPort || null;
-      if (localDevPort && !sandboxManager.isLocalSandbox()) {
+      if (!sandboxManager.isLocalSandbox()) {
         const st = await sandboxManager.checkRunning({ localDevPort }).catch(() => null);
+        if (closed) return;
         if (st?.connected) holdSandboxLease();
         if (st?.mobileUnlocked) prewarmAllMobile(activeTheme);
       }
+      if (closed) return;
       await triggerSync({ targets: ["web-desktop", "web-mobile"], themes: [activeTheme] }).catch(
         () => {},
       );
     })();
   }
 
-  const close = async () => {
-    if (closed) return;
+  let closePromise = null;
+  const close = () => {
+    if (closePromise) return closePromise;
     closed = true;
-    shutdownController.abort();
-    if (watchTimer) clearTimeout(watchTimer);
-    for (const w of watchers) w.close();
-    sandboxManager.disconnect();
-    releaseSandboxLease();
-    setLiveLease(false);
-    while (syncQueue.length) syncQueue.shift().resolve(currentSnapshot());
-    await activeSyncPromise?.catch(() => {});
-    await warmRuntime.close().catch(() => {});
-    clearInstance(paths);
-    await new Promise((r) => server.close(() => r()));
+    closePromise = (async () => {
+      shutdownController.abort();
+      if (watchTimer) clearTimeout(watchTimer);
+      for (const w of watchers) w.close();
+      sandboxManager.disconnect();
+      releaseSandboxLease();
+      setLiveLease(false);
+      while (syncQueue.length) syncQueue.shift().resolve(currentSnapshot());
+      await activeSyncPromise?.catch(() => {});
+      await warmRuntime.close().catch(() => {});
+      clearInstance(paths);
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(() => r()));
+    })();
+    return closePromise;
   };
 
   return { server, port: actualPort, url: serverUrl, authToken, close };

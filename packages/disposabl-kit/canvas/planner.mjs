@@ -277,7 +277,7 @@ export function extractAppThemeCss(worktreeRoot, appDir) {
   if (!file) return "";
   const raw = readFileSync(file, "utf8");
   const ALLOWED_VAR =
-    /^--(background|foreground|card|card-foreground|popover|popover-foreground|primary|primary-foreground|secondary|secondary-foreground|muted|muted-foreground|accent|accent-foreground|destructive|destructive-foreground|border|input|ring|radius|font-sans|font-mono|font-display|surface|ink)[a-z0-9-]*$/i;
+    /^--(background|foreground|card|card-foreground|popover|popover-foreground|primary|primary-foreground|secondary|secondary-foreground|muted|muted-foreground|accent|accent-foreground|destructive|destructive-foreground|success|success-foreground|warning|warning-foreground|info|info-foreground|border|input|ring|radius|font-sans|font-mono|font-display|surface|ink)[a-z0-9-]*$/i;
 
   const extractVars = (block) => {
     const out = [];
@@ -292,7 +292,7 @@ export function extractAppThemeCss(worktreeRoot, appDir) {
   };
 
   const chunks = [];
-  for (const m of raw.matchAll(/:root\s*\{([^}]*)\}/g)) {
+  for (const m of raw.matchAll(/(?::root|@theme(?:\s+inline)?)\s*\{([^}]*)\}/g)) {
     const vars = extractVars(m[1]);
     if (vars.length) chunks.push(`:root {\n${vars.join("\n")}\n}`);
   }
