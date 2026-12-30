@@ -395,10 +395,11 @@ function CanvasApp() {
     async (
       screen: ScreenInfo,
       frame: VariantFrame | null,
-      overrides?: { target?: string; orientation?: string },
+      overrides?: { target?: string; orientation?: string; theme?: Theme },
     ) => {
       const tgt = overrides?.target ?? target;
       const orient = overrides?.orientation ?? orientation;
+      const th = overrides?.theme ?? theme;
       try {
         const res = await api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
           "/api/dev-server/ensure",
@@ -435,7 +436,7 @@ function CanvasApp() {
             sessionId: nextSessionId,
             screenId: screen.id,
             target: tgt,
-            theme,
+            theme: th,
             orientation: orient,
             kind: "mobile-remote",
             url: null,
@@ -478,7 +479,7 @@ function CanvasApp() {
           sessionId: nextSessionId,
           screenId: screen.id,
           target: tgt,
-          theme,
+          theme: th,
           orientation: orient,
           kind: "iframe",
           url: liveUrl,
@@ -591,6 +592,7 @@ function CanvasApp() {
         void openLiveForScreen(match, match.variants[key] ?? null, {
           target: pending.target,
           orientation: pending.orientation,
+          theme: pending.theme,
         });
       }
     }
@@ -1215,6 +1217,7 @@ function CanvasApp() {
               void openLiveForScreen(match, match.variants[key] ?? null, {
                 target: nextTgt,
                 orientation: nextOrient,
+                theme: nextTheme,
               });
             }
           }
