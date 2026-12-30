@@ -1,9 +1,9 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { buildSyncPlan, findAppDir, normalizeRoutePath, TARGET_SPECS } from "./planner.mjs";
 import { createSandboxManager, isSandboxEnvironment, mapMobileSimStep } from "./sandbox.mjs";
@@ -72,6 +72,15 @@ function parseEnvFile(filePath) {
   return out;
 }
 
+function safeRealpath(dir) {
+  const abs = resolve(dir);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
 function resolveMainWorktreeRoot(worktreeRoot) {
   try {
     const common = execFileSync("git", ["rev-parse", "--git-common-dir"], {
@@ -81,31 +90,31 @@ function resolveMainWorktreeRoot(worktreeRoot) {
     }).trim();
     if (!common) return null;
     const absCommon = resolve(worktreeRoot, common);
-    const parent = resolve(absCommon, "..");
-    return parent !== resolve(worktreeRoot) ? parent : null;
+    if (basename(absCommon) !== ".git") return null;
+    const parent = dirname(absCommon);
+    return safeRealpath(parent) !== safeRealpath(worktreeRoot) ? parent : null;
   } catch {
     return null;
   }
 }
 
+const OWN_CONVEX_ENV_KEYS = [
+  "CONVEX_DEPLOYMENT",
+  "CONVEX_URL",
+  "VITE_CONVEX_URL",
+  "CONVEX_SITE_URL",
+  "CONVEX_DEPLOY_KEY",
+  "CONVEX_DEPLOYMENT_TOKEN",
+  "CONVEX_DEPLOY_CONFIG",
+  "CONVEX_SELF_HOSTED_URL",
+  "CONVEX_SELF_HOSTED_ADMIN_KEY",
+];
+
 export function loadWorktreeDevEnv(worktreeRoot, appDir, baseEnv = process.env) {
-  // Linked worktrees don't track gitignored `.env.local`; inherit ONLY dev Convex
-  // deployment coordinates from the main checkout when the worktree lacks its own.
-  const mainRoot = resolveMainWorktreeRoot(worktreeRoot);
-  const mainFallback = {};
-  if (mainRoot && !existsSync(join(worktreeRoot, "packages", "backend", ".env.local"))) {
-    const rawMain = {
-      ...parseEnvFile(join(mainRoot, "packages", "backend", ".env.local")),
-      ...parseEnvFile(join(mainRoot, ".env.local")),
-    };
-    if (isDevConvexDeployment(rawMain.CONVEX_DEPLOYMENT)) {
-      for (const k of ["CONVEX_DEPLOYMENT", "CONVEX_URL", "VITE_CONVEX_URL", "CONVEX_SITE_URL"]) {
-        if (rawMain[k]) mainFallback[k] = rawMain[k];
-      }
-    }
-  }
-  const merged = {
-    ...mainFallback,
+  const definedBaseEnv = Object.fromEntries(
+    Object.entries(baseEnv ?? {}).filter(([, value]) => value !== undefined),
+  );
+  const localEnv = {
     ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env")),
     ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env.local")),
     ...parseEnvFile(join(worktreeRoot, ".env")),
@@ -116,7 +125,30 @@ export function loadWorktreeDevEnv(worktreeRoot, appDir, baseEnv = process.env) 
           ...parseEnvFile(join(appDir, ".env.local")),
         }
       : {}),
-    ...baseEnv,
+    ...definedBaseEnv,
+  };
+  const hasOwnConvex = OWN_CONVEX_ENV_KEYS.some((key) =>
+    Boolean(String(localEnv[key] || "").trim()),
+  );
+  // Linked worktrees don't track gitignored `.env.local`; inherit ONLY dev Convex
+  // deployment coordinates from the main checkout when the worktree defines none of its own.
+  const mainRoot = hasOwnConvex ? null : resolveMainWorktreeRoot(worktreeRoot);
+  const mainFallback = {};
+  if (mainRoot) {
+    const rawMain = {
+      ...parseEnvFile(join(mainRoot, "packages", "backend", ".env.local")),
+      ...parseEnvFile(join(mainRoot, ".env.local")),
+      ...parseEnvFile(join(mainRoot, "apps", "app", ".env.local")),
+    };
+    if (isDevConvexDeployment(rawMain.CONVEX_DEPLOYMENT)) {
+      for (const k of ["CONVEX_DEPLOYMENT", "CONVEX_URL", "VITE_CONVEX_URL", "CONVEX_SITE_URL"]) {
+        if (rawMain[k]) mainFallback[k] = rawMain[k];
+      }
+    }
+  }
+  const merged = {
+    ...mainFallback,
+    ...localEnv,
   };
   if (!merged.VITE_CONVEX_URL && merged.CONVEX_URL) merged.VITE_CONVEX_URL = merged.CONVEX_URL;
   return merged;

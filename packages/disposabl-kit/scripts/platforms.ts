@@ -15,6 +15,7 @@ import {
   type ProjectConfigInput,
 } from "./platform-contract";
 import { verifyMcpUiEntries } from "./verify-mcp-apps";
+import { seedWorktreeConvexEnv } from "./worktree-env";
 
 const backend = process.cwd(),
   root = resolve(backend, "../.."),
@@ -187,8 +188,10 @@ for (const f of [join(root, "disposabl.json"), join(cliDir, "package.json")])
 const devArgs = rawArgs.filter(
   (a) => !["--dev", "--emit-spec", "--allow-breaking", "--override-breaking"].includes(a),
 );
+const seededWorktreeEnv = seedWorktreeConvexEnv(root);
 const child = Bun.spawn(["bunx", "convex", "dev", ...devArgs], {
   cwd: backend,
+  env: { ...seededWorktreeEnv, ...process.env },
   stdin: "inherit",
   stdout: "inherit",
   stderr: "inherit",

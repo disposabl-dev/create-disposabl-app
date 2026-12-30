@@ -4,6 +4,14 @@
 
 ## 2026-12-30
 
+### Seamless dev environment defaults in git worktrees
+Platforms: Web, iOS, Android, Mac
+
+Starting local development inside a git worktree now connects straight to your local development backend automatically without prompting to create a new project, and keeps your main workspace folder clean by placing new worktrees in a dedicated directory.
+
+- Automatically inherits local development backend settings from the main checkout when starting a fresh worktree—never copying production credentials or secrets.
+- Updates worktree setup guidance to keep sibling project directories uncluttered and reuse active worktrees when already isolated.
+
 ### Smoother Disposabl Canvas navigation, live interactive commenting, and automatic dev sign-in
 Platforms: Web, iOS, Android, Mac
 

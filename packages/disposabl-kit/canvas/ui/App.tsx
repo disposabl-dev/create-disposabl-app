@@ -10,6 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Input,
   Spinner,
   Textarea,
 } from "../../client/ui";
@@ -1529,19 +1530,20 @@ function CanvasApp() {
                   {/* Collapsed scrollable fold indicator */}
                   {canExpand && !isExpanded && !isLive && tool !== "comment" && (
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex h-20 items-end justify-center bg-gradient-to-t from-background/85 via-background/30 to-transparent pb-3">
-                      <button
-                        type="button"
+                      <Button
+                        size="sm"
+                        variant="outline"
                         data-card-interactive="1"
                         onDoubleClick={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
                           setExpandedScreens((prev) => ({ ...prev, [screen.id]: true }));
                         }}
-                        className="pointer-events-auto inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card/95 px-4 py-2 text-xs font-medium text-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        className="pointer-events-auto min-h-11 gap-1.5 rounded-full bg-card/95 px-4 text-xs shadow-md backdrop-blur-md"
                       >
                         <ExpandCollapseIcon expanded={false} size={13} />
                         Expand full page
-                      </button>
+                      </Button>
                     </div>
                   )}
 
@@ -1811,12 +1813,11 @@ function CanvasApp() {
             </DialogDescription>
           </DialogHeader>
           {composer?.liveInteractive && (
-            <input
-              type="text"
+            <Input
               value={draftInteractionState}
-              onChange={(e) => setDraftInteractionState(e.target.value)}
+              onValueChange={setDraftInteractionState}
               placeholder="Interaction state (optional, e.g. Dropdown open, Menu closed)"
-              className="flex min-h-11 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="min-h-11 text-xs"
             />
           )}
           <Textarea
