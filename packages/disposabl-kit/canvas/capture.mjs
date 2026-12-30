@@ -1,9 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { buildSyncPlan, findAppDir, normalizeRoutePath, TARGET_SPECS } from "./planner.mjs";
 import { createSandboxManager, isSandboxEnvironment, mapMobileSimStep } from "./sandbox.mjs";
@@ -72,8 +72,41 @@ function parseEnvFile(filePath) {
   return out;
 }
 
+function resolveMainWorktreeRoot(worktreeRoot) {
+  try {
+    const common = execFileSync("git", ["rev-parse", "--git-common-dir"], {
+      cwd: worktreeRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!common) return null;
+    const absCommon = resolve(worktreeRoot, common);
+    const parent = resolve(absCommon, "..");
+    return parent !== resolve(worktreeRoot) ? parent : null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadWorktreeDevEnv(worktreeRoot, appDir, baseEnv = process.env) {
+  // Linked worktrees don't track gitignored `.env.local`; inherit ONLY dev Convex
+  // deployment coordinates from the main checkout when the worktree lacks its own.
+  const mainRoot = resolveMainWorktreeRoot(worktreeRoot);
+  const mainFallback = {};
+  if (mainRoot && !existsSync(join(worktreeRoot, "packages", "backend", ".env.local"))) {
+    const rawMain = {
+      ...parseEnvFile(join(mainRoot, "packages", "backend", ".env.local")),
+      ...parseEnvFile(join(mainRoot, ".env.local")),
+    };
+    if (isDevConvexDeployment(rawMain.CONVEX_DEPLOYMENT)) {
+      for (const k of ["CONVEX_DEPLOYMENT", "CONVEX_URL", "VITE_CONVEX_URL", "CONVEX_SITE_URL"]) {
+        if (rawMain[k]) mainFallback[k] = rawMain[k];
+      }
+    }
+  }
   const merged = {
+    ...mainFallback,
+    ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env")),
     ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env.local")),
     ...parseEnvFile(join(worktreeRoot, ".env")),
     ...parseEnvFile(join(worktreeRoot, ".env.local")),
@@ -654,6 +687,7 @@ export async function captureWebGroup(
   concurrency,
   warnings,
   signal = null,
+  convexUrl = null,
 ) {
   const first = jobs[0];
   const vp = first.viewport;
@@ -665,7 +699,7 @@ export async function captureWebGroup(
     );
     return [];
   }
-  const snap = readSessionSnapshot(paths, first.sessionId);
+  const snap = readSessionSnapshot(paths, first.sessionId, { convexUrl });
   if (snap.fingerprint !== first.sessionFingerprint) {
     warnings.push(`Skipped ${first.variantKey}: saved session changed before capture.`);
     return [];
@@ -1014,11 +1048,309 @@ export async function captureSessionLogin(paths, opts = {}) {
   }
 }
 
+export function isDevConvexDeployment(deployment) {
+  if (typeof deployment !== "string") return false;
+  const cleaned = deployment.trim().split(/\s+/)[0] || "";
+  return /^(dev|local):[a-zA-Z0-9._-]+$/.test(cleaned);
+}
+
+export function buildConvexAuthStorageState(devUrl, convexUrl, tokens) {
+  const origin = new URL(devUrl).origin;
+  const suffix = String(convexUrl || "").replace(/[^a-zA-Z0-9]/g, "");
+  if (!suffix) throw new Error("Missing Convex URL for session storage namespace.");
+  if (!tokens?.accessToken || !tokens?.refreshToken) {
+    throw new Error("Minted Convex session is missing accessToken or refreshToken.");
+  }
+  return {
+    cookies: [],
+    origins: [
+      {
+        origin,
+        localStorage: [
+          { name: `__convexAuthJWT_${suffix}`, value: String(tokens.accessToken) },
+          { name: `__convexAuthRefreshToken_${suffix}`, value: String(tokens.refreshToken) },
+        ],
+      },
+    ],
+  };
+}
+
+function parseJsonFromCliOutput(stdout) {
+  const trimmed = String(stdout || "").trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const start = trimmed.lastIndexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(trimmed.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+const inFlightAutoSessions = new Map();
+
+function normalizeConvexUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  return trimmed ? trimmed.replace(/\/+$/, "") : "";
+}
+
+/**
+ * Provider-agnostic, dev-only Canvas user provisioning via `@disposabl/kit/server/auth`'s
+ * `internal.auth.mintCanvasSession` mutation. Automatically creates/reuses a synthetic
+ * dev Canvas user (`canvas-signed-in-<hash>@canvas.disposabl.local`) with zero browser popups.
+ */
+export async function ensureAutoSignedInSession(
+  paths,
+  devUrl = "http://127.0.0.1:3000",
+  opts = {},
+) {
+  const run = async () => {
+    const appDir = opts.appDir || findAppDir(paths.worktreeRoot, paths.invocationDir);
+    const baseEnv = opts.env ?? process.env;
+    const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir, baseEnv);
+    const backendDir = existsSync(join(paths.worktreeRoot, "packages", "backend", "convex"))
+      ? join(paths.worktreeRoot, "packages", "backend")
+      : existsSync(join(appDir, "convex"))
+        ? appDir
+        : paths.worktreeRoot;
+    const backendDotEnv = parseEnvFile(join(backendDir, ".env"));
+    const backendDotEnvLocal = parseEnvFile(join(backendDir, ".env.local"));
+    const envLayers = [backendDotEnv, backendDotEnvLocal, devEnv, baseEnv];
+
+    const deployment = String(devEnv.CONVEX_DEPLOYMENT || "").trim();
+    const convexUrl = normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "");
+
+    const existing = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, {
+      convexUrl: convexUrl || null,
+    });
+    if (existing.hasSession && !opts.force) {
+      return { ok: true, provisioned: false, session: existing, fingerprint: existing.fingerprint };
+    }
+
+    // Inspect EVERY raw env source that `convex` CLI's `loadProjectEnvironmentVariables`
+    // or `readOrMintDeployKey` can read so an empty shell override never masks a non-dev key on disk.
+    for (const layer of envLayers) {
+      if (!layer || typeof layer !== "object") continue;
+      for (const blockedVar of [
+        "CONVEX_DEPLOYMENT_TOKEN",
+        "CONVEX_DEPLOY_CONFIG",
+        "CONVEX_SELF_HOSTED_URL",
+        "CONVEX_SELF_HOSTED_ADMIN_KEY",
+      ]) {
+        if (String(layer[blockedVar] || "").trim()) {
+          return {
+            ok: false,
+            code: "non-dev",
+            reason: `Refusing to auto-create a Canvas user while ${blockedVar} is configured. Clear it and use a local/dev CONVEX_DEPLOYMENT.`,
+          };
+        }
+      }
+      const layerDeployKey = String(layer.CONVEX_DEPLOY_KEY || "").trim();
+      if (layerDeployKey) {
+        const keyTarget = layerDeployKey.split("|")[0].trim();
+        if (!isDevConvexDeployment(keyTarget)) {
+          return {
+            ok: false,
+            code: "non-dev",
+            reason: `Refusing to auto-create a Canvas user with non-dev CONVEX_DEPLOY_KEY ("${keyTarget.split(":")[0] || "unknown"}"). Only dev:/local: deployments are permitted.`,
+          };
+        }
+      }
+      const layerDeployment = String(layer.CONVEX_DEPLOYMENT || "").trim();
+      if (layerDeployment && !isDevConvexDeployment(layerDeployment)) {
+        return {
+          ok: false,
+          code: "non-dev",
+          reason: `Refusing to auto-create a Canvas user against non-dev Convex deployment "${layerDeployment.split(/\s+/)[0]}". Only dev:/local: deployments are permitted.`,
+        };
+      }
+    }
+
+    const deployKey = String(devEnv.CONVEX_DEPLOY_KEY || "").trim();
+    if (!deployment && !deployKey) {
+      return {
+        ok: false,
+        code: "missing-env",
+        reason:
+          "No local Convex dev deployment found (missing CONVEX_DEPLOYMENT in packages/backend/.env.local). Run `bun run dev` or `bunx convex dev` in packages/backend first.",
+      };
+    }
+    if (!convexUrl) {
+      return {
+        ok: false,
+        code: "missing-env",
+        reason: "Missing CONVEX_URL / VITE_CONVEX_URL for this worktree.",
+      };
+    }
+
+    const convexBin =
+      opts.convexBin || resolveExecutable("convex", [backendDir, paths.worktreeRoot, appDir]);
+    if (!convexBin && typeof opts.runCommand !== "function") {
+      return {
+        ok: false,
+        code: "missing-cli",
+        reason: "Could not find `convex` CLI binary to auto-create a dev Canvas user.",
+      };
+    }
+
+    const worktreeTag = sha256String(
+      `${paths.worktreeRoot}:${paths.appId}:${SIGNED_IN_SESSION_ID}`,
+    ).slice(0, 8);
+    const sessionKey = `signed-in-${worktreeTag}`;
+    const reusableUserId =
+      existing.meta?.source === "convex-mint" &&
+      normalizeConvexUrl(existing.meta?.convexUrl) === convexUrl &&
+      existing.meta?.userId
+        ? existing.meta.userId
+        : null;
+    const fnArgs = {
+      sessionKey,
+      role: "Default user",
+      ...(reusableUserId ? { existingUserId: reusableUserId } : {}),
+    };
+
+    // Pin blocked deploy-key/OIDC vars to empty string (not `undefined`) so convex's
+    // `loadProjectEnvironmentVariables` cannot reload them from backend `.env`/`.env.local`.
+    // `CONVEX_SELF_HOSTED_*` were already verified absent across all layers and must stay unset.
+    const childEnv = {
+      ...devEnv,
+      CONVEX_DEPLOY_KEY: deployKey || "",
+      CONVEX_DEPLOYMENT_TOKEN: "",
+      CONVEX_DEPLOY_CONFIG: "",
+      VERCEL_OIDC_TOKEN: "",
+    };
+    delete childEnv.CONVEX_SELF_HOSTED_URL;
+    delete childEnv.CONVEX_SELF_HOSTED_ADMIN_KEY;
+
+    const runConvexCli = async (cliArgs) => {
+      if (typeof opts.runCommand === "function") {
+        const res = await opts.runCommand({
+          bin: convexBin || "convex",
+          args: cliArgs,
+          cwd: backendDir,
+          env: childEnv,
+        });
+        return { stdout: res?.stdout || "", stderr: res?.stderr || "" };
+      }
+      const inv = prepareCommandInvocation(convexBin, cliArgs);
+      return execFileAsync(inv.command, inv.args, {
+        cwd: backendDir,
+        env: childEnv,
+        timeout: 25_000,
+        maxBuffer: 4 * 1024 * 1024,
+        ...inv.extraOpts,
+      });
+    };
+
+    const mintArgs = ["run", "auth:mintCanvasSession", JSON.stringify(fnArgs)];
+    const runMintWithBootstrap = async () => {
+      try {
+        return await runConvexCli(mintArgs);
+      } catch (err) {
+        const msg =
+          (err?.stderr && String(err.stderr).trim()) ||
+          (err?.stdout && String(err.stdout).trim()) ||
+          (err instanceof Error ? err.message : String(err));
+        // Only auto-set DISPOSABL_ENV=development when genuinely unset — never overwrite
+        // an explicitly configured mode such as `staging` or `production`.
+        if (/DISPOSABL_ENV is unset/i.test(msg)) {
+          await runConvexCli(["env", "set", "DISPOSABL_ENV", "development"]);
+          return await runConvexCli(mintArgs);
+        }
+        throw err;
+      }
+    };
+    try {
+      let stdout = "";
+      let stderr = "";
+      try {
+        ({ stdout, stderr } = await runMintWithBootstrap());
+      } catch (firstErr) {
+        const firstMsg =
+          (firstErr?.stderr && String(firstErr.stderr).trim()) ||
+          (firstErr?.stdout && String(firstErr.stdout).trim()) ||
+          (firstErr instanceof Error ? firstErr.message : String(firstErr));
+        if (
+          /Could not find function for ['"]?auth:mintCanvasSession['"]?/i.test(firstMsg) &&
+          existsSync(join(backendDir, "convex", "auth.ts")) &&
+          /\bmintCanvasSession\b/.test(readFileSync(join(backendDir, "convex", "auth.ts"), "utf8"))
+        ) {
+          // Dev backend may still be finishing its initial `convex dev` push — retry once.
+          const delayMs = Number.isFinite(Number(opts.retryDelayMs))
+            ? Number(opts.retryDelayMs)
+            : 2000;
+          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+          ({ stdout, stderr } = await runMintWithBootstrap());
+        } else {
+          throw firstErr;
+        }
+      }
+      const minted = parseJsonFromCliOutput(stdout);
+      if (!minted?.accessToken || !minted?.refreshToken || !minted?.userId) {
+        const detail = (stderr || stdout || "").trim().slice(0, 180);
+        return {
+          ok: false,
+          code: "runtime-error",
+          reason: `Convex auth:mintCanvasSession returned an unexpected payload.${detail ? ` ${detail}` : ""}`,
+        };
+      }
+
+      const safeOriginUrl = isLoopbackHttpUrl(devUrl) ? devUrl : "http://127.0.0.1:3000";
+      const storageState = buildConvexAuthStorageState(safeOriginUrl, convexUrl, minted);
+      const saved = saveSignedInSession(paths, storageState, {
+        source: "convex-mint",
+        userId: String(minted.userId),
+        email: typeof minted.email === "string" ? minted.email : null,
+        convexUrl,
+        refreshTokenExpiresAt:
+          typeof minted.refreshTokenExpiresAt === "number" ? minted.refreshTokenExpiresAt : null,
+      });
+      return { ok: true, provisioned: true, session: saved, fingerprint: saved.fingerprint };
+    } catch (err) {
+      const rawMsg =
+        (err?.stderr && String(err.stderr).trim()) ||
+        (err?.stdout && String(err.stdout).trim()) ||
+        (err instanceof Error ? err.message : String(err));
+      if (/Could not find function for ['"]?auth:mintCanvasSession['"]?/i.test(rawMsg)) {
+        return {
+          ok: false,
+          code: "missing-function",
+          reason:
+            "Convex function `auth:mintCanvasSession` is not deployed on this dev backend yet. Re-export `mintCanvasSession` from `packages/backend/convex/auth.ts` and let `convex dev` sync.",
+        };
+      }
+      const tail = rawMsg.split("\n").filter(Boolean).at(-1)?.slice(0, 200) || "unknown error";
+      return {
+        ok: false,
+        code: "runtime-error",
+        reason: `Failed auto-creating dev Canvas user via Convex (${tail}).`,
+      };
+    }
+  };
+
+  if (typeof opts.runCommand === "function" || opts.force) return run();
+  const key = paths.sessionPath;
+  if (inFlightAutoSessions.has(key)) return inFlightAutoSessions.get(key);
+  const p = run().finally(() => {
+    if (inFlightAutoSessions.get(key) === p) inFlightAutoSessions.delete(key);
+  });
+  inFlightAutoSessions.set(key, p);
+  return p;
+}
+
 export function buildLiveSnapshot(paths, extra = {}) {
   const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
   const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+  const convexUrl = normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "") || null;
   const sourceKey = extra.sourceKey ?? resolveSourceKey({}, devEnv);
-  const signedInSnap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID);
+  const signedInSnap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
   const mobileUnlocked = Boolean(extra.mobileUnlocked);
 
   const sessions = [
@@ -1026,12 +1358,14 @@ export function buildLiveSnapshot(paths, extra = {}) {
       id: DEFAULT_SESSION_ID,
       label: "Signed out",
       hasSession: true,
+      email: null,
       fingerprint: DEFAULT_SESSION_ID,
     },
     {
       id: SIGNED_IN_SESSION_ID,
       label: "Signed in",
       hasSession: signedInSnap.hasSession,
+      email: signedInSnap.meta?.email ?? null,
       fingerprint: signedInSnap.fingerprint,
     },
   ];
@@ -1115,6 +1449,7 @@ export async function runCanvasSync(paths, opts = {}) {
   ensureCanvasDirs(paths);
   const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
   const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+  const convexUrl = normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "") || null;
   const sourceKey = resolveSourceKey(opts, devEnv);
   const extraRoutes = [
     ...new Set([
@@ -1131,14 +1466,19 @@ export async function runCanvasSync(paths, opts = {}) {
   let mobileUnlocked = localSandbox || remoteConnected;
   const sessionId =
     opts.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
-  const sessionSnap = readSessionSnapshot(paths, sessionId);
+  let sessionSnap = readSessionSnapshot(paths, sessionId, { convexUrl });
   const warnings = [];
 
   if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession) {
-    warnings.push(
-      "Signed-in session is not saved yet. Click Sign in from the toolbar to capture authenticated screens.",
-    );
-    return buildLiveSnapshot(paths, { sourceKey, mobileUnlocked, warnings, extraRoutes });
+    const devHint =
+      opts.devUrl || (opts.devPort ? `http://127.0.0.1:${opts.devPort}` : "http://127.0.0.1:3000");
+    const auto = await ensureAutoSignedInSession(paths, devHint, { appDir, env: devEnv });
+    if (auto.ok) {
+      sessionSnap = auto.session;
+    } else {
+      warnings.push(auto.reason);
+      return buildLiveSnapshot(paths, { sourceKey, mobileUnlocked, warnings, extraRoutes });
+    }
   }
 
   const plan = buildSyncPlan(paths.worktreeRoot, {
@@ -1232,7 +1572,16 @@ export async function runCanvasSync(paths, opts = {}) {
           (async () => {
             for (const group of webGroups.values()) {
               if (opts.signal?.aborted) break;
-              await captureWebGroup(browser, dev.url, group, paths, workers, warnings, opts.signal);
+              await captureWebGroup(
+                browser,
+                dev.url,
+                group,
+                paths,
+                workers,
+                warnings,
+                opts.signal,
+                convexUrl,
+              );
             }
           })(),
           (async () => {
@@ -1625,9 +1974,17 @@ export async function runCanvasInteract(paths, opts = {}) {
     if (sessionId !== DEFAULT_SESSION_ID && !isLoopbackHttpUrl(dev.url)) {
       throw new Error("Refusing to send local signed-in session to non-loopback dev URL.");
     }
-    const sessionSnap = readSessionSnapshot(paths, sessionId);
+    const interactDevEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+    const interactConvexUrl =
+      normalizeConvexUrl(interactDevEnv.VITE_CONVEX_URL || interactDevEnv.CONVEX_URL || "") || null;
+    let sessionSnap = readSessionSnapshot(paths, sessionId, { convexUrl: interactConvexUrl });
     if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession) {
-      throw new Error("Signed-in session is not saved yet. Sign in from Canvas first.");
+      const auto = await ensureAutoSignedInSession(paths, dev.url, { appDir, env: interactDevEnv });
+      if (auto.ok) {
+        sessionSnap = auto.session;
+      } else {
+        throw new Error(auto.reason);
+      }
     }
     const storageState = remapLoopbackStorageState(sessionSnap.storageState, dev.url);
 

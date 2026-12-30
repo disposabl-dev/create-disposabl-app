@@ -4,6 +4,15 @@
 
 ## 2026-12-30
 
+### Smoother Disposabl Canvas navigation, live interactive commenting, and automatic dev sign-in
+Platforms: Web, iOS, Android, Mac
+
+Disposabl Canvas now stays cleanly styled, collapsed by default, and responsive while you pan, zoom, switch into signed-in previews, and pin comments directly onto open dropdowns or dialogs.
+
+- Automatically creates and reuses a local development user when switching to Signed in—no manual sign-in popup—and preserves your Canvas session cleanly across dev server restarts.
+- Arranges screens in a clean horizontal row collapsed to viewport height by default, adds one-click expand and collapse controls per screen and across the whole board, and delivers smooth cursor-anchored zoom and pan without triggering browser page zoom.
+- Lets you interact with a live screen and switch straight to commenting without dismissing open menus, popovers, or dialogs, tagging each comment with its interactive state, while accurately inheriting aliased custom theme variables from your app stylesheet.
+
 ### Scoped screen control, interactive testing, and comment-driven verification on Disposabl Canvas
 Platforms: Web, iOS, Android, Mac, CLI
 

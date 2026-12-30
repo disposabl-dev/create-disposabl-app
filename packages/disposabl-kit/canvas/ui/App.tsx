@@ -65,6 +65,7 @@ type CommentItem = {
   yPct: number;
   selector: string | null;
   label: string | null;
+  interactionState?: string | null;
   body: string;
   author: "user" | "agent";
   status: "open" | "resolved";
@@ -104,7 +105,13 @@ type ApiState = {
     objectsDir?: string;
     syncedAt?: string | null;
     targets: TargetInfo[];
-    sessions: { id: string; label: string; hasSession: boolean; fingerprint?: string }[];
+    sessions: {
+      id: string;
+      label: string;
+      hasSession: boolean;
+      email?: string | null;
+      fingerprint?: string;
+    }[];
     screens: ScreenInfo[];
     warnings: string[];
   };
@@ -117,6 +124,24 @@ type ApiState = {
   syncError: string | null;
 };
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const tryReloadOnStaleToken = (): boolean => {
+  if (typeof window === "undefined" || !LOOPBACK_HOSTS.has(window.location.hostname)) return false;
+  try {
+    const now = Date.now();
+    const last = Number(window.sessionStorage.getItem("disposabl_canvas_401_reload") || 0);
+    if (now - last > 8_000) {
+      window.sessionStorage.setItem("disposabl_canvas_401_reload", String(now));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    // Storage blocked (e.g. strict privacy mode) — never enter an unbounded reload loop.
+    return false;
+  }
+  return false;
+};
+
 const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
   const res = await fetch(path, {
@@ -127,6 +152,14 @@ const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
     ...init,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    const reloading = tryReloadOnStaleToken();
+    throw new Error(
+      reloading
+        ? "Canvas session refreshed — reconnecting…"
+        : "Canvas session expired — reload this tab to reconnect.",
+    );
+  }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data as T;
 };
@@ -183,6 +216,32 @@ function PlatformIcon({ id }: { id: string }) {
   );
 }
 
+function ExpandCollapseIcon({ expanded, size = 15 }: { expanded: boolean; size?: number }) {
+  const p = {
+    width: size,
+    height: size,
+    viewBox: "0 0 20 20",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.6,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+  };
+  return expanded ? (
+    <svg {...p}>
+      <path d="M6.5 4.5 10 8l3.5-3.5" />
+      <path d="M6.5 15.5 10 12l3.5 3.5" />
+      <path d="M4 10h12" />
+    </svg>
+  ) : (
+    <svg {...p}>
+      <path d="M6.5 7.5 10 4l3.5 3.5" />
+      <path d="M6.5 12.5 10 16l3.5-3.5" />
+      <path d="M4 10h12" />
+    </svg>
+  );
+}
+
 function CanvasApp() {
   const [data, setData] = useState<ApiState | null>(null);
   const [target, setTarget] = useState("web-desktop");
@@ -208,14 +267,19 @@ function CanvasApp() {
     selector: string | null;
     label: string | null;
     sourceLocation: string | null;
+    liveInteractive?: boolean;
   } | null>(null);
   const [draftBody, setDraftBody] = useState("");
+  const [draftInteractionState, setDraftInteractionState] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
   const [hoverNode, setHoverNode] = useState<{ screenId: string; node: DomNode } | null>(null);
   const [nodesCache, setNodesCache] = useState<Record<string, DomNode[]>>({});
-  const [zoom, setZoom] = useState(0.72);
-  const [pan, setPan] = useState({ x: 48, y: 88 });
+  const [expandedScreens, setExpandedScreens] = useState<Record<string, boolean>>({});
+  const [view, setView] = useState({ zoom: 0.72, x: 48, y: 88 });
+  const zoom = view.zoom;
+  const mainRef = useRef<HTMLElement | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -232,6 +296,30 @@ function CanvasApp() {
     theme: Theme;
     sessionId: string;
   } | null>(null);
+
+  const zoomAt = useCallback((factor: number, cx?: number, cy?: number) => {
+    const el = mainRef.current;
+    const fx = cx ?? (el ? el.clientWidth / 2 : window.innerWidth / 2);
+    const fy = cy ?? (el ? el.clientHeight / 2 : window.innerHeight / 2);
+    setView((v) => {
+      const nextZoom = Math.max(0.15, Math.min(2.5, v.zoom * factor));
+      if (nextZoom === v.zoom) return v;
+      const ratio = nextZoom / v.zoom;
+      return {
+        zoom: nextZoom,
+        x: fx - (fx - v.x) * ratio,
+        y: fy - (fy - v.y) * ratio,
+      };
+    });
+  }, []);
+
+  const resetView = useCallback(() => {
+    const el = mainRef.current;
+    const availH = (el ? el.clientHeight : window.innerHeight) - 168;
+    const baseH = target === "web-desktop" ? 900 : 844;
+    const fitZoom = Math.max(0.25, Math.min(0.85, availH / (baseH + 40)));
+    setView({ zoom: fitZoom, x: 48, y: 76 });
+  }, [target]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -255,12 +343,15 @@ function CanvasApp() {
       if (!match) return false;
       const el = screenCardRefs.current[match.id];
       if (!el) return false;
-      const nextX = Math.round(window.innerWidth / 2 - (el.offsetLeft + el.offsetWidth / 2) * zoom);
-      const nextY = Math.round(88 - el.offsetTop * zoom);
-      setPan({ x: nextX, y: nextY });
+      const viewportW = mainRef.current?.clientWidth || window.innerWidth;
+      setView((v) => ({
+        ...v,
+        x: Math.round(viewportW / 2 - (el.offsetLeft + el.offsetWidth / 2) * v.zoom),
+        y: Math.round(88 - el.offsetTop * v.zoom),
+      }));
       return true;
     },
-    [data, zoom],
+    [data],
   );
 
   const openLiveForScreen = useCallback(
@@ -295,6 +386,7 @@ function CanvasApp() {
             : res.liveUrl;
         const fallbackW = tgt === "web-desktop" ? 1440 : orient === "landscape" ? 844 : 390;
         const fallbackH = tgt === "web-desktop" ? 900 : orient === "landscape" ? 390 : 844;
+        setHoverNode(null);
         setLiveCard({
           screenId: screen.id,
           url: liveUrl,
@@ -532,15 +624,116 @@ function CanvasApp() {
     }
   }, [tool, data, target, theme, orientation, effectiveSessionId, nodesCache]);
 
-  // Keyboard shortcuts (Esc dismisses composer / edit / live card / modal; V/C switches tools)
+  // Native non-passive wheel & Safari gesture handlers for smooth cursor-anchored zoom and pan
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1;
+      const dx = e.deltaX * unit;
+      const dy = e.deltaY * unit;
+      if (e.ctrlKey || e.metaKey) {
+        const rect = el.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        const clampedDy =
+          Math.abs(dy) >= 40 && Number.isInteger(dy)
+            ? Math.sign(dy) * 24
+            : Math.max(-40, Math.min(40, dy));
+        zoomAt(Math.exp(-clampedDy * 0.01), cx, cy);
+      } else if (e.shiftKey && dx === 0) {
+        setView((v) => ({ ...v, x: v.x - dy }));
+      } else {
+        setView((v) => ({ ...v, x: v.x - dx, y: v.y - dy }));
+      }
+    };
+    const blockBrowserZoom = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) e.preventDefault();
+    };
+    type SafariGestureEvent = Event & { scale?: number; clientX?: number; clientY?: number };
+    let gestureScale = 1;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      const s = (e as SafariGestureEvent).scale;
+      gestureScale = typeof s === "number" && s > 0 ? s : 1;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const ge = e as SafariGestureEvent;
+      const next = typeof ge.scale === "number" && ge.scale > 0 ? ge.scale : 1;
+      if (gestureScale > 0 && next !== gestureScale) {
+        const rect = el.getBoundingClientRect();
+        const cx =
+          typeof ge.clientX === "number" && Number.isFinite(ge.clientX)
+            ? ge.clientX - rect.left
+            : undefined;
+        const cy =
+          typeof ge.clientY === "number" && Number.isFinite(ge.clientY)
+            ? ge.clientY - rect.top
+            : undefined;
+        zoomAt(next / gestureScale, cx, cy);
+        gestureScale = next;
+      }
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
+      gestureScale = 1;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("wheel", blockBrowserZoom, { passive: false });
+    el.addEventListener("gesturestart", onGestureStart, { passive: false });
+    el.addEventListener("gesturechange", onGestureChange, { passive: false });
+    el.addEventListener("gestureend", onGestureEnd, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      window.removeEventListener("wheel", blockBrowserZoom);
+      el.removeEventListener("gesturestart", onGestureStart);
+      el.removeEventListener("gesturechange", onGestureChange);
+      el.removeEventListener("gestureend", onGestureEnd);
+    };
+  }, [zoomAt]);
+
+  // Keyboard shortcuts (Esc dismisses in priority order; V/C switches tools; Cmd/Ctrl +/-/0 zooms)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setComposer(null);
-        setEditingId(null);
+        if (e.defaultPrevented) return;
+        if (composer) {
+          setComposer(null);
+          return;
+        }
+        if (editingId) {
+          setEditingId(null);
+          return;
+        }
+        if (sandboxModalOpen) {
+          setSandboxModalOpen(false);
+          return;
+        }
+        if (liveCard && tool === "comment") {
+          setTool("browse");
+          return;
+        }
         exitLiveCard();
-        setSandboxModalOpen(false);
         return;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key === "=" || e.key === "+") {
+          e.preventDefault();
+          zoomAt(1.25);
+          return;
+        }
+        if (e.key === "-" || e.key === "_") {
+          e.preventDefault();
+          zoomAt(1 / 1.25);
+          return;
+        }
+        if (e.key === "0") {
+          e.preventDefault();
+          resetView();
+          return;
+        }
       }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (
@@ -554,7 +747,7 @@ function CanvasApp() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [exitLiveCard]);
+  }, [composer, editingId, sandboxModalOpen, liveCard, tool, exitLiveCard, zoomAt, resetView]);
 
   // Requirement #4 & #7: Click mobile -> auto-attach FREE if sandbox already running; else prompt Connect/Billing
   const handleSelectPlatform = useCallback(
@@ -608,6 +801,27 @@ function CanvasApp() {
     }
   }, [theme, pendingMobileTarget, loadState, showToast]);
 
+  const handleAutoSignIn = useCallback(async () => {
+    setSigningIn(true);
+    showToast("Creating Canvas dev user…");
+    try {
+      const res = await api<{
+        ok: boolean;
+        session?: { email?: string | null };
+      }>("/api/session/login", { method: "POST", body: JSON.stringify({}) });
+      lastAutoSyncRef.current = "";
+      await loadState();
+      setSessionId("signed-in");
+      showToast(
+        res.session?.email ? `Signed in as ${res.session.email}` : "Signed in as Canvas dev user",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed creating Canvas dev user");
+    } finally {
+      setSigningIn(false);
+    }
+  }, [loadState, showToast]);
+
   const handleDoubleClickCard = useCallback(
     async (screen: ScreenInfo, frame: VariantFrame) => {
       if (tool === "comment") return;
@@ -634,17 +848,31 @@ function CanvasApp() {
           yPct: composer.yPct,
           selector: composer.selector,
           label: composer.label,
+          interactionState: composer.liveInteractive
+            ? draftInteractionState.trim() || "Live interactive state"
+            : null,
           body: draftBody.trim(),
           author: "user",
         }),
       });
       setComposer(null);
       setDraftBody("");
+      setDraftInteractionState("");
       await loadState();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed saving comment");
     }
-  }, [composer, draftBody, target, theme, orientation, effectiveSessionId, loadState, showToast]);
+  }, [
+    composer,
+    draftBody,
+    draftInteractionState,
+    target,
+    theme,
+    orientation,
+    effectiveSessionId,
+    loadState,
+    showToast,
+  ]);
 
   const handleCopyPrompt = useCallback(async () => {
     try {
@@ -798,6 +1026,24 @@ function CanvasApp() {
       ? data.snapshot.screens.slice(0, 1)
       : data.snapshot.screens;
   }, [data, activeTargetInfo]);
+  const scrollableScreenIds = useMemo(
+    () => screens.filter((s) => Boolean(s.variants[vk]?.scrollable)).map((s) => s.id),
+    [screens, vk],
+  );
+  const anyExpanded = scrollableScreenIds.some((id) => Boolean(expandedScreens[id]));
+  const toggleExpandAll = useCallback(() => {
+    if (anyExpanded) {
+      setExpandedScreens({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const id of scrollableScreenIds) next[id] = true;
+      setExpandedScreens(next);
+    }
+  }, [anyExpanded, scrollableScreenIds]);
+  const signedInSessionInfo = useMemo(
+    () => data?.snapshot.sessions.find((s) => s.id === "signed-in") ?? null,
+    [data],
+  );
 
   const findHitNode = (
     screen: ScreenInfo,
@@ -955,35 +1201,46 @@ function CanvasApp() {
               <div className="h-4 w-px bg-border" />
               <Button
                 size="sm"
+                disabled={signingIn}
                 variant={sessionId === "signed-in" ? "secondary" : "ghost"}
                 data-tip={
                   sessionId === "signed-in"
-                    ? "Viewing Signed in — click for Signed out"
-                    : "Switch to Signed in"
+                    ? signedInSessionInfo?.email
+                      ? `Viewing Signed in (${signedInSessionInfo.email}) — click for Signed out`
+                      : "Viewing Signed in — click for Signed out"
+                    : "Switch to Signed in (auto-creates dev Canvas user)"
                 }
-                onClick={async () => {
+                onClick={() => {
                   if (sessionId === "signed-in") {
                     setSessionId("signed-out");
                     return;
                   }
-                  const has = data?.snapshot.sessions.find((s) => s.id === "signed-in")?.hasSession;
-                  if (has) {
+                  if (signedInSessionInfo?.hasSession) {
                     setSessionId("signed-in");
                     return;
                   }
-                  showToast("Complete sign-in in the browser window…");
-                  try {
-                    await api("/api/session/login", { method: "POST", body: JSON.stringify({}) });
-                    lastAutoSyncRef.current = "";
-                    await loadState();
-                    setSessionId("signed-in");
-                  } catch (err) {
-                    showToast(err instanceof Error ? err.message : "Sign-in cancelled");
-                  }
+                  void handleAutoSignIn();
                 }}
-                className="h-8 px-2.5 text-xs"
+                className="h-8 gap-1.5 px-2.5 text-xs"
               >
+                {signingIn ? <Spinner size="sm" /> : null}
                 {sessionId === "signed-in" ? "Signed in" : "Signed out"}
+              </Button>
+            </>
+          )}
+
+          {scrollableScreenIds.length > 0 && (
+            <>
+              <div className="h-4 w-px bg-border" />
+              <Button
+                size="sm"
+                variant={anyExpanded ? "secondary" : "ghost"}
+                aria-label={anyExpanded ? "Collapse all pages" : "Expand all pages"}
+                data-tip={anyExpanded ? "Collapse all pages" : "Expand all pages"}
+                onClick={toggleExpandAll}
+                className="relative h-8 w-8 p-0 before:absolute before:-inset-2 before:content-['']"
+              >
+                <ExpandCollapseIcon expanded={anyExpanded} />
               </Button>
             </>
           )}
@@ -1019,40 +1276,35 @@ function CanvasApp() {
 
       {/* Infinite Pan/Zoom Dot-Grid Canvas */}
       <main
+        ref={mainRef}
         className={cn(
-          "canvas-dot-grid h-full w-full overflow-hidden",
+          "canvas-dot-grid h-full w-full touch-none overscroll-none overflow-hidden",
           tool === "comment" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing",
         )}
-        onWheel={(e) => {
-          if (e.ctrlKey || e.metaKey) {
-            e.preventDefault();
-            setZoom((z) => Math.max(0.2, Math.min(2, +(z - e.deltaY * 0.002).toFixed(2))));
-          } else {
-            setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
-          }
-        }}
         onMouseDown={(e) => {
           if (tool !== "browse" || (e.target as HTMLElement).closest("[data-card-interactive]"))
             return;
-          dragRef.current = { sx: e.clientX, sy: e.clientY, px: pan.x, py: pan.y };
+          dragRef.current = { sx: e.clientX, sy: e.clientY, px: view.x, py: view.y };
         }}
         onMouseMove={(e) => {
           if (!dragRef.current) return;
-          setPan({
-            x: dragRef.current.px + (e.clientX - dragRef.current.sx),
-            y: dragRef.current.py + (e.clientY - dragRef.current.sy),
-          });
+          const nextX = dragRef.current.px + (e.clientX - dragRef.current.sx);
+          const nextY = dragRef.current.py + (e.clientY - dragRef.current.sy);
+          setView((v) => ({ ...v, x: nextX, y: nextY }));
         }}
         onMouseUp={() => {
+          dragRef.current = null;
+        }}
+        onMouseLeave={() => {
           dragRef.current = null;
         }}
       >
         <div
           style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})`,
             transformOrigin: "0 0",
           }}
-          className="inline-flex flex-wrap items-start gap-12 p-8"
+          className="inline-flex w-max flex-nowrap items-start gap-12 p-8"
         >
           {screens.map((screen) => {
             const frame = screen.variants[vk];
@@ -1067,10 +1319,11 @@ function CanvasApp() {
             );
             const isLive = liveCard?.screenId === screen.id;
             const w = frame?.viewportWidth || (target === "web-desktop" ? 1440 : 390);
-            const h =
-              frame?.contentHeight ||
-              frame?.viewportHeight ||
-              (target === "web-desktop" ? 900 : 844);
+            const viewportH = frame?.viewportHeight || (target === "web-desktop" ? 900 : 844);
+            const fullH = frame?.contentHeight || viewportH;
+            const canExpand = Boolean(frame?.scrollable && fullH > viewportH);
+            const isExpanded = canExpand && Boolean(expandedScreens[screen.id]);
+            const h = isLive && liveCard ? liveCard.height : isExpanded ? fullH : viewportH;
             const hovered = hoverNode?.screenId === screen.id ? hoverNode.node : null;
 
             return (
@@ -1080,43 +1333,95 @@ function CanvasApp() {
                 ref={(el) => {
                   screenCardRefs.current[screen.id] = el;
                 }}
-                className="flex flex-col gap-2"
+                className="flex shrink-0 flex-col gap-2"
               >
-                <div className="flex items-center justify-between gap-3 px-1 text-xs">
+                <div className="flex min-h-6 items-center justify-between gap-3 px-1 text-xs">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-foreground">{screen.label}</span>
                     <span className="font-mono text-muted-foreground">{screen.route}</span>
-                  </div>
-                  {isLive ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={exitLiveCard}
-                    >
-                      Exit live (Esc)
-                    </Button>
-                  ) : (
-                    frame && (
-                      <span className="text-[11px] text-muted-foreground">
-                        Double-click to interact
+                    {isLive && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-500">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        Live
                       </span>
-                    )
-                  )}
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {isLive ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant={tool === "browse" ? "default" : "ghost"}
+                          data-card-interactive="1"
+                          className="relative h-6 min-w-11 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
+                          onClick={() => setTool("browse")}
+                        >
+                          Interact
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={tool === "comment" ? "default" : "ghost"}
+                          data-card-interactive="1"
+                          data-tip="Pin a comment on this live state without closing open dropdowns or modals"
+                          className="relative h-6 min-w-11 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
+                          onClick={() => setTool("comment")}
+                        >
+                          Comment
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          data-card-interactive="1"
+                          className="relative h-6 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
+                          onClick={exitLiveCard}
+                        >
+                          Exit live (Esc)
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        {frame && (
+                          <span className="text-[11px] text-muted-foreground">
+                            Double-click to interact
+                          </span>
+                        )}
+                        {canExpand && (
+                          <Button
+                            size="sm"
+                            variant={isExpanded ? "secondary" : "ghost"}
+                            data-card-interactive="1"
+                            aria-label={isExpanded ? "Collapse page" : "Expand full page"}
+                            data-tip={isExpanded ? "Collapse to viewport" : "Expand full page"}
+                            className="relative h-7 w-7 p-0 before:absolute before:-inset-2.5 before:content-['']"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedScreens((prev) => ({
+                                ...prev,
+                                [screen.id]: !prev[screen.id],
+                              }));
+                            }}
+                          >
+                            <ExpandCollapseIcon expanded={isExpanded} size={13} />
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 <div
-                  data-card-interactive={isLive ? "1" : undefined}
+                  data-card-interactive={isLive && tool !== "comment" ? "1" : undefined}
                   style={{ width: w, height: h }}
                   className={cn(
                     "relative overflow-hidden border border-border bg-card shadow-2xl",
                     frame?.hasDeviceFrame
                       ? "rounded-[36px] border-0 bg-transparent shadow-none"
                       : "rounded-2xl",
+                    isLive && tool === "comment" && "ring-2 ring-primary/60",
                   )}
                   onDoubleClick={() => frame && void handleDoubleClickCard(screen, frame)}
                   onMouseMove={(e) => {
-                    if (tool !== "comment" || !frame) return;
+                    if (tool !== "comment" || !frame || isLive) return;
                     const rect = e.currentTarget.getBoundingClientRect();
                     const px = (e.clientX - rect.left) / zoom;
                     const py = (e.clientY - rect.top) / zoom;
@@ -1125,17 +1430,14 @@ function CanvasApp() {
                   }}
                   onMouseLeave={() => setHoverNode(null)}
                   onClick={(e) => {
-                    if (tool !== "comment" || !frame) return;
+                    if (tool !== "comment" || !frame || isLive) return;
                     e.stopPropagation();
                     const rect = e.currentTarget.getBoundingClientRect();
-                    const xPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                    const yPct = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-                    const hit = findHitNode(
-                      screen,
-                      frame,
-                      (e.clientX - rect.left) / zoom,
-                      (e.clientY - rect.top) / zoom,
-                    );
+                    const px = (e.clientX - rect.left) / zoom;
+                    const py = (e.clientY - rect.top) / zoom;
+                    const xPct = Math.max(0, Math.min(1, px / w));
+                    const yPct = Math.max(0, Math.min(1, py / fullH));
+                    const hit = findHitNode(screen, frame, px, py);
                     setComposer({
                       screen,
                       xPct,
@@ -1145,19 +1447,72 @@ function CanvasApp() {
                       sourceLocation: hit?.source ?? screen.sourceFile ?? null,
                     });
                     setDraftBody("");
+                    setDraftInteractionState("");
                   }}
                 >
                   {isLive && liveCard ? (
-                    <iframe
-                      src={liveCard.url}
-                      style={{ width: liveCard.width, height: liveCard.height }}
-                      className="h-full w-full border-0 bg-background"
-                    />
+                    <>
+                      <iframe
+                        src={liveCard.url}
+                        style={{ width: liveCard.width, height: liveCard.height }}
+                        className={cn(
+                          "h-full w-full border-0 bg-background",
+                          tool === "comment" && "pointer-events-none",
+                        )}
+                      />
+                      {tool === "comment" && (
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          data-card-interactive="1"
+                          aria-label={`Comment overlay for live ${screen.label}`}
+                          className="absolute inset-0 z-20 cursor-crosshair bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => {
+                            if (e.key !== "Enter" && e.key !== " ") return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setComposer({
+                              screen,
+                              xPct: 0.5,
+                              yPct: Math.max(0, Math.min(1, viewportH / (2 * fullH))),
+                              selector: null,
+                              label: null,
+                              sourceLocation: screen.sourceFile ?? null,
+                              liveInteractive: true,
+                            });
+                            setDraftBody("");
+                            setDraftInteractionState("");
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const px = (e.clientX - rect.left) / zoom;
+                            const py = (e.clientY - rect.top) / zoom;
+                            const xPct = Math.max(0, Math.min(1, px / w));
+                            const yPct = Math.max(0, Math.min(1, py / fullH));
+                            setComposer({
+                              screen,
+                              xPct,
+                              yPct,
+                              selector: null,
+                              label: null,
+                              sourceLocation: screen.sourceFile ?? null,
+                              liveInteractive: true,
+                            });
+                            setDraftBody("");
+                            setDraftInteractionState("");
+                          }}
+                        />
+                      )}
+                    </>
                   ) : frame ? (
                     <img
                       src={`/api/objects/${encodeURIComponent(frame.frameFile)}`}
                       alt={screen.label}
                       draggable={false}
+                      decoding="async"
                       className="block w-full"
                     />
                   ) : (
@@ -1168,6 +1523,25 @@ function CanvasApp() {
                           ? `Capturing ${screen.label}…`
                           : "Not captured yet — click Refresh"}
                       </span>
+                    </div>
+                  )}
+
+                  {/* Collapsed scrollable fold indicator */}
+                  {canExpand && !isExpanded && !isLive && tool !== "comment" && (
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex h-20 items-end justify-center bg-gradient-to-t from-background/85 via-background/30 to-transparent pb-3">
+                      <button
+                        type="button"
+                        data-card-interactive="1"
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedScreens((prev) => ({ ...prev, [screen.id]: true }));
+                        }}
+                        className="pointer-events-auto inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card/95 px-4 py-2 text-xs font-medium text-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                      >
+                        <ExpandCollapseIcon expanded={false} size={13} />
+                        Expand full page
+                      </button>
                     </div>
                   )}
 
@@ -1189,7 +1563,7 @@ function CanvasApp() {
                   )}
 
                   {/* Open Comment Pins */}
-                  {frame &&
+                  {(frame || isLive) &&
                     cardComments.map((c, idx) => (
                       <button
                         key={c.id}
@@ -1198,7 +1572,7 @@ function CanvasApp() {
                           e.stopPropagation();
                           setDrawerOpen(true);
                         }}
-                        style={{ left: `${c.xPct * 100}%`, top: `${c.yPct * 100}%` }}
+                        style={{ left: `${c.xPct * 100}%`, top: `${c.yPct * fullH}px` }}
                         className="absolute z-30 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-primary text-[11px] font-bold text-primary-foreground shadow-md"
                       >
                         {idx + 1}
@@ -1219,7 +1593,7 @@ function CanvasApp() {
           onClick={() => setTool("browse")}
           className="h-8 px-3 text-xs"
         >
-          Browse <span className="ml-1 opacity-60">V</span>
+          {liveCard ? "Interact" : "Browse"} <span className="ml-1 opacity-60">V</span>
         </Button>
         <Button
           size="sm"
@@ -1233,7 +1607,7 @@ function CanvasApp() {
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.1).toFixed(2)))}
+          onClick={() => zoomAt(1 / 1.25)}
           className="h-8 w-8 p-0 text-xs"
         >
           −
@@ -1244,20 +1618,12 @@ function CanvasApp() {
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => setZoom((z) => Math.min(2, +(z + 0.1).toFixed(2)))}
+          onClick={() => zoomAt(1.25)}
           className="h-8 w-8 p-0 text-xs"
         >
           +
         </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            setZoom(0.72);
-            setPan({ x: 48, y: 88 });
-          }}
-          className="h-8 px-2 text-xs"
-        >
+        <Button size="sm" variant="ghost" onClick={resetView} className="h-8 px-2 text-xs">
           Fit
         </Button>
         {openComments.length > 0 && (
@@ -1317,9 +1683,16 @@ function CanvasApp() {
                   </div>
                   <span className="text-[10px] text-muted-foreground">{c.target}</span>
                 </div>
-                {(c.sourceLocation || c.label) && (
-                  <div className="mb-1.5 truncate font-mono text-[10px] text-muted-foreground">
-                    {c.sourceLocation || c.label}
+                {(c.sourceLocation || c.label || c.interactionState) && (
+                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                    {c.interactionState && (
+                      <Badge variant="secondary" className="px-1.5 py-0 font-sans text-[10px]">
+                        {c.interactionState}
+                      </Badge>
+                    )}
+                    {(c.sourceLocation || c.label) && (
+                      <span className="truncate">{c.sourceLocation || c.label}</span>
+                    )}
                   </div>
                 )}
                 {editingId === c.id ? (
@@ -1329,7 +1702,11 @@ function CanvasApp() {
                       onValueChange={setEditingBody}
                       rows={2}
                       onKeyDown={(e) => {
-                        if (e.key === "Escape") setEditingId(null);
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setEditingId(null);
+                        }
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
                           void api(`/api/comments/${c.id}`, {
@@ -1428,17 +1805,36 @@ function CanvasApp() {
           <DialogHeader>
             <DialogTitle>Add Comment on {composer?.screen.label}</DialogTitle>
             <DialogDescription>
-              {composer?.sourceLocation || composer?.label || composer?.screen.route}
+              {composer?.liveInteractive
+                ? `Live interactive state · ${composer?.sourceLocation || composer?.label || composer?.screen.route}`
+                : composer?.sourceLocation || composer?.label || composer?.screen.route}
             </DialogDescription>
           </DialogHeader>
+          {composer?.liveInteractive && (
+            <input
+              type="text"
+              value={draftInteractionState}
+              onChange={(e) => setDraftInteractionState(e.target.value)}
+              placeholder="Interaction state (optional, e.g. Dropdown open, Menu closed)"
+              className="flex min-h-11 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            />
+          )}
           <Textarea
             autoFocus
             rows={3}
             value={draftBody}
             onValueChange={setDraftBody}
-            placeholder="Describe what should change… (Enter to post, Esc to dismiss)"
+            placeholder={
+              composer?.liveInteractive
+                ? "Describe the interactive issue (e.g. clipped when open, focus not returned on close)…"
+                : "Describe what should change… (Enter to post, Esc to dismiss)"
+            }
             onKeyDown={(e) => {
-              if (e.key === "Escape") setComposer(null);
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setComposer(null);
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void handleAddComment();

@@ -286,26 +286,204 @@ export function extractAppThemeCss(worktreeRoot, appDir) {
   const ALLOWED_VAR =
     /^--(background|foreground|card|card-foreground|popover|popover-foreground|primary|primary-foreground|secondary|secondary-foreground|muted|muted-foreground|accent|accent-foreground|destructive|destructive-foreground|success|success-foreground|warning|warning-foreground|info|info-foreground|border|input|ring|radius|font-sans|font-mono|font-display|surface|ink)[a-z0-9-]*$/i;
 
-  const extractVars = (block) => {
-    const out = [];
-    for (const m of block.matchAll(/(--[a-zA-Z0-9_-]+)\s*:\s*([^;{}]+);/g)) {
+  const isSafeVal = (val) => val.length <= 200 && !/[<>]/.test(val) && !/url\s*\(/i.test(val);
+  const parseBlock = (block, into) => {
+    const cleaned = block.replace(/\/\*[\s\S]*?\*\//g, "");
+    const recordStmt = (stmt) => {
+      const m = /^(--[a-zA-Z0-9_-]+)\s*:\s*([\s\S]+)$/.exec(stmt.trim());
+      if (!m) return;
       const name = m[1].trim();
       const val = m[2].trim();
-      if (ALLOWED_VAR.test(name) && val.length <= 200 && !/[<>]/.test(val)) {
-        out.push(`  ${name}: ${val};`);
+      if (isSafeVal(val)) into.set(name, val);
+    };
+    let braceDepth = 0;
+    let parenDepth = 0;
+    let quote = null;
+    let stmt = "";
+    for (let i = 0; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (quote) {
+        if (braceDepth === 0) stmt += ch;
+        if (ch === "\\" && i + 1 < cleaned.length) {
+          i++;
+          if (braceDepth === 0) stmt += cleaned[i];
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        if (braceDepth === 0) stmt += ch;
+      } else if (ch === "{") {
+        // Discard accumulated prelude for nested rules/at-rules (e.g. `@supports (--x: ...)`, `&.dark`)
+        if (braceDepth === 0) {
+          stmt = "";
+          parenDepth = 0;
+        }
+        braceDepth++;
+      } else if (ch === "}") {
+        if (braceDepth > 0) braceDepth--;
+      } else if (braceDepth === 0) {
+        if (ch === "(") {
+          parenDepth++;
+          stmt += ch;
+        } else if (ch === ")") {
+          if (parenDepth > 0) parenDepth--;
+          stmt += ch;
+        } else if (ch === ";" && parenDepth === 0) {
+          recordStmt(stmt);
+          stmt = "";
+        } else {
+          stmt += ch;
+        }
       }
     }
-    return out;
+    if (braceDepth === 0 && parenDepth === 0 && stmt.trim()) {
+      recordStmt(stmt);
+    }
+  };
+  const collectVarNames = (val) => {
+    const names = [];
+    for (const m of val.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)) {
+      names.push(m[1]);
+    }
+    return names;
+  };
+  const isValueResolvable = (val, definedKeys) => {
+    let pos = 0;
+    while (pos < val.length) {
+      const idx = val.indexOf("var(", pos);
+      if (idx === -1) return true;
+      let cur = idx + 4;
+      let depth = 1;
+      let quote = null;
+      let commaIdx = -1;
+      while (cur < val.length && depth > 0) {
+        const ch = val[cur];
+        if (quote) {
+          if (ch === "\\" && cur + 1 < val.length) {
+            cur += 2;
+            continue;
+          }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === "(") {
+          depth++;
+        } else if (ch === ")") {
+          depth--;
+        } else if (ch === "," && depth === 1 && commaIdx === -1) {
+          commaIdx = cur;
+        }
+        cur++;
+      }
+      if (depth !== 0) return false;
+      const closeIdx = cur - 1;
+      const name = val.slice(idx + 4, commaIdx >= 0 ? commaIdx : closeIdx).trim();
+      if (!/^--[a-zA-Z0-9_-]+$/.test(name)) return false;
+      if (!definedKeys.has(name)) {
+        if (commaIdx === -1) return false;
+        const fallback = val.slice(commaIdx + 1, closeIdx).trim();
+        if (!fallback || !isValueResolvable(fallback, definedKeys)) return false;
+      }
+      pos = cur;
+    }
+    return true;
+  };
+  const resolveScope = (scopeMap, seedKeys, inheritedKeys = new Set()) => {
+    const wanted = new Set(seedKeys);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const name of [...wanted]) {
+        const val = scopeMap.get(name);
+        if (!val) continue;
+        for (const refName of collectVarNames(val)) {
+          if (scopeMap.has(refName) && !wanted.has(refName)) {
+            wanted.add(refName);
+            grew = true;
+          }
+        }
+      }
+    }
+    // Prune any variable whose var(...) expressions cannot resolve (respecting valid fallback branches)
+    // so we never emit guaranteed-invalid overrides.
+    let pruned = true;
+    while (pruned) {
+      pruned = false;
+      const available = new Set([...inheritedKeys, ...wanted]);
+      for (const name of [...wanted]) {
+        const val = scopeMap.get(name);
+        if (!val) continue;
+        if (!isValueResolvable(val, available)) {
+          wanted.delete(name);
+          pruned = true;
+        }
+      }
+    }
+    const lines = [];
+    for (const [name, val] of scopeMap) {
+      if (wanted.has(name)) lines.push(`  ${name}: ${val};`);
+    }
+    return { wanted, lines };
   };
 
+  const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rootAll = new Map();
+  const darkAll = new Map();
+  const scanTopBlocks = (cssText) => {
+    let idx = 0;
+    while (idx < cssText.length) {
+      const open = cssText.indexOf("{", idx);
+      if (open === -1) break;
+      const rawHeader = cssText.slice(idx, open);
+      const selector = (
+        rawHeader.includes(";") ? rawHeader.slice(rawHeader.lastIndexOf(";") + 1) : rawHeader
+      ).trim();
+      let depth = 1;
+      let cur = open + 1;
+      let quote = null;
+      while (cur < cssText.length && depth > 0) {
+        const ch = cssText[cur];
+        if (quote) {
+          if (ch === "\\" && cur + 1 < cssText.length) {
+            cur += 2;
+            continue;
+          }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === "{") {
+          depth++;
+        } else if (ch === "}") {
+          depth--;
+        }
+        cur++;
+      }
+      const body = cssText.slice(open + 1, cur - 1);
+      idx = cur;
+      if (/^@layer\b/i.test(selector)) {
+        scanTopBlocks(body);
+      } else if (/^(?::root(?:\s*,\s*:host)?|@theme(?:\s+inline)?)$/i.test(selector)) {
+        parseBlock(body, rootAll);
+      } else if (/^(?:\.dark|(?::root|html)\.dark)$/i.test(selector)) {
+        parseBlock(body, darkAll);
+      }
+    }
+  };
+  scanTopBlocks(stripped);
+
   const chunks = [];
-  for (const m of raw.matchAll(/(?::root|@theme(?:\s+inline)?)\s*\{([^}]*)\}/g)) {
-    const vars = extractVars(m[1]);
-    if (vars.length) chunks.push(`:root {\n${vars.join("\n")}\n}`);
+  const rootSeeds = [...rootAll.keys()].filter((k) => ALLOWED_VAR.test(k));
+  const rootResolved = resolveScope(rootAll, rootSeeds);
+  if (rootResolved.lines.length) {
+    chunks.push(`:root {\n${rootResolved.lines.join("\n")}\n}`);
   }
-  for (const m of raw.matchAll(/\.dark\s*\{([^}]*)\}/g)) {
-    const vars = extractVars(m[1]);
-    if (vars.length) chunks.push(`.dark {\n${vars.join("\n")}\n}`);
+  const darkSeeds = [...darkAll.keys()].filter(
+    (k) => ALLOWED_VAR.test(k) || rootResolved.wanted.has(k),
+  );
+  const darkResolved = resolveScope(darkAll, darkSeeds, rootResolved.wanted);
+  if (darkResolved.lines.length) {
+    chunks.push(`.dark {\n${darkResolved.lines.join("\n")}\n}`);
   }
   return chunks.join("\n");
 }

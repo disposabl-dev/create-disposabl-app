@@ -3,9 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  buildConvexAuthStorageState,
   buildLiveSnapshot,
   captureWebGroup,
   createWarmCaptureRuntime,
+  ensureAutoSignedInSession,
+  isDevConvexDeployment,
   prepareCommandInvocation,
   remapLoopbackStorageState,
   resolveInteractiveTargetUrl,
@@ -58,6 +61,10 @@ describe("@disposabl/kit slim canvas", () => {
       const builtHtml = await Bun.file(built.outFile).text();
       expect(builtHtml).not.toContain('@import "tailwindcss"');
       expect(builtHtml).toContain("canvas-dot-grid");
+      expect(builtHtml).toContain("w-max flex-nowrap");
+      expect(builtHtml).toContain("Expand all pages");
+      expect(builtHtml).toContain("Live interactive state");
+      expect(builtHtml).toContain("Creating Canvas dev user");
       mkdirSync(join(dir, "routes"), { recursive: true });
       mkdirSync(join(dir, "styles"), { recursive: true });
       writeFileSync(
@@ -68,7 +75,45 @@ describe("@disposabl/kit slim canvas", () => {
       writeFileSync(join(dir, "routes", "pricing.tsx"), "export default function Pricing() {}");
       writeFileSync(
         join(dir, "styles", "globals.css"),
-        `:root { --primary: #ff5500; --success: #16a34a; --radius: 0.875rem; --ignored: url(evil); }\n@theme inline { --font-display: "Geist", sans-serif; }\n.dark { --background: #090d16; }\n`,
+        `@layer base {
+  :root {
+    --ds-bg: #f8f5ef;
+    --ds-primary: #ff5500;
+    --ds-border: #d9d2c5;
+    --ds-unused: #999999;
+    --background: var(--ds-bg);
+    --border: var(--ds-border);
+    --primary: var(--ds-primary, var(--unused-missing-fallback));
+    --secondary: var(--missing-primary, var(--ds-primary));
+    --success: #16a34a;
+    --radius: 0.875rem;
+    --accent: var(--missing-without-fallback);
+    --muted: var(--missing-a, var(--missing-b));
+    --ring: var(--missing-with-fallback, #111111);
+    --ignored: url(evil);
+    @media (prefers-contrast: more) {
+      --ds-border: #111111;
+    }
+    @supports (--primary: oklch(0.6 0.2 30)) {
+      --ds-primary: #333333;
+    }
+    @container style(--surface: dark) {
+      --surface: #444444;
+    }
+    &.dark {
+      --ds-bg: #222222;
+    }
+  }
+  .dark {
+    --ds-bg: #090d16;
+    --background: var(--ds-bg);
+  }
+}
+@media (prefers-contrast: more) {
+  :root { --ds-border: #000000; }
+}
+.quote-brace { content: "}"; }
+@theme inline { --font-display: "Geist", sans-serif; }\n`,
       );
 
       expect(inferDefaultAppId(dir, dir)).toBe("Orbit-Studio");
@@ -126,10 +171,25 @@ describe("@disposabl/kit slim canvas", () => {
       }
 
       const css = extractAppThemeCss(dir, dir);
-      expect(css).toContain("--primary: #ff5500;");
+      expect(css).toContain("--ds-bg: #f8f5ef;");
+      expect(css).toContain("--ds-primary: #ff5500;");
+      expect(css).toContain("--background: var(--ds-bg);");
+      expect(css).toContain("--ds-border: #d9d2c5;");
+      expect(css).not.toContain("#000000");
+      expect(css).not.toContain("#111111;\n");
+      expect(css).not.toContain("#222222");
+      expect(css).not.toContain("#333333");
+      expect(css).not.toContain("oklch(0.6 0.2 30)");
+      expect(css).not.toContain("--surface: dark");
+      expect(css).not.toContain("--ds-unused");
+      expect(css).not.toContain("--accent");
+      expect(css).not.toContain("--muted");
+      expect(css).toContain("--primary: var(--ds-primary, var(--unused-missing-fallback));");
+      expect(css).toContain("--secondary: var(--missing-primary, var(--ds-primary));");
+      expect(css).toContain("--ring: var(--missing-with-fallback, #111111);");
       expect(css).toContain("--success: #16a34a;");
       expect(css).toContain('--font-display: "Geist", sans-serif;');
-      expect(css).toContain("--background: #090d16;");
+      expect(css).toContain("--ds-bg: #090d16;");
       expect(css).not.toContain("--ignored");
 
       const paths = resolveCanvasPaths(inferDefaultAppId(dir, dir), dir);
@@ -155,7 +215,7 @@ describe("@disposabl/kit slim canvas", () => {
         expect(setCookie).toContain("SameSite=Strict");
         const html = await htmlRes.text();
         expect(html).toContain("Orbit Studio · Disposabl Canvas");
-        expect(html).toContain("--primary: #ff5500;");
+        expect(html).toContain("--ds-primary: #ff5500;");
         expect(html).toContain('id="canvas-app-theme"');
 
         const authHeaders = { "X-Canvas-Token": srv.authToken };
@@ -178,9 +238,15 @@ describe("@disposabl/kit slim canvas", () => {
           sourceLocation: "apps/app/routes/index.tsx:42",
           label: "Get started",
           selector: "button.cta",
+          interactionState: "Dropdown open",
           body: "Increase contrast",
           author: "user",
         });
+        expect(c1.interactionState).toBe("Dropdown open");
+        expect(
+          parseCanvasArgs(["comments", "add", "--state", "Menu open", "--body", "Clipped"])
+            .interactionState,
+        ).toBe("Menu open");
         const c2 = addComment(paths, {
           route: "/pricing",
           body: "Verified padding on mobile",
@@ -202,6 +268,7 @@ describe("@disposabl/kit slim canvas", () => {
         expect(readComments(paths)).toHaveLength(2);
         const prompt = formatCommentsPrompt(readComments(paths), { appName: "Orbit Studio" });
         expect(prompt).toContain("apps/app/routes/index.tsx:42");
+        expect(prompt).toContain("State: Dropdown open");
         expect(prompt).toContain("by agent");
 
         // HTTP comment edit / resolve / delete
@@ -979,10 +1046,291 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         await netSrv.close();
       }
 
-      // Warm runtime lease test
+      // Warm runtime lease test + stable per-worktree token persistence + auto Canvas user minting
+      const firstSrv = await startCanvasBoardServer(paths, {
+        port: 0,
+        noSync: true,
+        watch: false,
+      });
+      const persistedToken = firstSrv.authToken;
+      expect(existsSync(paths.tokenPath)).toBe(true);
+      if (process.platform !== "win32") {
+        expect(statSync(paths.tokenPath).mode & 0o777).toBe(0o600);
+      }
+      await firstSrv.close();
+
+      // Restarting the board in the same worktree preserves the token so open tabs never hit 401
       const srv = await startCanvasBoardServer(paths, { port: 0, noSync: true, watch: false });
       const warm = createWarmCaptureRuntime({ idleMs: 40 });
       try {
+        expect(srv.authToken).toBe(persistedToken);
+
+        // /api/session/login refuses cleanly when CONVEX_DEPLOYMENT is missing (zero browser popup)
+        const noEnvRes = await fetch(`${srv.url}/api/session/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Canvas-Token": srv.authToken },
+          body: JSON.stringify({}),
+        });
+        expect(noEnvRes.status).toBe(400);
+        const noEnvJson = await noEnvRes.json();
+        expect(noEnvJson.ok).toBe(false);
+        expect(noEnvJson.code).toBe("missing-env");
+
+        // Auto Canvas user minting unit checks
+        expect(isDevConvexDeployment("dev:happy-otter-123")).toBe(true);
+        expect(isDevConvexDeployment("local:default")).toBe(true);
+        expect(isDevConvexDeployment("prod:happy-otter-123")).toBe(false);
+        expect(isDevConvexDeployment("preview:branch-1")).toBe(false);
+
+        const prodDenied = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+          env: {
+            CONVEX_DEPLOYMENT: "prod:live-app-999",
+            CONVEX_URL: "https://live-app-999.convex.cloud",
+          },
+        });
+        expect(prodDenied.ok).toBe(false);
+        expect(prodDenied.code).toBe("non-dev");
+
+        // Prod/preview deploy keys or opaque deployment tokens must also be refused even when CONVEX_DEPLOYMENT is dev:*
+        for (const badEnv of [
+          {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_DEPLOY_KEY: "prod:live-app-999|secret",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_DEPLOY_KEY: "preview:team:branch|secret",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_DEPLOYMENT_TOKEN: "opaque-token",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_DEPLOY_CONFIG: "prod-config",
+            VERCEL_OIDC_TOKEN: "oidc-tok",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_SELF_HOSTED_URL: "https://self.example.com",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+        ]) {
+          const denied = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+            env: badEnv,
+          });
+          expect(denied.ok).toBe(false);
+          expect(denied.code).toBe("non-dev");
+        }
+
+        // Backend `.env` prod deploy key must be caught even when shell shadows it with ""
+        const backendDotEnvPath = join(dir, "packages", "backend", ".env");
+        writeFileSync(backendDotEnvPath, "CONVEX_DEPLOY_KEY=prod:real-prod|secret\n");
+        try {
+          const diskKeyDenied = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+            env: {
+              CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+              CONVEX_DEPLOY_KEY: "",
+              CONVEX_URL: "https://happy-otter-123.convex.cloud",
+            },
+          });
+          expect(diskKeyDenied.ok).toBe(false);
+          expect(diskKeyDenied.code).toBe("non-dev");
+        } finally {
+          rmSync(backendDotEnvPath, { force: true });
+        }
+
+        // Explicitly configured non-dev mode (e.g. DISPOSABL_ENV=staging) must NEVER be overwritten
+        const stagingCalls: string[][] = [];
+        const stagingRes = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+          env: {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          runCommand: async ({ args }) => {
+            stagingCalls.push(args);
+            const e: any = new Error("Command failed");
+            e.stderr = "Canvas session minting is disabled when DISPOSABL_ENV=staging.";
+            throw e;
+          },
+        });
+        expect(stagingRes.ok).toBe(false);
+        expect(stagingCalls).toHaveLength(1);
+
+        // First run against a fresh dev deployment (DISPOSABL_ENV unset) auto-sets DISPOSABL_ENV=development and retries once
+        const bootstrapCalls: Array<{ args: string[]; env: Record<string, string> }> = [];
+        const bootstrapped = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+          env: {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+            VERCEL_OIDC_TOKEN: "should-be-blanked",
+          },
+          runCommand: async ({ args, env }) => {
+            bootstrapCalls.push({ args, env });
+            if (bootstrapCalls.length === 1) {
+              const e: any = new Error("Command failed");
+              e.stderr =
+                "Canvas session minting requires DISPOSABL_ENV=development on dev Convex deployments (DISPOSABL_ENV is unset).";
+              throw e;
+            }
+            if (args[0] === "env" && args[1] === "set") {
+              return { stdout: "Set DISPOSABL_ENV", stderr: "" };
+            }
+            return {
+              stdout: JSON.stringify({
+                userId: "user_canvas_boot",
+                email: "canvas-signed-in-boot@canvas.disposabl.local",
+                accessToken: "jwt-boot",
+                refreshToken: "ref-boot",
+                refreshTokenExpiresAt: Date.now() + 86_400_000,
+              }),
+              stderr: "",
+            };
+          },
+        });
+        expect(bootstrapped.ok).toBe(true);
+        expect(bootstrapCalls.map((c) => c.args.slice(0, 2))).toEqual([
+          ["run", "auth:mintCanvasSession"],
+          ["env", "set"],
+          ["run", "auth:mintCanvasSession"],
+        ]);
+        expect(bootstrapCalls[0].env.CONVEX_DEPLOY_KEY).toBe("");
+        expect(bootstrapCalls[0].env.CONVEX_DEPLOYMENT_TOKEN).toBe("");
+        expect(bootstrapCalls[0].env.CONVEX_DEPLOY_CONFIG).toBe("");
+        expect(bootstrapCalls[0].env.VERCEL_OIDC_TOKEN).toBe("");
+        expect("CONVEX_SELF_HOSTED_URL" in bootstrapCalls[0].env).toBe(false);
+        clearSignedInSession(paths);
+
+        const builtState = buildConvexAuthStorageState(
+          "http://127.0.0.1:3000/dashboard",
+          "https://happy-otter-123.convex.cloud",
+          { accessToken: "jwt-abc", refreshToken: "ref-xyz" },
+        );
+        expect(builtState.origins[0].origin).toBe("http://127.0.0.1:3000");
+        expect(builtState.origins[0].localStorage).toEqual([
+          { name: "__convexAuthJWT_httpshappyotter123convexcloud", value: "jwt-abc" },
+          { name: "__convexAuthRefreshToken_httpshappyotter123convexcloud", value: "ref-xyz" },
+        ]);
+
+        const seenCalls: Array<{ args: string[]; cwd: string }> = [];
+        const minted = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+          env: {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          runCommand: async ({ args, cwd }) => {
+            seenCalls.push({ args, cwd });
+            return {
+              stdout: JSON.stringify({
+                userId: "user_canvas_1",
+                email: "canvas-signed-in-deadbeef@canvas.disposabl.local",
+                label: "canvas-signed-in-deadbeef@canvas.disposabl.local",
+                accessToken: "jwt-1",
+                refreshToken: "ref-1",
+                refreshTokenExpiresAt: Date.now() + 86_400_000,
+              }),
+              stderr: "",
+            };
+          },
+        });
+        expect(minted.ok).toBe(true);
+        expect(minted.provisioned).toBe(true);
+        expect(seenCalls).toHaveLength(1);
+        expect(seenCalls[0].args[0]).toBe("run");
+        expect(seenCalls[0].args[1]).toBe("auth:mintCanvasSession");
+        expect(
+          readSessionSnapshot(paths, "signed-in", {
+            convexUrl: "https://happy-otter-123.convex.cloud",
+          }).hasSession,
+        ).toBe(true);
+
+        // Second call reuses valid cached session without re-running Convex CLI
+        const reused = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+          env: {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          runCommand: async () => {
+            throw new Error("should not invoke convex run when cached session is fresh");
+          },
+        });
+        expect(reused.ok).toBe(true);
+        expect(reused.provisioned).toBe(false);
+
+        // Expired session invalidates hasSession and re-mints reusing the same existingUserId
+        expect(
+          readSessionSnapshot(paths, "signed-in", {
+            convexUrl: "https://happy-otter-123.convex.cloud",
+            now: Date.now() + 90_000_000,
+          }).hasSession,
+        ).toBe(false);
+        expect(
+          readSessionSnapshot(paths, "signed-in", {
+            convexUrl: "https://other-deployment.convex.cloud",
+          }).hasSession,
+        ).toBe(false);
+
+        const refreshed = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+          force: true,
+          env: {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          runCommand: async ({ args }) => {
+            seenCalls.push({ args, cwd: "" });
+            return {
+              stdout: JSON.stringify({
+                userId: "user_canvas_1",
+                email: "canvas-signed-in-deadbeef@canvas.disposabl.local",
+                accessToken: "jwt-2",
+                refreshToken: "ref-2",
+                refreshTokenExpiresAt: Date.now() + 86_400_000,
+              }),
+              stderr: "",
+            };
+          },
+        });
+        expect(refreshed.ok).toBe(true);
+        expect(JSON.parse(seenCalls[1].args[2]).existingUserId).toBe("user_canvas_1");
+
+        // HTTP /api/session/login returns sanitized session info (no raw tokens/cookies)
+        const autoLoginRes = await fetch(`${srv.url}/api/session/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Canvas-Token": srv.authToken },
+          body: JSON.stringify({}),
+        });
+        expect(autoLoginRes.status).toBe(200);
+        const autoLoginJson = await autoLoginRes.json();
+        expect(autoLoginJson.ok).toBe(true);
+        expect(autoLoginJson.method).toBe("auto");
+        expect(autoLoginJson.session.hasSession).toBe(true);
+        expect(autoLoginJson.session.email).toBe(
+          "canvas-signed-in-deadbeef@canvas.disposabl.local",
+        );
+        expect(JSON.stringify(autoLoginJson)).not.toContain("jwt-2");
+        expect(JSON.stringify(autoLoginJson)).not.toContain("ref-2");
+
+        // Missing auth:mintCanvasSession returns actionable 422 error code
+        const missingFn = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+          force: true,
+          env: {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          runCommand: async () => {
+            const e: any = new Error("Command failed");
+            e.stderr = "Could not find function for 'auth:mintCanvasSession'";
+            throw e;
+          },
+        });
+        expect(missingFn.ok).toBe(false);
+        expect(missingFn.code).toBe("missing-function");
+        clearSignedInSession(paths);
+
         const first = await warm.acquire(dir, dir, { devUrl: srv.url, needBrowser: false });
         await new Promise((r) => setTimeout(r, 80));
         expect(warm.getDevPort()).not.toBeNull();
