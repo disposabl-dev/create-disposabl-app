@@ -172,7 +172,49 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     for (const hit of scanRouteDir(dir)) add(hit.route, hit.sourceFile);
   }
 
-  // Also check routes.ts for literal static paths and @disposabl/kit canonical route helpers
+  // Prefer One's generated resolved StaticRoutes union (`routes.d.ts`) so routes built from imported
+  // helpers (changelog, legal, docs, blog, account, openapi, custom arrays) are discovered accurately.
+  const ALIAS_ROUTES = new Set([
+    "/privacy",
+    "/privacy-policy",
+    "/legal/terms",
+    "/terms",
+    "/terms-of-service",
+    "/delete-account",
+    "/account-deletion",
+    "/account/delete",
+    "/legal/privacy-request",
+    "/privacy-request",
+    "/legal/data-deletion",
+    "/data-deletion",
+    "/support",
+    "/help",
+    "/contact",
+    "/signin",
+    "/login",
+    "/signup",
+    "/sign-up",
+    "/device",
+    "/connect",
+  ]);
+  const routesDts = join(appDir, "routes.d.ts");
+  if (existsSync(routesDts)) {
+    const dts = readFileSync(routesDts, "utf8");
+    const block = dts.match(/StaticRoutes:\s*([\s\S]*?)(?:\n\s*DynamicRoutes:|\n\s*\})/)?.[1] || "";
+    for (const m of block.matchAll(/`(\/[^`]*)`/g)) {
+      const p = m[1];
+      if (
+        !ALIAS_ROUTES.has(p) &&
+        !p.startsWith("/api/") &&
+        !p.startsWith("/_") &&
+        !/\/\([^/]+\)/.test(p)
+      ) {
+        add(p, routesDts);
+      }
+    }
+  }
+
+  // Fallback for repos without generated routes.d.ts: scan routes.ts literal paths & kit route helpers
   const routesTs = join(appDir, "routes.ts");
   if (existsSync(routesTs)) {
     const txt = readFileSync(routesTs, "utf8");

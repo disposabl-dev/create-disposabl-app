@@ -96,6 +96,7 @@ const dev = Bun.spawn(oneArgs, {
   env: { ...process.env, BROWSER: "none" },
 });
 let devExited = false;
+let shuttingDown = false;
 void dev.exited.then(() => {
   devExited = true;
 });
@@ -135,30 +136,33 @@ void (async () => {
   canvasProc = spawned;
 })();
 
-let shuttingDown = false;
-async function shutdown(signal: NodeJS.Signals) {
-  if (shuttingDown) return;
+let shutdownPromise: Promise<void> | null = null;
+function shutdown(signal: NodeJS.Signals): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
   shuttingDown = true;
-  try {
-    dev.kill(signal);
-  } catch {
-    /* ignore */
-  }
-  if (canvasProc) {
+  shutdownPromise = (async () => {
     try {
-      canvasProc.kill(signal);
+      dev.kill(signal);
     } catch {
       /* ignore */
     }
-    await Promise.race([canvasProc.exited, new Promise((r) => setTimeout(r, 3500))]);
-    if (canvasProc.exitCode === null) {
+    if (canvasProc) {
       try {
-        canvasProc.kill("SIGKILL");
+        canvasProc.kill(signal);
       } catch {
         /* ignore */
       }
+      await Promise.race([canvasProc.exited, new Promise((r) => setTimeout(r, 3500))]);
+      if (canvasProc.exitCode === null) {
+        try {
+          canvasProc.kill("SIGKILL");
+        } catch {
+          /* ignore */
+        }
+      }
     }
-  }
+  })();
+  return shutdownPromise;
 }
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

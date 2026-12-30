@@ -43,15 +43,14 @@ import { buildCanvasUi } from "../scripts/build-canvas-ui";
 
 describe("@disposabl/kit slim canvas", () => {
   test("compiles Canvas React UI reusing @disposabl/kit/client/ui and injects app theme tokens", async () => {
-    const built = await buildCanvasUi();
-    expect(existsSync(built.outFile)).toBe(true);
-    expect(built.bytes).toBeGreaterThan(20_000);
-    const builtHtml = await Bun.file(built.outFile).text();
-    expect(builtHtml).not.toContain('@import "tailwindcss"');
-    expect(builtHtml).toContain("canvas-dot-grid");
-
     const dir = mkdtempSync(join(tmpdir(), "canvas-slim-theme-"));
     try {
+      const built = await buildCanvasUi({ outFile: join(dir, "canvas-ui.html") });
+      expect(existsSync(built.outFile)).toBe(true);
+      expect(built.bytes).toBeGreaterThan(20_000);
+      const builtHtml = await Bun.file(built.outFile).text();
+      expect(builtHtml).not.toContain('@import "tailwindcss"');
+      expect(builtHtml).toContain("canvas-dot-grid");
       mkdirSync(join(dir, "routes"), { recursive: true });
       mkdirSync(join(dir, "styles"), { recursive: true });
       writeFileSync(
@@ -100,6 +99,21 @@ describe("@disposabl/kit slim canvas", () => {
         expect(monoRoutes).toContain("/legal/privacy");
         expect(monoRoutes).toContain("/sign-in");
         expect(monoRoutes).toContain("/openapi");
+
+        // routes.d.ts StaticRoutes union (skips route groups like /(tabs) and redirect aliases like /login)
+        writeFileSync(
+          join(mono, "apps", "app", "routes.d.ts"),
+          `declare module 'one' {\n  export namespace OneRouter {\n    export interface __routes {\n      StaticRoutes:\n        | \`/\`\n        | \`/(tabs)\`\n        | \`/(tabs)/apps\`\n        | \`/apps\`\n        | \`/docs/getting-started\`\n        | \`/login\`\n      DynamicRoutes: never\n    }\n  }\n}\n`,
+        );
+        const dtsRoutes = buildSyncPlan(mono, {
+          invocationDir: mono,
+          targets: ["web-desktop"],
+        }).screens.map((s) => s.route);
+        expect(dtsRoutes).toContain("/apps");
+        expect(dtsRoutes).toContain("/docs/getting-started");
+        expect(dtsRoutes).not.toContain("/(tabs)");
+        expect(dtsRoutes).not.toContain("/(tabs)/apps");
+        expect(dtsRoutes).not.toContain("/login");
       } finally {
         rmSync(mono, { recursive: true, force: true });
       }
@@ -143,6 +157,18 @@ describe("@disposabl/kit slim canvas", () => {
           author: "agent",
         });
         expect(c2.screenId).toBe("pricing");
+        const cMobile = addComment(paths, {
+          route: "/pricing",
+          target: "web-mobile",
+          body: "Check mobile spacing",
+          author: "agent",
+        });
+        expect(cMobile.orientation).toBe("portrait");
+        expect(deleteComment(paths, cMobile.id)).toBe(true);
+        expect(
+          parseCanvasArgs(["comments", "add", "--target", "ios", "--orientation", "landscape"])
+            .orientation,
+        ).toBe("landscape");
         expect(readComments(paths)).toHaveLength(2);
         const prompt = formatCommentsPrompt(readComments(paths), { appName: "Orbit Studio" });
         expect(prompt).toContain("apps/app/routes/index.tsx:42");

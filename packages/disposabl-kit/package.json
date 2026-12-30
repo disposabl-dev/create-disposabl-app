@@ -13,7 +13,8 @@
   "files": [
     "assets",
     "bin.mjs",
-    "canvas",
+    "canvas/*.mjs",
+    "canvas/ui",
     "cli",
     "client-types.d.ts",
     "docs",

@@ -322,7 +322,7 @@ function CanvasApp() {
         ? data.snapshot.screens.slice(0, 1)
         : data.snapshot.screens;
     const missing = needed.some((s) => !s.variants[vk]);
-    const sig = `${vk}|${data.snapshot.screens.length}|${data.snapshot.appFingerprint || ""}|${data.snapshot.syncedAt || ""}`;
+    const sig = `${vk}|${data.snapshot.screens.length}|${data.snapshot.appFingerprint || ""}`;
     if (missing && lastAutoSyncRef.current !== sig) {
       lastAutoSyncRef.current = sig;
       void triggerSync({ sessionOverride: effectiveSessionId });

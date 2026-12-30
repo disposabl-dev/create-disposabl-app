@@ -33,6 +33,9 @@ Options:
   --port <port>            Board HTTP port (deterministic per worktree by default)
   --fresh                  Bypass cache and recapture frames
   --no-open                Do not open browser tab automatically
+  --target <id>            Target for comments (web-desktop|web-mobile|ios|ios-duo|android)
+  --theme <mode>           Theme for comments (light|dark)
+  --orientation <mode>     Orientation for comments (portrait|landscape|closed|open)
   --open / --prompt        Filter open comments / output AI fix prompt
   --json                   Output machine-readable JSON`;
 
@@ -57,6 +60,7 @@ export function parseCanvasArgs(argv = []) {
     note: null,
     target: "web-desktop",
     theme: "dark",
+    orientation: null,
     positional: [],
     help: false,
   };
@@ -83,6 +87,7 @@ export function parseCanvasArgs(argv = []) {
     else if (a === "--note") opts.note = argv[++i];
     else if (a === "--target") opts.target = argv[++i];
     else if (a === "--theme") opts.theme = argv[++i];
+    else if (a === "--orientation") opts.orientation = argv[++i];
     else if (!a.startsWith("-")) {
       if (opts.command === "open" && opts.positional.length === 0 && SUBS.has(a)) {
         opts.command = a;
@@ -186,6 +191,7 @@ export async function runCanvasCommand(
         author: opts.author,
         target: opts.target,
         theme: opts.theme,
+        ...(opts.orientation ? { orientation: opts.orientation } : {}),
       };
       const remote = live ? await callRunningBoard(live, "/api/comments", "POST", payload) : null;
       const c = remote?.comment ?? addComment(paths, payload);

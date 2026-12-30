@@ -339,11 +339,19 @@ export function readComments(paths) {
   return Array.isArray(data?.comments) ? data.comments : [];
 }
 
+function defaultOrientationForTarget(target) {
+  if (target === "web-desktop") return "landscape";
+  if (target === "ios-duo") return "closed";
+  return "portrait";
+}
+
 export function addComment(paths, input) {
   const body = String(input?.body || "").trim();
   if (!body) throw new Error("Comment body is required.");
   ensureCanvasDirs(paths);
   const route = String(input.route || "/").slice(0, 240);
+  const target = String(input.target || "web-desktop").slice(0, 40);
+  const orientation = String(input.orientation || defaultOrientationForTarget(target)).slice(0, 24);
   return withFileLock(`${paths.commentsPath}.lock`, () => {
     const list = readComments(paths);
     const comment = {
@@ -352,9 +360,9 @@ export function addComment(paths, input) {
       route,
       sourceFile: input.sourceFile ? String(input.sourceFile).slice(0, 260) : null,
       sourceLocation: input.sourceLocation ? String(input.sourceLocation).slice(0, 260) : null,
-      target: String(input.target || "web-desktop").slice(0, 40),
+      target,
       theme: input.theme === "dark" ? "dark" : "light",
-      orientation: String(input.orientation || "landscape").slice(0, 24),
+      orientation,
       sessionId:
         input.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID,
       xPct: Number.isFinite(Number(input.xPct)) ? Number(input.xPct) : 0.5,
