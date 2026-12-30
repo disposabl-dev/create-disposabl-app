@@ -204,6 +204,7 @@ function CanvasApp() {
   const [zoom, setZoom] = useState(0.72);
   const [pan, setPan] = useState({ x: 48, y: 88 });
   const [toast, setToast] = useState<string | null>(null);
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const dragRef = useRef<{ sx: number; sy: number; px: number; py: number } | null>(null);
 
@@ -1295,18 +1296,32 @@ function CanvasApp() {
         </DialogContent>
       </Dialog>
 
-      {(data?.syncError || (data?.snapshot.warnings?.length ?? 0) > 0) && (
-        <div className="fixed top-16 right-4 z-40 max-w-md rounded-xl border border-destructive/40 bg-card/95 px-3.5 py-2.5 text-xs text-foreground shadow-lg backdrop-blur-md">
-          <div className="mb-1 font-semibold text-destructive">
-            {data?.syncError
-              ? "Canvas capture issue"
-              : `${data?.snapshot.warnings.length} capture warning${data?.snapshot.warnings.length === 1 ? "" : "s"}`}
+      {(() => {
+        const bannerText = data?.syncError || data?.snapshot.warnings?.[0] || null;
+        if (!bannerText || bannerText === dismissedError) return null;
+        return (
+          <div className="fixed bottom-20 left-4 z-40 max-w-md rounded-xl border border-destructive/40 bg-card/95 px-3.5 py-2.5 text-xs text-foreground shadow-lg backdrop-blur-md">
+            <div className="mb-1 flex items-center justify-between gap-3">
+              <span className="font-semibold text-destructive">
+                {data?.syncError
+                  ? "Canvas capture issue"
+                  : `${data?.snapshot.warnings.length} capture warning${data?.snapshot.warnings.length === 1 ? "" : "s"}`}
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss capture notice"
+                onClick={() => setDismissedError(bannerText)}
+                className="cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="m-0 line-clamp-4 whitespace-pre-wrap text-muted-foreground">
+              {bannerText}
+            </p>
           </div>
-          <p className="m-0 line-clamp-4 whitespace-pre-wrap text-muted-foreground">
-            {data?.syncError || data?.snapshot.warnings[0]}
-          </p>
-        </div>
-      )}
+        );
+      })()}
 
       {toast && (
         <div className="fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground shadow-lg">

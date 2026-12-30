@@ -142,8 +142,10 @@ describe("@disposabl/kit slim canvas", () => {
         const htmlRes = await fetch(srv.url);
         expect(htmlRes.headers.get("x-frame-options")).toBe("DENY");
         expect(htmlRes.headers.get("x-content-type-options")).toBe("nosniff");
-        expect(htmlRes.headers.get("set-cookie")).toContain("HttpOnly");
-        expect(htmlRes.headers.get("set-cookie")).toContain("SameSite=Strict");
+        const setCookie = htmlRes.headers.get("set-cookie") || "";
+        expect(setCookie).toContain(`canvas_token_${srv.port}=`);
+        expect(setCookie).toContain("HttpOnly");
+        expect(setCookie).toContain("SameSite=Strict");
         const html = await htmlRes.text();
         expect(html).toContain("Orbit Studio · Disposabl Canvas");
         expect(html).toContain("--primary: #ff5500;");
@@ -380,7 +382,7 @@ describe("@disposabl/kit slim canvas", () => {
       clearSignedInSession(paths);
       expect(readSessionSnapshot(paths, "signed-in").hasSession).toBe(false);
 
-      // Non-loopback bind requires a per-instance bearer token (never exposes unauthenticated board)
+      // Non-loopback bind requires a per-instance bearer token on BOTH `/` and `/api/*`
       const netSrv = await startCanvasBoardServer(paths, {
         host: "0.0.0.0",
         port: 0,
@@ -389,8 +391,11 @@ describe("@disposabl/kit slim canvas", () => {
       });
       try {
         expect(netSrv.authToken).toBeTruthy();
-        const unauth = await fetch(`${netSrv.url}/api/state`);
-        expect(unauth.status).toBe(401);
+        expect((await fetch(netSrv.url)).status).toBe(401);
+        expect((await fetch(`${netSrv.url}/api/state`)).status).toBe(401);
+        const authedHtml = await fetch(`${netSrv.url}/?token=${netSrv.authToken}`);
+        expect(authedHtml.status).toBe(200);
+        expect(authedHtml.headers.get("set-cookie")).toContain(`canvas_token_${netSrv.port}=`);
         const authed = await fetch(`${netSrv.url}/api/state`, {
           headers: { Authorization: `Bearer ${netSrv.authToken}` },
         });

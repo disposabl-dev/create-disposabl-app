@@ -129,7 +129,7 @@ void (async () => {
   if (!(await waitForReady(webUrl, () => !devExited && !shuttingDown))) {
     if (!devExited && !shuttingDown && !noCanvas) {
       console.warn(
-        `[dev] Timed out waiting for ${webUrl}; skipped Canvas launch — run \`disposabl canvas --dev-port ${devPort}\` once ready.`,
+        `[dev] Timed out waiting for ${webUrl}; skipped Canvas launch — run \`bunx disposabl-kit canvas --dev-port ${devPort}\` once ready.`,
       );
     }
     return;

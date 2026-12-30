@@ -406,17 +406,19 @@ export function createSandboxManager(callbacks = {}) {
             "Not signed in to Disposabl CLI. Run `disposabl login` or click Connect.",
           );
         const { origin, cloudOrigin } = getDisposablOrigins();
-        loginController = new AbortController();
+        loginController?.abort();
+        const lc = new AbortController();
+        loginController = lc;
         try {
           await loginBrowser(origin, {
             scheme: "disposabl",
             bin: "disposabl",
             openBrowser: true,
             cloudOrigin,
-            signal: loginController.signal,
+            signal: lc.signal,
           });
         } finally {
-          loginController = null;
+          if (loginController === lc) loginController = null;
         }
         if (connectGen !== myGen) throw new Error("Connection cancelled.");
       }
