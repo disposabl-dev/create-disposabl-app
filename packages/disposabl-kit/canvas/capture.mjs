@@ -1,0 +1,1219 @@
+import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { buildSyncPlan, findAppDir, TARGET_SPECS } from "./planner.mjs";
+import { isSandboxEnvironment } from "./sandbox.mjs";
+import {
+  clearSignedInSession,
+  DEFAULT_SESSION_ID,
+  ensureCanvasDirs,
+  hasAuthState,
+  lookupCacheEntry,
+  makeVariantKey,
+  pickAvailablePort,
+  readSessionSnapshot,
+  saveSignedInSession,
+  sha256String,
+  SIGNED_IN_SESSION_ID,
+  writeCacheEntry,
+  writeObjectBlob,
+} from "./store.mjs";
+
+const execFileAsync = promisify(execFile);
+const HOME = os.homedir();
+const PEACH_HOME = process.env.PEACH_HOME || join(HOME, ".peach");
+const IS_WIN = process.platform === "win32";
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const AUTH_REDIRECT_RE = /^\/(sign-in|signin|login|log-in|get-started|auth)(\/|$)/i;
+
+export function isLoopbackHttpUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return (u.protocol === "http:" || u.protocol === "https:") && LOOPBACK_HOSTS.has(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function computeWorkerCount(
+  requested = null,
+  { totalMem = os.totalmem(), cpus = os.cpus().length } = {},
+) {
+  if (typeof requested === "number" && Number.isInteger(requested) && requested >= 1) {
+    return Math.min(6, requested);
+  }
+  const byMem = Math.max(1, Math.floor((totalMem / 1024 ** 3 - 2.5) / 1.1));
+  const byCpu = Math.max(1, Math.floor(cpus * 0.75));
+  return Math.max(1, Math.min(4, byMem, byCpu));
+}
+
+function parseEnvFile(filePath) {
+  if (!existsSync(filePath)) return {};
+  const out = {};
+  for (const raw of readFileSync(filePath, "utf8").split(/\r?\n/)) {
+    const line = raw.trim().replace(/^export\s+/, "");
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    } else {
+      const hashIdx = val.indexOf(" #");
+      if (hashIdx >= 0) val = val.slice(0, hashIdx).trim();
+    }
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+export function loadWorktreeDevEnv(worktreeRoot, appDir, baseEnv = process.env) {
+  const merged = {
+    ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env.local")),
+    ...parseEnvFile(join(worktreeRoot, ".env")),
+    ...parseEnvFile(join(worktreeRoot, ".env.local")),
+    ...(appDir && appDir !== worktreeRoot
+      ? {
+          ...parseEnvFile(join(appDir, ".env")),
+          ...parseEnvFile(join(appDir, ".env.local")),
+        }
+      : {}),
+    ...baseEnv,
+  };
+  if (!merged.VITE_CONVEX_URL && merged.CONVEX_URL) merged.VITE_CONVEX_URL = merged.CONVEX_URL;
+  return merged;
+}
+
+export function resolveSourceKey(opts = {}, env = null) {
+  const base = opts.devUrl
+    ? `url:${String(opts.devUrl).replace(/\/+$/, "")}`
+    : opts.devPort
+      ? `port:${Number(opts.devPort)}`
+      : "local";
+  const convexUrl = env?.VITE_CONVEX_URL || env?.CONVEX_URL || "";
+  return convexUrl ? `${base}|cx:${sha256String(convexUrl).slice(0, 8)}` : base;
+}
+
+export function prepareCommandInvocation(bin, args = [], platform = process.platform) {
+  if (platform === "win32" && /\.(cmd|bat)$/i.test(bin)) {
+    const q = (arg) => {
+      const s = String(arg);
+      if (!s) return '""';
+      const esc = s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+      return /[\s&()<>^|"%!]/.test(s) ? `"${esc}"` : s;
+    };
+    return {
+      command: process.env.ComSpec || "cmd.exe",
+      args: ["/d", "/s", "/c", `"${[q(bin), ...args.map(q)].join(" ")}"`],
+      extraOpts: { windowsVerbatimArguments: true },
+    };
+  }
+  return { command: bin, args, extraOpts: {} };
+}
+
+function resolveExecutable(name, searchDirs = []) {
+  const exts = IS_WIN ? [".exe", ".cmd", ".bat", ""] : [""];
+  const dirs = [
+    ...searchDirs.filter(Boolean).map((d) => join(d, "node_modules", ".bin")),
+    join(HOME, ".local", "bin"),
+    join(HOME, ".bun", "bin"),
+    ...(IS_WIN ? [] : ["/opt/homebrew/bin", "/usr/local/bin"]),
+    ...(process.env.PATH || "").split(IS_WIN ? ";" : ":").filter(Boolean),
+  ];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const full = join(dir, `${name}${ext}`);
+      if (existsSync(full)) return full;
+    }
+  }
+  return null;
+}
+
+export function findChromeExecutable(platform = process.platform, env = process.env) {
+  for (const key of ["CHROME_PATH", "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]) {
+    if (env[key]?.trim() && existsSync(env[key].trim())) return env[key].trim();
+  }
+  const list =
+    platform === "darwin"
+      ? [
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+      : platform === "win32"
+        ? [
+            env.PROGRAMFILES && join(env.PROGRAMFILES, "Google/Chrome/Application/chrome.exe"),
+            env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Google/Chrome/Application/chrome.exe"),
+            env.PROGRAMFILES && join(env.PROGRAMFILES, "Microsoft/Edge/Application/msedge.exe"),
+          ].filter(Boolean)
+        : [
+            "/usr/bin/google-chrome-stable",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+          ];
+  return list.find((p) => existsSync(p)) ?? null;
+}
+
+export function buildBrowserArgs(platform = process.platform, spki = null) {
+  const base = [
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    "--hide-scrollbars",
+    "--mute-audio",
+    "--autoplay-policy=no-user-gesture-required",
+    "--font-render-hinting=none",
+  ];
+  const gpu =
+    platform === "darwin"
+      ? ["--use-gl=angle", "--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist"]
+      : platform === "linux"
+        ? [
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+            "--enable-unsafe-swiftshader",
+            "--ignore-gpu-blocklist",
+          ]
+        : ["--enable-gpu", "--ignore-gpu-blocklist"];
+  return [...base, ...gpu, ...(spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : [])];
+}
+
+function loadPlaywright(searchDirs = []) {
+  const reqSelf = createRequire(import.meta.url);
+  for (const dir of searchDirs) {
+    const anchor = dir ? join(dir, "package.json") : null;
+    if (!anchor || !existsSync(anchor)) continue;
+    try {
+      const req = createRequire(anchor);
+      for (const mod of ["playwright-core", "playwright"]) {
+        try {
+          return req(mod);
+        } catch {
+          /* next */
+        }
+      }
+    } catch {
+      /* next */
+    }
+  }
+  for (const mod of ["playwright-core", "playwright"]) {
+    try {
+      return reqSelf(mod);
+    } catch {
+      /* next */
+    }
+  }
+  const pwBase = join(PEACH_HOME, "playwright-core");
+  if (existsSync(pwBase)) {
+    const ver = readdirSync(pwBase)
+      .filter((d) => existsSync(join(pwBase, d, "node_modules", "playwright-core", "package.json")))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+      .at(-1);
+    if (ver) return reqSelf(join(pwBase, ver, "node_modules", "playwright-core"));
+  }
+  throw new Error(
+    "Could not find `playwright-core`. Install it in your project (`bun add -d playwright-core`) or install Peach.",
+  );
+}
+
+async function launchChromium(searchDirs, spki = null, { headless = true } = {}) {
+  const pw = loadPlaywright(searchDirs);
+  const args = headless
+    ? buildBrowserArgs(process.platform, spki)
+    : ["--no-sandbox", ...(spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : [])];
+  try {
+    return await pw.chromium.launch({ headless, args });
+  } catch (firstErr) {
+    const chrome = findChromeExecutable();
+    if (chrome) {
+      try {
+        return await pw.chromium.launch({ headless, executablePath: chrome, args });
+      } catch (secondErr) {
+        firstErr = secondErr;
+      }
+    }
+    const detail = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    throw new Error(
+      `Failed launching Chromium (${detail}). Install Google Chrome or run \`bunx playwright-core install chromium\`.`,
+    );
+  }
+}
+
+export function remapLoopbackStorageState(storageState, targetUrl) {
+  if (!storageState || !isLoopbackHttpUrl(targetUrl)) return storageState;
+  const targetOrigin = new URL(targetUrl).origin;
+  const origins = Array.isArray(storageState.origins) ? storageState.origins : [];
+  if (origins.some((o) => o?.origin === targetOrigin)) return storageState;
+  const src = origins.find((o) => isLoopbackHttpUrl(o?.origin) && o?.localStorage?.length > 0);
+  if (!src) return storageState;
+  return {
+    cookies: Array.isArray(storageState.cookies) ? storageState.cookies : [],
+    origins: [...origins, { origin: targetOrigin, localStorage: src.localStorage }],
+  };
+}
+
+function readPngCssDimensions(buf, dpr = 1, fallbackW = 0, fallbackH = 0) {
+  if (Buffer.isBuffer(buf) && buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    if (w > 0 && h > 0)
+      return { width: Math.round(w / Math.max(1, dpr)), height: Math.round(h / Math.max(1, dpr)) };
+  }
+  return { width: fallbackW, height: fallbackH };
+}
+
+function readPeachBridgeMeta() {
+  const readJ = (files) => {
+    for (const f of files) {
+      if (existsSync(f)) {
+        try {
+          return JSON.parse(readFileSync(f, "utf8"));
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return null;
+  };
+  const daemon = readJ(["/run/peachd/daemon.json", join(PEACH_HOME, "daemon.json")]);
+  if (!daemon) return null;
+  const bridgePort = Number(daemon.bridgePort ?? daemon.port ?? 7668);
+  const rt = typeof daemon.activeRuntime === "string" ? daemon.activeRuntime.trim() : "";
+  const transport = readJ([
+    `/run/peachd/fetch-transport-${bridgePort}.json`,
+    join(PEACH_HOME, "fetch-transport", `${bridgePort}.json`),
+  ]);
+  const tPort = Number(transport?.port || 0);
+  return {
+    bridgePort,
+    runtimeHost: rt
+      ? `http://${Buffer.from(rt, "utf8").toString("hex")}.runtime.localhost:${bridgePort}`
+      : `http://127.0.0.1:${bridgePort}`,
+    fetchProxyOrigin: tPort ? `https://127.0.0.1:${tPort}` : null,
+    spki: transport?.spki ? String(transport.spki) : null,
+  };
+}
+
+async function isPeachBridgeAlive(meta) {
+  if (!meta) return false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${meta.bridgePort}/`, {
+      signal: AbortSignal.timeout(1000),
+    });
+    return res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveInteractiveTargetUrl({
+  target,
+  orientation,
+  devUrl,
+  devPort,
+  sandboxStatus = null,
+}) {
+  const spec = TARGET_SPECS[target];
+  if (spec?.engine === "peach") {
+    if (devPort) {
+      const meta = readPeachBridgeMeta();
+      if (meta && (await isPeachBridgeAlive(meta))) {
+        const isFoldable = target === "ios-duo";
+        const posture = isFoldable ? orientation || "closed" : null;
+        const peachOrient = isFoldable
+          ? posture === "open" || posture === "laptop"
+            ? "landscape"
+            : "portrait"
+          : orientation || "portrait";
+        const qs = new URLSearchParams({
+          device: spec.device,
+          renderResolution: "medium",
+          orientation: peachOrient,
+          landscapeSide: "left",
+          bundle: `http://127.0.0.1:${devPort}/native.bundle?host=peach&hot=true`,
+          ...(posture ? { posture, rest: posture } : {}),
+          ...(meta.fetchProxyOrigin ? { fetchProxyOrigin: meta.fetchProxyOrigin } : {}),
+        });
+        return { kind: "peach", interactive: true, url: `${meta.runtimeHost}/rn/${devPort}?${qs}` };
+      }
+    }
+    if (sandboxStatus?.connected && sandboxStatus.browserUrl) {
+      return { kind: "remote-sandbox", interactive: false, url: sandboxStatus.browserUrl };
+    }
+    return { kind: "unavailable", interactive: false, url: null };
+  }
+  return { kind: "web", interactive: true, url: devUrl };
+}
+
+async function waitForHttp(url, timeoutMs = 45_000, getAbort = null) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const abort = getAbort?.();
+    if (abort) return { ok: false, reason: abort };
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(1200) });
+      if (res.status < 500) return { ok: true, reason: null };
+    } catch {
+      /* waiting */
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return { ok: false, reason: "timeout" };
+}
+
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  if (IS_WIN) {
+    try {
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      child.kill();
+    }
+    return;
+  }
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    child.kill("SIGTERM");
+  }
+  const t = setTimeout(() => {
+    if (child.exitCode === null) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    }
+  }, 2500);
+  t.unref();
+}
+
+async function resolveOrStartDevServer(appDir, worktreeRoot, opts = {}) {
+  const signal = opts.signal ?? null;
+  if (signal?.aborted) throw new Error("Capture aborted.");
+  if (opts.devUrl) {
+    const parsed = new URL(opts.devUrl);
+    const url = parsed.toString().replace(/\/+$/, "");
+    const chk = await waitForHttp(url, 8000, () => (signal?.aborted ? "aborted" : null));
+    if (!chk.ok) throw new Error(`Dev server at ${url} is not reachable (${chk.reason}).`);
+    return {
+      url,
+      port: Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80)),
+      isLoopback: isLoopbackHttpUrl(url),
+      owned: false,
+      alive: () => true,
+      stop: () => {},
+    };
+  }
+  if (opts.devPort) {
+    const url = `http://127.0.0.1:${opts.devPort}`;
+    const chk = await waitForHttp(url, 20_000, () => (signal?.aborted ? "aborted" : null));
+    if (!chk.ok)
+      throw new Error(`Dev server on port ${opts.devPort} is not reachable (${chk.reason}).`);
+    return {
+      url,
+      port: opts.devPort,
+      isLoopback: true,
+      owned: false,
+      alive: () => true,
+      stop: () => {},
+    };
+  }
+
+  const oneBin = resolveExecutable("one", [appDir, worktreeRoot]);
+  if (!oneBin) {
+    throw new Error(
+      "Could not find `one` CLI. Start your app dev server and pass `--dev-port <port>`.",
+    );
+  }
+  const port = await pickAvailablePort(4320);
+  const url = `http://127.0.0.1:${port}`;
+  const inv = prepareCommandInvocation(oneBin, ["dev", "--port", String(port)]);
+  const child = spawn(inv.command, inv.args, {
+    cwd: appDir,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: !IS_WIN,
+    ...inv.extraOpts,
+    env: {
+      ...loadWorktreeDevEnv(worktreeRoot, appDir),
+      CI: "1",
+      BROWSER: "none",
+      DISPOSABL_CANVAS: "0",
+    },
+  });
+  let exited = null;
+  let logs = "";
+  child.on("exit", (code) => {
+    exited = code ?? 1;
+  });
+  child.stderr?.on("data", (d) => {
+    logs = (logs + String(d)).slice(-1500);
+  });
+  const chk = await waitForHttp(url, 45_000, () =>
+    signal?.aborted ? "aborted" : exited !== null ? `exited (${exited})` : null,
+  );
+  if (!chk.ok || exited !== null) {
+    killTree(child);
+    throw new Error(`Failed starting \`one dev --port ${port}\` (${chk.reason}). ${logs.trim()}`);
+  }
+  return {
+    url,
+    port,
+    isLoopback: true,
+    owned: true,
+    alive: () => exited === null && !child.killed,
+    stop: () => killTree(child),
+  };
+}
+
+export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000 } = {}) {
+  let dev = null;
+  let browser = null;
+  let browserSpki = null;
+  let idleTimer = null;
+  let activeLeases = 0;
+  let closed = false;
+  let pending = Promise.resolve();
+
+  const clearTimer = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  const releaseResources = () => {
+    clearTimer();
+    const finish = pending.then(async () => {
+      if (!closed && activeLeases > 0) return;
+      if (browser) {
+        const b = browser;
+        browser = null;
+        browserSpki = null;
+        await b.close().catch(() => {});
+      }
+      if (dev) {
+        const d = dev;
+        dev = null;
+        d.stop();
+      }
+    });
+    pending = finish.then(
+      () => {},
+      () => {},
+    );
+    return finish;
+  };
+
+  const armTimer = () => {
+    clearTimer();
+    if (closed || activeLeases > 0) return;
+    idleTimer = setTimeout(() => {
+      if (!closed && activeLeases === 0) void releaseResources();
+    }, idleMs);
+    idleTimer.unref();
+  };
+
+  const releaseLease = () => {
+    activeLeases = Math.max(0, activeLeases - 1);
+    armTimer();
+  };
+
+  const holdLease = () => {
+    activeLeases += 1;
+    clearTimer();
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      releaseLease();
+    };
+  };
+
+  const acquire = (appDir, worktreeRoot, opts = {}) => {
+    const run = pending.then(async () => {
+      if (closed || opts.signal?.aborted) throw new Error("Capture runtime closed.");
+      clearTimer();
+      try {
+        if (!dev || !dev.alive()) {
+          const started = await resolveOrStartDevServer(appDir, worktreeRoot, opts);
+          if (closed || opts.signal?.aborted) {
+            started.stop();
+            throw new Error("Capture runtime closed.");
+          }
+          dev = started;
+        }
+        if (opts.needBrowser !== false) {
+          const wantSpki = opts.spki ?? null;
+          if (!browser || !browser.isConnected?.() || (wantSpki && browserSpki !== wantSpki)) {
+            if (browser) await browser.close().catch(() => {});
+            const launched = await launchChromium([appDir, worktreeRoot, process.cwd()], wantSpki);
+            if (closed || opts.signal?.aborted) {
+              await launched.close().catch(() => {});
+              throw new Error("Capture runtime closed.");
+            }
+            browser = launched;
+            browserSpki = wantSpki;
+          }
+        }
+        return { dev, browser, release: holdLease() };
+      } catch (err) {
+        armTimer();
+        throw err;
+      }
+    });
+    pending = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  };
+
+  return {
+    acquire,
+    holdLease,
+    releaseLease,
+    getActiveLeases: () => activeLeases,
+    getDevPort: () => dev?.port ?? null,
+    close: () => {
+      closed = true;
+      activeLeases = 0;
+      return releaseResources();
+    },
+  };
+}
+
+const FREEZE_CSS = `*,*::before,*::after{animation-duration:0.001ms!important;transition-duration:0.001ms!important;scroll-behavior:auto!important}`;
+
+/** Extracts visible element boxes + One's native `data-one-source` (`file:line`) for DevTools comment pinning. */
+const EXTRACT_NODES_SCRIPT = `(() => {
+  const out = [];
+  const seen = new Set();
+  const sel = (el) => {
+    if (el.id) return '#' + el.id;
+    const tid = el.getAttribute('data-testid');
+    if (tid) return '[data-testid="' + tid + '"]';
+    const tag = el.tagName.toLowerCase();
+    const cls = typeof el.className === 'string'
+      ? el.className.trim().split(/\\s+/).filter((c) => c && !c.includes(':') && c.length < 30).slice(0, 2)
+      : [];
+    return cls.length ? tag + '.' + cls.join('.') : tag;
+  };
+  const q = 'button,a,input,textarea,select,[role="button"],[role="tab"],[data-testid],[data-one-source],h1,h2,h3,p,label,nav,header,footer,section,article,form,img,div';
+  const maxW = window.innerWidth * 0.96;
+  for (const el of document.querySelectorAll(q)) {
+    if (out.length >= 450) break;
+    const r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6) continue;
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'div' && !el.getAttribute('data-one-source') && !el.getAttribute('data-testid') && !el.getAttribute('role')) {
+      const hasBox = (st.backgroundColor && st.backgroundColor !== 'rgba(0, 0, 0, 0)' && st.backgroundColor !== 'transparent') || parseFloat(st.borderTopWidth) > 0;
+      if (!hasBox || (r.width >= maxW && r.height >= window.innerHeight * 0.85)) continue;
+    }
+    const x = Math.round(r.left + window.scrollX);
+    const y = Math.round(r.top + window.scrollY);
+    const w = Math.round(r.width);
+    const h = Math.round(r.height);
+    const key = x + ':' + y + ':' + w + ':' + h;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const srcEl = el.closest('[data-one-source]');
+    const label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
+    out.push({
+      tag,
+      selector: sel(el),
+      label: label || null,
+      source: srcEl ? srcEl.getAttribute('data-one-source') : null,
+      rect: { x, y, w, h },
+    });
+  }
+  const docHeight = Math.max(document.documentElement.scrollHeight || 0, document.body?.scrollHeight || 0, window.innerHeight);
+  return { docHeight, nodes: out };
+})()`;
+
+export async function captureWebGroup(
+  browser,
+  devUrl,
+  jobs,
+  paths,
+  concurrency,
+  warnings,
+  signal = null,
+) {
+  const first = jobs[0];
+  const vp = first.viewport;
+  const dpr = vp.dpr ?? 1;
+  if (signal?.aborted) return [];
+  if (first.sessionId !== DEFAULT_SESSION_ID && !isLoopbackHttpUrl(devUrl)) {
+    warnings.push(
+      `Skipped ${first.variantKey}: refusing to send local auth state to non-loopback URL.`,
+    );
+    return [];
+  }
+  const snap = readSessionSnapshot(paths, first.sessionId);
+  if (snap.fingerprint !== first.sessionFingerprint) {
+    warnings.push(`Skipped ${first.variantKey}: saved session changed before capture.`);
+    return [];
+  }
+  const storageState = remapLoopbackStorageState(snap.storageState, devUrl);
+  const ctx = await browser.newContext({
+    viewport: { width: vp.width, height: vp.height },
+    deviceScaleFactor: dpr,
+    colorScheme: first.theme,
+    isMobile: first.target === "web-mobile",
+    hasTouch: first.target === "web-mobile",
+    ...(storageState ? { storageState } : {}),
+  });
+  const onAbort = () => void ctx.close().catch(() => {});
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  const results = [];
+  let cursor = 0;
+  let invalidated = false;
+  const maxCssH = Math.floor(14_000 / Math.max(1, dpr));
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
+        const page = await ctx.newPage();
+        try {
+          while (cursor < jobs.length && !signal?.aborted && !invalidated) {
+            const job = jobs[cursor++];
+            const url = `${devUrl.replace(/\/+$/, "")}${job.route}`;
+            try {
+              let res = await page
+                .goto(url, { waitUntil: "networkidle", timeout: 18_000 })
+                .catch(() => null);
+              if (!res && !signal?.aborted) {
+                res = await page
+                  .goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 })
+                  .catch(() => null);
+              }
+              if (signal?.aborted || !res || res.status() >= 400) {
+                if (!signal?.aborted)
+                  warnings.push(
+                    `Skipped ${job.route} (${job.variantKey}): HTTP ${res ? res.status() : "unreachable"}.`,
+                  );
+                continue;
+              }
+              await page.addStyleTag({ content: FREEZE_CSS }).catch(() => {});
+              await page.evaluate(() => document.fonts?.ready).catch(() => {});
+              await page.waitForTimeout(160);
+
+              if (job.sessionId !== DEFAULT_SESSION_ID) {
+                const landed = new URL(page.url()).pathname.replace(/\/+$/, "") || "/";
+                if (!AUTH_REDIRECT_RE.test(job.route) && AUTH_REDIRECT_RE.test(landed)) {
+                  invalidated = true;
+                  clearSignedInSession(paths);
+                  warnings.push(
+                    `Saved sign-in expired (redirected to ${landed}); sign in again to refresh Signed-in frames.`,
+                  );
+                  break;
+                }
+              }
+
+              const meta = await page
+                .evaluate(EXTRACT_NODES_SCRIPT)
+                .catch(() => ({ docHeight: vp.height, nodes: [] }));
+              const tooTall = (meta.docHeight || 0) > maxCssH;
+              const png = tooTall
+                ? await page.screenshot({
+                    type: "png",
+                    clip: { x: 0, y: 0, width: vp.width, height: maxCssH },
+                    animations: "disabled",
+                  })
+                : await page
+                    .screenshot({ type: "png", fullPage: true, animations: "disabled" })
+                    .catch(() =>
+                      page.screenshot({ type: "png", fullPage: false, animations: "disabled" }),
+                    );
+              if (signal?.aborted) break;
+
+              const actual = readPngCssDimensions(
+                png,
+                dpr,
+                vp.width,
+                Math.min(meta.docHeight || vp.height, maxCssH),
+              );
+              const frameBlob = writeObjectBlob(paths, png, "png");
+              const nodesBlob = writeObjectBlob(
+                paths,
+                Buffer.from(JSON.stringify(meta.nodes || []), "utf8"),
+                "json",
+              );
+              const entry = {
+                frameHash: frameBlob.hash,
+                frameFile: frameBlob.fileName,
+                nodesFile: nodesBlob.fileName,
+                viewportWidth: vp.width,
+                viewportHeight: vp.height,
+                contentWidth: actual.width,
+                contentHeight: actual.height,
+                scrollable: actual.height > vp.height + 24,
+                hasDeviceFrame: false,
+              };
+              writeCacheEntry(paths, job.inputHash, entry);
+              results.push({ job, entry });
+            } catch (err) {
+              if (!signal?.aborted) {
+                warnings.push(
+                  `Capture failed for ${job.route} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+            }
+          }
+        } finally {
+          await page.close().catch(() => {});
+        }
+      }),
+    );
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    await ctx.close().catch(() => {});
+  }
+  return results;
+}
+
+async function captureRemoteSandboxBatch(
+  sandboxManager,
+  jobs,
+  paths,
+  appName,
+  warnings,
+  signal = null,
+) {
+  const results = [];
+  for (const job of jobs) {
+    if (signal?.aborted) break;
+    if (job.sessionId !== DEFAULT_SESSION_ID) {
+      warnings.push(`Skipped ${job.variantKey}: mobile simulators capture Signed-out view only.`);
+      continue;
+    }
+    const spec = TARGET_SPECS[job.target];
+    if (!spec?.slotId) continue;
+    const slotId =
+      job.target === "ios-duo" && job.orientation === "closed" ? "ios-duo-closed" : spec.slotId;
+    const posture = job.target === "ios-duo" ? job.orientation : null;
+    try {
+      const png = await sandboxManager.captureRemoteFrame({
+        slotId,
+        theme: job.theme,
+        posture,
+        orientation: posture ? null : job.orientation,
+        appName,
+      });
+      if (signal?.aborted) break;
+      const vp = job.viewport;
+      const actual = readPngCssDimensions(png, vp.dpr ?? 2, vp.width, vp.height);
+      const frameBlob = writeObjectBlob(paths, png, "png");
+      const entry = {
+        frameHash: frameBlob.hash,
+        frameFile: frameBlob.fileName,
+        nodesFile: null,
+        viewportWidth: vp.width,
+        viewportHeight: vp.height,
+        contentWidth: actual.width,
+        contentHeight: actual.height,
+        scrollable: false,
+        hasDeviceFrame: true,
+      };
+      writeCacheEntry(paths, job.inputHash, entry);
+      results.push({ job, entry });
+    } catch (err) {
+      if (!signal?.aborted) {
+        warnings.push(
+          `Mobile capture failed for ${job.variantKey}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (!sandboxManager.getStatus().connected) break;
+    }
+  }
+  return results;
+}
+
+async function captureLocalPeachBatch(
+  browser,
+  peachBin,
+  meta,
+  dev,
+  jobs,
+  paths,
+  warnings,
+  signal = null,
+) {
+  const first = jobs[0];
+  if (signal?.aborted || !peachBin || !isLoopbackHttpUrl(dev.url)) return [];
+  if (first.sessionId !== DEFAULT_SESSION_ID) {
+    warnings.push(`Skipped ${first.variantKey}: mobile simulators capture Signed-out view only.`);
+    return [];
+  }
+  const vp = first.viewport;
+  const isFoldable = first.target === "ios-duo";
+  const posture = isFoldable ? first.orientation : null;
+  const orient = isFoldable
+    ? posture === "open" || posture === "laptop"
+      ? "landscape"
+      : "portrait"
+    : first.orientation;
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 960 },
+    deviceScaleFactor: vp.dpr ?? 2,
+    ignoreHTTPSErrors: true,
+  });
+  const onAbort = () => void ctx.close().catch(() => {});
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const page = await ctx.newPage();
+  const runPeach = async (args, ms = 15_000) => {
+    const inv = prepareCommandInvocation(peachBin, args);
+    return execFileAsync(inv.command, inv.args, {
+      timeout: ms,
+      maxBuffer: 4 * 1024 * 1024,
+      ...inv.extraOpts,
+    }).catch(() => null);
+  };
+  const results = [];
+  try {
+    const qs = new URLSearchParams({
+      device: first.device,
+      renderResolution: "medium",
+      orientation: orient,
+      landscapeSide: "left",
+      bundle: `http://127.0.0.1:${dev.port}/native.bundle?host=peach&hot=false`,
+      ...(posture ? { posture, rest: posture } : {}),
+      ...(meta.fetchProxyOrigin ? { fetchProxyOrigin: meta.fetchProxyOrigin } : {}),
+    });
+    await page.goto(`${meta.runtimeHost}/rn/${dev.port}?${qs}`, {
+      waitUntil: "domcontentloaded",
+      timeout: 25_000,
+    });
+    let simId = null;
+    for (let i = 0; i < 45 && !signal?.aborted; i++) {
+      const m = (await page.title().catch(() => "")).match(/\[([0-9a-f-]{8,})\]/i);
+      if (m) {
+        simId = m[1];
+        break;
+      }
+      await page.waitForTimeout(200);
+    }
+    if (!simId) return [];
+    const suffix = ["--sim", simId, "--port", String(meta.bridgePort)];
+    if (!(await runPeach([...suffix, "wait", "ready", "--max-ms", "15000"], 18_000))) return [];
+    if (posture) await runPeach(["device", "posture", posture, ...suffix], 5000);
+    for (const job of jobs) {
+      if (signal?.aborted) break;
+      await runPeach(["settings", "--theme", job.theme, ...suffix], 6000);
+      await page.waitForTimeout(150);
+      const tmp = join(
+        os.tmpdir(),
+        `canvas-peach-${process.pid}-${randomBytes(4).toString("hex")}.png`,
+      );
+      try {
+        await runPeach(["screenshot", "--output", tmp, ...suffix], 12_000);
+        if (!existsSync(tmp)) continue;
+        const png = readFileSync(tmp);
+        if (png.byteLength < 1000) continue;
+        const actual = readPngCssDimensions(png, vp.dpr ?? 2, vp.width, vp.height);
+        const frameBlob = writeObjectBlob(paths, png, "png");
+        const entry = {
+          frameHash: frameBlob.hash,
+          frameFile: frameBlob.fileName,
+          nodesFile: null,
+          viewportWidth: vp.width,
+          viewportHeight: vp.height,
+          contentWidth: actual.width,
+          contentHeight: actual.height,
+          scrollable: false,
+          hasDeviceFrame: false,
+        };
+        writeCacheEntry(paths, job.inputHash, entry);
+        results.push({ job, entry });
+      } finally {
+        rmSync(tmp, { force: true });
+      }
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    await ctx.close().catch(() => {});
+  }
+  return results;
+}
+
+export async function captureSessionLogin(paths, opts = {}) {
+  const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
+  let dev = null;
+  let warmRelease = null;
+  let browser = null;
+  try {
+    if (opts.warmRuntime) {
+      ({ dev, release: warmRelease } = await opts.warmRuntime.acquire(appDir, paths.worktreeRoot, {
+        devPort: opts.devPort,
+        devUrl: opts.devUrl,
+        needBrowser: false,
+        signal: opts.signal,
+      }));
+    } else {
+      dev = await resolveOrStartDevServer(appDir, paths.worktreeRoot, opts);
+    }
+    browser = await launchChromium([appDir, paths.worktreeRoot, process.cwd()], null, {
+      headless: false,
+    });
+    const ctx = await browser.newContext({ viewport: { width: 1180, height: 800 } });
+    const page = await ctx.newPage();
+    await page
+      .goto(`${dev.url.replace(/\/+$/, "")}${opts.loginPath || "/sign-in"}`, {
+        waitUntil: "domcontentloaded",
+      })
+      .catch(() => {});
+    let closed = false;
+    page.once("close", () => {
+      closed = true;
+    });
+    browser.once("disconnected", () => {
+      closed = true;
+    });
+    let latest = { cookies: [], origins: [] };
+    const deadline = Date.now() + 180_000;
+    while (!closed && !opts.signal?.aborted && Date.now() < deadline) {
+      try {
+        latest = await ctx.storageState();
+      } catch {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    if (!hasAuthState(latest))
+      throw new Error("No signed-in session detected before closing the login window.");
+    return saveSignedInSession(paths, latest);
+  } finally {
+    await browser?.close().catch(() => {});
+    warmRelease?.();
+    if (!opts.warmRuntime) dev?.stop();
+  }
+}
+
+export function buildLiveSnapshot(paths, extra = {}) {
+  const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
+  const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+  const sourceKey = extra.sourceKey ?? resolveSourceKey({}, devEnv);
+  const signedInSnap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID);
+  const mobileUnlocked = Boolean(extra.mobileUnlocked);
+
+  const sessions = [
+    {
+      id: DEFAULT_SESSION_ID,
+      label: "Signed out",
+      hasSession: true,
+      fingerprint: DEFAULT_SESSION_ID,
+    },
+    {
+      id: SIGNED_IN_SESSION_ID,
+      label: "Signed in",
+      hasSession: signedInSnap.hasSession,
+      fingerprint: signedInSnap.fingerprint,
+    },
+  ];
+
+  const basePlan = buildSyncPlan(paths.worktreeRoot, {
+    invocationDir: paths.invocationDir,
+    sourceKey,
+    sessionId: DEFAULT_SESSION_ID,
+    sessionFingerprint: DEFAULT_SESSION_ID,
+  });
+  const signedInPlan = signedInSnap.hasSession
+    ? buildSyncPlan(paths.worktreeRoot, {
+        invocationDir: paths.invocationDir,
+        sourceKey,
+        sessionId: SIGNED_IN_SESSION_ID,
+        sessionFingerprint: signedInSnap.fingerprint,
+      })
+    : null;
+
+  const jobMap = new Map();
+  for (const job of [...basePlan.jobs, ...(signedInPlan?.jobs || [])]) {
+    const hit = lookupCacheEntry(paths, job.inputHash);
+    if (hit) jobMap.set(`${job.route}|${job.variantKey}`, hit);
+  }
+
+  const screens = basePlan.screens.map((s) => {
+    const variants = {};
+    for (const sess of sessions) {
+      if (!sess.hasSession) continue;
+      for (const target of basePlan.targets) {
+        const spec = TARGET_SPECS[target];
+        for (const theme of ["light", "dark"]) {
+          for (const orientation of spec.orientations) {
+            const vk = makeVariantKey(target, theme, orientation, sess.id);
+            const hit = jobMap.get(`${s.route}|${vk}`);
+            if (hit) variants[vk] = { target, theme, orientation, sessionId: sess.id, ...hit };
+          }
+        }
+      }
+    }
+    return { ...s, variants };
+  });
+
+  return {
+    appId: paths.appId,
+    appName: basePlan.appName,
+    appFingerprint: basePlan.appFingerprint,
+    branch: paths.branch,
+    headSha: paths.headSha,
+    themeCss: basePlan.themeCss,
+    targets: basePlan.targets.map((id) => ({
+      id,
+      label: TARGET_SPECS[id].label,
+      shortLabel: TARGET_SPECS[id].shortLabel,
+      engine: TARGET_SPECS[id].engine,
+      orientations: TARGET_SPECS[id].orientations,
+      locked: TARGET_SPECS[id].engine === "peach" && !mobileUnlocked,
+    })),
+    sessions,
+    screens,
+    syncedAt: extra.syncedAt ?? null,
+    warnings: extra.warnings ?? [],
+  };
+}
+
+export async function runCanvasSync(paths, opts = {}) {
+  ensureCanvasDirs(paths);
+  const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
+  const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+  const sourceKey = resolveSourceKey(opts, devEnv);
+  const sandboxManager = opts.sandboxManager ?? null;
+  const localSandbox = sandboxManager ? sandboxManager.isLocalSandbox() : isSandboxEnvironment();
+  const remoteConnected = Boolean(
+    sandboxManager && !localSandbox && sandboxManager.getStatus().connected,
+  );
+  const mobileUnlocked = localSandbox || remoteConnected;
+  const sessionId =
+    opts.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
+  const sessionSnap = readSessionSnapshot(paths, sessionId);
+  const warnings = [];
+
+  if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession) {
+    warnings.push(
+      "Signed-in session is not saved yet. Click Sign in from the toolbar to capture authenticated screens.",
+    );
+    return buildLiveSnapshot(paths, { sourceKey, mobileUnlocked, warnings });
+  }
+
+  const plan = buildSyncPlan(paths.worktreeRoot, {
+    invocationDir: paths.invocationDir,
+    targets: opts.targets ?? null,
+    routes: opts.routes ?? null,
+    themes: opts.themes ?? null,
+    orientations: opts.orientations ?? null,
+    sourceKey,
+    sessionId,
+    sessionFingerprint: sessionSnap.fingerprint,
+  });
+
+  const pending = plan.jobs.filter((job) => {
+    if (job.engine === "peach" && !mobileUnlocked) return false;
+    return opts.fresh || !lookupCacheEntry(paths, job.inputHash);
+  });
+
+  if (pending.length > 0 && !opts.signal?.aborted) {
+    const webJobs = pending.filter((j) => j.engine === "web");
+    const nativeJobs = pending.filter((j) => j.engine === "peach");
+    const meta = localSandbox && nativeJobs.length ? readPeachBridgeMeta() : null;
+    const localPeachReady = meta ? await isPeachBridgeAlive(meta) : false;
+    const peachBin = localPeachReady
+      ? resolveExecutable("peach", [plan.appDir, paths.worktreeRoot])
+      : null;
+    const needBrowser = webJobs.length > 0 || (localPeachReady && nativeJobs.length > 0);
+
+    let dev = null;
+    let browser = null;
+    let warmRelease = null;
+    try {
+      if (opts.warmRuntime) {
+        ({
+          dev,
+          browser,
+          release: warmRelease,
+        } = await opts.warmRuntime.acquire(plan.appDir, paths.worktreeRoot, {
+          devPort: opts.devPort,
+          devUrl: opts.devUrl,
+          needBrowser,
+          spki: meta?.spki ?? null,
+          signal: opts.signal,
+        }));
+      } else {
+        dev = await resolveOrStartDevServer(plan.appDir, paths.worktreeRoot, opts);
+        if (needBrowser)
+          browser = await launchChromium(
+            [plan.appDir, paths.worktreeRoot, process.cwd()],
+            meta?.spki ?? null,
+          );
+      }
+
+      const webGroups = new Map();
+      for (const j of webJobs) {
+        const k = `${j.target}|${j.theme}|${j.orientation}`;
+        if (!webGroups.has(k)) webGroups.set(k, []);
+        webGroups.get(k).push(j);
+      }
+      const workers = computeWorkerCount(opts.workers ?? null);
+      await Promise.all([
+        (async () => {
+          for (const group of webGroups.values()) {
+            if (opts.signal?.aborted) break;
+            await captureWebGroup(browser, dev.url, group, paths, workers, warnings, opts.signal);
+          }
+        })(),
+        (async () => {
+          if (!nativeJobs.length) return;
+          if (remoteConnected) {
+            await captureRemoteSandboxBatch(
+              sandboxManager,
+              nativeJobs,
+              paths,
+              plan.appName,
+              warnings,
+              opts.signal,
+            );
+          } else if (localPeachReady && peachBin) {
+            const groups = new Map();
+            for (const j of nativeJobs) {
+              const k = `${j.target}|${j.orientation}`;
+              if (!groups.has(k)) groups.set(k, []);
+              groups.get(k).push(j);
+            }
+            for (const group of groups.values()) {
+              if (opts.signal?.aborted) break;
+              await captureLocalPeachBatch(
+                browser,
+                peachBin,
+                meta,
+                dev,
+                group,
+                paths,
+                warnings,
+                opts.signal,
+              );
+            }
+          }
+        })(),
+      ]);
+    } finally {
+      warmRelease?.();
+      if (!opts.warmRuntime) {
+        await browser?.close().catch(() => {});
+        dev?.stop();
+      }
+    }
+  }
+
+  return buildLiveSnapshot(paths, {
+    syncedAt: new Date().toISOString(),
+    sourceKey,
+    mobileUnlocked,
+    warnings: [...new Set(warnings)],
+  });
+}

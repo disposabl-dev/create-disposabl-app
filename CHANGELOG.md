@@ -4,6 +4,15 @@
 
 ## 2026-12-30
 
+### Disposabl Canvas live preview board and element-linked comments
+Platforms: Web, iOS, Android, Mac
+
+Starting local development now opens both your app and a personalized Disposabl Canvas board styled with your own design theme, so you can inspect Web and Mobile Web screens side by side, leave element-linked comments for humans or AI agents, and seamlessly connect to cloud mobile simulators on demand.
+
+- Automatically launches your website and Disposabl Canvas together in two browser tabs during local development, with automatic refresh as you edit screens or styles.
+- Works locally for desktop Web and Mobile Web out of the box, including interactive double-click live previews, DevTools-style element inspection pinned to exact source locations, persistent per-worktree comments, and one-click AI prompt copying.
+- Connects automatically for free whenever a Disposabl cloud mobile sandbox is already running, streams iPhone, iPhone Duo, and Android screens as soon as connected, and displays a clear red reconnect or billing prompt if a sandbox stops or runs out of credits.
+
 ### Smoother native alerts, store restores, and settings controls
 Platforms: iOS, Android, Mac, Web
 

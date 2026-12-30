@@ -15,3 +15,7 @@ node_modules/
 
 # Local verification proofs
 .verify/
+
+# Local Disposabl Canvas cache & generated UI bundle
+.disposabl/
+packages/disposabl-kit/canvas/dist/

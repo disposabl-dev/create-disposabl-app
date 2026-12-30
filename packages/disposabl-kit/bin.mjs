@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -7,6 +7,7 @@ const kitDir = dirname(fileURLToPath(import.meta.url));
 const [command, ...args] = process.argv.slice(2);
 
 const BUN_SCRIPTS = {
+  "build-canvas": "scripts/build-canvas-ui.ts",
   "build-mcp-apps": "scripts/build-mcp-apps.ts",
   changelog: "scripts/changelog.ts",
   "check-changelog": "scripts/check-changelog.ts",
@@ -27,7 +28,7 @@ const BUN_SCRIPTS = {
 
 if (!command || ["-h", "--help", "help"].includes(command)) {
   console.log(
-    `Usage: disposabl-kit <command> [args...]\n\nCommands:\n  ${[...Object.keys(BUN_SCRIPTS), "eslint-config", "macos-build"].sort().join("\n  ")}`,
+    `Usage: disposabl-kit <command> [args...]\n\nCommands:\n  ${[...Object.keys(BUN_SCRIPTS), "canvas", "eslint-config", "macos-build"].sort().join("\n  ")}`,
   );
   process.exit(0);
 }
@@ -35,17 +36,36 @@ if (command === "eslint-config") {
   console.log(join(kitDir, "eslint.config.mjs"));
   process.exit(0);
 }
-
-const target =
-  command === "macos-build"
-    ? [process.execPath, "macos/build.mjs"]
-    : BUN_SCRIPTS[command]
-      ? ["bun", BUN_SCRIPTS[command]]
-      : null;
-if (!target) {
-  console.error(`Unknown disposabl-kit command "${command}". Run \`disposabl-kit --help\`.`);
-  process.exit(1);
+if (command === "canvas") {
+  const child = spawn(process.execPath, [join(kitDir, "canvas/index.mjs"), ...args], {
+    stdio: "inherit",
+  });
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, () => {
+      try {
+        child.kill(sig);
+      } catch {
+        /* ignore */
+      }
+    });
+  }
+  child.on("exit", (code) => process.exit(code ?? 0));
+  child.on("error", (err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+} else {
+  const target =
+    command === "macos-build"
+      ? [process.execPath, "macos/build.mjs"]
+      : BUN_SCRIPTS[command]
+        ? ["bun", BUN_SCRIPTS[command]]
+        : null;
+  if (!target) {
+    console.error(`Unknown disposabl-kit command "${command}". Run \`disposabl-kit --help\`.`);
+    process.exit(1);
+  }
+  process.exit(
+    spawnSync(target[0], [join(kitDir, target[1]), ...args], { stdio: "inherit" }).status ?? 1,
+  );
 }
-process.exit(
-  spawnSync(target[0], [join(kitDir, target[1]), ...args], { stdio: "inherit" }).status ?? 1,
-);

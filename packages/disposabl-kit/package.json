@@ -13,6 +13,8 @@
   "files": [
     "assets",
     "bin.mjs",
+    "canvas/*.mjs",
+    "canvas/ui",
     "cli",
     "client-types.d.ts",
     "docs",
@@ -30,9 +32,10 @@
     "macos"
   ],
   "scripts": {
+    "build:canvas": "bun scripts/build-canvas-ui.ts",
     "test": "bun test ./tests",
-    "format": "bun fmt --no-script --ignore-pattern 'server/files/_generated/**' --ignore-pattern 'docs/**' --ignore-pattern '**/*.json' --ignore-pattern '**/*.d.swift.ts' one.ts features.ts payments.ts routes.ts bin.mjs eslint.config.mjs eslint-mcp-ui.mjs client server scripts cli macos tests",
-    "lint": "bun check --no-script -p server && (test ! -f ../../apps/app/.one/types/tsconfig/web.json || bun check --no-script -p client) && bun check --no-script --types bun --skipLibCheck scripts/*.ts one.ts features.ts payments.ts routes.ts && bun lint --no-script server --report-unused-disable-directives --max-warnings 0 && node --check bin.mjs cli/*.mjs macos/*.mjs"
+    "format": "bun fmt --no-script --ignore-pattern 'server/files/_generated/**' --ignore-pattern 'docs/**' --ignore-pattern '**/*.json' --ignore-pattern '**/*.d.swift.ts' --ignore-pattern 'canvas/dist/**' one.ts features.ts payments.ts routes.ts bin.mjs eslint.config.mjs eslint-mcp-ui.mjs client server scripts cli canvas macos tests",
+    "lint": "bun check --no-script -p server && (test ! -f ../../apps/app/.one/types/tsconfig/web.json || bun check --no-script -p client) && bun check --no-script --types bun --skipLibCheck scripts/*.ts one.ts features.ts payments.ts routes.ts && bun lint --no-script server --report-unused-disable-directives --max-warnings 0 && node --check bin.mjs cli/*.mjs canvas/*.mjs macos/*.mjs"
   },
   "prettier": {
     "printWidth": 100,
@@ -45,6 +48,8 @@
     "./payments": "./payments.ts",
     "./routes": "./routes.ts",
     "./styles.css": "./styles.css",
+    "./canvas": "./canvas/index.mjs",
+    "./canvas/*": "./canvas/*.mjs",
     "./cli": "./cli/index.mjs",
     "./cli/*": "./cli/*.mjs",
     "./eslint.config": "./eslint.config.mjs",
