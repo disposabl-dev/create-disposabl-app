@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -65,6 +73,12 @@ describe("@disposabl/kit slim canvas", () => {
       expect(builtHtml).toContain("Expand all pages");
       expect(builtHtml).toContain("Live interactive state");
       expect(builtHtml).toContain("Creating Canvas dev user");
+      expect(builtHtml).toContain("duo-hero");
+      expect(builtHtml).toContain("duoRightFold");
+      expect(builtHtml).toContain("iPhone · iPhone Duo (Folded → Book) · Android");
+      expect(builtHtml).toContain("credits available");
+      expect(builtHtml).toContain("Refresh credit balance");
+      expect(builtHtml).toContain("Type into simulator");
       mkdirSync(join(dir, "routes"), { recursive: true });
       mkdirSync(join(dir, "styles"), { recursive: true });
       writeFileSync(
@@ -774,6 +788,7 @@ describe("@disposabl/kit slim canvas", () => {
       });
       const seenReqs: Array<{ path: string; token: string | null; body: unknown }> = [];
       let tunnelEcho = "";
+      let lastLoadedTarget: string | null = null;
       const fakePngB64 = Buffer.from("fake-png-bytes").toString("base64");
       const mockSandbox = Bun.serve({
         port: 0,
@@ -787,9 +802,28 @@ describe("@disposabl/kit slim canvas", () => {
               : new Response("upgrade failed", { status: 400 });
           }
           if (tok !== "cubicle-tok-42") return new Response("unauthorized", { status: 401 });
+          if (u.pathname === "/health") {
+            return Response.json({
+              ok: true,
+              items: lastLoadedTarget
+                ? [
+                    {
+                      id: "and-pixel-10",
+                      status: "ready",
+                      simId: "sim-and-1",
+                      appTarget: lastLoadedTarget,
+                      posture: null,
+                    },
+                  ]
+                : [],
+            });
+          }
           const body = await req.json().catch(() => ({}));
           seenReqs.push({ path: u.pathname, token: tok, body });
-          if (u.pathname === "/api/load") return Response.json({ ok: true });
+          if (u.pathname === "/api/load") {
+            lastLoadedTarget = String((body as Record<string, unknown>)?.target ?? "");
+            return Response.json({ ok: true });
+          }
           if (u.pathname === "/api/sim") {
             const simArgs = Array.isArray((body as Record<string, unknown>)?.args)
               ? ((body as Record<string, unknown>).args as string[])
@@ -880,6 +914,27 @@ describe("@disposabl/kit slim canvas", () => {
           expect(
             simCalls.some((r) =>
               JSON.stringify((r.body as Record<string, unknown>)?.args).includes("tap-text"),
+            ),
+          ).toBe(true);
+
+          // preserveSession skips /api/load when /health reports slot is already ready on tunnelPort,
+          // while still applying the requested theme so theme switches never capture under the wrong appearance.
+          const loadsBeforePreserve = seenReqs.filter((r) => r.path === "/api/load").length;
+          const preserved = await remoteMgr.interactRemote({
+            slotId: "and-pixel-10",
+            theme: "light",
+            appName: "SecApp",
+            preserveSession: true,
+            steps: [{ action: "tap", x: 100, y: 200 }],
+          });
+          expect(preserved.png.toString("utf8")).toBe("fake-png-bytes");
+          expect(seenReqs.filter((r) => r.path === "/api/load").length).toBe(loadsBeforePreserve);
+          expect(
+            seenReqs.some(
+              (r) =>
+                r.path === "/api/sim" &&
+                JSON.stringify((r.body as Record<string, unknown>)?.args) ===
+                  JSON.stringify(["settings", "--theme", "light"]),
             ),
           ).toBe(true);
 
@@ -1373,6 +1428,154 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("restores Disposabl credits balance checks, safe /api/app-icon serving, and mobile card aspect sizing", async () => {
+    let balanceCalls = 0;
+    let currentCredits = 420.8;
+    const mgr = createSandboxManager({
+      localSandbox: false,
+      hasSession: () => true,
+      callApi: async (p: string) => {
+        if (p === "/api/payments/balance") {
+          balanceCalls += 1;
+          return { credits: currentCredits, plan: "pro" };
+        }
+        if (p === "/api/canvas/status") return { running: false };
+        throw new Error(`unexpected ${p}`);
+      },
+    });
+    const st1 = await mgr.checkBalance();
+    expect(balanceCalls).toBe(1);
+    expect(st1.credits).toBe(420.8);
+    expect(st1.hasCredits).toBe(true);
+    expect(st1.plan).toBe("pro");
+    expect(st1.balanceChecked).toBe(true);
+
+    // Cached within 15s unless forced
+    await mgr.checkBalance();
+    expect(balanceCalls).toBe(1);
+
+    currentCredits = 0;
+    const st2 = await mgr.checkBalance({ force: true });
+    expect(balanceCalls).toBe(2);
+    expect(st2.credits).toBe(0);
+    expect(st2.hasCredits).toBe(false);
+    mgr.markDisconnected("stopped", "Sandbox stopped");
+    expect(mgr.getStatus().disconnectedReason).toBe("credits");
+
+    // Recovers from "credits" lock once topped up (sandbox remains stopped until resumed)
+    currentCredits = 250;
+    const st3 = await mgr.checkBalance({ force: true });
+    expect(st3.credits).toBe(250);
+    expect(st3.hasCredits).toBe(true);
+    expect(st3.disconnectedReason).toBe("stopped");
+
+    // Explicit credits-only disconnect clears completely when balance is restored
+    currentCredits = 0;
+    await mgr.checkBalance({ force: true });
+    mgr.markDisconnected("credits", "Out of credits");
+    expect(mgr.getStatus().disconnectedReason).toBe("credits");
+    currentCredits = 100;
+    const st4 = await mgr.checkBalance({ force: true });
+    expect(st4.disconnectedReason).toBeNull();
+
+    // Slow disconnect 0-credit balance check must never clobber a newer disconnect + top-up balance
+    let resolveSlowZero!: (v: { credits: number }) => void;
+    let raceCalls = 0;
+    const raceMgr = createSandboxManager({
+      localSandbox: false,
+      hasSession: () => true,
+      callApi: async (p: string) => {
+        if (p !== "/api/payments/balance") return { running: false };
+        raceCalls += 1;
+        if (raceCalls === 1) {
+          return await new Promise<{ credits: number }>((res) => {
+            resolveSlowZero = res;
+          });
+        }
+        return { credits: 500, plan: "pro" };
+      },
+    });
+    raceMgr.markDisconnected("stopped", "Sandbox stopped");
+    raceMgr.disconnect();
+    const freshAfterTopUp = await raceMgr.checkBalance({ force: true });
+    expect(freshAfterTopUp.credits).toBe(500);
+    resolveSlowZero({ credits: 0 });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(raceMgr.getStatus().credits).toBe(500);
+    expect(raceMgr.getStatus().disconnectedReason).toBeNull();
+
+    // /api/app-icon serves light/dark icons inside repo, sets sandbox CSP, and blocks traversal/symlinks/dirs
+    const parentDir = mkdtempSync(join(tmpdir(), "canvas-icon-root-"));
+    const dir = join(parentDir, "repo");
+    const outsidePng = join(parentDir, "secret.png");
+    try {
+      mkdirSync(join(dir, "public"), { recursive: true });
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;");
+      const lightPng = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+      const darkPng = Buffer.from("89504e470d0a1a0a0000000d49484452ff", "hex");
+      writeFileSync(outsidePng, Buffer.from("89504e470d0a1a0a0000000d49484452aa", "hex"));
+      writeFileSync(join(dir, "public", "icon.png"), lightPng);
+      writeFileSync(join(dir, "public", "icon-dark.png"), darkPng);
+      symlinkSync(outsidePng, join(dir, "public", "escape.png"));
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({
+          name: "IconApp",
+          platforms: ["web", "ios", "android"],
+          icon: "./public/icon.png",
+          iconDark: "./public/icon-dark.png",
+        }),
+      );
+      const paths = resolveCanvasPaths("icon-app", dir);
+      const srv = await startCanvasBoardServer(paths, { port: 0, noSync: true, watch: false });
+      try {
+        const hdrs = { "X-Canvas-Token": srv.authToken };
+        const lightRes = await fetch(`${srv.url}/api/app-icon?theme=light`, { headers: hdrs });
+        expect(lightRes.status).toBe(200);
+        expect(lightRes.headers.get("content-type")).toBe("image/png");
+        expect(lightRes.headers.get("content-security-policy")).toContain("sandbox");
+        expect(Buffer.from(await lightRes.arrayBuffer())).toEqual(lightPng);
+
+        const darkRes = await fetch(`${srv.url}/api/app-icon?theme=dark`, { headers: hdrs });
+        expect(darkRes.status).toBe(200);
+        expect(Buffer.from(await darkRes.arrayBuffer())).toEqual(darkPng);
+
+        // Real .png traversal outside worktree is refused by boundary check
+        writeFileSync(
+          join(dir, "disposabl.json"),
+          JSON.stringify({
+            name: "IconApp",
+            platforms: ["web"],
+            icon: "../secret.png",
+            iconDark: "../secret.png",
+          }),
+        );
+        expect((await fetch(`${srv.url}/api/app-icon?theme=light`, { headers: hdrs })).status).toBe(
+          404,
+        );
+
+        // Symlink inside repo escaping to outside .png is also refused
+        writeFileSync(
+          join(dir, "disposabl.json"),
+          JSON.stringify({
+            name: "IconApp",
+            platforms: ["web"],
+            icon: "./public/escape.png",
+            iconDark: "./public/escape.png",
+          }),
+        );
+        expect((await fetch(`${srv.url}/api/app-icon?theme=light`, { headers: hdrs })).status).toBe(
+          404,
+        );
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      rmSync(parentDir, { recursive: true, force: true });
     }
   });
 });

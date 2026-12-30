@@ -35,3 +35,268 @@
   color: var(--background);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
 }
+
+/* 3D iPhone Duo Showcase Hero inside Connect Mobile Sandbox Modal */
+.duo-hero {
+  position: relative;
+  height: 196px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: radial-gradient(
+    circle at 50% 35%,
+    color-mix(in oklab, var(--primary) 18%, var(--background)),
+    var(--background)
+  );
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  padding: 16px;
+}
+.duo-stage {
+  position: relative;
+  width: 236px;
+  height: 132px;
+  perspective: 920px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.duo-device {
+  position: relative;
+  width: 206px;
+  height: 126px;
+  transform-style: preserve-3d;
+  display: flex;
+  animation: duoBody 6.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.duo-half {
+  position: relative;
+  width: 103px;
+  height: 126px;
+  background: #18181b;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  padding: 5px;
+  transform-style: preserve-3d;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.42);
+}
+.duo-left {
+  border-radius: 16px 3px 3px 16px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  transform-origin: right center;
+  animation: duoLeftFold 6.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.duo-right {
+  border-radius: 3px 16px 16px 3px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  transform-origin: left center;
+  animation: duoRightFold 6.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.duo-hinge {
+  position: absolute;
+  left: 50%;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  transform: translateX(-50%);
+  z-index: 8;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.32),
+    rgba(255, 255, 255, 0.06),
+    rgba(255, 255, 255, 0.28)
+  );
+  animation: duoHingeGlow 6.4s ease-in-out infinite;
+}
+.duo-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--background);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 8px 8px;
+  gap: 6px;
+  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+}
+.duo-left .duo-screen {
+  border-radius: 11px 1px 1px 11px;
+  align-items: center;
+  justify-content: center;
+}
+.duo-right .duo-screen {
+  border-radius: 1px 11px 11px 1px;
+  justify-content: center;
+}
+.duo-island {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 24px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+}
+.duo-mini-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+.duo-mini-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 11px;
+  font-weight: 700;
+}
+.duo-mini-title {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--foreground);
+  letter-spacing: -0.01em;
+  max-width: 82px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.duo-mini-pill {
+  height: 11px;
+  width: 44px;
+  border-radius: 999px;
+  background: var(--primary);
+  opacity: 0.9;
+}
+.duo-mini-card {
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.duo-mini-line {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground) 22%, transparent);
+  width: 100%;
+}
+.duo-mini-line.short {
+  width: 62%;
+  background: color-mix(in oklab, var(--primary) 60%, transparent);
+}
+.duo-mini-row {
+  display: flex;
+  gap: 4px;
+  margin-top: 2px;
+}
+.duo-mini-chip {
+  flex: 1;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+}
+.duo-posture-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+.duo-posture-tag .live-p {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--primary);
+}
+
+@keyframes duoBody {
+  0%,
+  16% {
+    transform: translateX(-46px) rotateX(8deg) rotateY(-12deg) scale(0.94);
+  }
+  34%,
+  74% {
+    transform: translateX(0) rotateX(4deg) rotateY(0deg) scale(1);
+  }
+  90%,
+  100% {
+    transform: translateX(-46px) rotateX(8deg) rotateY(-12deg) scale(0.94);
+  }
+}
+@keyframes duoLeftFold {
+  0%,
+  100% {
+    transform: rotateY(0deg);
+  }
+}
+@keyframes duoRightFold {
+  0%,
+  16% {
+    transform: rotateY(-168deg);
+    filter: brightness(0.45);
+  }
+  34%,
+  74% {
+    transform: rotateY(-12deg);
+    filter: brightness(1);
+  }
+  90%,
+  100% {
+    transform: rotateY(-168deg);
+    filter: brightness(0.45);
+  }
+}
+@keyframes duoHingeGlow {
+  0%,
+  16% {
+    opacity: 0.25;
+  }
+  34%,
+  74% {
+    opacity: 1;
+  }
+  90%,
+  100% {
+    opacity: 0.25;
+  }
+}
+@keyframes mobileTapRipple {
+  0% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.6);
+    opacity: 0;
+  }
+}
+.mobile-tap-ripple {
+  animation: mobileTapRipple 450ms ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .duo-device,
+  .duo-left,
+  .duo-right,
+  .duo-hinge {
+    animation: none !important;
+  }
+  .duo-right {
+    transform: rotateY(-10deg);
+  }
+}

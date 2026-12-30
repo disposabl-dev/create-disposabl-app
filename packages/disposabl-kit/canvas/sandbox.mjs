@@ -390,7 +390,10 @@ export function createSandboxManager(callbacks = {}) {
 
   let tunnel = null;
   let connectGen = 0;
+  let balanceGen = 0;
+  let inFlightBalance = null;
   let loginController = null;
+  let balanceCache = null;
 
   const closeTunnel = () => {
     const t = tunnel;
@@ -401,24 +404,114 @@ export function createSandboxManager(callbacks = {}) {
     lc?.abort();
   };
 
-  const getStatus = () => ({
-    localSandbox: state.localSandbox,
-    signedIn: state.localSandbox ? true : checkHasSession(),
-    connected: state.connected,
-    connecting: state.connecting,
-    sandboxRunning: state.sandboxRunning,
-    mobileUnlocked: state.localSandbox || state.connected,
-    disconnectedReason: state.disconnectedReason,
-    error: state.error,
-    canvasUrl: state.canvasUrl,
-    tunnelPort: state.tunnelPort,
-    billingUrl: state.billingUrl,
-  });
+  const getStatus = () => {
+    const signedIn = state.localSandbox ? true : checkHasSession();
+    const credits = state.localSandbox ? null : signedIn ? (balanceCache?.credits ?? null) : null;
+    const hasCredits = state.localSandbox ? true : credits === null ? null : credits > 0;
+    const plan = state.localSandbox ? null : signedIn ? (balanceCache?.plan ?? null) : null;
+    const balanceChecked = state.localSandbox ? true : Boolean(signedIn && balanceCache);
+    const balanceError = state.localSandbox
+      ? null
+      : signedIn
+        ? (balanceCache?.error ?? null)
+        : null;
+    const effectiveReason =
+      !state.localSandbox && !state.connected && state.disconnectedReason
+        ? credits !== null && credits <= 0
+          ? "credits"
+          : state.disconnectedReason
+        : state.disconnectedReason;
+    return {
+      localSandbox: state.localSandbox,
+      signedIn,
+      connected: state.connected,
+      connecting: state.connecting,
+      sandboxRunning: state.sandboxRunning,
+      mobileUnlocked: state.localSandbox || state.connected,
+      disconnectedReason: effectiveReason,
+      error: state.error,
+      canvasUrl: state.canvasUrl,
+      tunnelPort: state.tunnelPort,
+      billingUrl: state.billingUrl,
+      origin: getDisposablOrigins().origin.replace(/^https?:\/\//, ""),
+      credits,
+      hasCredits,
+      plan,
+      balanceChecked,
+      balanceError,
+    };
+  };
+
+  const checkBalance = async ({ force = false } = {}) => {
+    if (localSandbox) return getStatus();
+    if (!checkHasSession()) {
+      balanceGen += 1;
+      balanceCache = null;
+      return getStatus();
+    }
+    if (!force && balanceCache && Date.now() - balanceCache.checkedAt < 15_000) {
+      return getStatus();
+    }
+    if (!force && inFlightBalance) {
+      return inFlightBalance;
+    }
+    const myBalGen = ++balanceGen;
+    const reqPromise = (async () => {
+      try {
+        const res = await apiCall("/api/payments/balance", {}, 20_000);
+        if (myBalGen !== balanceGen) return getStatus();
+        const rawCredits =
+          typeof res?.credits === "number" && Number.isFinite(res.credits)
+            ? res.credits
+            : typeof res?.balance === "number" && Number.isFinite(res.balance)
+              ? res.balance
+              : null;
+        if (rawCredits !== null) {
+          balanceCache = {
+            credits: rawCredits,
+            plan: typeof res?.plan === "string" ? res.plan : null,
+            checkedAt: Date.now(),
+            error: null,
+          };
+          if (rawCredits > 0) {
+            if (state.error && /credit/i.test(state.error)) {
+              state = { ...state, error: null };
+            }
+            if (state.disconnectedReason === "credits") {
+              state = { ...state, disconnectedReason: null };
+            }
+          }
+        }
+      } catch (err) {
+        if (myBalGen !== balanceGen) return getStatus();
+        if (err?.code === "OUT_OF_CREDITS") {
+          balanceCache = {
+            credits: 0,
+            plan: balanceCache?.plan ?? null,
+            checkedAt: Date.now(),
+            error: null,
+          };
+        } else {
+          balanceCache = {
+            credits: balanceCache?.credits ?? null,
+            plan: balanceCache?.plan ?? null,
+            checkedAt: Date.now(),
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      } finally {
+        if (inFlightBalance === reqPromise) inFlightBalance = null;
+      }
+      return getStatus();
+    })();
+    inFlightBalance = reqPromise;
+    return reqPromise;
+  };
 
   const getBrowserUrl = () => (state.connected ? state.browserUrl : null);
 
   const markDisconnected = (reason = "stopped", message = null) => {
-    connectGen += 1;
+    const myGen = ++connectGen;
     closeTunnel();
     const wasConnected = state.connected;
     state = {
@@ -438,6 +531,20 @@ export function createSandboxManager(callbacks = {}) {
       tunnelPort: null,
     };
     if (wasConnected) callbacks.onDisconnect?.(reason);
+    if (!localSandbox && reason && reason !== "credits" && checkHasSession()) {
+      void checkBalance({ force: true })
+        .then((st) => {
+          if (connectGen !== myGen || state.connected) return;
+          if (typeof st?.credits === "number" && st.credits <= 0) {
+            state = {
+              ...state,
+              disconnectedReason: "credits",
+              error: "Out of Disposabl credits. Add credits in Billing, then click Reconnect.",
+            };
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const attachToRemote = async (info, localDevPort, myGen) => {
@@ -525,11 +632,15 @@ export function createSandboxManager(callbacks = {}) {
   const checkRunning = async ({ localDevPort = null } = {}) => {
     if (localSandbox) return getStatus();
     if (!checkHasSession()) {
+      balanceCache = null;
       state = { ...state, signedIn: false, sandboxRunning: false };
       return getStatus();
     }
     try {
-      const info = await apiCall("/api/canvas/status", {}, 10_000);
+      const [info] = await Promise.all([
+        apiCall("/api/canvas/status", {}, 10_000),
+        checkBalance().catch(() => null),
+      ]);
       const isRunning = Boolean(info?.running);
       state = { ...state, signedIn: true, sandboxRunning: isRunning };
       if (isRunning && localDevPort && !state.connected) {
@@ -594,7 +705,10 @@ export function createSandboxManager(callbacks = {}) {
         }
         if (connectGen !== myGen) throw new Error("Connection cancelled.");
       }
-      const status = await apiCall("/api/canvas/status", {}, 12_000).catch(() => null);
+      const [status] = await Promise.all([
+        apiCall("/api/canvas/status", {}, 12_000).catch(() => null),
+        checkBalance({ force: true }).catch(() => null),
+      ]);
       if (connectGen !== myGen) throw new Error("Connection cancelled.");
       const hasAttachCreds = Boolean(
         status?.running &&
@@ -674,7 +788,7 @@ export function createSandboxManager(callbacks = {}) {
     return Buffer.from(b64, "base64");
   };
 
-  const captureRemoteFrame = async ({ slotId, theme, posture, appName }) => {
+  const captureRemoteFrameWithDiagnostics = async ({ slotId, theme, posture, appName }) => {
     await remotePost(
       "/api/load",
       { target: String(state.tunnelPort), slots: [slotId], appName },
@@ -684,22 +798,81 @@ export function createSandboxManager(callbacks = {}) {
       await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
     }
     await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
-    const cap = await remotePost(
-      "/api/capture",
-      { slots: [slotId], fresh: true, includeData: true },
-      45_000,
-    );
-    return extractCapturedFrame(cap, slotId);
+    const [cap, errRes] = await Promise.all([
+      remotePost("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
+      remotePost("/api/sim", { id: slotId, args: ["get", "errors", "5"] }, 12_000, {
+        allowSoftFailure: true,
+      }).catch(() => null),
+    ]);
+    return {
+      png: extractCapturedFrame(cap, slotId),
+      errors: typeof errRes?.output === "string" ? errRes.output.trim() : "",
+    };
   };
 
-  const interactRemote = async ({ slotId, theme, posture, appName, steps = [] }) => {
+  const captureRemoteFrame = async (opts) => {
+    const { png } = await captureRemoteFrameWithDiagnostics(opts);
+    return png;
+  };
+
+  const remoteGet = async (path, timeoutMs = 8_000) => {
+    if (!state.connected || !state.hostOrigin) return null;
+    const headers = {};
+    if (state.authMode === "cubicle_token" && state.token) {
+      headers["X-Cubicle-Preview-Token"] = state.token;
+    } else if (state.cookie) {
+      headers.Cookie = state.cookie;
+    } else if (state.token) {
+      headers.Authorization = `Bearer ${state.token}`;
+    }
+    const url = `${state.hostOrigin}${path}${state.authMode === "boat_cookie" ? state.query : ""}`;
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return null;
+      return await res.json().catch(() => null);
+    } catch {
+      return null;
+    }
+  };
+
+  const interactRemote = async ({
+    slotId,
+    theme,
+    posture,
+    appName,
+    steps = [],
+    preserveSession = false,
+  }) => {
     const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-    await remotePost(
-      "/api/load",
-      { target: String(state.tunnelPort), slots: [slotId], appName },
-      60_000,
-    );
-    if (posture) {
+    let alreadyLoaded = false;
+    let slotPosture = null;
+    if (preserveSession) {
+      const health = await remoteGet("/health", 6_000);
+      const item = Array.isArray(health?.items)
+        ? health.items.find((it) => it?.id === slotId)
+        : null;
+      if (
+        item &&
+        item.status === "ready" &&
+        item.simId &&
+        String(item.appTarget || "") === String(state.tunnelPort)
+      ) {
+        alreadyLoaded = true;
+        slotPosture = item.posture ?? null;
+      }
+    }
+    if (!alreadyLoaded) {
+      await remotePost(
+        "/api/load",
+        { target: String(state.tunnelPort), slots: [slotId], appName },
+        60_000,
+      );
+    }
+    if (posture && (!alreadyLoaded || slotPosture !== posture)) {
       await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
     }
     if (theme) {
@@ -747,11 +920,13 @@ export function createSandboxManager(callbacks = {}) {
     isLocalSandbox: () => localSandbox,
     getStatus,
     getBrowserUrl,
+    checkBalance,
     checkRunning,
     connect,
     disconnect,
     markDisconnected,
     captureRemoteFrame,
+    captureRemoteFrameWithDiagnostics,
     interactRemote,
   };
 }

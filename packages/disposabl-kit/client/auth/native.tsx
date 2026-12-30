@@ -23,11 +23,39 @@ function tokenStorage(): TokenStorage {
   const memory = new InMemoryStorage();
   if (!isMobilePlatform && One.platform !== "macos") return memory;
   const opts = { keychainAccessible: "whenUnlockedThisDeviceOnly" } as const;
+  const secureStore = One.SecureStore as typeof One.SecureStore & {
+    getItemSync?: (key: string, options?: typeof opts) => string | null;
+    setItemSync?: (key: string, value: string, options?: typeof opts) => void;
+    deleteItemSync?: (key: string, options?: typeof opts) => void;
+  };
   let secureOk = true;
-  const wrap = async <T,>(secure: () => Promise<T>, fallback: () => Promise<T> | T): Promise<T> => {
+  const run = async <T,>(
+    syncFn: (() => T) | null,
+    asyncFn: () => Promise<T>,
+    fallback: () => Promise<T> | T,
+  ): Promise<T> => {
     if (!secureOk) return fallback();
+    if (syncFn) {
+      try {
+        return syncFn();
+      } catch {
+        /* fall through to async + memory fallback */
+      }
+    }
     try {
-      return await secure();
+      return await new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("SecureStore timed out")), 1500);
+        Promise.resolve(asyncFn()).then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        );
+      });
     } catch {
       secureOk = false;
       return fallback();
@@ -35,17 +63,30 @@ function tokenStorage(): TokenStorage {
   };
   return {
     getItem: (k) =>
-      wrap(
+      run(
+        typeof secureStore.getItemSync === "function"
+          ? () => secureStore.getItemSync!(k, opts)
+          : null,
         () => One.SecureStore.getItem(k, opts),
         () => memory.getItem(k),
       ),
     setItem: (k, v) =>
-      wrap(
+      run(
+        typeof secureStore.setItemSync === "function"
+          ? () => {
+              secureStore.setItemSync!(k, v, opts);
+            }
+          : null,
         () => One.SecureStore.setItem(k, v, opts),
         () => memory.setItem(k, v),
       ),
     removeItem: (k) =>
-      wrap(
+      run(
+        typeof secureStore.deleteItemSync === "function"
+          ? () => {
+              secureStore.deleteItemSync!(k, opts);
+            }
+          : null,
         () => One.SecureStore.deleteItem(k, opts),
         () => memory.removeItem(k),
       ),

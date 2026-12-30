@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync, watch } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, watch } from "node:fs";
 import http from "node:http";
-import { dirname, join } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildLiveSnapshot,
@@ -14,7 +14,7 @@ import {
   runCanvasInteract,
   runCanvasSync,
 } from "./capture.mjs";
-import { findAppDir, normalizeRoutePath, TARGET_SPECS } from "./planner.mjs";
+import { findAppDir, normalizeRoutePath, readDisposablConfig, TARGET_SPECS } from "./planner.mjs";
 import { createSandboxManager } from "./sandbox.mjs";
 import {
   addComment,
@@ -167,6 +167,52 @@ function tokenMatches(provided, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+const ICON_CONTENT_TYPES = {
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".ico": "image/x-icon",
+};
+
+function resolveAppIconFile(worktreeRoot, appDir, theme) {
+  const { config, configPath } = readDisposablConfig(worktreeRoot, appDir);
+  const candidates =
+    theme === "dark" ? [config?.iconDark, config?.icon] : [config?.icon, config?.iconDark];
+  const bases = [appDir, ...(configPath ? [dirname(configPath)] : []), worktreeRoot].filter(
+    Boolean,
+  );
+  let realRoot;
+  try {
+    realRoot = realpathSync(worktreeRoot);
+  } catch {
+    realRoot = resolve(worktreeRoot);
+  }
+  for (const raw of candidates) {
+    if (typeof raw !== "string" || !raw.trim() || /^https?:\/\//i.test(raw)) continue;
+    const ext = extname(raw.trim()).toLowerCase();
+    const contentType = ICON_CONTENT_TYPES[ext];
+    if (!contentType) continue;
+    for (const base of bases) {
+      const candidate = resolve(base, raw.trim());
+      if (!existsSync(candidate)) continue;
+      let realCandidate;
+      try {
+        realCandidate = realpathSync(candidate);
+        if (!statSync(realCandidate).isFile()) continue;
+      } catch {
+        continue;
+      }
+      const rel = relative(realRoot, realCandidate);
+      if (rel && !rel.startsWith("..") && !rel.startsWith("/") && !/^[a-zA-Z]:/.test(rel)) {
+        return { filePath: realCandidate, contentType };
+      }
+    }
+  }
+  return null;
+}
+
 function validateRequest(req, url, { isLoopbackBind, authToken, cookieName }) {
   const host = String(req.headers.host || "").trim();
   const hostName = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];
@@ -198,7 +244,8 @@ function validateRequest(req, url, { isLoopbackBind, authToken, cookieName }) {
     const authHdr = String(req.headers.authorization || "");
     const bearer = authHdr.toLowerCase().startsWith("bearer ") ? authHdr.slice(7).trim() : "";
     const allowCookie =
-      method === "GET" && (p.startsWith("/api/objects/") || (!isLoopbackBind && p === "/"));
+      method === "GET" &&
+      (p.startsWith("/api/objects/") || p === "/api/app-icon" || (!isLoopbackBind && p === "/"));
     const cookieTok = allowCookie ? parseCookieValue(req.headers.cookie, cookieName) : "";
     const queryTok =
       !isLoopbackBind && p === "/" && method === "GET" ? url.searchParams.get("token") || "" : "";
@@ -366,18 +413,53 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     return promise;
   };
 
-  const prewarmAllMobile = (theme = activeTheme) => {
+  const prewarmAllMobile = (
+    theme = activeTheme,
+    preferredTarget = null,
+    preferredOrientation = null,
+  ) => {
     if (closed || !sandboxManager.getStatus().mobileUnlocked) return;
     const snap = currentSnapshot();
     const nativeTargets = snap.targets
       .filter((t) => t.engine === "peach" && !t.locked)
       .map((t) => t.id);
     if (!nativeTargets.length) return;
-    void triggerSync({
-      targets: nativeTargets,
-      themes: [theme],
-      sessionId: DEFAULT_SESSION_ID,
-    }).catch(() => {});
+    const ordered =
+      preferredTarget && nativeTargets.includes(preferredTarget)
+        ? [preferredTarget, ...nativeTargets.filter((id) => id !== preferredTarget)]
+        : nativeTargets;
+    // Capture the first orientation of the preferred target immediately so the clicked
+    // platform renders without waiting behind all other mobile slots, then prewarm the rest.
+    const primary = ordered[0];
+    const primarySpec = TARGET_SPECS[primary];
+    const firstOrient =
+      preferredOrientation && primarySpec?.orientations.includes(preferredOrientation)
+        ? preferredOrientation
+        : primarySpec?.orientations[0];
+    if (primary && firstOrient) {
+      void triggerSync({
+        targets: [primary],
+        themes: [theme],
+        orientations: [firstOrient],
+        sessionId: DEFAULT_SESSION_ID,
+      }).catch(() => {});
+    }
+    const remainingOrients = (primarySpec?.orientations || []).filter((o) => o !== firstOrient);
+    if (primary && remainingOrients.length > 0) {
+      void triggerSync({
+        targets: [primary],
+        themes: [theme],
+        orientations: remainingOrients,
+        sessionId: DEFAULT_SESSION_ID,
+      }).catch(() => {});
+    }
+    for (const id of ordered.slice(1)) {
+      void triggerSync({
+        targets: [id],
+        themes: [theme],
+        sessionId: DEFAULT_SESSION_ID,
+      }).catch(() => {});
+    }
   };
 
   const ensureDevPort = async () => {
@@ -478,16 +560,36 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/state" && method === "GET") {
         const snapshot = currentSnapshot();
+        const sandbox = sandboxManager.getStatus();
+        if (!sandbox.localSandbox && sandbox.signedIn) {
+          // Non-blocking periodic balance refresh (rate-limited by sandboxManager's 15s cache)
+          void sandboxManager.checkBalance().catch(() => {});
+        }
         return sendJson(res, 200, {
           snapshot,
           comments: readComments(paths),
-          sandbox: sandboxManager.getStatus(),
+          sandbox,
           view: viewState,
           viewEvents: viewLog,
           devUrl: getDevUrl(),
           syncing,
           syncError,
         });
+      }
+
+      if (p === "/api/app-icon" && method === "GET") {
+        const iconTheme = url.searchParams.get("theme") === "light" ? "light" : "dark";
+        const found = resolveAppIconFile(paths.worktreeRoot, appDir, iconTheme);
+        if (!found) return sendJson(res, 404, { error: "App icon not configured" });
+        const buf = readFileSync(found.filePath);
+        res.writeHead(200, {
+          "Content-Type": found.contentType,
+          "Content-Length": buf.byteLength,
+          "Cache-Control": "private, max-age=300",
+          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+          ...SECURITY_HEADERS,
+        });
+        return res.end(buf);
       }
 
       if (p.startsWith("/api/objects/") && method === "GET") {
@@ -645,6 +747,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             orientation: body.orientation,
             sessionId: body.sessionId,
             steps: body.steps,
+            preserveSession: Boolean(body.preserveSession),
             connectSandbox: Boolean(body.connectSandbox),
             devPort: opts.devPort,
             devUrl: opts.devUrl,
@@ -667,13 +770,28 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }
 
       if (p === "/api/sandbox/status" && method === "GET") {
-        if (url.searchParams.get("check") === "1" && !sandboxManager.getStatus().connected) {
+        const wantRefresh = url.searchParams.get("refresh") === "1";
+        const wantCheck = url.searchParams.get("check") === "1";
+        const preferredTarget = url.searchParams.get("target") || null;
+        const preferredOrientation = url.searchParams.get("orientation") || null;
+        const reqTheme = url.searchParams.get("theme");
+        if (reqTheme === "light" || reqTheme === "dark") activeTheme = reqTheme;
+        if (wantCheck && !sandboxManager.getStatus().connected) {
           const localDevPort =
             opts.devPort || warmRuntime.getDevPort() || (await ensureDevPort().catch(() => null));
           const st = await sandboxManager.checkRunning({ localDevPort });
+          if (wantRefresh) await sandboxManager.checkBalance({ force: true });
           if (st.connected) holdSandboxLease();
-          if (st.mobileUnlocked) prewarmAllMobile(activeTheme);
-          return sendJson(res, 200, { sandbox: st });
+          if (st.mobileUnlocked) {
+            prewarmAllMobile(activeTheme, preferredTarget, preferredOrientation);
+          }
+          return sendJson(res, 200, { sandbox: sandboxManager.getStatus() });
+        }
+        if (
+          wantRefresh ||
+          (!sandboxManager.isLocalSandbox() && sandboxManager.getStatus().signedIn)
+        ) {
+          await sandboxManager.checkBalance({ force: wantRefresh });
         }
         return sendJson(res, 200, { sandbox: sandboxManager.getStatus() });
       }
@@ -681,6 +799,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       if (p === "/api/sandbox/connect" && method === "POST") {
         const body = await readJsonBody(req);
         if (body.theme === "light" || body.theme === "dark") activeTheme = body.theme;
+        const preferredTarget = typeof body.target === "string" ? body.target : null;
+        const preferredOrientation = typeof body.orientation === "string" ? body.orientation : null;
         try {
           const localDevPort = await ensureDevPort();
           const sandbox = await sandboxManager.connect({
@@ -688,7 +808,9 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             allowLogin: body.allowLogin !== false,
           });
           if (sandbox.connected) holdSandboxLease();
-          if (sandbox.mobileUnlocked) prewarmAllMobile(activeTheme);
+          if (sandbox.mobileUnlocked) {
+            prewarmAllMobile(activeTheme, preferredTarget, preferredOrientation);
+          }
           return sendJson(res, 200, { ok: true, sandbox });
         } catch (err) {
           releaseSandboxLease();
