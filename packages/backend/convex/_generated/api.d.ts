@@ -16,9 +16,9 @@ import type * as functions from "../functions.js";
 import type * as http from "../http.js";
 import type * as machines from "../machines.js";
 import type * as notifications from "../notifications.js";
-import type * as pushWorker from "../pushWorker.js";
 import type * as payments from "../payments.js";
 import type * as platformKeys from "../platformKeys.js";
+import type * as pushWorker from "../pushWorker.js";
 import type * as users from "../users.js";
 import type * as viewer from "../viewer.js";
 
@@ -37,9 +37,9 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   machines: typeof machines;
   notifications: typeof notifications;
-  pushWorker: typeof pushWorker;
   payments: typeof payments;
   platformKeys: typeof platformKeys;
+  pushWorker: typeof pushWorker;
   users: typeof users;
   viewer: typeof viewer;
 }>;

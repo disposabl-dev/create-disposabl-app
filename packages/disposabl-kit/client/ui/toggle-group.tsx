@@ -1,7 +1,7 @@
 import { Toggle as OneToggle, ToggleGroup as OneToggleGroup } from "one/ui";
 import { createContext, useContext, type ComponentProps } from "react";
 import { toggleVariants, type ToggleSize, type ToggleVariant } from "./toggle";
-import { partClassName } from "./utils";
+import { canvasTriggerProps, partClassName } from "./utils";
 
 const IS_IOS = process.env.ONE_PLATFORM === "ios";
 const ToggleGroupContext = createContext<{ variant: ToggleVariant; size: ToggleSize }>({
@@ -45,9 +45,11 @@ export type ToggleGroupItemProps = Omit<ComponentProps<typeof OneToggle>, "size"
 
 export function ToggleGroupItem({ variant, size, className, ...props }: ToggleGroupItemProps) {
   const ctx = useContext(ToggleGroupContext);
-  if (IS_IOS) return <OneToggle className={className} {...props} />;
+  const canvasProps = canvasTriggerProps("tab");
+  if (IS_IOS) return <OneToggle {...canvasProps} className={className} {...props} />;
   return (
     <OneToggle
+      {...canvasProps}
       className={partClassName(
         toggleVariants({
           variant: variant ?? ctx.variant,

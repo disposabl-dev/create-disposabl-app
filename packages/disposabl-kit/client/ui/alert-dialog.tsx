@@ -2,6 +2,7 @@ import { AlertDialog as OneAlertDialog } from "one/ui";
 import { Children, isValidElement, type ComponentProps, type ReactNode } from "react";
 import { Button, buttonVariants } from "./button";
 import {
+  canvasTriggerProps,
   cn,
   OVERLAY_BACKDROP,
   OVERLAY_DESC,
@@ -12,7 +13,9 @@ import {
 
 const IS_NATIVE_ALERT =
   process.env.ONE_PLATFORM === "ios" || process.env.ONE_PLATFORM === "android";
-export const AlertDialogTrigger = OneAlertDialog.Trigger;
+export function AlertDialogTrigger(props: ComponentProps<typeof OneAlertDialog.Trigger>) {
+  return <OneAlertDialog.Trigger {...canvasTriggerProps("dialog")} {...props} />;
+}
 
 type NativeAlertAction = {
   key: string;

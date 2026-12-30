@@ -1,9 +1,11 @@
 import { Menu as OneMenu } from "one/ui";
 import type { ComponentProps } from "react";
-import { partClassName } from "./utils";
+import { canvasTriggerProps, partClassName } from "./utils";
 
 export const DropdownMenu = OneMenu.Root;
-export const DropdownMenuTrigger = OneMenu.Trigger;
+export function DropdownMenuTrigger(props: ComponentProps<typeof OneMenu.Trigger>) {
+  return <OneMenu.Trigger {...canvasTriggerProps("menu")} {...props} />;
+}
 export const DropdownMenuGroup = OneMenu.Group;
 export const DropdownMenuRadioGroup = OneMenu.RadioGroup;
 export const DropdownMenuSub = OneMenu.SubmenuRoot;

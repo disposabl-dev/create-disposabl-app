@@ -2,6 +2,7 @@ import { Dialog as OneDialog } from "one/ui";
 import type { ComponentProps } from "react";
 import { OverlayCloseButton } from "./_shared";
 import {
+  canvasTriggerProps,
   cn,
   OVERLAY_BACKDROP,
   OVERLAY_DESC,
@@ -11,7 +12,9 @@ import {
 } from "./utils";
 
 export const Dialog = OneDialog.Root;
-export const DialogTrigger = OneDialog.Trigger;
+export function DialogTrigger(props: ComponentProps<typeof OneDialog.Trigger>) {
+  return <OneDialog.Trigger {...canvasTriggerProps("dialog")} {...props} />;
+}
 export const DialogViewport = OneDialog.Viewport;
 export const DialogBackdrop = OneDialog.Backdrop;
 export const DialogClose = OneDialog.Close;

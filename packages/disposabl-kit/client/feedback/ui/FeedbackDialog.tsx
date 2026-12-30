@@ -2,21 +2,18 @@ import { useFeedbackForm, type FeedbackApi } from "../index";
 import {
   Badge,
   Button,
+  canvasTriggerProps,
+  cn,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
   Textarea,
-  ToggleGroup,
-  ToggleGroupItem,
 } from "../../ui";
 import { AlertBanner } from "../../ui/_shared";
 
-const TYPE_ITEM =
-  process.env.ONE_PLATFORM === "ios"
-    ? "flex-1"
-    : "flex-1 data-[pressed]:bg-card data-[pressed]:text-foreground data-[pressed]:shadow-xs";
+const SEGMENT_BTN = "flex-1 min-h-9 rounded-md border-0 px-3 text-xs font-medium shadow-none";
 
 export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () => void }) {
   const feedback = useFeedbackForm(api);
@@ -46,21 +43,40 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
 
   return (
     <div className="flex flex-col gap-4">
-      <ToggleGroup
-        value={[feedback.kind]}
-        onValueChange={(next) => {
-          if (next[0] === "bug" || next[0] === "feedback") feedback.setKind(next[0]);
-        }}
-        className="w-full"
+      <div
+        role="tablist"
         aria-label="Report type"
+        className="flex w-full items-center gap-1 rounded-lg bg-muted p-1"
       >
-        <ToggleGroupItem value="bug" size="sm" className={TYPE_ITEM}>
-          Bug
-        </ToggleGroupItem>
-        <ToggleGroupItem value="feedback" size="sm" className={TYPE_ITEM}>
-          Feedback
-        </ToggleGroupItem>
-      </ToggleGroup>
+        {(
+          [
+            ["bug", "Bug"],
+            ["feedback", "Feedback"],
+          ] as const
+        ).map(([value, label]) => {
+          const active = feedback.kind === value;
+          return (
+            <Button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              variant="ghost"
+              size="sm"
+              {...canvasTriggerProps("tab")}
+              onClick={() => feedback.setKind(value)}
+              className={cn(
+                SEGMENT_BTN,
+                active
+                  ? "bg-card text-foreground shadow-xs hover:bg-card"
+                  : "bg-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {label}
+            </Button>
+          );
+        })}
+      </div>
       <Textarea
         rows={5}
         maxLength={feedback.maxLength}

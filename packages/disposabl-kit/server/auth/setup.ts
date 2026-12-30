@@ -145,6 +145,108 @@ function makeAccountQuery<V extends GenericValidator>(
   });
 }
 
+const CANVAS_EMAIL_DOMAIN = "canvas.disposabl.local";
+const CANVAS_SESSION_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const CANVAS_SESSION_TTL_SECONDS = 24 * 60 * 60;
+
+export function isNonProdCanvasSite(siteUrl: string): boolean {
+  try {
+    const u = new URL(siteUrl);
+    const host = u.hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.endsWith(".convex.site")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function buildSyntheticCanvasEmail(sessionKey: string): string {
+  const cleaned = sessionKey.trim().toLowerCase();
+  if (!CANVAS_SESSION_KEY_RE.test(cleaned)) {
+    throw new ConvexError("Invalid canvas session key.");
+  }
+  return `canvas-${cleaned}@${CANVAS_EMAIL_DOMAIN}`;
+}
+
+function createMintCanvasSession(components: SharedComponents, env: AuthEnv, enabled: boolean) {
+  return internalMutationGeneric({
+    args: {
+      sessionKey: v.string(),
+      role: v.optional(v.string()),
+      existingUserId: v.optional(v.id("users")),
+    },
+    returns: v.object({
+      userId: v.id("users"),
+      email: v.string(),
+      label: v.string(),
+      accessToken: v.string(),
+      refreshToken: v.string(),
+      refreshTokenExpiresAt: v.number(),
+    }),
+    handler: async (ctx, { sessionKey, role, existingUserId }) => {
+      if (!enabled) {
+        throw new ConvexError("Authentication is disabled for this app.");
+      }
+      if (process.env.DISPOSABL_ENV === "production") {
+        throw new ConvexError("Canvas session minting is disabled in production.");
+      }
+      if (!isNonProdCanvasSite(env.CONVEX_SITE_URL)) {
+        throw new ConvexError(
+          "Canvas session minting is only allowed on localhost or dev .convex.site deployments.",
+        );
+      }
+      const syntheticEmail = buildSyntheticCanvasEmail(sessionKey);
+      let userId: GenericId<"users"> | null = null;
+
+      if (existingUserId) {
+        const existing = (await ctx.db.get("users", existingUserId)) as UserRecord | null;
+        if (existing && existing.verifiedEmail === syntheticEmail) {
+          userId = existingUserId;
+        }
+      }
+      if (!userId) {
+        const found = await ctx.db
+          .query("users")
+          .withIndex("by_verifiedEmail", (q: any) => q.eq("verifiedEmail", syntheticEmail))
+          .first();
+        if (found) userId = found._id as GenericId<"users">;
+      }
+      if (!userId) {
+        userId = await ctx.db.insert("users", {
+          provider: "google",
+          verifiedEmail: syntheticEmail,
+        });
+      }
+
+      const tokens = await ctx.runMutation(components.auth.public._internal_dangerous_signIn, {
+        claims: {
+          method: "canvas",
+          profile: { email: syntheticEmail, role: role ?? "default" },
+        },
+        componentPath: "canvas",
+        userId,
+        accessTokenTtlSeconds: 1800,
+        refreshInactivityTimeoutSeconds: CANVAS_SESSION_TTL_SECONDS,
+        sessionMaxLifetimeSeconds: CANVAS_SESSION_TTL_SECONDS,
+      });
+
+      return {
+        userId,
+        email: syntheticEmail,
+        label: syntheticEmail,
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        refreshTokenExpiresAt: tokens.refreshTokenExpiresAt,
+      };
+    },
+  });
+}
+
 function buildSharedAuth(
   components: SharedComponents,
   callbacks: UserCallbacks,
@@ -185,6 +287,7 @@ function buildSharedAuth(
       isAuthenticated: enabled
         ? auth.isAuthenticated
         : queryGeneric({ args: {}, returns: v.boolean(), handler: async () => false }),
+      mintCanvasSession: createMintCanvasSession(components, env, enabled),
       ...googleAuth,
       ...appleAuth,
     },

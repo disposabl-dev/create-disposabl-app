@@ -9,9 +9,9 @@ import { desktopRequest } from "./machines";
 export { createUser } from "@disposabl/kit/server/auth/setup";
 export const onSignIn = checkProvider(env, { enabled: authenticationEnabled });
 export const {
-  providers, account, signOut, refreshSession, isAuthenticated, signUpWithUsernamePassword,
-  signInWithUsernamePassword, changePassword, startSignInWithGoogle, completeSignInWithGoogle,
-  startSignInWithApple, completeSignInWithApple,
+  providers, account, signOut, refreshSession, isAuthenticated, mintCanvasSession,
+  signUpWithUsernamePassword, signInWithUsernamePassword, changePassword, startSignInWithGoogle,
+  completeSignInWithGoogle, startSignInWithApple, completeSignInWithApple,
 } = setupAuth(components, internal.auth, env, { enabled: authenticationEnabled });
 
 export const { startDesktop, desktopStatus, approveDesktop, takeDesktop } = desktopAuth(

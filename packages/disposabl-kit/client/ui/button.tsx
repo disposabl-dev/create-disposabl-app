@@ -48,6 +48,12 @@ export function Button({
   ...props
 }: ButtonProps) {
   return (
-    <OneButton className={partClassName(buttonVariants({ variant, size }), className)} {...props} />
+    <OneButton
+      {...(process.env.NODE_ENV !== "production" && variant === "destructive"
+        ? { "data-variant": "destructive" }
+        : undefined)}
+      className={partClassName(buttonVariants({ variant, size }), className)}
+      {...props}
+    />
   );
 }

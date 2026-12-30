@@ -9,7 +9,7 @@ import { NativeAuthDialog } from '@disposabl/kit/client/auth/ui'
 import { FeedbackDialog } from '@disposabl/kit/client/feedback/ui'
 import { buildNotificationsApi, NotificationControl } from '@disposabl/kit/client/notifications/ui'
 import { SettingsSheet } from '@disposabl/kit/client/settings'
-import { Button } from '@disposabl/kit/client/ui'
+import { Button, canvasTriggerProps } from '@disposabl/kit/client/ui'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { api } from '../../../packages/backend/convex/_generated/api'
 import { AppLogo } from '../components/AppLogo'
@@ -68,7 +68,12 @@ function NativeHome({ auth }: { auth?: ReturnType<typeof useNativeAuthState> & {
               </Button>
             )}
             {(isMobilePlatform || feedback) && (
-              <Button variant="outline" size="lg" onClick={openSettings}>
+              <Button
+                {...canvasTriggerProps(isMobilePlatform ? 'sheet' : 'dialog')}
+                variant="outline"
+                size="lg"
+                onClick={openSettings}
+              >
                 {isMobilePlatform ? 'Settings' : 'Feedback'}
               </Button>
             )}

@@ -10,6 +10,7 @@
     "format": "turbo run format",
     "dev": "bun --env-file=.env --env-file=.env.local turbo run dev",
     "dev:web": "bun --env-file=.env --env-file=.env.local turbo run dev --filter=app",
+    "canvas": "disposabl-kit canvas",
     "build": "bun --env-file=.env --env-file=.env.local turbo run build"
   },
   "devDependencies": {

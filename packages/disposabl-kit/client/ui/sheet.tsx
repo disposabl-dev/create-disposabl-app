@@ -2,6 +2,7 @@ import { Sheet as OneSheet } from "one/ui";
 import type { ComponentProps } from "react";
 import { OverlayCloseButton } from "./_shared";
 import {
+  canvasTriggerProps,
   cn,
   OVERLAY_BACKDROP,
   OVERLAY_DESC,
@@ -11,7 +12,9 @@ import {
 } from "./utils";
 
 export const Sheet = OneSheet.Root;
-export const SheetTrigger = OneSheet.Trigger;
+export function SheetTrigger(props: ComponentProps<typeof OneSheet.Trigger>) {
+  return <OneSheet.Trigger {...canvasTriggerProps("sheet")} {...props} />;
+}
 export const SheetClose = OneSheet.Close;
 
 export type SheetContentProps = ComponentProps<typeof OneSheet.Popup> & {

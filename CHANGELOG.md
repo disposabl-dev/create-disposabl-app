@@ -2,6 +2,18 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-30
+
+### Disposabl Canvas for live screen previews, flows, and element-linked comments
+Platforms: Web, iOS, Android, Mac
+
+Apps now launch an interactive Disposabl Canvas alongside local development so you and coding agents can inspect screens, interactive UI states, and user flows in one visual workspace.
+
+- Automatically discovers static and dynamic app routes, probes non-destructive dialogs, sheets, tabs, and menus, and refreshes screenshots automatically as files change.
+- Includes a Figma-style studio toolbar with platform, light and dark theme, orientation, full-height expand, signed-out and signed-in views, and a DevTools-style element inspector for pinning persistent, worktree-isolated review comments.
+- Connects local development to Disposabl cloud mobile sandboxes for live iPhone, iPhone Duo, and Android previews with automatic pre-warming, credit balance checks, and one-click session resume.
+- Improves mobile Settings and Feedback dialog layout and keyboard focus handling.
+
 ## 2026-12-28
 
 ### Automated link previews, search and AI discovery, and transparent light and dark logos

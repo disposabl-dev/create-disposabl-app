@@ -15,6 +15,14 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+export type CanvasTriggerKind = "dialog" | "sheet" | "tab" | "menu" | "collapsible";
+
+export function canvasTriggerProps(kind: CanvasTriggerKind): {
+  "data-canvas-trigger"?: CanvasTriggerKind;
+} {
+  return process.env.NODE_ENV !== "production" ? { "data-canvas-trigger": kind } : {};
+}
+
 export function partClassName<State>(
   base: string,
   className?: PartClassName<State>,

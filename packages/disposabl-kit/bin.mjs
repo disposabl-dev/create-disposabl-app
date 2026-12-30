@@ -27,7 +27,7 @@ const BUN_SCRIPTS = {
 
 if (!command || ["-h", "--help", "help"].includes(command)) {
   console.log(
-    `Usage: disposabl-kit <command> [args...]\n\nCommands:\n  ${[...Object.keys(BUN_SCRIPTS), "eslint-config", "macos-build"].sort().join("\n  ")}`,
+    `Usage: disposabl-kit <command> [args...]\n\nCommands:\n  ${[...Object.keys(BUN_SCRIPTS), "canvas", "eslint-config", "macos-build"].sort().join("\n  ")}`,
   );
   process.exit(0);
 }
@@ -37,11 +37,13 @@ if (command === "eslint-config") {
 }
 
 const target =
-  command === "macos-build"
-    ? [process.execPath, "macos/build.mjs"]
-    : BUN_SCRIPTS[command]
-      ? ["bun", BUN_SCRIPTS[command]]
-      : null;
+  command === "canvas"
+    ? [process.execPath, "canvas/index.mjs"]
+    : command === "macos-build"
+      ? [process.execPath, "macos/build.mjs"]
+      : BUN_SCRIPTS[command]
+        ? ["bun", BUN_SCRIPTS[command]]
+        : null;
 if (!target) {
   console.error(`Unknown disposabl-kit command "${command}". Run \`disposabl-kit --help\`.`);
   process.exit(1);
