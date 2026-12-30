@@ -633,14 +633,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       const extraHeaders = status === 413 ? { Connection: "close" } : {};
-      sendJson(
+      return sendJson(
         res,
         status,
         { error: err instanceof Error ? err.message : String(err) },
         extraHeaders,
       );
-      if (status === 413) req.destroy();
-      return;
     }
   });
 
