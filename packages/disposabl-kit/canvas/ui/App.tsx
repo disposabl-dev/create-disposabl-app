@@ -333,6 +333,7 @@ function CanvasApp() {
         let nextTool: "browse" | "comment" | null = null;
         let nextRoute: string | null = null;
         let nextLive: boolean | null = null;
+        let shouldExitLive = false;
         for (const ev of events) {
           lastViewSeqRef.current = Math.max(lastViewSeqRef.current, ev.seq);
           if (ev.target) {
@@ -352,15 +353,24 @@ function CanvasApp() {
             sessionChanged = true;
           }
           if (ev.tool) nextTool = ev.tool;
-          if (ev.route) nextRoute = ev.route;
-          if (ev.live !== undefined && ev.live !== null) nextLive = ev.live;
+          if (ev.route) {
+            // Keep each `live` action scoped to its own route update
+            nextRoute = ev.route;
+            nextLive = ev.live !== undefined && ev.live !== null ? ev.live : null;
+            if (ev.live === false) shouldExitLive = true;
+          } else if (ev.live === false) {
+            nextLive = false;
+            shouldExitLive = true;
+          } else if (ev.live === true && nextRoute) {
+            nextLive = true;
+          }
         }
         if (targetChanged) setTarget(nextTarget);
         if (themeChanged) setTheme(nextTheme);
         if (orientChanged) setOrientation(nextOrient);
         if (sessionChanged) setSessionId(nextSession);
         if (nextTool) setTool(nextTool);
-        if (nextLive === false) exitLiveCard();
+        if (shouldExitLive || nextLive === false) exitLiveCard();
         if (nextRoute) {
           pendingViewRef.current = {
             route: nextRoute,

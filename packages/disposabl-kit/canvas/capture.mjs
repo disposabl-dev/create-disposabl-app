@@ -1221,20 +1221,6 @@ export async function runCanvasSync(paths, opts = {}) {
             );
         }
 
-        if (wantRemoteMobileAttach && sandboxManager && nativeJobs.length > 0 && dev?.port) {
-          try {
-            const st = opts.connectSandbox
-              ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
-              : await sandboxManager.checkRunning({ localDevPort: dev.port });
-            remoteConnected = Boolean(st?.connected);
-            mobileUnlocked = localSandbox || remoteConnected;
-          } catch (err) {
-            warnings.push(
-              `Mobile sandbox attach failed: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-        }
-
         const webGroups = new Map();
         for (const j of webJobs) {
           const k = `${j.target}|${j.theme}|${j.orientation}`;
@@ -1252,6 +1238,25 @@ export async function runCanvasSync(paths, opts = {}) {
           (async () => {
             if (!nativeJobs.length) return;
             const runNative = async () => {
+              if (opts.signal?.aborted) return;
+              if (wantRemoteMobileAttach && sandboxManager && dev?.port) {
+                if (sandboxManager.getStatus().connected) {
+                  remoteConnected = true;
+                  mobileUnlocked = true;
+                } else {
+                  try {
+                    const st = opts.connectSandbox
+                      ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
+                      : await sandboxManager.checkRunning({ localDevPort: dev.port });
+                    remoteConnected = Boolean(st?.connected);
+                    mobileUnlocked = localSandbox || remoteConnected;
+                  } catch (err) {
+                    warnings.push(
+                      `Mobile sandbox attach failed: ${err instanceof Error ? err.message : String(err)}`,
+                    );
+                  }
+                }
+              }
               if (opts.signal?.aborted) return;
               if (remoteConnected) {
                 await captureRemoteSandboxBatch(

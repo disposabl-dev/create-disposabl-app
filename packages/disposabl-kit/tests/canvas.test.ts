@@ -864,9 +864,9 @@ describe("@disposabl/kit slim canvas", () => {
             });
             expect(passiveMgr.getStatus().connected).toBe(true);
             expect(synced.screens[0].variants["android:dark:portrait"]?.framePath).toBeTruthy();
-            // Landscape on portrait-only remote simulator is skipped with warning instead of mislabeled
+            // Portrait-only phone simulators never queue landscape jobs or spam capture warnings
             expect(synced.screens[0].variants["android:dark:landscape"]).toBeUndefined();
-            expect(synced.warnings.join("\n")).toContain("portrait only");
+            expect(synced.warnings).toEqual([]);
           } finally {
             passiveMgr.disconnect();
             expect(passiveMgr.getBrowserUrl()).toBeNull();

@@ -37,10 +37,9 @@ export const TARGET_SPECS = {
     engine: "peach",
     device: "iphone-17-pro",
     slotId: "ios-17-pro",
-    orientations: ["portrait", "landscape"],
+    orientations: ["portrait"],
     viewports: {
       portrait: { width: 393, height: 852, dpr: 2 },
-      landscape: { width: 852, height: 393, dpr: 2 },
     },
   },
   "ios-duo": {
@@ -64,10 +63,9 @@ export const TARGET_SPECS = {
     engine: "peach",
     device: "pixel-10",
     slotId: "and-pixel-10",
-    orientations: ["portrait", "landscape"],
+    orientations: ["portrait"],
     viewports: {
       portrait: { width: 412, height: 915, dpr: 2 },
-      landscape: { width: 915, height: 412, dpr: 2 },
     },
   },
 };

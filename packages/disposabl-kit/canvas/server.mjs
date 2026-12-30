@@ -323,7 +323,6 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           signal: shutdownController.signal,
           ...item.syncOpts,
         });
-        if (sandboxManager.getStatus().connected) holdSandboxLease();
         lastSnapshot = snap;
         lastSyncedAt = snap.syncedAt || new Date().toISOString();
         item.resolve(snap);
@@ -331,6 +330,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         syncError = err instanceof Error ? err.message : String(err);
         item.reject(err);
       } finally {
+        if (!closed && sandboxManager.getStatus().connected) holdSandboxLease();
         activeSyncPromise = null;
         if (syncQueue.length === 0 || closed) syncing = false;
         drainSyncQueue();
@@ -651,7 +651,6 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             withMobileLock,
             signal: shutdownController.signal,
           });
-          if (sandboxManager.getStatus().connected) holdSandboxLease();
           return sendJson(res, 200, result);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -660,6 +659,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
               msg,
             );
           return sendJson(res, isClientErr ? 400 : 500, { ok: false, error: msg });
+        } finally {
+          if (!closed && sandboxManager.getStatus().connected) holdSandboxLease();
         }
       }
 
