@@ -1,0 +1,1242 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  Badge,
+  Button,
+  cn,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Spinner,
+  Textarea,
+} from "../../client/ui";
+
+type Theme = "light" | "dark";
+type TargetInfo = {
+  id: string;
+  label: string;
+  shortLabel: string;
+  engine: "web" | "peach";
+  orientations: string[];
+  locked: boolean;
+};
+type VariantFrame = {
+  target: string;
+  theme: Theme;
+  orientation: string;
+  sessionId: string;
+  frameFile: string;
+  nodesFile: string | null;
+  viewportWidth: number;
+  viewportHeight: number;
+  contentWidth: number;
+  contentHeight: number;
+  scrollable: boolean;
+  hasDeviceFrame?: boolean;
+};
+type ScreenInfo = {
+  id: string;
+  label: string;
+  route: string;
+  sourceFile: string | null;
+  variants: Record<string, VariantFrame>;
+};
+type DomNode = {
+  tag: string;
+  selector: string;
+  label: string | null;
+  source: string | null;
+  rect: { x: number; y: number; w: number; h: number };
+};
+type CommentItem = {
+  id: string;
+  screenId: string;
+  route: string;
+  sourceFile: string | null;
+  sourceLocation: string | null;
+  target: string;
+  theme: Theme;
+  orientation: string;
+  sessionId: string;
+  xPct: number;
+  yPct: number;
+  selector: string | null;
+  label: string | null;
+  body: string;
+  author: "user" | "agent";
+  status: "open" | "resolved";
+  resolutionNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+type SandboxState = {
+  localSandbox: boolean;
+  signedIn: boolean;
+  connected: boolean;
+  connecting: boolean;
+  sandboxRunning: boolean;
+  mobileUnlocked: boolean;
+  disconnectedReason: "stopped" | "credits" | null;
+  error: string | null;
+  browserUrl: string | null;
+  billingUrl: string;
+};
+type ApiState = {
+  snapshot: {
+    appId: string;
+    appName: string;
+    branch: string;
+    headSha: string;
+    targets: TargetInfo[];
+    sessions: { id: string; label: string; hasSession: boolean }[];
+    screens: ScreenInfo[];
+    warnings: string[];
+  };
+  comments: CommentItem[];
+  sandbox: SandboxState;
+  devUrl: string | null;
+  syncing: boolean;
+  syncError: string | null;
+};
+
+const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...init });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data as T;
+};
+
+const variantKey = (target: string, theme: Theme, orient: string, sessionId: string) =>
+  sessionId && sessionId !== "signed-out"
+    ? `${target}:${theme}:${orient}@${sessionId}`
+    : `${target}:${theme}:${orient}`;
+
+function PlatformIcon({ id }: { id: string }) {
+  const p = {
+    width: 15,
+    height: 15,
+    viewBox: "0 0 20 20",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.6,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+  };
+  if (id === "web-desktop")
+    return (
+      <svg {...p}>
+        <rect x="2.5" y="3.5" width="15" height="10.5" rx="1.8" />
+        <path d="M6.5 16.5h7M10 14v2.5" />
+      </svg>
+    );
+  if (id === "web-mobile")
+    return (
+      <svg {...p}>
+        <rect x="5.5" y="2.5" width="9" height="15" rx="2" />
+        <circle cx="10" cy="14.6" r="0.8" fill="currentColor" />
+      </svg>
+    );
+  if (id === "ios")
+    return (
+      <svg {...p}>
+        <rect x="5" y="2" width="10" height="16" rx="2.4" />
+        <path d="M8.5 4.2h3" />
+      </svg>
+    );
+  if (id === "ios-duo")
+    return (
+      <svg {...p}>
+        <rect x="2.5" y="3" width="7" height="14" rx="1.5" />
+        <rect x="10.5" y="3" width="7" height="14" rx="1.5" />
+      </svg>
+    );
+  return (
+    <svg {...p}>
+      <rect x="5" y="2.5" width="10" height="15" rx="2" />
+      <circle cx="10" cy="4.8" r="0.7" fill="currentColor" />
+    </svg>
+  );
+}
+
+function CanvasApp() {
+  const [data, setData] = useState<ApiState | null>(null);
+  const [target, setTarget] = useState("web-desktop");
+  const [theme, setTheme] = useState<Theme>(() =>
+    window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark",
+  );
+  const [orientation, setOrientation] = useState("landscape");
+  const [sessionId, setSessionId] = useState("signed-out");
+  const [tool, setTool] = useState<"browse" | "comment">("browse");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sandboxModalOpen, setSandboxModalOpen] = useState(false);
+  const [pendingMobileTarget, setPendingMobileTarget] = useState<string | null>(null);
+  const [liveCard, setLiveCard] = useState<{
+    screenId: string;
+    url: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [composer, setComposer] = useState<{
+    screen: ScreenInfo;
+    xPct: number;
+    yPct: number;
+    selector: string | null;
+    label: string | null;
+    sourceLocation: string | null;
+  } | null>(null);
+  const [draftBody, setDraftBody] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingBody, setEditingBody] = useState("");
+  const [hoverNode, setHoverNode] = useState<{ screenId: string; node: DomNode } | null>(null);
+  const [nodesCache, setNodesCache] = useState<Record<string, DomNode[]>>({});
+  const [zoom, setZoom] = useState(0.72);
+  const [pan, setPan] = useState({ x: 48, y: 88 });
+  const [toast, setToast] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const dragRef = useRef<{ sx: number; sy: number; px: number; py: number } | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  }, []);
+
+  const loadState = useCallback(async () => {
+    try {
+      const next = await api<ApiState>("/api/state");
+      setData(next);
+      return next;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.style.colorScheme = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    void loadState();
+    const t = setInterval(() => void loadState(), 2000);
+    return () => clearInterval(t);
+  }, [loadState]);
+
+  const activeTargetInfo = useMemo(
+    () => data?.snapshot.targets.find((t) => t.id === target) ?? data?.snapshot.targets[0] ?? null,
+    [data, target],
+  );
+
+  useEffect(() => {
+    if (!activeTargetInfo) return;
+    if (!activeTargetInfo.orientations.includes(orientation)) {
+      setOrientation(activeTargetInfo.orientations[0] || "portrait");
+    }
+  }, [activeTargetInfo, orientation]);
+
+  const triggerSync = useCallback(
+    async (
+      opts: {
+        fresh?: boolean;
+        targetOverride?: string;
+        orientOverride?: string;
+        themeOverride?: Theme;
+        sessionOverride?: string;
+      } = {},
+    ) => {
+      const tgt = opts.targetOverride ?? target;
+      const th = opts.themeOverride ?? theme;
+      const or = opts.orientOverride ?? orientation;
+      const sid = opts.sessionOverride ?? sessionId;
+      try {
+        await api("/api/sync", {
+          method: "POST",
+          body: JSON.stringify({
+            fresh: Boolean(opts.fresh),
+            targets: [tgt],
+            themes: [th],
+            orientations: [or],
+            sessionId: sid,
+          }),
+        });
+        await loadState();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Sync failed");
+      }
+    },
+    [target, theme, orientation, sessionId, loadState, showToast],
+  );
+
+  // Auto-sync active slice if missing from cache (when unlocked)
+  const lastAutoSyncRef = useRef("");
+  useEffect(() => {
+    if (!data || data.syncing || !activeTargetInfo || activeTargetInfo.locked) return;
+    const vk = variantKey(activeTargetInfo.id, theme, orientation, sessionId);
+    const needed =
+      activeTargetInfo.engine === "peach"
+        ? data.snapshot.screens.slice(0, 1)
+        : data.snapshot.screens;
+    const missing = needed.some((s) => !s.variants[vk]);
+    const sig = `${vk}|${data.snapshot.screens.length}`;
+    if (missing && lastAutoSyncRef.current !== sig) {
+      lastAutoSyncRef.current = sig;
+      void triggerSync();
+    }
+  }, [data, activeTargetInfo, theme, orientation, sessionId, triggerSync]);
+
+  // Preload DOM nodes for inspect mode
+  useEffect(() => {
+    if (tool !== "comment" || !data) return;
+    const vk = variantKey(target, theme, orientation, sessionId);
+    for (const s of data.snapshot.screens) {
+      const f = s.variants[vk]?.nodesFile;
+      if (f && !nodesCache[f]) {
+        fetch(`/api/objects/${encodeURIComponent(f)}`)
+          .then((r) => (r.ok ? r.json() : []))
+          .then((nodes) =>
+            setNodesCache((prev) => ({ ...prev, [f]: Array.isArray(nodes) ? nodes : [] })),
+          )
+          .catch(() => {});
+      }
+    }
+  }, [tool, data, target, theme, orientation, sessionId, nodesCache]);
+
+  // Keyboard shortcuts (Esc dismisses composer / edit / live card / modal; V/C switches tools)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setComposer(null);
+        setEditingId(null);
+        setLiveCard(null);
+        setSandboxModalOpen(false);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        (e.target as HTMLElement | null)?.isContentEditable
+      )
+        return;
+      if (e.key.toLowerCase() === "v") setTool("browse");
+      if (e.key.toLowerCase() === "c") setTool("comment");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Requirement #4 & #7: Click mobile -> auto-attach FREE if sandbox already running; else prompt Connect/Billing
+  const handleSelectPlatform = useCallback(
+    async (t: TargetInfo) => {
+      setLiveCard(null);
+      if (t.engine === "peach" && t.locked) {
+        setPendingMobileTarget(t.id);
+        showToast("Checking Disposabl sandbox…");
+        try {
+          const check = await api<{ sandbox: SandboxState }>("/api/sandbox/status?check=1");
+          await loadState();
+          if (check.sandbox.mobileUnlocked) {
+            setTarget(t.id);
+            setOrientation(t.orientations[0] || "portrait");
+            setPendingMobileTarget(null);
+            showToast("Connected to running sandbox — loading mobile screens");
+            return;
+          }
+        } catch {
+          /* fall through to modal */
+        }
+        setSandboxModalOpen(true);
+        return;
+      }
+      setTarget(t.id);
+      if (!t.orientations.includes(orientation)) setOrientation(t.orientations[0] || "portrait");
+    },
+    [orientation, loadState, showToast],
+  );
+
+  const handleConnectSandbox = useCallback(async () => {
+    try {
+      const res = await api<{ ok: boolean; sandbox: SandboxState; error?: string }>(
+        "/api/sandbox/connect",
+        {
+          method: "POST",
+          body: JSON.stringify({ theme }),
+        },
+      );
+      await loadState();
+      if (res.sandbox?.mobileUnlocked) {
+        setSandboxModalOpen(false);
+        const nextTgt = pendingMobileTarget || "ios";
+        setTarget(nextTgt);
+        setPendingMobileTarget(null);
+        showToast("Mobile sandbox connected — loading all mobile screens");
+      }
+    } catch (err) {
+      await loadState();
+      showToast(err instanceof Error ? err.message : "Failed to connect sandbox");
+    }
+  }, [theme, pendingMobileTarget, loadState, showToast]);
+
+  const handleDoubleClickCard = useCallback(
+    async (screen: ScreenInfo, frame: VariantFrame) => {
+      if (tool === "comment") return;
+      try {
+        const res = await api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
+          "/api/dev-server/ensure",
+          {
+            method: "POST",
+            body: JSON.stringify({ target, orientation }),
+          },
+        );
+        if (res.liveKind === "remote-sandbox" && res.liveUrl) {
+          window.open(res.liveUrl, "_blank", "noopener");
+          return;
+        }
+        if (!res.interactive || !res.liveUrl) {
+          showToast("Interactive mode unavailable for this platform.");
+          return;
+        }
+        const liveUrl =
+          res.liveKind === "web"
+            ? `${res.liveUrl.replace(/\/+$/, "")}${screen.route}`
+            : res.liveUrl;
+        setLiveCard({
+          screenId: screen.id,
+          url: liveUrl,
+          width: frame.viewportWidth,
+          height: frame.viewportHeight,
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed starting live preview");
+      }
+    },
+    [tool, target, orientation, showToast],
+  );
+
+  const handleAddComment = useCallback(async () => {
+    if (!composer || !draftBody.trim()) return;
+    try {
+      await api("/api/comments", {
+        method: "POST",
+        body: JSON.stringify({
+          screenId: composer.screen.id,
+          route: composer.screen.route,
+          sourceFile: composer.screen.sourceFile,
+          sourceLocation: composer.sourceLocation,
+          target,
+          theme,
+          orientation,
+          sessionId,
+          xPct: composer.xPct,
+          yPct: composer.yPct,
+          selector: composer.selector,
+          label: composer.label,
+          body: draftBody.trim(),
+          author: "user",
+        }),
+      });
+      setComposer(null);
+      setDraftBody("");
+      await loadState();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed saving comment");
+    }
+  }, [composer, draftBody, target, theme, orientation, sessionId, loadState, showToast]);
+
+  const handleCopyPrompt = useCallback(async () => {
+    try {
+      const { prompt } = await api<{ prompt: string }>("/api/comments/prompt");
+      await navigator.clipboard.writeText(prompt);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      showToast("Could not copy comments to clipboard");
+    }
+  }, [showToast]);
+
+  // Full Agent ↔ User browser bridge
+  useEffect(() => {
+    (window as unknown as Record<string, unknown>).__disposablCanvas = {
+      getState: () => loadState(),
+      getComments: (openOnly = false) => api(`/api/comments${openOnly ? "?open=1" : ""}`),
+      getPrompt: () => api<{ prompt: string }>("/api/comments/prompt").then((r) => r.prompt),
+      addComment: (c: Record<string, unknown>) =>
+        api("/api/comments", {
+          method: "POST",
+          body: JSON.stringify({ author: "agent", target, theme, orientation, sessionId, ...c }),
+        }).then(() => loadState()),
+      editComment: (id: string, body: string) =>
+        api(`/api/comments/${id}`, { method: "PATCH", body: JSON.stringify({ body }) }).then(() =>
+          loadState(),
+        ),
+      resolveComment: (id: string, note?: string) =>
+        api(`/api/comments/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: "resolved", resolutionNote: note ?? null }),
+        }).then(() => loadState()),
+      reopenComment: (id: string) =>
+        api(`/api/comments/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: "open" }),
+        }).then(() => loadState()),
+      deleteComment: (id: string) =>
+        api(`/api/comments/${id}`, { method: "DELETE" }).then(() => loadState()),
+      refresh: (fresh = true) => triggerSync({ fresh }),
+      setView: (v: {
+        target?: string;
+        theme?: Theme;
+        orientation?: string;
+        tool?: "browse" | "comment";
+      }) => {
+        if (v.target) setTarget(v.target);
+        if (v.theme) setTheme(v.theme);
+        if (v.orientation) setOrientation(v.orientation);
+        if (v.tool) setTool(v.tool);
+      },
+    };
+  }, [loadState, triggerSync, target, theme, orientation, sessionId]);
+
+  const vk = variantKey(target, theme, orientation, sessionId);
+  const openComments = useMemo(
+    () => (data?.comments ?? []).filter((c) => c.status !== "resolved"),
+    [data],
+  );
+  const sb = data?.sandbox;
+  const isRedSandbox = Boolean(sb && !sb.mobileUnlocked && sb.disconnectedReason);
+  const screens = useMemo(() => {
+    if (!data) return [];
+    return activeTargetInfo?.engine === "peach"
+      ? data.snapshot.screens.slice(0, 1)
+      : data.snapshot.screens;
+  }, [data, activeTargetInfo]);
+
+  const findHitNode = (
+    screen: ScreenInfo,
+    frame: VariantFrame,
+    px: number,
+    py: number,
+  ): DomNode | null => {
+    const nodes = frame.nodesFile ? nodesCache[frame.nodesFile] || [] : [];
+    let best: DomNode | null = null;
+    let bestArea = Infinity;
+    for (const n of nodes) {
+      const r = n.rect;
+      if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {
+        const area = r.w * r.h;
+        if (area < bestArea) {
+          best = n;
+          bestArea = area;
+        }
+      }
+    }
+    return best;
+  };
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-background text-foreground select-none">
+      {/* Top Floating Islands */}
+      <header className="pointer-events-none fixed inset-x-4 top-3 z-40 flex items-center justify-between gap-2">
+        {/* Left Island: App Brand + Branch + Sandbox Status */}
+        <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-border bg-card/90 px-3 py-1.5 shadow-md backdrop-blur-md">
+          <a
+            id="app-brand"
+            href={data?.devUrl || "#"}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-tip={data?.devUrl ? `Open live app (${data.devUrl})` : "Live app"}
+            className="text-sm font-semibold tracking-tight text-foreground no-underline hover:opacity-80"
+          >
+            {data?.snapshot.appName || "Disposabl Canvas"}
+          </a>
+          {data?.snapshot.branch && (
+            <Badge variant="secondary" className="font-mono text-[11px]">
+              {data.snapshot.branch}
+            </Badge>
+          )}
+          {sb && !sb.localSandbox && (
+            <button
+              type="button"
+              onClick={() => setSandboxModalOpen(true)}
+              data-tip={
+                sb.connected
+                  ? "Cloud mobile sandbox connected"
+                  : sb.disconnectedReason === "credits"
+                    ? "Out of credits — click to top up billing"
+                    : sb.disconnectedReason === "stopped"
+                      ? "Mobile sandbox stopped — click to reconnect"
+                      : sb.sandboxRunning
+                        ? "Running sandbox detected — click any mobile platform"
+                        : "Connect mobile sandbox"
+              }
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                sb.connected
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+                  : isRedSandbox
+                    ? "border-destructive/40 bg-destructive/15 text-destructive"
+                    : "border-border bg-secondary/70 text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span
+                className={cn(
+                  "h-2 w-2 rounded-full",
+                  sb.connected
+                    ? "bg-emerald-500"
+                    : isRedSandbox
+                      ? "bg-destructive"
+                      : sb.sandboxRunning
+                        ? "bg-amber-400"
+                        : "bg-muted-foreground/50",
+                )}
+              />
+              {sb.connected
+                ? "Mobile Live"
+                : sb.disconnectedReason === "credits"
+                  ? "Credits Empty"
+                  : isRedSandbox
+                    ? "Sandbox Off"
+                    : "Mobile"}
+            </button>
+          )}
+        </div>
+
+        {/* Center Island: Platforms, Theme, Orientation, Session */}
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
+          <div className="flex items-center gap-0.5">
+            {(data?.snapshot.targets ?? []).map((t) => {
+              const active = t.id === target;
+              const tip =
+                t.engine === "peach" && t.locked
+                  ? isRedSandbox
+                    ? `${t.label} — Sandbox disconnected, click to reconnect`
+                    : `${t.label} — Click to load mobile simulator`
+                  : t.label;
+              return (
+                <Button
+                  key={t.id}
+                  size="sm"
+                  variant={active ? "default" : "ghost"}
+                  data-tip={tip}
+                  onClick={() => void handleSelectPlatform(t)}
+                  className="h-8 gap-1.5 px-2.5 text-xs"
+                >
+                  <PlatformIcon id={t.id} />
+                  {active && <span>{t.shortLabel}</span>}
+                  {t.engine === "peach" && t.locked && isRedSandbox && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
+                  )}
+                </Button>
+              );
+            })}
+          </div>
+
+          {activeTargetInfo && activeTargetInfo.orientations.length > 1 && (
+            <>
+              <div className="h-4 w-px bg-border" />
+              <div className="flex items-center gap-0.5">
+                {activeTargetInfo.orientations.map((o) => (
+                  <Button
+                    key={o}
+                    size="sm"
+                    variant={orientation === o ? "secondary" : "ghost"}
+                    data-tip={`Orientation: ${o}`}
+                    onClick={() => setOrientation(o)}
+                    className="h-8 px-2 text-xs capitalize"
+                  >
+                    {o}
+                  </Button>
+                ))}
+              </div>
+            </>
+          )}
+
+          <div className="h-4 w-px bg-border" />
+          <Button
+            size="sm"
+            variant="ghost"
+            data-tip={`Switch to ${theme === "dark" ? "Light" : "Dark"} mode`}
+            onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+            className="h-8 px-2.5 text-xs"
+          >
+            {theme === "dark" ? "Dark" : "Light"}
+          </Button>
+
+          {activeTargetInfo?.engine === "web" && (
+            <>
+              <div className="h-4 w-px bg-border" />
+              <Button
+                size="sm"
+                variant={sessionId === "signed-in" ? "secondary" : "ghost"}
+                data-tip={
+                  sessionId === "signed-in"
+                    ? "Viewing Signed in — click for Signed out"
+                    : "Switch to Signed in"
+                }
+                onClick={async () => {
+                  if (sessionId === "signed-in") {
+                    setSessionId("signed-out");
+                    return;
+                  }
+                  const has = data?.snapshot.sessions.find((s) => s.id === "signed-in")?.hasSession;
+                  if (has) {
+                    setSessionId("signed-in");
+                    return;
+                  }
+                  showToast("Complete sign-in in the browser window…");
+                  try {
+                    await api("/api/session/login", { method: "POST", body: JSON.stringify({}) });
+                    await loadState();
+                    setSessionId("signed-in");
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : "Sign-in cancelled");
+                  }
+                }}
+                className="h-8 px-2.5 text-xs"
+              >
+                {sessionId === "signed-in" ? "Signed in" : "Signed out"}
+              </Button>
+            </>
+          )}
+        </div>
+
+        {/* Right Island: Comments Drawer + Refresh */}
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
+          <Button
+            size="sm"
+            variant={drawerOpen ? "secondary" : "ghost"}
+            onClick={() => setDrawerOpen((o) => !o)}
+            className="h-8 gap-1.5 px-2.5 text-xs"
+          >
+            Comments
+            {openComments.length > 0 && (
+              <Badge variant="default" className="px-1.5 py-0 text-[10px]">
+                {openComments.length}
+              </Badge>
+            )}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={Boolean(data?.syncing)}
+            data-tip="Refresh current view"
+            onClick={() => void triggerSync({ fresh: true })}
+            className="h-8 gap-1.5 px-2.5 text-xs"
+          >
+            {data?.syncing ? <Spinner size="sm" /> : "↻"} Refresh
+          </Button>
+        </div>
+      </header>
+
+      {/* Infinite Pan/Zoom Dot-Grid Canvas */}
+      <main
+        className={cn(
+          "canvas-dot-grid h-full w-full overflow-hidden",
+          tool === "comment" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing",
+        )}
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            setZoom((z) => Math.max(0.2, Math.min(2, +(z - e.deltaY * 0.002).toFixed(2))));
+          } else {
+            setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
+          }
+        }}
+        onMouseDown={(e) => {
+          if (tool !== "browse" || (e.target as HTMLElement).closest("[data-card-interactive]"))
+            return;
+          dragRef.current = { sx: e.clientX, sy: e.clientY, px: pan.x, py: pan.y };
+        }}
+        onMouseMove={(e) => {
+          if (!dragRef.current) return;
+          setPan({
+            x: dragRef.current.px + (e.clientX - dragRef.current.sx),
+            y: dragRef.current.py + (e.clientY - dragRef.current.sy),
+          });
+        }}
+        onMouseUp={() => {
+          dragRef.current = null;
+        }}
+      >
+        <div
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: "0 0",
+          }}
+          className="inline-flex flex-wrap items-start gap-12 p-8"
+        >
+          {screens.map((screen) => {
+            const frame = screen.variants[vk];
+            const cardComments = (data?.comments ?? []).filter(
+              (c) =>
+                c.screenId === screen.id &&
+                c.target === target &&
+                c.theme === theme &&
+                c.status !== "resolved",
+            );
+            const isLive = liveCard?.screenId === screen.id;
+            const w = frame?.viewportWidth || (target === "web-desktop" ? 1440 : 390);
+            const h =
+              frame?.contentHeight ||
+              frame?.viewportHeight ||
+              (target === "web-desktop" ? 900 : 844);
+            const hovered = hoverNode?.screenId === screen.id ? hoverNode.node : null;
+
+            return (
+              <div key={screen.id} className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-3 px-1 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-foreground">{screen.label}</span>
+                    <span className="font-mono text-muted-foreground">{screen.route}</span>
+                  </div>
+                  {isLive ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => setLiveCard(null)}
+                    >
+                      Exit live (Esc)
+                    </Button>
+                  ) : (
+                    frame && (
+                      <span className="text-[11px] text-muted-foreground">
+                        Double-click to interact
+                      </span>
+                    )
+                  )}
+                </div>
+
+                <div
+                  data-card-interactive={isLive ? "1" : undefined}
+                  style={{ width: w, height: Math.min(h, 2400) }}
+                  className={cn(
+                    "relative overflow-hidden border border-border bg-card shadow-2xl",
+                    frame?.hasDeviceFrame
+                      ? "rounded-[36px] border-0 bg-transparent shadow-none"
+                      : "rounded-2xl",
+                  )}
+                  onDoubleClick={() => frame && void handleDoubleClickCard(screen, frame)}
+                  onMouseMove={(e) => {
+                    if (tool !== "comment" || !frame) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const px = (e.clientX - rect.left) / zoom;
+                    const py = (e.clientY - rect.top) / zoom;
+                    const hit = findHitNode(screen, frame, px, py);
+                    setHoverNode(hit ? { screenId: screen.id, node: hit } : null);
+                  }}
+                  onMouseLeave={() => setHoverNode(null)}
+                  onClick={(e) => {
+                    if (tool !== "comment" || !frame) return;
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const xPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                    const yPct = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                    const hit = findHitNode(
+                      screen,
+                      frame,
+                      (e.clientX - rect.left) / zoom,
+                      (e.clientY - rect.top) / zoom,
+                    );
+                    setComposer({
+                      screen,
+                      xPct,
+                      yPct,
+                      selector: hit?.selector ?? null,
+                      label: hit?.label ?? null,
+                      sourceLocation: hit?.source ?? screen.sourceFile ?? null,
+                    });
+                    setDraftBody("");
+                  }}
+                >
+                  {isLive && liveCard ? (
+                    <iframe
+                      src={liveCard.url}
+                      style={{ width: liveCard.width, height: liveCard.height }}
+                      className="h-full w-full border-0 bg-background"
+                    />
+                  ) : frame ? (
+                    <img
+                      src={`/api/objects/${encodeURIComponent(frame.frameFile)}`}
+                      alt={screen.label}
+                      draggable={false}
+                      className="block w-full"
+                    />
+                  ) : (
+                    <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+                      {data?.syncing ? <Spinner /> : null}
+                      <span>
+                        {data?.syncing
+                          ? `Capturing ${screen.label}…`
+                          : "Not captured yet — click Refresh"}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* DevTools Element Highlight */}
+                  {tool === "comment" && hovered && (
+                    <div
+                      style={{
+                        left: hovered.rect.x,
+                        top: hovered.rect.y,
+                        width: hovered.rect.w,
+                        height: hovered.rect.h,
+                      }}
+                      className="pointer-events-none absolute z-20 rounded border-2 border-primary bg-primary/10"
+                    >
+                      <div className="absolute -top-6 left-0 whitespace-nowrap rounded bg-primary px-1.5 py-0.5 font-mono text-[10px] text-primary-foreground shadow">
+                        {hovered.source || hovered.label || hovered.tag}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Open Comment Pins */}
+                  {frame &&
+                    cardComments.map((c, idx) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDrawerOpen(true);
+                        }}
+                        style={{ left: `${c.xPct * 100}%`, top: `${c.yPct * 100}%` }}
+                        className="absolute z-30 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-primary text-[11px] font-bold text-primary-foreground shadow-md"
+                      >
+                        {idx + 1}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </main>
+
+      {/* Bottom Floating Dock */}
+      <div className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-2xl border border-border bg-card/95 p-1.5 shadow-xl backdrop-blur-md">
+        <Button
+          size="sm"
+          variant={tool === "browse" ? "default" : "ghost"}
+          onClick={() => setTool("browse")}
+          className="h-8 px-3 text-xs"
+        >
+          Browse <span className="ml-1 opacity-60">V</span>
+        </Button>
+        <Button
+          size="sm"
+          variant={tool === "comment" ? "default" : "ghost"}
+          onClick={() => setTool("comment")}
+          className="h-8 px-3 text-xs"
+        >
+          Comment <span className="ml-1 opacity-60">C</span>
+        </Button>
+        <div className="mx-1 h-4 w-px bg-border" />
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.1).toFixed(2)))}
+          className="h-8 w-8 p-0 text-xs"
+        >
+          −
+        </Button>
+        <span className="w-11 text-center font-mono text-xs text-muted-foreground">
+          {Math.round(zoom * 100)}%
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => setZoom((z) => Math.min(2, +(z + 0.1).toFixed(2)))}
+          className="h-8 w-8 p-0 text-xs"
+        >
+          +
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            setZoom(0.72);
+            setPan({ x: 48, y: 88 });
+          }}
+          className="h-8 px-2 text-xs"
+        >
+          Fit
+        </Button>
+        {openComments.length > 0 && (
+          <>
+            <div className="mx-1 h-4 w-px bg-border" />
+            <Button
+              size="sm"
+              variant="default"
+              id="dock-copy-btn"
+              onClick={() => void handleCopyPrompt()}
+              className="h-8 px-3 text-xs"
+            >
+              {copied
+                ? "Copied ✓"
+                : `Copy ${openComments.length} Comment${openComments.length === 1 ? "" : "s"}`}
+            </Button>
+          </>
+        )}
+      </div>
+
+      {/* Comments Drawer */}
+      {drawerOpen && (
+        <aside className="fixed top-16 right-4 bottom-20 z-40 flex w-88 flex-col overflow-hidden rounded-2xl border border-border bg-card/95 shadow-2xl backdrop-blur-md">
+          <div className="flex items-center justify-between border-b border-border px-4 py-3">
+            <span className="text-sm font-semibold">Comments ({openComments.length} open)</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              onClick={() => setDrawerOpen(false)}
+            >
+              Close
+            </Button>
+          </div>
+          <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+            {(data?.comments ?? []).length === 0 && (
+              <p className="py-8 text-center text-xs text-muted-foreground">
+                Press C or click Comment, then click any element on a screen.
+              </p>
+            )}
+            {(data?.comments ?? []).map((c) => (
+              <div
+                key={c.id}
+                className={cn(
+                  "rounded-xl border border-border bg-background/70 p-3 text-xs",
+                  c.status === "resolved" && "opacity-55",
+                )}
+              >
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 truncate">
+                    <span className="font-mono font-medium text-foreground">{c.route}</span>
+                    {c.author === "agent" && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        Agent
+                      </Badge>
+                    )}
+                  </div>
+                  <span className="text-[10px] text-muted-foreground">{c.target}</span>
+                </div>
+                {(c.sourceLocation || c.label) && (
+                  <div className="mb-1.5 truncate font-mono text-[10px] text-muted-foreground">
+                    {c.sourceLocation || c.label}
+                  </div>
+                )}
+                {editingId === c.id ? (
+                  <div className="space-y-2">
+                    <Textarea
+                      value={editingBody}
+                      onValueChange={setEditingBody}
+                      rows={2}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setEditingId(null);
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          void api(`/api/comments/${c.id}`, {
+                            method: "PATCH",
+                            body: JSON.stringify({ body: editingBody }),
+                          }).then(() => {
+                            setEditingId(null);
+                            void loadState();
+                          });
+                        }
+                      }}
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => setEditingId(null)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() =>
+                          void api(`/api/comments/${c.id}`, {
+                            method: "PATCH",
+                            body: JSON.stringify({ body: editingBody }),
+                          }).then(() => {
+                            setEditingId(null);
+                            void loadState();
+                          })
+                        }
+                      >
+                        Save
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <p
+                    className="m-0 whitespace-pre-wrap text-foreground"
+                    onDoubleClick={() => {
+                      setEditingId(c.id);
+                      setEditingBody(c.body);
+                    }}
+                  >
+                    {c.body}
+                  </p>
+                )}
+                <div className="mt-2 flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    className="cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
+                    onClick={() => {
+                      setEditingId(c.id);
+                      setEditingBody(c.body);
+                    }}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
+                    onClick={() =>
+                      void api(`/api/comments/${c.id}`, {
+                        method: "PATCH",
+                        body: JSON.stringify({
+                          status: c.status === "resolved" ? "open" : "resolved",
+                        }),
+                      }).then(() => loadState())
+                    }
+                  >
+                    {c.status === "resolved" ? "Reopen" : "Resolve"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ml-auto cursor-pointer border-0 bg-transparent p-0 text-destructive hover:opacity-80"
+                    onClick={() =>
+                      void api(`/api/comments/${c.id}`, { method: "DELETE" }).then(() =>
+                        loadState(),
+                      )
+                    }
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
+
+      {/* New Comment Dialog */}
+      <Dialog open={Boolean(composer)} onOpenChange={(o) => !o && setComposer(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add Comment on {composer?.screen.label}</DialogTitle>
+            <DialogDescription>
+              {composer?.sourceLocation || composer?.label || composer?.screen.route}
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            autoFocus
+            rows={3}
+            value={draftBody}
+            onValueChange={setDraftBody}
+            placeholder="Describe what should change… (Enter to post, Esc to dismiss)"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setComposer(null);
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void handleAddComment();
+              }
+            }}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setComposer(null)}>
+              Cancel
+            </Button>
+            <Button onClick={() => void handleAddComment()} disabled={!draftBody.trim()}>
+              Add Comment
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Mobile Sandbox Connect / Reconnect / Billing Dialog */}
+      <Dialog open={sandboxModalOpen} onOpenChange={setSandboxModalOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {sb?.disconnectedReason === "credits"
+                ? "Out of Disposabl Credits"
+                : sb?.disconnectedReason === "stopped"
+                  ? "Reconnect Mobile Sandbox"
+                  : "Connect Disposabl Mobile Sandbox"}
+            </DialogTitle>
+            <DialogDescription>
+              {sb?.disconnectedReason === "credits"
+                ? "Your cloud mobile sandbox paused because credits reached zero. Web & Mobile Web keep running locally for free."
+                : sb?.disconnectedReason === "stopped"
+                  ? "Your mobile sandbox stopped to avoid idle compute charges. Reconnect to stream iPhone, iPhone Duo, and Android."
+                  : "Stream live iPhone, iPhone Duo, and Android simulators using your Disposabl CLI account. Already-running sandboxes connect automatically for free."}
+            </DialogDescription>
+          </DialogHeader>
+          {sb?.error && (
+            <p className="m-0 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {sb.error}
+            </p>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSandboxModalOpen(false)}>
+              Keep Using Web
+            </Button>
+            {sb?.disconnectedReason === "credits" ? (
+              <>
+                <Button
+                  variant="secondary"
+                  onClick={() => window.open(sb.billingUrl, "_blank", "noopener")}
+                >
+                  Add Credits ↗
+                </Button>
+                <Button
+                  disabled={Boolean(sb?.connecting)}
+                  onClick={() => void handleConnectSandbox()}
+                >
+                  {sb?.connecting ? "Checking…" : "Recheck & Connect"}
+                </Button>
+              </>
+            ) : sb?.connected ? (
+              <Button
+                variant="destructive"
+                onClick={() =>
+                  void api("/api/sandbox/disconnect", { method: "POST" }).then(() => {
+                    setSandboxModalOpen(false);
+                    void loadState();
+                  })
+                }
+              >
+                Disconnect Sandbox
+              </Button>
+            ) : (
+              <Button
+                disabled={Boolean(sb?.connecting)}
+                onClick={() => void handleConnectSandbox()}
+              >
+                {sb?.connecting
+                  ? "Connecting…"
+                  : sb?.signedIn
+                    ? "Connect Mobile Sandbox"
+                    : "Sign in & Connect"}
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {toast && (
+        <div className="fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground shadow-lg">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<CanvasApp />);

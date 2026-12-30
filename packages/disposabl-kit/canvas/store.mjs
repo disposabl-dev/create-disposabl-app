@@ -1,0 +1,405 @@
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import net from "node:net";
+import { basename, join, resolve } from "node:path";
+
+export const DEFAULT_SESSION_ID = "signed-out";
+export const SIGNED_IN_SESSION_ID = "signed-in";
+
+const APP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const FILE_RE = /^[a-f0-9]{16,64}\.(png|json)$/;
+
+export const isValidAppId = (id) => typeof id === "string" && APP_ID_RE.test(id);
+export const sha256Buffer = (buf) => createHash("sha256").update(buf).digest("hex");
+export const sha256String = (str) => createHash("sha256").update(String(str), "utf8").digest("hex");
+
+function readJsonSafe(filePath, fallback) {
+  if (!existsSync(filePath)) return fallback;
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonAtomic(filePath, data, mode) {
+  const dir = resolve(filePath, "..");
+  mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", mode ? { mode } : undefined);
+  renameSync(tmp, filePath);
+}
+
+function runGit(cwd, args) {
+  try {
+    return (
+      execFileSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || null
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function findWorktreeRoot(startDir = process.cwd()) {
+  const start = resolve(startDir);
+  const top = runGit(start, ["rev-parse", "--show-toplevel"]);
+  if (top) return resolve(top);
+  let cur = start;
+  for (;;) {
+    if (
+      existsSync(join(cur, "disposabl.json")) ||
+      existsSync(join(cur, ".git")) ||
+      existsSync(join(cur, "package.json"))
+    ) {
+      return cur;
+    }
+    const parent = resolve(cur, "..");
+    if (parent === cur) return start;
+    cur = parent;
+  }
+}
+
+export function inferDefaultAppId(worktreeRoot, invocationDir = null) {
+  const sanitize = (raw) => {
+    const cleaned = String(raw || "")
+      .trim()
+      .replace(/^@[^/]+\//, "")
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^[._-]+|[._-]+$/g, "")
+      .slice(0, 128);
+    return isValidAppId(cleaned) ? cleaned : "app";
+  };
+  const cfgFiles = [
+    ...(invocationDir ? [join(invocationDir, "disposabl.json")] : []),
+    join(worktreeRoot, "disposabl.json"),
+    join(worktreeRoot, "apps", "app", "disposabl.json"),
+  ];
+  for (const f of cfgFiles) {
+    const cfg = readJsonSafe(f, null);
+    if (cfg && typeof cfg === "object") {
+      const id = cfg.appId || cfg.slug || cfg.name;
+      if (typeof id === "string" && id.trim()) return sanitize(id);
+    }
+  }
+  for (const f of [
+    ...(invocationDir ? [join(invocationDir, "package.json")] : []),
+    join(worktreeRoot, "package.json"),
+  ]) {
+    const pkg = readJsonSafe(f, null);
+    if (typeof pkg?.name === "string" && pkg.name.trim()) return sanitize(pkg.name);
+  }
+  return sanitize(basename(worktreeRoot));
+}
+
+export function resolveCanvasPaths(appId, cwd = process.cwd()) {
+  const invocationDir = resolve(cwd);
+  const worktreeRoot = findWorktreeRoot(invocationDir);
+  const resolvedAppId = appId
+    ? String(appId).trim()
+    : inferDefaultAppId(worktreeRoot, invocationDir);
+  if (!isValidAppId(resolvedAppId)) {
+    throw new Error(`Invalid appId "${resolvedAppId}". Expected [a-zA-Z0-9._-].`);
+  }
+  const commonGitRaw = runGit(worktreeRoot, ["rev-parse", "--git-common-dir"]);
+  const gitCommonDir = commonGitRaw ? resolve(worktreeRoot, commonGitRaw) : null;
+  const branch = runGit(worktreeRoot, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
+  const headSha = runGit(worktreeRoot, ["rev-parse", "--short=10", "HEAD"]) || "local";
+
+  const appRoot = join(worktreeRoot, ".disposabl", "canvas", resolvedAppId);
+  const sharedRoot = gitCommonDir
+    ? join(gitCommonDir, "disposabl-canvas")
+    : join(worktreeRoot, ".disposabl", "canvas", "_shared");
+
+  return {
+    appId: resolvedAppId,
+    invocationDir,
+    worktreeRoot,
+    branch,
+    headSha,
+    appRoot,
+    objectsDir: join(sharedRoot, "objects"),
+    indexDir: join(sharedRoot, "index"),
+    commentsPath: join(appRoot, "comments.json"),
+    sessionPath: join(appRoot, "session.json"),
+    instancePath: join(appRoot, "instance.json"),
+  };
+}
+
+export function ensureCanvasDirs(paths) {
+  for (const dir of [paths.appRoot, paths.objectsDir, paths.indexDir]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const gi = join(paths.worktreeRoot, ".disposabl", ".gitignore");
+  if (!existsSync(gi)) {
+    mkdirSync(join(paths.worktreeRoot, ".disposabl"), { recursive: true });
+    writeFileSync(gi, "*\n", "utf8");
+  }
+}
+
+export function deterministicCanvasPort(worktreeRoot, appId) {
+  const key = `${resolve(worktreeRoot).replaceAll("\\", "/")}|${appId}`;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return 8300 + ((h >>> 0) % 900);
+}
+
+export async function pickAvailablePort(preferred, host = "127.0.0.1") {
+  const tryPort = (port) =>
+    new Promise((res) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.once("error", () => res(null));
+      srv.listen(port, host, () => {
+        const addr = srv.address();
+        const chosen = typeof addr === "object" && addr ? addr.port : port;
+        srv.close(() => res(chosen));
+      });
+    });
+  for (let i = 0; i < 20; i++) {
+    const p = await tryPort(preferred + i);
+    if (p) return p;
+  }
+  const fallback = await tryPort(0);
+  if (!fallback) throw new Error("Unable to bind an available local TCP port.");
+  return fallback;
+}
+
+export function makeVariantKey(target, theme, orientation, sessionId = DEFAULT_SESSION_ID) {
+  const base = `${target}:${theme}:${orientation}`;
+  return sessionId && sessionId !== DEFAULT_SESSION_ID ? `${base}@${sessionId}` : base;
+}
+
+export function writeObjectBlob(paths, buf, ext) {
+  ensureCanvasDirs(paths);
+  const hash = sha256Buffer(buf);
+  const fileName = `${hash.slice(0, 24)}.${ext}`;
+  const full = join(paths.objectsDir, fileName);
+  if (!existsSync(full)) {
+    const tmp = `${full}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
+    writeFileSync(tmp, buf);
+    try {
+      renameSync(tmp, full);
+    } catch {
+      rmSync(tmp, { force: true });
+    }
+  }
+  return { hash, fileName, bytes: buf.byteLength };
+}
+
+export function lookupCacheEntry(paths, inputHash) {
+  const f = join(paths.indexDir, `${inputHash}.json`);
+  const entry = readJsonSafe(f, null);
+  if (!entry?.frameFile || !FILE_RE.test(entry.frameFile)) return null;
+  if (!existsSync(join(paths.objectsDir, entry.frameFile))) return null;
+  if (entry.nodesFile && !existsSync(join(paths.objectsDir, entry.nodesFile))) {
+    entry.nodesFile = null;
+  }
+  return entry;
+}
+
+export function writeCacheEntry(paths, inputHash, entry) {
+  ensureCanvasDirs(paths);
+  writeJsonAtomic(join(paths.indexDir, `${inputHash}.json`), {
+    ...entry,
+    cachedAt: new Date().toISOString(),
+  });
+}
+
+// ── Optional local Signed-in browser storageState (zero prod backend changes) ──
+
+export function hasAuthState(st) {
+  if (!st || typeof st !== "object") return false;
+  if (Array.isArray(st.cookies) && st.cookies.length > 0) return true;
+  if (Array.isArray(st.origins)) {
+    return st.origins.some((o) => Array.isArray(o?.localStorage) && o.localStorage.length > 0);
+  }
+  return false;
+}
+
+export function readSessionSnapshot(paths, sessionId = DEFAULT_SESSION_ID) {
+  if (!sessionId || sessionId === DEFAULT_SESSION_ID) {
+    return {
+      sessionId: DEFAULT_SESSION_ID,
+      hasSession: true,
+      fingerprint: DEFAULT_SESSION_ID,
+      storageState: null,
+    };
+  }
+  const raw = existsSync(paths.sessionPath) ? readFileSync(paths.sessionPath) : null;
+  if (!raw) {
+    return {
+      sessionId: SIGNED_IN_SESSION_ID,
+      hasSession: false,
+      fingerprint: "unauth:signed-in",
+      storageState: null,
+    };
+  }
+  try {
+    const parsed = JSON.parse(raw.toString("utf8"));
+    const st = {
+      cookies: Array.isArray(parsed?.cookies) ? parsed.cookies : [],
+      origins: Array.isArray(parsed?.origins) ? parsed.origins : [],
+    };
+    const valid = hasAuthState(st);
+    return {
+      sessionId: SIGNED_IN_SESSION_ID,
+      hasSession: valid,
+      fingerprint: valid ? sha256Buffer(raw).slice(0, 16) : "unauth:signed-in",
+      storageState: valid ? st : null,
+    };
+  } catch {
+    return {
+      sessionId: SIGNED_IN_SESSION_ID,
+      hasSession: false,
+      fingerprint: "unauth:signed-in",
+      storageState: null,
+    };
+  }
+}
+
+export function saveSignedInSession(paths, storageState) {
+  if (!hasAuthState(storageState)) {
+    throw new Error("No signed-in browser session detected. Complete sign-in and try again.");
+  }
+  ensureCanvasDirs(paths);
+  writeJsonAtomic(
+    paths.sessionPath,
+    {
+      cookies: Array.isArray(storageState.cookies) ? storageState.cookies : [],
+      origins: Array.isArray(storageState.origins) ? storageState.origins : [],
+      updatedAt: new Date().toISOString(),
+    },
+    0o600,
+  );
+  return readSessionSnapshot(paths, SIGNED_IN_SESSION_ID);
+}
+
+export function clearSignedInSession(paths) {
+  rmSync(paths.sessionPath, { force: true });
+}
+
+// ── Per-worktree Comments (full User + Agent CRUD & AI prompt) ──
+
+export function readComments(paths) {
+  const data = readJsonSafe(paths.commentsPath, { version: 1, comments: [] });
+  return Array.isArray(data?.comments) ? data.comments : [];
+}
+
+export function addComment(paths, input) {
+  const body = String(input?.body || "").trim();
+  if (!body) throw new Error("Comment body is required.");
+  ensureCanvasDirs(paths);
+  const list = readComments(paths);
+  const comment = {
+    id: `c_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`,
+    screenId: String(input.screenId || "home").slice(0, 120),
+    route: String(input.route || "/").slice(0, 240),
+    sourceFile: input.sourceFile ? String(input.sourceFile).slice(0, 260) : null,
+    sourceLocation: input.sourceLocation ? String(input.sourceLocation).slice(0, 260) : null,
+    target: String(input.target || "web-desktop").slice(0, 40),
+    theme: input.theme === "dark" ? "dark" : "light",
+    orientation: String(input.orientation || "landscape").slice(0, 24),
+    sessionId: input.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID,
+    xPct: Number.isFinite(Number(input.xPct)) ? Number(input.xPct) : 0.5,
+    yPct: Number.isFinite(Number(input.yPct)) ? Number(input.yPct) : 0.5,
+    selector: input.selector ? String(input.selector).slice(0, 240) : null,
+    label: input.label ? String(input.label).slice(0, 140) : null,
+    body: body.slice(0, 4000),
+    author: input.author === "agent" ? "agent" : "user",
+    status: "open",
+    resolutionNote: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  list.push(comment);
+  writeJsonAtomic(paths.commentsPath, { version: 1, comments: list });
+  return comment;
+}
+
+export function updateComment(paths, id, patch) {
+  const list = readComments(paths);
+  const idx = list.findIndex((c) => c.id === id);
+  if (idx < 0) return null;
+  const cur = { ...list[idx] };
+  if (typeof patch.body === "string") {
+    const trimmed = patch.body.trim();
+    if (!trimmed) throw new Error("Comment body cannot be empty.");
+    cur.body = trimmed.slice(0, 4000);
+  }
+  if (patch.status === "open" || patch.status === "resolved") {
+    cur.status = patch.status;
+  }
+  if (patch.resolutionNote !== undefined) {
+    cur.resolutionNote = patch.resolutionNote
+      ? String(patch.resolutionNote).trim().slice(0, 1000)
+      : null;
+  }
+  cur.updatedAt = new Date().toISOString();
+  list[idx] = cur;
+  writeJsonAtomic(paths.commentsPath, { version: 1, comments: list });
+  return cur;
+}
+
+export function deleteComment(paths, id) {
+  const list = readComments(paths);
+  const next = list.filter((c) => c.id !== id);
+  if (next.length === list.length) return false;
+  writeJsonAtomic(paths.commentsPath, { version: 1, comments: next });
+  return true;
+}
+
+export function formatCommentsPrompt(comments, { appName = "App", openOnly = true } = {}) {
+  const items = openOnly ? comments.filter((c) => c.status !== "resolved") : comments;
+  if (!items.length) return `No ${openOnly ? "open " : ""}Canvas comments for ${appName}.`;
+  const lines = [
+    `Fix these ${items.length} Disposabl Canvas comment${items.length === 1 ? "" : "s"} in ${appName}:`,
+    "",
+  ];
+  items.forEach((c, i) => {
+    const loc = c.sourceLocation || c.sourceFile || c.route;
+    const elem = [c.label ? `"${c.label}"` : null, c.selector].filter(Boolean).join(" · ");
+    const ctx = [
+      c.target,
+      c.theme,
+      c.orientation,
+      c.sessionId === SIGNED_IN_SESSION_ID ? "signed-in" : null,
+    ]
+      .filter(Boolean)
+      .join(" / ");
+    lines.push(
+      `${i + 1}. [${c.id}] ${c.route} (${ctx}${c.author === "agent" ? ", by agent" : ""})`,
+    );
+    lines.push(`   Source: ${loc}${elem ? ` | Element: ${elem}` : ""}`);
+    lines.push(`   Feedback: ${c.body}`);
+    if (c.resolutionNote) lines.push(`   Note: ${c.resolutionNote}`);
+  });
+  return lines.join("\n");
+}
+
+export const readInstance = (paths) => readJsonSafe(paths.instancePath, null);
+export const writeInstance = (paths, info) => {
+  ensureCanvasDirs(paths);
+  writeJsonAtomic(paths.instancePath, { ...info, updatedAt: new Date().toISOString() });
+};
+export const clearInstance = (paths) => rmSync(paths.instancePath, { force: true });
+
+export function pruneEmptyObjectsDir(paths) {
+  if (!existsSync(paths.objectsDir)) return 0;
+  return readdirSync(paths.objectsDir).length;
+}
