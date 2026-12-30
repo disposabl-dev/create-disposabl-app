@@ -3,7 +3,7 @@ import { existsSync, realpathSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { seedWorktreeConvexEnv } from "@disposabl/kit/scripts/worktree-env";
+import { mergeEnvWithFallback, seedWorktreeConvexEnv } from "@disposabl/kit/scripts/worktree-env";
 import "../disposabl.json";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -102,7 +102,7 @@ const oneArgs = [
 
 const dev = Bun.spawn(oneArgs, {
   stdio: ["inherit", "inherit", "inherit"],
-  env: { ...seededWorktreeEnv, ...process.env, BROWSER: "none" },
+  env: { ...mergeEnvWithFallback(seededWorktreeEnv, process.env), BROWSER: "none" },
 });
 let devExited = false;
 let shuttingDown = false;
@@ -150,7 +150,7 @@ void (async () => {
     ],
     {
       cwd: process.cwd(),
-      env: { ...seededWorktreeEnv, ...process.env },
+      env: mergeEnvWithFallback(seededWorktreeEnv, process.env),
       stdio: ["ignore", "inherit", "inherit"],
     },
   );

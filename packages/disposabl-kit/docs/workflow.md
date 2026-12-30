@@ -17,7 +17,7 @@ REPO="$(basename "$(git rev-parse --show-toplevel)")" && \
   if [ -f bun.lock ]; then bun install --frozen-lockfile; else bun install; fi
 ```
 
-  When you run `bun run dev` inside a linked worktree, `disposabl-kit platforms --dev` and `scripts/dev.ts` automatically seed the main checkout's dev Convex coordinates (`CONVEX_DEPLOYMENT`, `CONVEX_URL`, `VITE_CONVEX_URL`) into the worktree's gitignored `.env.local` (dev/local deployments only, never production keys) so `convex dev` connects cleanly instead of prompting to create a new project.
+  When you run `bun run dev` inside a fresh linked worktree, `disposabl-kit platforms --dev` and `scripts/dev.ts` automatically use Convex's native per-worktree provisioning (`convex deployment create <team>:<project>:dev/<user>/<slug> --type dev --expiration "in 5 days" --select`) to spin up an isolated expiring dev deployment for that worktree and mirror only `VITE_CONVEX_URL` into the root `.env.local`—so `convex dev` and `one dev` connect cleanly without prompting or sharing `main`'s backend. If your worktree tool (e.g. T3 Code, Codex, Cursor) already provisioned a deployment on worktree creation, `bun run dev` uses it directly.
 
 - **Brand-new apps (provision immediately after scaffolding):** Scaffold with `bunx create-disposabl-app@latest <dir>`, lock `platforms` and identity in `disposabl.json`, and **immediately** run `disposabl apps create --no-update` back-to-back before writing backend or UI code so the hosted app, GitHub remote, and Convex deployment are provisioned and visible to the user right away. Only stay local-only when the `disposabl` CLI is absent or signed out.
 - **Testing `@disposabl/kit` changes locally before publishing:** Use `bun patch @disposabl/kit` inside a worktree, test Before vs. After (and browse `<preview-url>/docs/agent` if symlinked), then upstream the proven patch to `create-disposabl-app` and remove the patch entry once published.
@@ -90,7 +90,7 @@ Push updates to the same `disposabl/<slug>` branch, re-sync/re-verify affected U
 Verify fail-closed that a `<!-- disposabl_code_review -->` comment covers the current 7-char `headSha`, stop any running local Canvas board (`bunx disposabl-kit canvas stop 2>/dev/null || disposabl canvas stop --local 2>/dev/null || true`), merge without `--delete-branch` while the linked worktree is still attached, confirm GitHub reports `MERGED`, and only then remove the worktree, delete the branch, and fast-forward the main checkout:
 
 ```sh
-WT="$(pwd)" && \
+WT="$(git rev-parse --show-toplevel)" && \
   HEAD7="$(gh pr view <pr> --json headRefOid --jq '.headRefOid[0:7]')" && \
   gh pr view <pr> --json comments --jq '[.comments[].body | select(contains("<!-- disposabl_code_review -->") and contains("'"$HEAD7"'"))] | length' | grep -qx '[1-9][0-9]*' && \
   (bunx disposabl-kit canvas stop 2>/dev/null || disposabl canvas stop --local 2>/dev/null || true) && \

@@ -15,7 +15,7 @@ import {
   type ProjectConfigInput,
 } from "./platform-contract";
 import { verifyMcpUiEntries } from "./verify-mcp-apps";
-import { seedWorktreeConvexEnv } from "./worktree-env";
+import { mergeEnvWithFallback, seedWorktreeConvexEnv } from "./worktree-env";
 
 const backend = process.cwd(),
   root = resolve(backend, "../.."),
@@ -191,7 +191,7 @@ const devArgs = rawArgs.filter(
 const seededWorktreeEnv = seedWorktreeConvexEnv(root);
 const child = Bun.spawn(["bunx", "convex", "dev", ...devArgs], {
   cwd: backend,
-  env: { ...seededWorktreeEnv, ...process.env },
+  env: mergeEnvWithFallback(seededWorktreeEnv, process.env),
   stdin: "inherit",
   stdout: "inherit",
   stderr: "inherit",
