@@ -2,6 +2,17 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-31
+
+### Restored 3D iPhone Duo showcase, Disposabl credits, and reliable mobile simulators on Canvas
+Platforms: Web, iOS, Android, Mac
+
+Disposabl Canvas now shows every mobile platform clearly in the toolbar, brings back the 3D folding iPhone Duo preview and live credit balance when connecting, and renders iPhone, iPhone Duo, and Android screens reliably right inside Canvas.
+
+- Restored the animated 3D folding iPhone Duo showcase with your app icon and live Disposabl account credit balance (with one-click balance refresh and billing link) in the Connect dialog and top status bar.
+- Always displays clear icons and labels for Web, Mobile Web, iPhone, Duo, and Android in the toolbar, prioritizes the platform you click first, and supports tapping, swiping, and typing directly on connected mobile screens inside Canvas.
+- Fixed Android simulator auth startup by preferring synchronous secure storage with a timeout fallback so apps no longer stay stuck on the loading splash screen.
+
 ## 2026-12-30
 
 ### Automatic isolated backend environments in git worktrees

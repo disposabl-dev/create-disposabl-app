@@ -5,6 +5,7 @@ import {
   Button,
   cn,
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -35,8 +36,13 @@ type VariantFrame = {
   viewportHeight: number;
   contentWidth: number;
   contentHeight: number;
+  pixelWidth?: number;
+  pixelHeight?: number;
+  devicePtW?: number;
+  devicePtH?: number;
   scrollable: boolean;
   hasDeviceFrame?: boolean;
+  runtimeError?: string | null;
 };
 type ScreenInfo = {
   id: string;
@@ -83,8 +89,14 @@ type SandboxState = {
   mobileUnlocked: boolean;
   disconnectedReason: "stopped" | "credits" | null;
   error: string | null;
-  browserUrl: string | null;
+  browserUrl?: string | null;
   billingUrl: string;
+  origin?: string;
+  credits?: number | null;
+  hasCredits?: boolean | null;
+  plan?: string | null;
+  balanceChecked?: boolean;
+  balanceError?: string | null;
 };
 type ViewState = {
   seq: number;
@@ -191,28 +203,34 @@ function PlatformIcon({ id }: { id: string }) {
   if (id === "web-mobile")
     return (
       <svg {...p}>
-        <rect x="5.5" y="2.5" width="9" height="15" rx="2" />
-        <circle cx="10" cy="14.6" r="0.8" fill="currentColor" />
+        <rect x="5" y="2.5" width="10" height="15" rx="2" />
+        <path d="M5.5 6h9" />
+        <circle cx="10" cy="11.2" r="2.1" />
+        <path d="M8.1 11.2h3.8" />
       </svg>
     );
   if (id === "ios")
     return (
       <svg {...p}>
-        <rect x="5" y="2" width="10" height="16" rx="2.4" />
-        <path d="M8.5 4.2h3" />
+        <rect x="5" y="2" width="10" height="16" rx="2.6" />
+        <path d="M8.2 4.3h3.6" strokeWidth={2} />
+        <path d="M8.4 15.8h3.2" />
       </svg>
     );
   if (id === "ios-duo")
     return (
       <svg {...p}>
-        <rect x="2.5" y="3" width="7" height="14" rx="1.5" />
-        <rect x="10.5" y="3" width="7" height="14" rx="1.5" />
+        <rect x="2.2" y="3" width="7.2" height="14" rx="1.7" />
+        <rect x="10.6" y="3" width="7.2" height="14" rx="1.7" />
+        <path d="M10 4.5v11" strokeWidth={1.2} />
       </svg>
     );
   return (
     <svg {...p}>
-      <rect x="5" y="2.5" width="10" height="15" rx="2" />
-      <circle cx="10" cy="4.8" r="0.7" fill="currentColor" />
+      <path d="M6.6 5.4 5.1 3.3M13.4 5.4l1.5-2.1" />
+      <path d="M4.2 12.2a5.8 5.8 0 0 1 11.6 0v2.3a1.5 1.5 0 0 1-1.5 1.5H5.7a1.5 1.5 0 0 1-1.5-1.5v-2.3Z" />
+      <circle cx="7.8" cy="10.4" r="0.85" fill="currentColor" stroke="none" />
+      <circle cx="12.2" cy="10.4" r="0.85" fill="currentColor" stroke="none" />
     </svg>
   );
 }
@@ -255,12 +273,23 @@ function CanvasApp() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sandboxModalOpen, setSandboxModalOpen] = useState(false);
   const [pendingMobileTarget, setPendingMobileTarget] = useState<string | null>(null);
+  const [refreshingBalance, setRefreshingBalance] = useState(false);
+  const [appIconFailed, setAppIconFailed] = useState(false);
   const [liveCard, setLiveCard] = useState<{
     screenId: string;
-    url: string;
+    kind: "iframe" | "mobile-remote";
+    url: string | null;
     width: number;
     height: number;
+    devicePtW?: number;
+    devicePtH?: number;
+    frameFile?: string | null;
+    runtimeError?: string | null;
   } | null>(null);
+  const [mobileInputText, setMobileInputText] = useState("");
+  const [mobileBusy, setMobileBusy] = useState(false);
+  const [tapRipple, setTapRipple] = useState<{ x: number; y: number; key: number } | null>(null);
+  const mobilePointerRef = useRef<{ x: number; y: number; ptX: number; ptY: number } | null>(null);
   const [composer, setComposer] = useState<{
     screen: ScreenInfo;
     xPct: number;
@@ -371,10 +400,55 @@ function CanvasApp() {
             body: JSON.stringify({ target: tgt, orientation: orient }),
           },
         );
-        if (res.liveKind === "remote-sandbox" && res.liveUrl) {
-          if (/^https?:\/\//i.test(res.liveUrl)) {
-            window.open(res.liveUrl, "_blank", "noopener,noreferrer");
-          }
+        const fallbackW =
+          tgt === "web-desktop"
+            ? 1440
+            : tgt === "ios-duo" && orient !== "closed"
+              ? 860
+              : orient === "landscape"
+                ? 844
+                : 390;
+        const fallbackH =
+          tgt === "web-desktop"
+            ? 900
+            : tgt === "ios-duo" && orient !== "closed"
+              ? 605
+              : orient === "landscape"
+                ? 390
+                : 844;
+        if (res.liveKind === "remote-sandbox") {
+          void api("/api/live", { method: "POST", body: JSON.stringify({ active: true }) }).catch(
+            () => {},
+          );
+          setHoverNode(null);
+          setMobileInputText("");
+          setLiveCard({
+            screenId: screen.id,
+            kind: "mobile-remote",
+            url: null,
+            width: frame?.viewportWidth || fallbackW,
+            height: frame?.viewportHeight || fallbackH,
+            devicePtW:
+              frame?.devicePtW ||
+              (tgt === "ios-duo" && orient !== "closed"
+                ? 951
+                : tgt === "ios-duo"
+                  ? 466
+                  : tgt === "android"
+                    ? 360
+                    : 402),
+            devicePtH:
+              frame?.devicePtH ||
+              (tgt === "ios-duo" && orient !== "closed"
+                ? 669
+                : tgt === "ios-duo"
+                  ? 678
+                  : tgt === "android"
+                    ? 808
+                    : 874),
+            frameFile: frame?.frameFile ?? null,
+            runtimeError: frame?.runtimeError ?? null,
+          });
           return true;
         }
         if (!res.interactive || !res.liveUrl) {
@@ -385,11 +459,10 @@ function CanvasApp() {
           res.liveKind === "web"
             ? `${res.liveUrl.replace(/\/+$/, "")}${screen.route}`
             : res.liveUrl;
-        const fallbackW = tgt === "web-desktop" ? 1440 : orient === "landscape" ? 844 : 390;
-        const fallbackH = tgt === "web-desktop" ? 900 : orient === "landscape" ? 390 : 844;
         setHoverNode(null);
         setLiveCard({
           screenId: screen.id,
+          kind: "iframe",
           url: liveUrl,
           width: frame?.viewportWidth || fallbackW,
           height: frame?.viewportHeight || fallbackH,
@@ -511,10 +584,89 @@ function CanvasApp() {
   }, [theme]);
 
   useEffect(() => {
+    setAppIconFailed(false);
+  }, [theme]);
+
+  useEffect(() => {
     void loadState();
-    const t = setInterval(() => void loadState(), 2000);
+    const intervalMs = data?.syncing ? 1200 : 2000;
+    const t = setInterval(() => void loadState(), intervalMs);
     return () => clearInterval(t);
-  }, [loadState]);
+  }, [loadState, data?.syncing]);
+
+  const refreshSandboxBalance = useCallback(
+    async (force = true) => {
+      setRefreshingBalance(true);
+      try {
+        await api<{ sandbox: SandboxState }>(`/api/sandbox/status${force ? "?refresh=1" : ""}`);
+        await loadState();
+      } catch {
+        /* keep current state */
+      } finally {
+        setRefreshingBalance(false);
+      }
+    },
+    [loadState],
+  );
+
+  useEffect(() => {
+    if (!sandboxModalOpen) return;
+    if (data?.sandbox && !data.sandbox.localSandbox && data.sandbox.signedIn) {
+      void refreshSandboxBalance(true);
+    }
+  }, [
+    sandboxModalOpen,
+    data?.sandbox?.localSandbox,
+    data?.sandbox?.signedIn,
+    refreshSandboxBalance,
+  ]);
+
+  const sendMobileSteps = useCallback(
+    async (steps: Record<string, unknown>[]) => {
+      if (mobileBusy) return;
+      setMobileBusy(true);
+      try {
+        const res = await api<{
+          ok: boolean;
+          frameFile?: string;
+          viewportWidth?: number;
+          viewportHeight?: number;
+          devicePtW?: number;
+          devicePtH?: number;
+          runtimeError?: string | null;
+          errors?: string;
+        }>("/api/interact", {
+          method: "POST",
+          body: JSON.stringify({
+            target,
+            theme,
+            orientation,
+            sessionId: "signed-out",
+            steps,
+          }),
+        });
+        setLiveCard((prev) =>
+          prev && prev.kind === "mobile-remote"
+            ? {
+                ...prev,
+                frameFile: res.frameFile ?? prev.frameFile,
+                width: res.viewportWidth || prev.width,
+                height: res.viewportHeight || prev.height,
+                devicePtW: res.devicePtW || prev.devicePtW,
+                devicePtH: res.devicePtH || prev.devicePtH,
+                runtimeError: res.runtimeError ?? null,
+              }
+            : prev,
+        );
+        await loadState();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Mobile simulator interaction failed");
+      } finally {
+        setMobileBusy(false);
+      }
+    },
+    [mobileBusy, target, theme, orientation, loadState, showToast],
+  );
 
   const activeTargetInfo = useMemo(
     () => data?.snapshot.targets.find((t) => t.id === target) ?? data?.snapshot.targets[0] ?? null,
@@ -755,16 +907,22 @@ function CanvasApp() {
     async (t: TargetInfo) => {
       exitLiveCard();
       if (t.engine === "peach" && t.locked) {
+        const nextOrient = t.orientations[0] || "portrait";
         setPendingMobileTarget(t.id);
-        showToast("Checking Disposabl sandbox…");
+        showToast(`Checking Disposabl sandbox for ${t.label}…`);
         try {
-          const check = await api<{ sandbox: SandboxState }>("/api/sandbox/status?check=1");
+          const qs = new URLSearchParams({
+            check: "1",
+            target: t.id,
+            orientation: nextOrient,
+          });
+          const check = await api<{ sandbox: SandboxState }>(`/api/sandbox/status?${qs}`);
           await loadState();
           if (check.sandbox.mobileUnlocked) {
             setTarget(t.id);
-            setOrientation(t.orientations[0] || "portrait");
+            setOrientation(nextOrient);
             setPendingMobileTarget(null);
-            showToast("Connected to running sandbox — loading mobile screens");
+            showToast(`Connected to running sandbox — loading ${t.label}`);
             return;
           }
         } catch {
@@ -780,27 +938,37 @@ function CanvasApp() {
   );
 
   const handleConnectSandbox = useCallback(async () => {
+    const preferredTarget =
+      pendingMobileTarget || (activeTargetInfo?.engine === "peach" ? target : "ios");
+    const preferredSpec = data?.snapshot.targets.find((t) => t.id === preferredTarget);
+    const preferredOrientation = preferredSpec?.orientations[0] || "portrait";
     try {
       const res = await api<{ ok: boolean; sandbox: SandboxState; error?: string }>(
         "/api/sandbox/connect",
         {
           method: "POST",
-          body: JSON.stringify({ theme }),
+          body: JSON.stringify({
+            theme,
+            target: preferredTarget,
+            orientation: preferredOrientation,
+          }),
         },
       );
       await loadState();
       if (res.sandbox?.mobileUnlocked) {
         setSandboxModalOpen(false);
-        const nextTgt = pendingMobileTarget || "ios";
-        setTarget(nextTgt);
+        setTarget(preferredTarget);
+        setOrientation(preferredOrientation);
         setPendingMobileTarget(null);
-        showToast("Mobile sandbox connected — loading all mobile screens");
+        showToast(
+          `Mobile sandbox connected — loading ${preferredSpec?.label || "mobile simulators"}`,
+        );
       }
     } catch (err) {
       await loadState();
       showToast(err instanceof Error ? err.message : "Failed to connect sandbox");
     }
-  }, [theme, pendingMobileTarget, loadState, showToast]);
+  }, [theme, pendingMobileTarget, activeTargetInfo, target, data, loadState, showToast]);
 
   const handleAutoSignIn = useCallback(async () => {
     setSigningIn(true);
@@ -1089,63 +1257,79 @@ function CanvasApp() {
               {data.snapshot.branch}
             </Badge>
           )}
-          {sb && !sb.localSandbox && (
-            <button
-              type="button"
-              onClick={() => setSandboxModalOpen(true)}
-              data-tip={
-                sb.connected
-                  ? "Cloud mobile sandbox connected"
-                  : sb.disconnectedReason === "credits"
-                    ? "Out of credits — click to top up billing"
-                    : sb.disconnectedReason === "stopped"
-                      ? "Mobile sandbox stopped — click to reconnect"
-                      : sb.sandboxRunning
-                        ? "Running sandbox detected — click any mobile platform"
-                        : "Connect mobile sandbox"
-              }
-              className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-                sb.connected
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
-                  : isRedSandbox
-                    ? "border-destructive/40 bg-destructive/15 text-destructive"
-                    : "border-border bg-secondary/70 text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <span
-                className={cn(
-                  "h-2 w-2 rounded-full",
-                  sb.connected
-                    ? "bg-emerald-500"
-                    : isRedSandbox
-                      ? "bg-destructive"
-                      : sb.sandboxRunning
-                        ? "bg-amber-400"
-                        : "bg-muted-foreground/50",
-                )}
-              />
-              {sb.connected
-                ? "Mobile Live"
-                : sb.disconnectedReason === "credits"
-                  ? "Credits Empty"
-                  : isRedSandbox
-                    ? "Sandbox Off"
-                    : "Mobile"}
-            </button>
-          )}
+          {sb &&
+            !sb.localSandbox &&
+            (() => {
+              const hasCreditCount = sb.signedIn && typeof sb.credits === "number";
+              const creditShort = hasCreditCount
+                ? `${Math.floor(sb.credits as number).toLocaleString()} credits`
+                : null;
+              const outOfCredits =
+                sb.disconnectedReason === "credits" ||
+                (hasCreditCount && (sb.credits as number) <= 0);
+              return (
+                <button
+                  type="button"
+                  onClick={() => setSandboxModalOpen(true)}
+                  data-tip={
+                    sb.connected
+                      ? `Cloud mobile sandbox connected${creditShort ? ` · ${creditShort}` : ""}`
+                      : outOfCredits
+                        ? "Out of Disposabl credits — click to top up billing"
+                        : sb.disconnectedReason === "stopped"
+                          ? "Mobile sandbox stopped — click to reconnect"
+                          : sb.sandboxRunning
+                            ? "Running sandbox detected — click any mobile platform"
+                            : "Connect Disposabl mobile simulators (iPhone, iPhone Duo, Android)"
+                  }
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                    sb.connected
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+                      : outOfCredits || isRedSandbox
+                        ? "border-destructive/40 bg-destructive/15 text-destructive"
+                        : "border-border bg-secondary/70 text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "h-2 w-2 shrink-0 rounded-full",
+                      sb.connected
+                        ? "bg-emerald-500"
+                        : outOfCredits || isRedSandbox
+                          ? "bg-destructive"
+                          : sb.sandboxRunning
+                            ? "bg-amber-400"
+                            : "bg-muted-foreground/50",
+                    )}
+                  />
+                  {sb.connected
+                    ? creditShort
+                      ? `Mobile Live · ${creditShort}`
+                      : "Mobile Live"
+                    : outOfCredits
+                      ? "0 credits"
+                      : isRedSandbox
+                        ? "Sandbox Off"
+                        : creditShort
+                          ? `Mobile · ${creditShort}`
+                          : "Connect Mobile"}
+                </button>
+              );
+            })()}
         </div>
 
         {/* Center Island: Platforms, Theme, Orientation, Session */}
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
+        <div className="pointer-events-auto flex max-w-[calc(100vw-380px)] items-center gap-1.5 overflow-x-auto rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
           <div className="flex items-center gap-0.5">
             {(data?.snapshot.targets ?? []).map((t) => {
               const active = t.id === target;
+              const isNative = t.engine === "peach";
               const tip =
-                t.engine === "peach" && t.locked
+                isNative && t.locked
                   ? isRedSandbox
                     ? `${t.label} — Sandbox disconnected, click to reconnect`
-                    : `${t.label} — Click to load mobile simulator`
+                    : `${t.label} — Click to connect mobile simulator`
                   : t.label;
               return (
                 <Button
@@ -1154,12 +1338,23 @@ function CanvasApp() {
                   variant={active ? "default" : "ghost"}
                   data-tip={tip}
                   onClick={() => void handleSelectPlatform(t)}
-                  className="h-8 gap-1.5 px-2.5 text-xs"
+                  className="h-8 gap-1.5 whitespace-nowrap px-2.5 text-xs"
                 >
                   <PlatformIcon id={t.id} />
-                  {active && <span>{t.shortLabel}</span>}
-                  {t.engine === "peach" && t.locked && isRedSandbox && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
+                  <span>{t.shortLabel}</span>
+                  {isNative && (
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        !t.locked
+                          ? "bg-emerald-500"
+                          : isRedSandbox
+                            ? "bg-destructive"
+                            : sb?.sandboxRunning
+                              ? "bg-amber-400"
+                              : "bg-muted-foreground/45",
+                      )}
+                    />
                   )}
                 </Button>
               );
@@ -1319,13 +1514,36 @@ function CanvasApp() {
                 c.status !== "resolved",
             );
             const isLive = liveCard?.screenId === screen.id;
-            const w = frame?.viewportWidth || (target === "web-desktop" ? 1440 : 390);
-            const viewportH = frame?.viewportHeight || (target === "web-desktop" ? 900 : 844);
+            const isMobileRemoteLive = isLive && liveCard?.kind === "mobile-remote";
+            const defaultCardW =
+              target === "web-desktop"
+                ? 1440
+                : target === "ios-duo" && orientation !== "closed"
+                  ? 860
+                  : orientation === "landscape"
+                    ? 844
+                    : 402;
+            const defaultCardH =
+              target === "web-desktop"
+                ? 900
+                : target === "ios-duo" && orientation !== "closed"
+                  ? 605
+                  : target === "ios-duo"
+                    ? 611
+                    : orientation === "landscape"
+                      ? 390
+                      : 874;
+            const w = isLive && liveCard ? liveCard.width : frame?.viewportWidth || defaultCardW;
+            const viewportH = frame?.viewportHeight || defaultCardH;
             const fullH = frame?.contentHeight || viewportH;
             const canExpand = Boolean(frame?.scrollable && fullH > viewportH);
             const isExpanded = canExpand && Boolean(expandedScreens[screen.id]);
             const h = isLive && liveCard ? liveCard.height : isExpanded ? fullH : viewportH;
             const hovered = hoverNode?.screenId === screen.id ? hoverNode.node : null;
+            const activeRuntimeError =
+              (isMobileRemoteLive ? liveCard?.runtimeError : frame?.runtimeError) || null;
+            const activeFrameFile =
+              (isMobileRemoteLive ? liveCard?.frameFile : frame?.frameFile) || null;
 
             return (
               <div
@@ -1350,6 +1568,62 @@ function CanvasApp() {
                   <div className="flex items-center gap-1.5">
                     {isLive ? (
                       <>
+                        {isMobileRemoteLive && (
+                          <form
+                            data-card-interactive="1"
+                            className="flex items-center gap-1"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const txt = mobileInputText;
+                              if (!txt.trim()) return;
+                              setMobileInputText("");
+                              void sendMobileSteps([
+                                { action: "type", text: txt },
+                                { action: "key", key: "return" },
+                              ]);
+                            }}
+                          >
+                            <Input
+                              value={mobileInputText}
+                              onValueChange={setMobileInputText}
+                              placeholder="Type into simulator…"
+                              className="h-6 w-36 px-2 text-[11px]"
+                            />
+                            <Button
+                              size="sm"
+                              type="submit"
+                              variant="secondary"
+                              disabled={mobileBusy || !mobileInputText.trim()}
+                              className="h-6 px-2 text-[11px]"
+                            >
+                              Send
+                            </Button>
+                            <Button
+                              size="sm"
+                              type="button"
+                              variant="ghost"
+                              disabled={mobileBusy}
+                              data-tip="Backspace key"
+                              className="h-6 px-1.5 text-[11px]"
+                              onClick={() =>
+                                void sendMobileSteps([{ action: "key", key: "delete" }])
+                              }
+                            >
+                              ⌫
+                            </Button>
+                            <Button
+                              size="sm"
+                              type="button"
+                              variant="ghost"
+                              disabled={mobileBusy}
+                              data-tip="Refresh live frame"
+                              className="h-6 px-1.5 text-[11px]"
+                              onClick={() => void sendMobileSteps([])}
+                            >
+                              {mobileBusy ? <Spinner size="sm" /> : "↻"}
+                            </Button>
+                          </form>
+                        )}
                         <Button
                           size="sm"
                           variant={tool === "browse" ? "default" : "ghost"}
@@ -1453,14 +1727,106 @@ function CanvasApp() {
                 >
                   {isLive && liveCard ? (
                     <>
-                      <iframe
-                        src={liveCard.url}
-                        style={{ width: liveCard.width, height: liveCard.height }}
-                        className={cn(
-                          "h-full w-full border-0 bg-background",
-                          tool === "comment" && "pointer-events-none",
-                        )}
-                      />
+                      {isMobileRemoteLive ? (
+                        <div
+                          data-card-interactive="1"
+                          className={cn(
+                            "relative h-full w-full bg-background",
+                            tool === "comment" ? "cursor-crosshair" : "cursor-pointer",
+                          )}
+                          onPointerDown={(e) => {
+                            if (tool === "comment" || mobileBusy) return;
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const relX = Math.max(
+                              0,
+                              Math.min(1, (e.clientX - rect.left) / rect.width),
+                            );
+                            const relY = Math.max(
+                              0,
+                              Math.min(1, (e.clientY - rect.top) / rect.height),
+                            );
+                            mobilePointerRef.current = {
+                              x: e.clientX,
+                              y: e.clientY,
+                              ptX: Math.round(relX * (liveCard.devicePtW || w)),
+                              ptY: Math.round(relY * (liveCard.devicePtH || h)),
+                            };
+                          }}
+                          onPointerUp={(e) => {
+                            if (tool === "comment" || !mobilePointerRef.current || mobileBusy)
+                              return;
+                            e.stopPropagation();
+                            const start = mobilePointerRef.current;
+                            mobilePointerRef.current = null;
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const relX = Math.max(
+                              0,
+                              Math.min(1, (e.clientX - rect.left) / rect.width),
+                            );
+                            const relY = Math.max(
+                              0,
+                              Math.min(1, (e.clientY - rect.top) / rect.height),
+                            );
+                            const endPtX = Math.round(relX * (liveCard.devicePtW || w));
+                            const endPtY = Math.round(relY * (liveCard.devicePtH || h));
+                            const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+                            if (dist >= 18) {
+                              void sendMobileSteps([
+                                {
+                                  action: "swipe",
+                                  x1: start.ptX,
+                                  y1: start.ptY,
+                                  x2: endPtX,
+                                  y2: endPtY,
+                                },
+                              ]);
+                            } else {
+                              setTapRipple({
+                                x: relX * w,
+                                y: relY * h,
+                                key: Date.now(),
+                              });
+                              void sendMobileSteps([{ action: "tap", x: endPtX, y: endPtY }]);
+                            }
+                          }}
+                        >
+                          {activeFrameFile ? (
+                            <img
+                              src={`/api/objects/${encodeURIComponent(activeFrameFile)}`}
+                              alt={`${screen.label} (live)`}
+                              draggable={false}
+                              className="block h-full w-full object-contain"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">
+                              <Spinner />
+                            </div>
+                          )}
+                          {tapRipple && (
+                            <span
+                              key={tapRipple.key}
+                              style={{ left: tapRipple.x, top: tapRipple.y }}
+                              className="mobile-tap-ripple pointer-events-none absolute z-20 h-9 w-9 rounded-full border-2 border-primary bg-primary/25"
+                            />
+                          )}
+                          {mobileBusy && (
+                            <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1.5 rounded-full border border-border bg-card/90 px-2.5 py-1 text-[10px] font-medium text-foreground shadow">
+                              <Spinner size="sm" />
+                              Updating…
+                            </div>
+                          )}
+                        </div>
+                      ) : liveCard.url ? (
+                        <iframe
+                          src={liveCard.url}
+                          style={{ width: liveCard.width, height: liveCard.height }}
+                          className={cn(
+                            "h-full w-full border-0 bg-background",
+                            tool === "comment" && "pointer-events-none",
+                          )}
+                        />
+                      ) : null}
                       {tool === "comment" && (
                         <div
                           role="button"
@@ -1514,16 +1880,41 @@ function CanvasApp() {
                       alt={screen.label}
                       draggable={false}
                       decoding="async"
-                      className="block w-full"
+                      className="block h-full w-full object-contain"
                     />
                   ) : (
                     <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
-                      {data?.syncing ? <Spinner /> : null}
-                      <span>
-                        {data?.syncing
-                          ? `Capturing ${screen.label}…`
-                          : "Not captured yet — click Refresh"}
-                      </span>
+                      {activeTargetInfo?.engine === "peach" && activeTargetInfo.locked ? (
+                        <>
+                          <PlatformIcon id={activeTargetInfo.id} />
+                          <span className="font-medium text-foreground">
+                            {activeTargetInfo.label} simulator not connected
+                          </span>
+                          <span className="max-w-xs text-xs text-muted-foreground">
+                            Connect your Disposabl mobile sandbox to render live iPhone, iPhone Duo,
+                            and Android screens alongside your dev server.
+                          </span>
+                          <Button
+                            size="sm"
+                            data-card-interactive="1"
+                            onClick={() => setSandboxModalOpen(true)}
+                            className="mt-1"
+                          >
+                            Connect Mobile Sandbox
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          {data?.syncing ? <Spinner /> : null}
+                          <span>
+                            {data?.syncing
+                              ? activeTargetInfo?.engine === "peach"
+                                ? `Booting ${activeTargetInfo.label} (${orientation}) simulator…`
+                                : `Capturing ${screen.label}…`
+                              : "Not captured yet — click Refresh"}
+                          </span>
+                        </>
+                      )}
                     </div>
                   )}
 
@@ -1581,6 +1972,19 @@ function CanvasApp() {
                       </button>
                     ))}
                 </div>
+                {activeRuntimeError && (
+                  <div
+                    style={{ maxWidth: w }}
+                    className="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
+                  >
+                    <div className="font-semibold">
+                      Native runtime error on {activeTargetInfo?.label || target}
+                    </div>
+                    <p className="m-0 mt-0.5 line-clamp-3 font-mono whitespace-pre-wrap opacity-90">
+                      {activeRuntimeError}
+                    </p>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -1853,78 +2257,233 @@ function CanvasApp() {
         </DialogContent>
       </Dialog>
 
-      {/* Mobile Sandbox Connect / Reconnect / Billing Dialog */}
+      {/* Mobile Sandbox Connect / Reconnect / Billing Dialog with 3D iPhone Duo & Credits */}
       <Dialog open={sandboxModalOpen} onOpenChange={setSandboxModalOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              {sb?.disconnectedReason === "credits"
-                ? "Out of Disposabl Credits"
-                : sb?.disconnectedReason === "stopped"
-                  ? "Reconnect Mobile Sandbox"
-                  : "Connect Disposabl Mobile Sandbox"}
-            </DialogTitle>
-            <DialogDescription>
-              {sb?.disconnectedReason === "credits"
-                ? "Your cloud mobile sandbox paused because credits reached zero. Web & Mobile Web keep running locally for free."
-                : sb?.disconnectedReason === "stopped"
-                  ? "Your mobile sandbox stopped to avoid idle compute charges. Reconnect to stream iPhone, iPhone Duo, and Android."
-                  : "Stream live iPhone, iPhone Duo, and Android simulators using your Disposabl CLI account. Already-running sandboxes connect automatically for free."}
-            </DialogDescription>
-          </DialogHeader>
-          {sb?.error && (
-            <p className="m-0 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {sb.error}
-            </p>
-          )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setSandboxModalOpen(false)}>
-              Keep Using Web
-            </Button>
-            {sb?.disconnectedReason === "credits" ? (
+        <DialogContent showCloseButton={false} className="gap-0 overflow-hidden p-0">
+          {(() => {
+            const appName = data?.snapshot.appName || "Disposabl";
+            const hasCreditsNumber = sb?.signedIn && typeof sb.credits === "number";
+            const creditWhole = hasCreditsNumber ? Math.floor(sb.credits as number) : null;
+            const isOutOfCredits =
+              sb?.disconnectedReason === "credits" || (creditWhole !== null && creditWhole <= 0);
+            const isResuming = !sb?.connected && sb?.disconnectedReason === "stopped";
+            const accountDotClass = !sb?.signedIn
+              ? "bg-muted-foreground/50"
+              : isOutOfCredits || refreshingBalance
+                ? "bg-amber-400"
+                : "bg-emerald-500";
+            const accountTitle = !sb?.signedIn
+              ? "Not signed in to Disposabl"
+              : refreshingBalance && creditWhole === null
+                ? "Checking Disposabl credits…"
+                : isOutOfCredits
+                  ? "Signed in · 0 credits remaining"
+                  : creditWhole !== null
+                    ? `Signed in · ${creditWhole.toLocaleString()} credits available`
+                    : sb?.balanceError
+                      ? "Signed in · Could not load credits"
+                      : "Signed in · Ready to connect";
+            const accountSub = !sb?.signedIn
+              ? "Shared login across Canvas, browser & Disposabl CLI"
+              : isOutOfCredits
+                ? "Add credits in Billing to resume cloud mobile simulators"
+                : `Disposabl CLI · ${sb?.origin || "www.disposabl.dev"}`;
+            return (
               <>
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    if (/^https?:\/\//i.test(sb.billingUrl)) {
-                      window.open(sb.billingUrl, "_blank", "noopener,noreferrer");
-                    }
-                  }}
-                >
-                  Add Credits ↗
-                </Button>
-                <Button
-                  disabled={Boolean(sb?.connecting)}
-                  onClick={() => void handleConnectSandbox()}
-                >
-                  {sb?.connecting ? "Checking…" : "Recheck & Connect"}
-                </Button>
+                <div className="duo-hero">
+                  <DialogClose
+                    aria-label="Close"
+                    className="absolute top-2 right-2 z-20 grid h-11 w-11 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path
+                        d="M3.5 3.5l9 9m0-9-9 9"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </DialogClose>
+                  <div className="duo-stage" aria-hidden="true">
+                    <div className="duo-device">
+                      <div className="duo-half duo-left">
+                        <div className="duo-screen">
+                          <span className="duo-island" />
+                          {!appIconFailed ? (
+                            <img
+                              src={`/api/app-icon?theme=${theme}`}
+                              alt=""
+                              className="duo-mini-icon"
+                              onError={() => setAppIconFailed(true)}
+                            />
+                          ) : (
+                            <span className="duo-mini-icon duo-mini-fallback">
+                              {appName.slice(0, 1).toUpperCase()}
+                            </span>
+                          )}
+                          <span className="duo-mini-title">{appName}</span>
+                          <span className="duo-mini-pill" />
+                        </div>
+                      </div>
+                      <div className="duo-hinge" />
+                      <div className="duo-half duo-right">
+                        <div className="duo-screen">
+                          <div className="duo-mini-card">
+                            <span className="duo-mini-line short" />
+                            <span className="duo-mini-line" />
+                            <div className="duo-mini-row">
+                              <span className="duo-mini-chip" />
+                              <span className="duo-mini-chip" />
+                            </div>
+                          </div>
+                          <div className="duo-mini-card">
+                            <span className="duo-mini-line short" />
+                            <span className="duo-mini-line" />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="duo-posture-tag">
+                    <span className="live-p" />
+                    <span>iPhone · iPhone Duo (Folded → Book) · Android</span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-3.5 p-5">
+                  <DialogHeader className="pr-0">
+                    <DialogTitle>
+                      {isOutOfCredits
+                        ? "Out of Disposabl Credits"
+                        : sb?.connected
+                          ? "Mobile Simulators Connected"
+                          : isResuming
+                            ? "Reconnect Mobile Sandbox"
+                            : "Unlock Mobile Simulators"}
+                    </DialogTitle>
+                    <DialogDescription>
+                      {isOutOfCredits
+                        ? "Your cloud mobile sandbox paused because credits reached zero. Top up in Billing, then click Recheck & Connect. Web & Mobile Web keep running locally for free."
+                        : sb?.connected
+                          ? "Streaming live iPhone, iPhone Duo (Folded & Open), and Android simulators directly onto Canvas from your Disposabl sandbox."
+                          : isResuming
+                            ? "Your mobile sandbox stopped to avoid idle compute charges. Reconnect to resume iPhone, iPhone Duo, and Android simulators."
+                            : "Stream live iPhone, iPhone Duo, and Android simulators using your Disposabl CLI account. Already-running sandboxes connect automatically for free."}
+                    </DialogDescription>
+                  </DialogHeader>
+
+                  {/* Disposabl Account & Credits Card */}
+                  <div className="flex items-center justify-between gap-2.5 rounded-xl border border-border bg-background/80 px-3 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className={cn("h-2.5 w-2.5 shrink-0 rounded-full", accountDotClass)} />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                          <span className="truncate">{accountTitle}</span>
+                          {sb?.plan && (
+                            <Badge
+                              variant="secondary"
+                              className="px-1.5 py-0 text-[10px] capitalize"
+                            >
+                              {sb.plan}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                          {accountSub}
+                        </div>
+                      </div>
+                    </div>
+                    {sb?.signedIn && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {!isOutOfCredits && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              if (sb?.billingUrl && /^https?:\/\//i.test(sb.billingUrl)) {
+                                window.open(sb.billingUrl, "_blank", "noopener,noreferrer");
+                              }
+                            }}
+                            className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                          >
+                            Add Credits ↗
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={refreshingBalance}
+                          aria-label="Refresh credit balance"
+                          data-tip="Refresh credit balance"
+                          onClick={() => void refreshSandboxBalance(true)}
+                          className="h-7 w-7 shrink-0 p-0 text-xs"
+                        >
+                          {refreshingBalance ? <Spinner size="sm" /> : "↻"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {sb?.error && (
+                    <p className="m-0 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                      {sb.error}
+                    </p>
+                  )}
+
+                  <DialogFooter className="mt-1 items-center">
+                    {sb?.connected && (
+                      <Button
+                        variant="outline"
+                        className="mr-auto text-destructive hover:text-destructive"
+                        onClick={() =>
+                          void api("/api/sandbox/disconnect", { method: "POST" }).then(() => {
+                            setSandboxModalOpen(false);
+                            void loadState();
+                          })
+                        }
+                      >
+                        Disconnect
+                      </Button>
+                    )}
+                    {sb?.signedIn && isOutOfCredits && (
+                      <Button
+                        variant="default"
+                        onClick={() => {
+                          if (sb?.billingUrl && /^https?:\/\//i.test(sb.billingUrl)) {
+                            window.open(sb.billingUrl, "_blank", "noopener,noreferrer");
+                          }
+                        }}
+                      >
+                        Add Credits ↗
+                      </Button>
+                    )}
+                    <Button variant="outline" onClick={() => setSandboxModalOpen(false)}>
+                      {sb?.connected ? "Done" : "Keep Using Web"}
+                    </Button>
+                    {!sb?.connected && (
+                      <Button
+                        variant={isOutOfCredits ? "secondary" : "default"}
+                        disabled={Boolean(sb?.connecting || refreshingBalance)}
+                        onClick={() => void handleConnectSandbox()}
+                      >
+                        {sb?.connecting
+                          ? isResuming
+                            ? "Reconnecting…"
+                            : "Connecting…"
+                          : isOutOfCredits
+                            ? "Recheck & Connect"
+                            : !sb?.signedIn
+                              ? "Sign in & Connect"
+                              : isResuming
+                                ? "Resume Mobile Sandbox"
+                                : "Connect Mobile Sandbox"}
+                      </Button>
+                    )}
+                  </DialogFooter>
+                </div>
               </>
-            ) : sb?.connected ? (
-              <Button
-                variant="destructive"
-                onClick={() =>
-                  void api("/api/sandbox/disconnect", { method: "POST" }).then(() => {
-                    setSandboxModalOpen(false);
-                    void loadState();
-                  })
-                }
-              >
-                Disconnect Sandbox
-              </Button>
-            ) : (
-              <Button
-                disabled={Boolean(sb?.connecting)}
-                onClick={() => void handleConnectSandbox()}
-              >
-                {sb?.connecting
-                  ? "Connecting…"
-                  : sb?.signedIn
-                    ? "Connect Mobile Sandbox"
-                    : "Sign in & Connect"}
-              </Button>
-            )}
-          </DialogFooter>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 

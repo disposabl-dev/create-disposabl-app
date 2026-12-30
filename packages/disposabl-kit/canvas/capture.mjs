@@ -426,14 +426,50 @@ export function remapLoopbackStorageState(storageState, targetUrl) {
   };
 }
 
-function readPngCssDimensions(buf, dpr = 1, fallbackW = 0, fallbackH = 0) {
+function readPngRawDimensions(buf) {
   if (Buffer.isBuffer(buf) && buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50) {
-    const w = buf.readUInt32BE(16);
-    const h = buf.readUInt32BE(20);
-    if (w > 0 && h > 0)
-      return { width: Math.round(w / Math.max(1, dpr)), height: Math.round(h / Math.max(1, dpr)) };
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    if (width > 0 && height > 0) return { width, height };
+  }
+  return { width: 0, height: 0 };
+}
+
+function readPngCssDimensions(buf, dpr = 1, fallbackW = 0, fallbackH = 0) {
+  const raw = readPngRawDimensions(buf);
+  if (raw.width > 0 && raw.height > 0) {
+    return {
+      width: Math.round(raw.width / Math.max(1, dpr)),
+      height: Math.round(raw.height / Math.max(1, dpr)),
+    };
   }
   return { width: fallbackW, height: fallbackH };
+}
+
+function computeMobileCardDimensions(buf, vp) {
+  const raw = readPngRawDimensions(buf);
+  const displayW = vp.width;
+  const displayH =
+    raw.width > 0 && raw.height > 0 ? Math.round(displayW * (raw.height / raw.width)) : vp.height;
+  return {
+    viewportWidth: displayW,
+    viewportHeight: displayH,
+    contentWidth: displayW,
+    contentHeight: displayH,
+    pixelWidth: raw.width || Math.round(displayW * (vp.dpr ?? 2)),
+    pixelHeight: raw.height || Math.round(displayH * (vp.dpr ?? 2)),
+    devicePtW: vp.ptW ?? vp.width,
+    devicePtH: vp.ptH ?? vp.height,
+  };
+}
+
+function normalizeRuntimeError(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  if (/^\(?(?:no errors(?: captured)?|standby — no errors captured)\)?\.?$/i.test(text)) {
+    return null;
+  }
+  return text.slice(0, 600);
 }
 
 function readPeachBridgeMeta() {
@@ -985,26 +1021,36 @@ async function captureRemoteSandboxBatch(
       job.target === "ios-duo" && job.orientation === "closed" ? "ios-duo-closed" : spec.slotId;
     const posture = job.target === "ios-duo" ? job.orientation : null;
     try {
-      const png = await sandboxManager.captureRemoteFrame({
-        slotId,
-        theme: job.theme,
-        posture,
-        appName,
-      });
+      const captured =
+        typeof sandboxManager.captureRemoteFrameWithDiagnostics === "function"
+          ? await sandboxManager.captureRemoteFrameWithDiagnostics({
+              slotId,
+              theme: job.theme,
+              posture,
+              appName,
+            })
+          : {
+              png: await sandboxManager.captureRemoteFrame({
+                slotId,
+                theme: job.theme,
+                posture,
+                appName,
+              }),
+              errors: "",
+            };
+      const png = captured.png;
       if (signal?.aborted) break;
       const vp = job.viewport;
-      const actual = readPngCssDimensions(png, vp.dpr ?? 2, vp.width, vp.height);
+      const dims = computeMobileCardDimensions(png, vp);
       const frameBlob = writeObjectBlob(paths, png, "png");
       const entry = {
         frameHash: frameBlob.hash,
         frameFile: frameBlob.fileName,
         nodesFile: null,
-        viewportWidth: vp.width,
-        viewportHeight: vp.height,
-        contentWidth: actual.width,
-        contentHeight: actual.height,
+        ...dims,
         scrollable: false,
-        hasDeviceFrame: true,
+        hasDeviceFrame: false,
+        runtimeError: normalizeRuntimeError(captured.errors),
       };
       writeCacheEntry(paths, job.inputHash, entry);
       results.push({ job, entry });
@@ -1101,18 +1147,17 @@ async function captureLocalPeachBatch(
         if (!existsSync(tmp)) continue;
         const png = readFileSync(tmp);
         if (png.byteLength < 1000) continue;
-        const actual = readPngCssDimensions(png, vp.dpr ?? 2, vp.width, vp.height);
+        const errOut = await runPeach(["get", "errors", "5", ...suffix], 6000);
+        const dims = computeMobileCardDimensions(png, vp);
         const frameBlob = writeObjectBlob(paths, png, "png");
         const entry = {
           frameHash: frameBlob.hash,
           frameFile: frameBlob.fileName,
           nodesFile: null,
-          viewportWidth: vp.width,
-          viewportHeight: vp.height,
-          contentWidth: actual.width,
-          contentHeight: actual.height,
+          ...dims,
           scrollable: false,
           hasDeviceFrame: false,
+          runtimeError: normalizeRuntimeError(errOut?.stdout || ""),
         };
         writeCacheEntry(paths, job.inputHash, entry);
         results.push({ job, entry });
@@ -2057,6 +2102,31 @@ export async function runCanvasInteract(paths, opts = {}) {
         }
 
         const frameBlob = writeObjectBlob(paths, out.png, "png");
+        const vp = spec.viewports[orientation] || Object.values(spec.viewports)[0];
+        const dims = computeMobileCardDimensions(out.png, vp);
+        const runtimeError = normalizeRuntimeError(out.errors);
+        const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+        const sourceKey = resolveSourceKey(opts, devEnv);
+        const cachePlan = buildSyncPlan(paths.worktreeRoot, {
+          invocationDir: paths.invocationDir,
+          targets: [target],
+          themes: [theme],
+          orientations: [orientation],
+          sourceKey,
+          sessionId: DEFAULT_SESSION_ID,
+          sessionFingerprint: DEFAULT_SESSION_ID,
+        });
+        if (cachePlan.jobs[0]) {
+          writeCacheEntry(paths, cachePlan.jobs[0].inputHash, {
+            frameHash: frameBlob.hash,
+            frameFile: frameBlob.fileName,
+            nodesFile: null,
+            ...dims,
+            scrollable: false,
+            hasDeviceFrame: false,
+            runtimeError,
+          });
+        }
         const allStepsOk = out.stepResults.every((r) => r.ok !== false);
         return {
           ok: allStepsOk,
@@ -2066,6 +2136,8 @@ export async function runCanvasInteract(paths, opts = {}) {
           orientation,
           frameFile: frameBlob.fileName,
           framePath: join(paths.objectsDir, frameBlob.fileName),
+          ...dims,
+          runtimeError,
           stepResults: out.stepResults,
           errors: out.errors,
         };

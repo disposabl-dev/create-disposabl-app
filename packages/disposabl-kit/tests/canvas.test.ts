@@ -65,6 +65,12 @@ describe("@disposabl/kit slim canvas", () => {
       expect(builtHtml).toContain("Expand all pages");
       expect(builtHtml).toContain("Live interactive state");
       expect(builtHtml).toContain("Creating Canvas dev user");
+      expect(builtHtml).toContain("duo-hero");
+      expect(builtHtml).toContain("duoRightFold");
+      expect(builtHtml).toContain("iPhone · iPhone Duo (Folded → Book) · Android");
+      expect(builtHtml).toContain("credits available");
+      expect(builtHtml).toContain("Refresh credit balance");
+      expect(builtHtml).toContain("Type into simulator");
       mkdirSync(join(dir, "routes"), { recursive: true });
       mkdirSync(join(dir, "styles"), { recursive: true });
       writeFileSync(
@@ -1369,6 +1375,108 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         second.release();
       } finally {
         await warm.close();
+        await srv.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("restores Disposabl credits balance checks, safe /api/app-icon serving, and mobile card aspect sizing", async () => {
+    let balanceCalls = 0;
+    let currentCredits = 420.8;
+    const mgr = createSandboxManager({
+      localSandbox: false,
+      hasSession: () => true,
+      callApi: async (p: string) => {
+        if (p === "/api/payments/balance") {
+          balanceCalls += 1;
+          return { credits: currentCredits, plan: "pro" };
+        }
+        if (p === "/api/canvas/status") return { running: false };
+        throw new Error(`unexpected ${p}`);
+      },
+    });
+    const st1 = await mgr.checkBalance();
+    expect(balanceCalls).toBe(1);
+    expect(st1.credits).toBe(420.8);
+    expect(st1.hasCredits).toBe(true);
+    expect(st1.plan).toBe("pro");
+    expect(st1.balanceChecked).toBe(true);
+
+    // Cached within 15s unless forced
+    await mgr.checkBalance();
+    expect(balanceCalls).toBe(1);
+
+    currentCredits = 0;
+    const st2 = await mgr.checkBalance({ force: true });
+    expect(balanceCalls).toBe(2);
+    expect(st2.credits).toBe(0);
+    expect(st2.hasCredits).toBe(false);
+    mgr.markDisconnected("stopped", "Sandbox stopped");
+    expect(mgr.getStatus().disconnectedReason).toBe("credits");
+
+    // Recovers from "credits" lock once topped up (sandbox remains stopped until resumed)
+    currentCredits = 250;
+    const st3 = await mgr.checkBalance({ force: true });
+    expect(st3.credits).toBe(250);
+    expect(st3.hasCredits).toBe(true);
+    expect(st3.disconnectedReason).toBe("stopped");
+
+    // Explicit credits-only disconnect clears completely when balance is restored
+    currentCredits = 0;
+    await mgr.checkBalance({ force: true });
+    mgr.markDisconnected("credits", "Out of credits");
+    expect(mgr.getStatus().disconnectedReason).toBe("credits");
+    currentCredits = 100;
+    const st4 = await mgr.checkBalance({ force: true });
+    expect(st4.disconnectedReason).toBeNull();
+
+    // /api/app-icon serves light/dark icons inside repo and blocks path traversal
+    const dir = mkdtempSync(join(tmpdir(), "canvas-icon-"));
+    try {
+      mkdirSync(join(dir, "public"), { recursive: true });
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;");
+      const lightPng = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+      const darkPng = Buffer.from("89504e470d0a1a0a0000000d49484452ff", "hex");
+      writeFileSync(join(dir, "public", "icon.png"), lightPng);
+      writeFileSync(join(dir, "public", "icon-dark.png"), darkPng);
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({
+          name: "IconApp",
+          platforms: ["web", "ios", "android"],
+          icon: "./public/icon.png",
+          iconDark: "./public/icon-dark.png",
+        }),
+      );
+      const paths = resolveCanvasPaths("icon-app", dir);
+      const srv = await startCanvasBoardServer(paths, { port: 0, noSync: true, watch: false });
+      try {
+        const hdrs = { "X-Canvas-Token": srv.authToken };
+        const lightRes = await fetch(`${srv.url}/api/app-icon?theme=light`, { headers: hdrs });
+        expect(lightRes.status).toBe(200);
+        expect(lightRes.headers.get("content-type")).toBe("image/png");
+        expect(Buffer.from(await lightRes.arrayBuffer())).toEqual(lightPng);
+
+        const darkRes = await fetch(`${srv.url}/api/app-icon?theme=dark`, { headers: hdrs });
+        expect(darkRes.status).toBe(200);
+        expect(Buffer.from(await darkRes.arrayBuffer())).toEqual(darkPng);
+
+        // Traversal outside worktree is refused
+        writeFileSync(
+          join(dir, "disposabl.json"),
+          JSON.stringify({
+            name: "IconApp",
+            platforms: ["web"],
+            icon: "../../../etc/hosts",
+            iconDark: "../../../etc/hosts",
+          }),
+        );
+        const blockedRes = await fetch(`${srv.url}/api/app-icon?theme=light`, { headers: hdrs });
+        expect(blockedRes.status).toBe(404);
+      } finally {
         await srv.close();
       }
     } finally {

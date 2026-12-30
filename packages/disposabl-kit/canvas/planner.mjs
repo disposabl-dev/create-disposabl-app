@@ -39,7 +39,7 @@ export const TARGET_SPECS = {
     slotId: "ios-17-pro",
     orientations: ["portrait"],
     viewports: {
-      portrait: { width: 393, height: 852, dpr: 2 },
+      portrait: { width: 402, height: 874, dpr: 2, ptW: 402, ptH: 874 },
     },
   },
   "ios-duo": {
@@ -51,9 +51,9 @@ export const TARGET_SPECS = {
     slotId: "ios-duo-book",
     orientations: ["closed", "open", "laptop"],
     viewports: {
-      closed: { width: 393, height: 852, dpr: 2 },
-      open: { width: 840, height: 900, dpr: 2 },
-      laptop: { width: 840, height: 900, dpr: 2 },
+      closed: { width: 420, height: 611, dpr: 2, ptW: 466, ptH: 678 },
+      open: { width: 860, height: 605, dpr: 2, ptW: 951, ptH: 669 },
+      laptop: { width: 860, height: 605, dpr: 2, ptW: 951, ptH: 669 },
     },
   },
   android: {
@@ -65,7 +65,7 @@ export const TARGET_SPECS = {
     slotId: "and-pixel-10",
     orientations: ["portrait"],
     viewports: {
-      portrait: { width: 412, height: 915, dpr: 2 },
+      portrait: { width: 390, height: 875, dpr: 2, ptW: 360, ptH: 808 },
     },
   },
 };
