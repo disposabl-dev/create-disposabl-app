@@ -70,16 +70,16 @@ export function findAppDir(worktreeRoot, invocationDir = null) {
     join(worktreeRoot, "apps", "app"),
     worktreeRoot,
   ];
+  const hasRoutes = (dir) =>
+    existsSync(join(dir, "routes")) ||
+    existsSync(join(dir, "routes.ts")) ||
+    existsSync(join(dir, "app")) ||
+    existsSync(join(dir, "src", "app"));
   for (const dir of candidates) {
-    if (
-      existsSync(join(dir, "routes")) ||
-      existsSync(join(dir, "routes.ts")) ||
-      existsSync(join(dir, "app")) ||
-      existsSync(join(dir, "src", "app")) ||
-      existsSync(join(dir, "disposabl.json"))
-    ) {
-      return dir;
-    }
+    if (hasRoutes(dir)) return dir;
+  }
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "disposabl.json"))) return dir;
   }
   return worktreeRoot;
 }
@@ -172,13 +172,37 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     for (const hit of scanRouteDir(dir)) add(hit.route, hit.sourceFile);
   }
 
-  // Also check routes.ts for literal static paths (`route("/pricing", ...)` or `"/changelog"`)
+  // Also check routes.ts for literal static paths and @disposabl/kit canonical route helpers
   const routesTs = join(appDir, "routes.ts");
   if (existsSync(routesTs)) {
     const txt = readFileSync(routesTs, "utf8");
     for (const m of txt.matchAll(/["'](\/[a-zA-Z0-9/_-]+)["']/g)) {
       const p = m[1];
       if (!p.startsWith("/api/") && !p.startsWith("/_")) add(p, routesTs);
+    }
+    const features = new Set(
+      (Array.isArray(config?.features) ? config.features : []).map((f) => String(f).toLowerCase()),
+    );
+    const hasWebPaths = /\bgetWebPaths\b/.test(txt);
+    if (hasWebPaths || /\bchangelogPaths\b/.test(txt)) {
+      add("/changelog", routesTs);
+      add("/changelog-full", routesTs);
+    }
+    if (hasWebPaths || /\blegalPaths\b/.test(txt) || /\bstoreCompliancePages\b/.test(txt)) {
+      add("/legal/privacy", routesTs);
+      add("/legal/terms-of-use", routesTs);
+      add("/legal/delete-account", routesTs);
+      add("/legal/support", routesTs);
+    }
+    if (
+      features.has("authentication") &&
+      (hasWebPaths || /\bgetAccountPaths\b/.test(txt) || /\bsignupPaths\b/.test(txt))
+    ) {
+      add("/sign-in", routesTs);
+      add("/get-started", routesTs);
+    }
+    if (features.has("api") && (hasWebPaths || /\bgetOpenApiPaths\b/.test(txt))) {
+      add("/openapi", routesTs);
     }
   }
 
@@ -297,9 +321,12 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
   const appFingerprint = fingerprintTree([
     join(appDir, "routes"),
     join(appDir, "routes.ts"),
+    join(appDir, "layout.tsx"),
     join(appDir, "app"),
     join(appDir, "src"),
     join(appDir, "components"),
+    join(appDir, "web"),
+    join(appDir, "lib"),
     join(appDir, "styles"),
     join(appDir, "disposabl.json"),
     join(worktreeRoot, "disposabl.json"),

@@ -1,12 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
@@ -294,7 +297,42 @@ export function clearSignedInSession(paths) {
   rmSync(paths.sessionPath, { force: true });
 }
 
-// ── Per-worktree Comments (full User + Agent CRUD & AI prompt) ──
+// ── Per-worktree Comments (full User + Agent CRUD, locked against concurrent CLI/server writes) ──
+
+function routeToId(route) {
+  const clean = String(route || "/").replace(/^\/+|\/+$/g, "");
+  return clean ? clean.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase() : "home";
+}
+
+function withFileLock(lockPath, fn) {
+  mkdirSync(resolve(lockPath, ".."), { recursive: true });
+  const deadline = Date.now() + 3000;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, "wx", 0o600);
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs > 10_000) rmSync(lockPath, { force: true });
+      } catch {
+        /* ignore */
+      }
+      if (Date.now() >= deadline) throw new Error(`Timed out waiting for lock ${lockPath}`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      /* ignore */
+    }
+    rmSync(lockPath, { force: true });
+  }
+}
 
 export function readComments(paths) {
   const data = readJsonSafe(paths.commentsPath, { version: 1, comments: [] });
@@ -305,63 +343,71 @@ export function addComment(paths, input) {
   const body = String(input?.body || "").trim();
   if (!body) throw new Error("Comment body is required.");
   ensureCanvasDirs(paths);
-  const list = readComments(paths);
-  const comment = {
-    id: `c_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`,
-    screenId: String(input.screenId || "home").slice(0, 120),
-    route: String(input.route || "/").slice(0, 240),
-    sourceFile: input.sourceFile ? String(input.sourceFile).slice(0, 260) : null,
-    sourceLocation: input.sourceLocation ? String(input.sourceLocation).slice(0, 260) : null,
-    target: String(input.target || "web-desktop").slice(0, 40),
-    theme: input.theme === "dark" ? "dark" : "light",
-    orientation: String(input.orientation || "landscape").slice(0, 24),
-    sessionId: input.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID,
-    xPct: Number.isFinite(Number(input.xPct)) ? Number(input.xPct) : 0.5,
-    yPct: Number.isFinite(Number(input.yPct)) ? Number(input.yPct) : 0.5,
-    selector: input.selector ? String(input.selector).slice(0, 240) : null,
-    label: input.label ? String(input.label).slice(0, 140) : null,
-    body: body.slice(0, 4000),
-    author: input.author === "agent" ? "agent" : "user",
-    status: "open",
-    resolutionNote: null,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
-  list.push(comment);
-  writeJsonAtomic(paths.commentsPath, { version: 1, comments: list });
-  return comment;
+  const route = String(input.route || "/").slice(0, 240);
+  return withFileLock(`${paths.commentsPath}.lock`, () => {
+    const list = readComments(paths);
+    const comment = {
+      id: `c_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`,
+      screenId: String(input.screenId || routeToId(route)).slice(0, 120),
+      route,
+      sourceFile: input.sourceFile ? String(input.sourceFile).slice(0, 260) : null,
+      sourceLocation: input.sourceLocation ? String(input.sourceLocation).slice(0, 260) : null,
+      target: String(input.target || "web-desktop").slice(0, 40),
+      theme: input.theme === "dark" ? "dark" : "light",
+      orientation: String(input.orientation || "landscape").slice(0, 24),
+      sessionId:
+        input.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID,
+      xPct: Number.isFinite(Number(input.xPct)) ? Number(input.xPct) : 0.5,
+      yPct: Number.isFinite(Number(input.yPct)) ? Number(input.yPct) : 0.5,
+      selector: input.selector ? String(input.selector).slice(0, 240) : null,
+      label: input.label ? String(input.label).slice(0, 140) : null,
+      body: body.slice(0, 4000),
+      author: input.author === "agent" ? "agent" : "user",
+      status: "open",
+      resolutionNote: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    list.push(comment);
+    writeJsonAtomic(paths.commentsPath, { version: 1, comments: list });
+    return comment;
+  });
 }
 
 export function updateComment(paths, id, patch) {
-  const list = readComments(paths);
-  const idx = list.findIndex((c) => c.id === id);
-  if (idx < 0) return null;
-  const cur = { ...list[idx] };
-  if (typeof patch.body === "string") {
-    const trimmed = patch.body.trim();
-    if (!trimmed) throw new Error("Comment body cannot be empty.");
-    cur.body = trimmed.slice(0, 4000);
-  }
-  if (patch.status === "open" || patch.status === "resolved") {
-    cur.status = patch.status;
-  }
-  if (patch.resolutionNote !== undefined) {
-    cur.resolutionNote = patch.resolutionNote
-      ? String(patch.resolutionNote).trim().slice(0, 1000)
-      : null;
-  }
-  cur.updatedAt = new Date().toISOString();
-  list[idx] = cur;
-  writeJsonAtomic(paths.commentsPath, { version: 1, comments: list });
-  return cur;
+  return withFileLock(`${paths.commentsPath}.lock`, () => {
+    const list = readComments(paths);
+    const idx = list.findIndex((c) => c.id === id);
+    if (idx < 0) return null;
+    const cur = { ...list[idx] };
+    if (typeof patch.body === "string") {
+      const trimmed = patch.body.trim();
+      if (!trimmed) throw new Error("Comment body cannot be empty.");
+      cur.body = trimmed.slice(0, 4000);
+    }
+    if (patch.status === "open" || patch.status === "resolved") {
+      cur.status = patch.status;
+    }
+    if (patch.resolutionNote !== undefined) {
+      cur.resolutionNote = patch.resolutionNote
+        ? String(patch.resolutionNote).trim().slice(0, 1000)
+        : null;
+    }
+    cur.updatedAt = new Date().toISOString();
+    list[idx] = cur;
+    writeJsonAtomic(paths.commentsPath, { version: 1, comments: list });
+    return cur;
+  });
 }
 
 export function deleteComment(paths, id) {
-  const list = readComments(paths);
-  const next = list.filter((c) => c.id !== id);
-  if (next.length === list.length) return false;
-  writeJsonAtomic(paths.commentsPath, { version: 1, comments: next });
-  return true;
+  return withFileLock(`${paths.commentsPath}.lock`, () => {
+    const list = readComments(paths);
+    const next = list.filter((c) => c.id !== id);
+    if (next.length === list.length) return false;
+    writeJsonAtomic(paths.commentsPath, { version: 1, comments: next });
+    return true;
+  });
 }
 
 export function formatCommentsPrompt(comments, { appName = "App", openOnly = true } = {}) {

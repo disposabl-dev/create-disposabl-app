@@ -109,10 +109,11 @@ const canvasEntry = [
 // Requirement #1: Wait for the website dev server, then open 2 tabs (Website + Disposabl Canvas)
 void (async () => {
   const webUrl = `http://127.0.0.1:${devPort}`;
-  if (!(await waitForReady(webUrl, () => !devExited))) return;
+  if (!(await waitForReady(webUrl, () => !devExited && !shuttingDown))) return;
+  if (shuttingDown || devExited) return;
   if (!noOpen) openBrowserTab(webUrl);
-  if (noCanvas || !canvasEntry || devExited) return;
-  canvasProc = Bun.spawn(
+  if (noCanvas || !canvasEntry || devExited || shuttingDown) return;
+  const spawned = Bun.spawn(
     [
       process.execPath,
       canvasEntry,
@@ -121,8 +122,17 @@ void (async () => {
       String(devPort),
       ...(noOpen ? ["--no-open"] : []),
     ],
-    { cwd: repoRoot, stdio: ["ignore", "inherit", "inherit"] },
+    { cwd: process.cwd(), stdio: ["ignore", "inherit", "inherit"] },
   );
+  if (shuttingDown) {
+    try {
+      spawned.kill("SIGTERM");
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+  canvasProc = spawned;
 })();
 
 let shuttingDown = false;

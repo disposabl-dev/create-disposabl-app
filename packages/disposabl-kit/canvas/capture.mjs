@@ -1060,6 +1060,7 @@ export function buildLiveSnapshot(paths, extra = {}) {
   return {
     appId: paths.appId,
     appName: basePlan.appName,
+    appFingerprint: basePlan.appFingerprint,
     branch: paths.branch,
     headSha: paths.headSha,
     themeCss: basePlan.themeCss,

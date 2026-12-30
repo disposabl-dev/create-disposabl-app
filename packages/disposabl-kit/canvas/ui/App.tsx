@@ -88,8 +88,10 @@ type ApiState = {
   snapshot: {
     appId: string;
     appName: string;
+    appFingerprint?: string;
     branch: string;
     headSha: string;
+    syncedAt?: string | null;
     targets: TargetInfo[];
     sessions: { id: string; label: string; hasSession: boolean }[];
     screens: ScreenInfo[];
@@ -103,7 +105,14 @@ type ApiState = {
 };
 
 const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
-  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...init });
+  const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
+  const res = await fetch(path, {
+    headers: {
+      "Content-Type": "application/json",
+      ...(tok ? { "X-Canvas-Token": tok } : {}),
+    },
+    ...init,
+  });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data as T;
@@ -236,6 +245,37 @@ function CanvasApp() {
     }
   }, [activeTargetInfo, orientation]);
 
+  const effectiveSessionId = activeTargetInfo?.engine === "peach" ? "signed-out" : sessionId;
+
+  const exitLiveCard = useCallback(() => {
+    setLiveCard((prev) => {
+      if (prev)
+        void api("/api/live", { method: "POST", body: JSON.stringify({ active: false }) }).catch(
+          () => {},
+        );
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onUnload = () => {
+      if (liveCard) {
+        const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
+        void fetch("/api/live", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(tok ? { "X-Canvas-Token": tok } : {}),
+          },
+          body: JSON.stringify({ active: false }),
+          keepalive: true,
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  }, [liveCard]);
+
   const triggerSync = useCallback(
     async (
       opts: {
@@ -249,13 +289,16 @@ function CanvasApp() {
       const tgt = opts.targetOverride ?? target;
       const th = opts.themeOverride ?? theme;
       const or = opts.orientOverride ?? orientation;
-      const sid = opts.sessionOverride ?? sessionId;
+      const tgtInfo = data?.snapshot.targets.find((t) => t.id === tgt);
+      const sid =
+        tgtInfo?.engine === "peach" ? "signed-out" : (opts.sessionOverride ?? effectiveSessionId);
       try {
         await api("/api/sync", {
           method: "POST",
           body: JSON.stringify({
             fresh: Boolean(opts.fresh),
             targets: [tgt],
+            theme: th,
             themes: [th],
             orientations: [or],
             sessionId: sid,
@@ -266,34 +309,38 @@ function CanvasApp() {
         showToast(err instanceof Error ? err.message : "Sync failed");
       }
     },
-    [target, theme, orientation, sessionId, loadState, showToast],
+    [data, target, theme, orientation, effectiveSessionId, loadState, showToast],
   );
 
   // Auto-sync active slice if missing from cache (when unlocked)
   const lastAutoSyncRef = useRef("");
   useEffect(() => {
     if (!data || data.syncing || !activeTargetInfo || activeTargetInfo.locked) return;
-    const vk = variantKey(activeTargetInfo.id, theme, orientation, sessionId);
+    const vk = variantKey(activeTargetInfo.id, theme, orientation, effectiveSessionId);
     const needed =
       activeTargetInfo.engine === "peach"
         ? data.snapshot.screens.slice(0, 1)
         : data.snapshot.screens;
     const missing = needed.some((s) => !s.variants[vk]);
-    const sig = `${vk}|${data.snapshot.screens.length}`;
+    const sig = `${vk}|${data.snapshot.screens.length}|${data.snapshot.appFingerprint || ""}|${data.snapshot.syncedAt || ""}`;
     if (missing && lastAutoSyncRef.current !== sig) {
       lastAutoSyncRef.current = sig;
-      void triggerSync();
+      void triggerSync({ sessionOverride: effectiveSessionId });
     }
-  }, [data, activeTargetInfo, theme, orientation, sessionId, triggerSync]);
+  }, [data, activeTargetInfo, theme, orientation, effectiveSessionId, triggerSync]);
 
   // Preload DOM nodes for inspect mode
   useEffect(() => {
     if (tool !== "comment" || !data) return;
-    const vk = variantKey(target, theme, orientation, sessionId);
+    const vk = variantKey(target, theme, orientation, effectiveSessionId);
     for (const s of data.snapshot.screens) {
       const f = s.variants[vk]?.nodesFile;
       if (f && !nodesCache[f]) {
-        fetch(`/api/objects/${encodeURIComponent(f)}`)
+        const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
+        fetch(
+          `/api/objects/${encodeURIComponent(f)}`,
+          tok ? { headers: { "X-Canvas-Token": tok } } : undefined,
+        )
           .then((r) => (r.ok ? r.json() : []))
           .then((nodes) =>
             setNodesCache((prev) => ({ ...prev, [f]: Array.isArray(nodes) ? nodes : [] })),
@@ -301,7 +348,7 @@ function CanvasApp() {
           .catch(() => {});
       }
     }
-  }, [tool, data, target, theme, orientation, sessionId, nodesCache]);
+  }, [tool, data, target, theme, orientation, effectiveSessionId, nodesCache]);
 
   // Keyboard shortcuts (Esc dismisses composer / edit / live card / modal; V/C switches tools)
   useEffect(() => {
@@ -309,7 +356,7 @@ function CanvasApp() {
       if (e.key === "Escape") {
         setComposer(null);
         setEditingId(null);
-        setLiveCard(null);
+        exitLiveCard();
         setSandboxModalOpen(false);
         return;
       }
@@ -325,12 +372,12 @@ function CanvasApp() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [exitLiveCard]);
 
   // Requirement #4 & #7: Click mobile -> auto-attach FREE if sandbox already running; else prompt Connect/Billing
   const handleSelectPlatform = useCallback(
     async (t: TargetInfo) => {
-      setLiveCard(null);
+      exitLiveCard();
       if (t.engine === "peach" && t.locked) {
         setPendingMobileTarget(t.id);
         showToast("Checking Disposabl sandbox…");
@@ -353,7 +400,7 @@ function CanvasApp() {
       setTarget(t.id);
       if (!t.orientations.includes(orientation)) setOrientation(t.orientations[0] || "portrait");
     },
-    [orientation, loadState, showToast],
+    [orientation, exitLiveCard, loadState, showToast],
   );
 
   const handleConnectSandbox = useCallback(async () => {
@@ -428,7 +475,7 @@ function CanvasApp() {
           target,
           theme,
           orientation,
-          sessionId,
+          sessionId: effectiveSessionId,
           xPct: composer.xPct,
           yPct: composer.yPct,
           selector: composer.selector,
@@ -443,7 +490,7 @@ function CanvasApp() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed saving comment");
     }
-  }, [composer, draftBody, target, theme, orientation, sessionId, loadState, showToast]);
+  }, [composer, draftBody, target, theme, orientation, effectiveSessionId, loadState, showToast]);
 
   const handleCopyPrompt = useCallback(async () => {
     try {
@@ -465,7 +512,14 @@ function CanvasApp() {
       addComment: (c: Record<string, unknown>) =>
         api("/api/comments", {
           method: "POST",
-          body: JSON.stringify({ author: "agent", target, theme, orientation, sessionId, ...c }),
+          body: JSON.stringify({
+            author: "agent",
+            target,
+            theme,
+            orientation,
+            sessionId: effectiveSessionId,
+            ...c,
+          }),
         }).then(() => loadState()),
       editComment: (id: string, body: string) =>
         api(`/api/comments/${id}`, { method: "PATCH", body: JSON.stringify({ body }) }).then(() =>
@@ -496,9 +550,9 @@ function CanvasApp() {
         if (v.tool) setTool(v.tool);
       },
     };
-  }, [loadState, triggerSync, target, theme, orientation, sessionId]);
+  }, [loadState, triggerSync, target, theme, orientation, effectiveSessionId]);
 
-  const vk = variantKey(target, theme, orientation, sessionId);
+  const vk = variantKey(target, theme, orientation, effectiveSessionId);
   const openComments = useMemo(
     () => (data?.comments ?? []).filter((c) => c.status !== "resolved"),
     [data],
@@ -773,6 +827,8 @@ function CanvasApp() {
                 c.screenId === screen.id &&
                 c.target === target &&
                 c.theme === theme &&
+                c.orientation === orientation &&
+                c.sessionId === effectiveSessionId &&
                 c.status !== "resolved",
             );
             const isLive = liveCard?.screenId === screen.id;
@@ -795,7 +851,7 @@ function CanvasApp() {
                       size="sm"
                       variant="secondary"
                       className="h-6 px-2 text-[11px]"
-                      onClick={() => setLiveCard(null)}
+                      onClick={exitLiveCard}
                     >
                       Exit live (Esc)
                     </Button>
@@ -810,7 +866,7 @@ function CanvasApp() {
 
                 <div
                   data-card-interactive={isLive ? "1" : undefined}
-                  style={{ width: w, height: Math.min(h, 2400) }}
+                  style={{ width: w, height: h }}
                   className={cn(
                     "relative overflow-hidden border border-border bg-card shadow-2xl",
                     frame?.hasDeviceFrame
@@ -858,7 +914,7 @@ function CanvasApp() {
                     />
                   ) : frame ? (
                     <img
-                      src={`/api/objects/${encodeURIComponent(frame.frameFile)}`}
+                      src={`/api/objects/${encodeURIComponent(frame.frameFile)}${(window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__ ? `?token=${encodeURIComponent((window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__!)}` : ""}`}
                       alt={screen.label}
                       draggable={false}
                       className="block w-full"

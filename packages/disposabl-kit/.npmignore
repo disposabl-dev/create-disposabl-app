@@ -1,3 +1,0 @@
-# Keep prebuilt canvas/dist/index.html inside npm tarballs even though root .gitignore ignores it.
-!canvas/dist/
-!canvas/dist/**

@@ -15,6 +15,7 @@ import {
   buildSyncPlan,
   discoverScreens,
   extractAppThemeCss,
+  findAppDir,
   resolveEnabledTargets,
 } from "../canvas/planner.mjs";
 import {
@@ -76,6 +77,33 @@ describe("@disposabl/kit slim canvas", () => {
       const screens = discoverScreens(dir, dir, { canvas: { routes: ["/items/demo-1"] } });
       expect(screens.map((s) => s.route)).toEqual(["/", "/items/demo-1", "/pricing"]);
 
+      // Monorepo layout: findAppDir prefers apps/app routes over root disposabl.json & discovers kit routes.ts helpers
+      const mono = mkdtempSync(join(tmpdir(), "canvas-slim-mono-"));
+      try {
+        mkdirSync(join(mono, "apps", "app", "routes"), { recursive: true });
+        writeFileSync(
+          join(mono, "disposabl.json"),
+          JSON.stringify({ name: "Mono", platforms: ["web"], features: ["authentication", "api"] }),
+        );
+        writeFileSync(
+          join(mono, "apps", "app", "routes", "index.tsx"),
+          "export default () => null;",
+        );
+        writeFileSync(
+          join(mono, "apps", "app", "routes.ts"),
+          `import { getWebPaths } from "@disposabl/kit/routes";\nexport default getWebPaths;\n`,
+        );
+        expect(findAppDir(mono, mono)).toBe(join(mono, "apps", "app"));
+        const monoPlan = buildSyncPlan(mono, { invocationDir: mono, targets: ["web-desktop"] });
+        const monoRoutes = monoPlan.screens.map((s) => s.route);
+        expect(monoRoutes).toContain("/changelog");
+        expect(monoRoutes).toContain("/legal/privacy");
+        expect(monoRoutes).toContain("/sign-in");
+        expect(monoRoutes).toContain("/openapi");
+      } finally {
+        rmSync(mono, { recursive: true, force: true });
+      }
+
       const css = extractAppThemeCss(dir, dir);
       expect(css).toContain("--primary: #ff5500;");
       expect(css).toContain("--background: #090d16;");
@@ -100,9 +128,8 @@ describe("@disposabl/kit slim canvas", () => {
         expect(stateRes.devUrl).toBe("http://127.0.0.1:4355");
         expect(stateRes.sandbox.mobileUnlocked).toBe(false);
 
-        // User + Agent comment CRUD + AI prompt with exact sourceLocation
+        // User + Agent comment CRUD + AI prompt with exact sourceLocation & derived screenId
         const c1 = addComment(paths, {
-          screenId: "home",
           route: "/",
           sourceLocation: "apps/app/routes/index.tsx:42",
           label: "Get started",
@@ -111,11 +138,11 @@ describe("@disposabl/kit slim canvas", () => {
           author: "user",
         });
         const c2 = addComment(paths, {
-          screenId: "pricing",
           route: "/pricing",
           body: "Verified padding on mobile",
           author: "agent",
         });
+        expect(c2.screenId).toBe("pricing");
         expect(readComments(paths)).toHaveLength(2);
         const prompt = formatCommentsPrompt(readComments(paths), { appName: "Orbit Studio" });
         expect(prompt).toContain("apps/app/routes/index.tsx:42");
@@ -273,6 +300,25 @@ describe("@disposabl/kit slim canvas", () => {
 
       clearSignedInSession(paths);
       expect(readSessionSnapshot(paths, "signed-in").hasSession).toBe(false);
+
+      // Non-loopback bind requires a per-instance bearer token (never exposes unauthenticated board)
+      const netSrv = await startCanvasBoardServer(paths, {
+        host: "0.0.0.0",
+        port: 0,
+        noSync: true,
+        watch: false,
+      });
+      try {
+        expect(netSrv.authToken).toBeTruthy();
+        const unauth = await fetch(`${netSrv.url}/api/state`);
+        expect(unauth.status).toBe(401);
+        const authed = await fetch(`${netSrv.url}/api/state`, {
+          headers: { Authorization: `Bearer ${netSrv.authToken}` },
+        });
+        expect(authed.status).toBe(200);
+      } finally {
+        await netSrv.close();
+      }
 
       // Warm runtime lease test
       const srv = await startCanvasBoardServer(paths, { port: 0, noSync: true, watch: false });

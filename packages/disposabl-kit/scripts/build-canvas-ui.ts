@@ -4,12 +4,23 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const kitDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const repoRoot = resolve(kitDir, "..", "..");
-const appDir = existsSync(join(repoRoot, "apps", "app", "package.json"))
-  ? join(repoRoot, "apps", "app")
-  : repoRoot;
+const defaultRepoRoot = resolve(kitDir, "..", "..");
 
-async function compileCanvasCss(): Promise<string> {
+function resolveRoots(explicitAppDir?: string) {
+  const candidates = [
+    ...(explicitAppDir ? [resolve(explicitAppDir), resolve(explicitAppDir, "..", "..")] : []),
+    ...(existsSync(join(defaultRepoRoot, "apps", "app", "package.json"))
+      ? [join(defaultRepoRoot, "apps", "app")]
+      : []),
+    defaultRepoRoot,
+    kitDir,
+  ];
+  const withNodeModules = candidates.filter((d) => existsSync(join(d, "node_modules")));
+  const fallback = candidates.filter((d) => existsSync(d));
+  return [...new Set([...withNodeModules, ...fallback])];
+}
+
+async function compileCanvasCss(roots: string[]): Promise<string> {
   const cssPath = join(kitDir, "canvas", "ui", "canvas.css");
   const stylesPath = join(kitDir, "styles.css").replaceAll("\\", "/");
   const uiDir = join(kitDir, "client", "ui").replaceAll("\\", "/");
@@ -20,7 +31,7 @@ async function compileCanvasCss(): Promise<string> {
     .replace('@source ".";', `@source "${canvasUiDir}";`);
 
   let lastErr: unknown = null;
-  for (const baseDir of [appDir, repoRoot, kitDir]) {
+  for (const baseDir of roots) {
     try {
       const postcss = (
         (await import(pathToFileURL(Bun.resolveSync("postcss", baseDir)).href)) as {
@@ -54,10 +65,10 @@ async function compileCanvasCss(): Promise<string> {
   );
 }
 
-function createCanvasPlugins(): BunPlugin[] {
+function createCanvasPlugins(roots: string[]): BunPlugin[] {
   const shimPath = join(kitDir, "client", "one-mcp-shim.web.tsx");
   const resolvePkg = (spec: string) => {
-    for (const dir of [appDir, repoRoot, kitDir]) {
+    for (const dir of roots) {
       try {
         return Bun.resolveSync(spec, dir);
       } catch {
@@ -87,17 +98,20 @@ function createCanvasPlugins(): BunPlugin[] {
   ];
 }
 
-export async function buildCanvasUi() {
+export async function buildCanvasUi(opts?: { appDir?: string; outFile?: string }) {
+  const roots = resolveRoots(opts?.appDir);
   const entry = join(kitDir, "canvas", "ui", "App.tsx");
-  const outDir = join(kitDir, "canvas", "dist");
-  const css = await compileCanvasCss();
+  const outFile = opts?.outFile
+    ? resolve(opts.outFile)
+    : join(kitDir, "canvas", "dist", "index.html");
+  const css = await compileCanvasCss(roots);
   const result = await Bun.build({
     entrypoints: [entry],
     target: "browser",
     format: "esm",
     minify: true,
     splitting: false,
-    plugins: createCanvasPlugins(),
+    plugins: createCanvasPlugins(roots),
     define: {
       "process.env.NODE_ENV": JSON.stringify("production"),
       "process.env.ONE_PLATFORM": JSON.stringify("web"),
@@ -126,13 +140,19 @@ export async function buildCanvasUi() {
 </body>
 </html>
 `;
-  mkdirSync(outDir, { recursive: true });
-  const outFile = join(outDir, "index.html");
+  mkdirSync(dirname(outFile), { recursive: true });
   writeFileSync(outFile, html, "utf8");
   return { outFile, bytes: Buffer.byteLength(html, "utf8") };
 }
 
 if (import.meta.main) {
-  const res = await buildCanvasUi();
+  const argv = process.argv.slice(2);
+  let appDir: string | undefined;
+  let outFile: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--app-dir") appDir = argv[++i];
+    else if (argv[i] === "--out") outFile = argv[++i];
+  }
+  const res = await buildCanvasUi({ appDir, outFile });
   console.log(`Built Disposabl Canvas UI → ${res.outFile} (${(res.bytes / 1024).toFixed(1)} KiB)`);
 }

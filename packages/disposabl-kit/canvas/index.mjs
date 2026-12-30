@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { runCanvasSync } from "./capture.mjs";
+import { routeToScreenId } from "./planner.mjs";
 import { startCanvasBoardServer } from "./server.mjs";
 import {
   addComment,
@@ -119,6 +120,32 @@ async function probeRunning(inst) {
   }
 }
 
+async function callRunningBoard(inst, path, method, body) {
+  if (!inst?.url) return null;
+  try {
+    const res = await fetch(`${inst.url}${path}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(inst.authToken ? { Authorization: `Bearer ${inst.authToken}` } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(4000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  } catch (err) {
+    if (
+      err?.name === "TimeoutError" ||
+      /fetch failed|ECONNREFUSED/i.test(String(err?.message || ""))
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 export async function runCanvasCommand(
   argv = process.argv.slice(2),
   { bin = "disposabl-kit", cwd = process.cwd() } = {},
@@ -146,8 +173,11 @@ export async function runCanvasCommand(
 
   if (opts.command === "comments") {
     const sub = opts.positional[0];
+    const runningInst = readInstance(paths);
+    const live = runningInst && (await probeRunning(runningInst)) ? runningInst : null;
     if (sub === "add") {
-      const c = addComment(paths, {
+      const payload = {
+        screenId: routeToScreenId(opts.route),
         route: opts.route,
         body: opts.body || opts.positional.slice(1).join(" "),
         selector: opts.selector,
@@ -156,23 +186,33 @@ export async function runCanvasCommand(
         author: opts.author,
         target: opts.target,
         theme: opts.theme,
-      });
+      };
+      const remote = live ? await callRunningBoard(live, "/api/comments", "POST", payload) : null;
+      const c = remote?.comment ?? addComment(paths, payload);
       console.log(opts.json ? JSON.stringify(c, null, 2) : `Added comment ${c.id} on ${c.route}`);
       return 0;
     }
     if (sub === "edit") {
       const id = opts.positional[1];
-      const c = updateComment(paths, id, { body: opts.body || opts.positional.slice(2).join(" ") });
+      const patch = { body: opts.body || opts.positional.slice(2).join(" ") };
+      const remote = live
+        ? await callRunningBoard(live, `/api/comments/${encodeURIComponent(id)}`, "PATCH", patch)
+        : null;
+      const c = remote?.comment ?? updateComment(paths, id, patch);
       if (!c) throw new Error(`Comment "${id}" not found.`);
       console.log(opts.json ? JSON.stringify(c, null, 2) : `Updated comment ${c.id}`);
       return 0;
     }
     if (sub === "resolve" || sub === "reopen") {
       const id = opts.positional[1];
-      const c = updateComment(paths, id, {
+      const patch = {
         status: sub === "resolve" ? "resolved" : "open",
         ...(opts.note !== null ? { resolutionNote: opts.note } : {}),
-      });
+      };
+      const remote = live
+        ? await callRunningBoard(live, `/api/comments/${encodeURIComponent(id)}`, "PATCH", patch)
+        : null;
+      const c = remote?.comment ?? updateComment(paths, id, patch);
       if (!c) throw new Error(`Comment "${id}" not found.`);
       console.log(
         opts.json
@@ -183,7 +223,10 @@ export async function runCanvasCommand(
     }
     if (sub === "delete") {
       const id = opts.positional[1];
-      if (!deleteComment(paths, id)) throw new Error(`Comment "${id}" not found.`);
+      const remote = live
+        ? await callRunningBoard(live, `/api/comments/${encodeURIComponent(id)}`, "DELETE")
+        : null;
+      if (!remote && !deleteComment(paths, id)) throw new Error(`Comment "${id}" not found.`);
       console.log(opts.json ? JSON.stringify({ ok: true, id }) : `Deleted comment ${id}`);
       return 0;
     }

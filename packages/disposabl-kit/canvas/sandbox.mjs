@@ -221,7 +221,7 @@ function openReverseTunnel({ wsUrl, localDevPort, tunnelPort, onDrop }) {
   });
 }
 
-export function createSandboxManager(env = process.env) {
+export function createSandboxManager(env = process.env, callbacks = {}) {
   const localSandbox = isSandboxEnvironment(env);
   const remoteHost = isRemoteSandboxHost(env);
   let state = {
@@ -258,6 +258,7 @@ export function createSandboxManager(env = process.env) {
   const markDisconnected = (reason = "stopped", message = null) => {
     connectGen += 1;
     closeTunnel();
+    const wasConnected = state.connected;
     state = {
       ...state,
       connected: false,
@@ -269,6 +270,7 @@ export function createSandboxManager(env = process.env) {
       token: null,
       tunnelPort: null,
     };
+    if (wasConnected) callbacks.onDisconnect?.(reason);
   };
 
   const attachToRemote = async (info, localDevPort, myGen) => {
