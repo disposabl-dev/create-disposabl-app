@@ -258,6 +258,7 @@ function EndpointPanel({
             className="min-h-[104px] w-full resize-y rounded-[10px] border border-border bg-card px-3 py-2.5 font-mono text-[12.5px] leading-normal text-foreground outline-none focus:border-foreground"
             value={payloadText}
             onChange={(e) => setPayloadText(e.target.value)}
+            autoCapitalize="none"
             spellCheck={false}
           />
           <div className="flex items-center justify-between gap-2.5">

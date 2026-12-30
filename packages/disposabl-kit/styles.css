@@ -1,3 +1,7 @@
+:root {
+  color-scheme: light dark;
+}
+
 html.t_light {
   color-scheme: light;
 }

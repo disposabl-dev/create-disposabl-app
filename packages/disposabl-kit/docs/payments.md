@@ -150,7 +150,7 @@ Paywalls are the highest-leverage screen in any app. Generic AI slop, missing pr
    - **CLI:** Expose `payments balance`, `payments checkout`, and `payments portal` returning clean clickable HTTPS links.
 5. **Bulletproof interaction & recovery states:**
    - Lock double-taps with `busy` and show a spinner only on the active CTA using `pendingProductId`.
-   - Treat user cancellation quietly (no scary red error when someone dismisses the Apple/Play sheet).
+   - Treat user cancellation quietly (no scary red error when someone dismisses the Apple/Play sheet or cancels `One.Purchases.sync()` — `@disposabl/kit` checks `{ status: "cancelled" }` and surfaces `One.Purchases.ConnectionError` with an offline retry message).
    - Handle `pending` / Ask-to-Buy clearly (`"Waiting for store approval."`).
    - Show failures inline in a calm, recoverable status message with **Retry** or **Restore purchases** — never strand the user in a dead modal.
    - Refresh balances automatically when returning to the app (`usePayments` subscribes to foreground resume).

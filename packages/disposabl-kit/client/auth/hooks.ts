@@ -146,15 +146,18 @@ export function useDeleteAccount(deleteAccountMutation?: DeleteAccountMutation) 
     },
     confirm: async (onDone?: () => void): Promise<boolean> => {
       if (!mutationRef || pending) return false;
-      return (
+      const ok =
         (await run(async () => {
           await convex.mutation(mutationRef, {});
           await signOut().catch(() => {});
           setConfirming(false);
           onDone?.();
           return true;
-        }, "Couldn’t delete your account. Try again.")) ?? false
-      );
+        }, "Couldn’t delete your account. Try again.")) ?? false;
+      if (!ok && (One.platform === "ios" || One.platform === "android")) {
+        setConfirming(false);
+      }
+      return ok;
     },
   };
 }
@@ -394,12 +397,22 @@ export function usePurchases(billingEnabledOverride?: boolean) {
     setPending(true);
     setNotice(undefined);
     try {
-      if (restore) await One.Purchases.sync();
+      if (restore) {
+        const { status } = await One.Purchases.sync();
+        if (status === "cancelled") return;
+      }
       const owned = await One.Purchases.getCurrentEntitlements();
       setPlan(owned.find((i) => i.productType === "autoRenewable")?.productId);
       if (restore) setNotice(owned.length ? "Purchases restored" : "No purchases to restore");
-    } catch {
-      if (restore) setNotice("Couldn’t restore purchases");
+    } catch (error) {
+      const ConnectionError = One.Purchases?.ConnectionError;
+      if (restore) {
+        setNotice(
+          typeof ConnectionError === "function" && error instanceof ConnectionError
+            ? "Couldn’t reach the App Store. Check your connection and try again."
+            : "Couldn’t restore purchases",
+        );
+      }
     } finally {
       setPending(false);
     }

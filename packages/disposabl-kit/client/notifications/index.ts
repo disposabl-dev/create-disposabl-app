@@ -43,11 +43,20 @@ export function nativeNotifications(client: PushClient, environment: "sandbox" |
       if (!api?.isPushAvailable()) throw new Error("Install a build with push enabled.");
       if (One.platform === "android")
         await api.setChannel("default", { name: "Notifications", importance: "high" });
-      if (!(prompt ? await api.requestPermissions() : await api.getPermissions()).granted) {
-        await client.remove();
-        throw new Error("Allow notifications in device settings.");
+      try {
+        if (!(prompt ? await api.requestPermissions() : await api.getPermissions()).granted) {
+          await client.remove();
+          throw new Error("Allow notifications in device settings.");
+        }
+        await save(!prompt, await api.getDevicePushToken());
+      } catch (error) {
+        const PermissionError = api.PermissionError;
+        if (typeof PermissionError === "function" && error instanceof PermissionError) {
+          await client.remove();
+          throw new Error("Allow notifications in device settings.", { cause: error });
+        }
+        throw error;
       }
-      await save(!prompt, await api.getDevicePushToken());
     },
     disable: client.remove,
     listen(

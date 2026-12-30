@@ -2,6 +2,17 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2026-12-30
+
+### Smoother native alerts, store restores, and settings controls
+Platforms: iOS, Android, Mac, Web
+
+Confirmation alerts, purchase restores, notification permission prompts, and settings controls now match native platform behavior cleanly across mobile, desktop, and web.
+
+- Simplified native confirmation dialogs so destructive actions register cleanly on iOS and Android while keeping web dialogs open during async actions.
+- Quietly dismisses cancelled store purchase restores without spurious errors and surfaces clear connection and notification permission messages.
+- Improved feedback report-type tabs with full mobile touch targets, replaced the appearance dropdown chevron with a crisp icon, and opted root styles into automatic light and dark color schemes.
+
 ## 2026-12-28
 
 ### Automated link previews, search and AI discovery, and transparent light and dark logos
