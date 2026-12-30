@@ -142,6 +142,18 @@ const tryReloadOnStaleToken = (): boolean => {
   return false;
 };
 
+class ApiError extends Error {
+  status: number;
+  code?: string;
+  canManualLogin?: boolean;
+  constructor(message: string, status: number, code?: string, canManualLogin?: boolean) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.canManualLogin = canManualLogin;
+  }
+}
+
 const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
   const res = await fetch(path, {
@@ -154,13 +166,21 @@ const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     const reloading = tryReloadOnStaleToken();
-    throw new Error(
+    throw new ApiError(
       reloading
         ? "Canvas session refreshed — reconnecting…"
         : "Canvas session expired — reload this tab to reconnect.",
+      401,
     );
   }
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    throw new ApiError(
+      data.error || `HTTP ${res.status}`,
+      res.status,
+      typeof data.code === "string" ? data.code : undefined,
+      Boolean(data.canManualLogin),
+    );
+  }
   return data as T;
 };
 
@@ -280,6 +300,10 @@ function CanvasApp() {
   const zoom = view.zoom;
   const mainRef = useRef<HTMLElement | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [sessionFallback, setSessionFallback] = useState<{
+    message: string;
+    canManualLogin: boolean;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -710,6 +734,10 @@ function CanvasApp() {
           setSandboxModalOpen(false);
           return;
         }
+        if (sessionFallback) {
+          setSessionFallback(null);
+          return;
+        }
         if (liveCard && tool === "comment") {
           setTool("browse");
           return;
@@ -746,7 +774,17 @@ function CanvasApp() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [composer, editingId, sandboxModalOpen, liveCard, tool, exitLiveCard, zoomAt, resetView]);
+  }, [
+    composer,
+    editingId,
+    sandboxModalOpen,
+    sessionFallback,
+    liveCard,
+    tool,
+    exitLiveCard,
+    zoomAt,
+    resetView,
+  ]);
 
   // Requirement #4 & #7: Click mobile -> auto-attach FREE if sandbox already running; else prompt Connect/Billing
   const handleSelectPlatform = useCallback(
@@ -799,6 +837,53 @@ function CanvasApp() {
       showToast(err instanceof Error ? err.message : "Failed to connect sandbox");
     }
   }, [theme, pendingMobileTarget, loadState, showToast]);
+
+  const handleAutoSignIn = useCallback(async () => {
+    setSigningIn(true);
+    setSessionFallback(null);
+    showToast("Creating Canvas dev user…");
+    try {
+      const res = await api<{
+        ok: boolean;
+        session?: { email?: string | null };
+      }>("/api/session/login", { method: "POST", body: JSON.stringify({}) });
+      lastAutoSyncRef.current = "";
+      await loadState();
+      setSessionId("signed-in");
+      showToast(
+        res.session?.email ? `Signed in as ${res.session.email}` : "Signed in as Canvas dev user",
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed creating Canvas dev user";
+      if (err instanceof ApiError && err.canManualLogin) {
+        setSessionFallback({ message: msg, canManualLogin: true });
+      } else {
+        showToast(msg);
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  }, [loadState, showToast]);
+
+  const handleManualBrowserSignIn = useCallback(async () => {
+    setSigningIn(true);
+    setSessionFallback(null);
+    showToast("Complete sign-in in the opened browser window…");
+    try {
+      await api("/api/session/login", {
+        method: "POST",
+        body: JSON.stringify({ mode: "browser" }),
+      });
+      lastAutoSyncRef.current = "";
+      await loadState();
+      setSessionId("signed-in");
+      showToast("Signed-in session saved");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Sign-in cancelled");
+    } finally {
+      setSigningIn(false);
+    }
+  }, [loadState, showToast]);
 
   const handleDoubleClickCard = useCallback(
     async (screen: ScreenInfo, frame: VariantFrame) => {
@@ -1188,7 +1273,7 @@ function CanvasApp() {
                       : "Viewing Signed in — click for Signed out"
                     : "Switch to Signed in (auto-creates dev Canvas user)"
                 }
-                onClick={async () => {
+                onClick={() => {
                   if (sessionId === "signed-in") {
                     setSessionId("signed-out");
                     return;
@@ -1197,28 +1282,7 @@ function CanvasApp() {
                     setSessionId("signed-in");
                     return;
                   }
-                  setSigningIn(true);
-                  showToast("Creating Canvas dev user…");
-                  try {
-                    const res = await api<{
-                      ok: boolean;
-                      session?: { email?: string | null };
-                    }>("/api/session/login", { method: "POST", body: JSON.stringify({}) });
-                    lastAutoSyncRef.current = "";
-                    await loadState();
-                    setSessionId("signed-in");
-                    showToast(
-                      res.session?.email
-                        ? `Signed in as ${res.session.email}`
-                        : "Signed in as Canvas dev user",
-                    );
-                  } catch (err) {
-                    showToast(
-                      err instanceof Error ? err.message : "Failed creating Canvas dev user",
-                    );
-                  } finally {
-                    setSigningIn(false);
-                  }
+                  void handleAutoSignIn();
                 }}
                 className="h-8 gap-1.5 px-2.5 text-xs"
               >
@@ -1237,7 +1301,7 @@ function CanvasApp() {
                 aria-label={anyExpanded ? "Collapse all pages" : "Expand all pages"}
                 data-tip={anyExpanded ? "Collapse all pages" : "Expand all pages"}
                 onClick={toggleExpandAll}
-                className="relative h-8 w-8 p-0 after:absolute after:-inset-1.5 after:content-['']"
+                className="relative h-8 w-8 p-0 before:absolute before:-inset-2 before:content-['']"
               >
                 <ExpandCollapseIcon expanded={anyExpanded} />
               </Button>
@@ -1352,7 +1416,7 @@ function CanvasApp() {
                           size="sm"
                           variant={tool === "browse" ? "default" : "ghost"}
                           data-card-interactive="1"
-                          className="relative h-6 min-w-11 px-2 text-[11px] after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']"
+                          className="relative h-6 min-w-11 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
                           onClick={() => setTool("browse")}
                         >
                           Interact
@@ -1362,7 +1426,7 @@ function CanvasApp() {
                           variant={tool === "comment" ? "default" : "ghost"}
                           data-card-interactive="1"
                           data-tip="Pin a comment on this live state without closing open dropdowns or modals"
-                          className="relative h-6 min-w-11 px-2 text-[11px] after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']"
+                          className="relative h-6 min-w-11 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
                           onClick={() => setTool("comment")}
                         >
                           Comment
@@ -1371,7 +1435,7 @@ function CanvasApp() {
                           size="sm"
                           variant="secondary"
                           data-card-interactive="1"
-                          className="relative h-6 px-2 text-[11px] after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']"
+                          className="relative h-6 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
                           onClick={exitLiveCard}
                         >
                           Exit live (Esc)
@@ -1391,7 +1455,7 @@ function CanvasApp() {
                             data-card-interactive="1"
                             aria-label={isExpanded ? "Collapse page" : "Expand full page"}
                             data-tip={isExpanded ? "Collapse to viewport" : "Expand full page"}
-                            className="relative h-7 w-7 p-0 after:absolute after:-inset-2 after:content-['']"
+                            className="relative h-7 w-7 p-0 before:absolute before:-inset-2.5 before:content-['']"
                             onClick={(e) => {
                               e.stopPropagation();
                               setExpandedScreens((prev) => ({
@@ -1820,6 +1884,41 @@ function CanvasApp() {
             <Button onClick={() => void handleAddComment()} disabled={!draftBody.trim()}>
               Add Comment
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Automatic Dev Sign-in Fallback Dialog (shown only on recoverable auto-provision errors) */}
+      <Dialog open={Boolean(sessionFallback)} onOpenChange={(o) => !o && setSessionFallback(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Automatic Canvas Dev Sign-in Unavailable</DialogTitle>
+            <DialogDescription>
+              Canvas could not auto-create a local dev user yet. Fix the local Convex dev setup and
+              retry, or sign in manually in a browser window.
+            </DialogDescription>
+          </DialogHeader>
+          {sessionFallback?.message && (
+            <p className="m-0 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {sessionFallback.message}
+            </p>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSessionFallback(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={signingIn}
+              onClick={() => void handleAutoSignIn()}
+            >
+              Retry Auto Sign-in
+            </Button>
+            {sessionFallback?.canManualLogin && (
+              <Button disabled={signingIn} onClick={() => void handleManualBrowserSignIn()}>
+                Sign in in browser
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

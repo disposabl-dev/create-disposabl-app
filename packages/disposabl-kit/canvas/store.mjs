@@ -375,23 +375,28 @@ export function saveSignedInSession(paths, storageState, meta = null) {
     throw new Error("No signed-in browser session detected. Complete sign-in and try again.");
   }
   ensureCanvasDirs(paths);
-  writeJsonAtomic(
-    paths.sessionPath,
-    {
-      cookies: Array.isArray(storageState.cookies) ? storageState.cookies : [],
-      origins: Array.isArray(storageState.origins) ? storageState.origins : [],
-      ...(meta && typeof meta === "object" ? { meta } : {}),
-      updatedAt: new Date().toISOString(),
-    },
-    0o600,
-  );
-  return readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, {
-    convexUrl: meta?.convexUrl ?? null,
+  return withFileLock(`${paths.sessionPath}.lock`, () => {
+    writeJsonAtomic(
+      paths.sessionPath,
+      {
+        cookies: Array.isArray(storageState.cookies) ? storageState.cookies : [],
+        origins: Array.isArray(storageState.origins) ? storageState.origins : [],
+        ...(meta && typeof meta === "object" ? { meta } : {}),
+        updatedAt: new Date().toISOString(),
+      },
+      0o600,
+    );
+    return readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, {
+      convexUrl: meta?.convexUrl ?? null,
+    });
   });
 }
 
 export function clearSignedInSession(paths) {
-  rmSync(paths.sessionPath, { force: true });
+  if (!existsSync(paths.sessionPath)) return;
+  withFileLock(`${paths.sessionPath}.lock`, () => {
+    rmSync(paths.sessionPath, { force: true });
+  });
 }
 
 // ── Per-worktree Comments (full User + Agent CRUD, locked against concurrent CLI/server writes) ──
