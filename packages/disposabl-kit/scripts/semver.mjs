@@ -1,13 +1,23 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bumpSemver, classifyCommitBump } from "./_semver.mjs";
 
 export * from "./_semver.mjs";
 
+const isCliEntrypoint = (() => {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(selfPath);
+  } catch {
+    return resolve(process.argv[1]) === selfPath;
+  }
+})();
+
 // CLI mode: bump package.json version from `npm view <pkg>@latest --json` on stdin.
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliEntrypoint) {
   const args = process.argv.slice(2),
     paths = [];
   let legacyVersion = null,
