@@ -4,6 +4,14 @@
 
 ## 2026-12-30
 
+### Automatic isolated backend environments in git worktrees
+Platforms: Web, iOS, Android, Mac
+
+Starting local development inside a git worktree now automatically provisions an isolated, auto-expiring Convex development environment for that worktree without prompting to create a new project, and keeps your main workspace folder clean by placing new worktrees in a dedicated directory.
+
+- Automatically creates and selects a dedicated temporary Convex dev environment per worktree (reusing any environment already provisioned by your editor or worktree setup) without sharing your main branch's data or copying secrets.
+- Updates worktree setup guidance to keep sibling project directories uncluttered and reuse active worktrees when already isolated.
+
 ### Smoother Disposabl Canvas navigation, live interactive commenting, and automatic dev sign-in
 Platforms: Web, iOS, Android, Mac
 

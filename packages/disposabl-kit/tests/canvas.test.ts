@@ -1331,6 +1331,33 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         expect(missingFn.code).toBe("missing-function");
         clearSignedInSession(paths);
 
+        // Stale capture redirect must never clear a newer saved session (fingerprint check under lock)
+        const olderSnap = saveSignedInSession(
+          paths,
+          {
+            cookies: [{ name: "sess", value: "older-tok", domain: "127.0.0.1", path: "/" }],
+            origins: [],
+          },
+          { source: "convex-mint", convexUrl: "https://happy-otter-123.convex.cloud" },
+        );
+        const newerSnap = saveSignedInSession(
+          paths,
+          {
+            cookies: [{ name: "sess", value: "newer-tok", domain: "127.0.0.1", path: "/" }],
+            origins: [],
+          },
+          { source: "convex-mint", convexUrl: "https://happy-otter-123.convex.cloud" },
+        );
+        expect(newerSnap.fingerprint).not.toBe(olderSnap.fingerprint);
+        expect(clearSignedInSession(paths, { expectedFingerprint: olderSnap.fingerprint })).toBe(
+          false,
+        );
+        expect(readSessionSnapshot(paths, "signed-in").fingerprint).toBe(newerSnap.fingerprint);
+        expect(clearSignedInSession(paths, { expectedFingerprint: newerSnap.fingerprint })).toBe(
+          true,
+        );
+        expect(readSessionSnapshot(paths, "signed-in").hasSession).toBe(false);
+
         const first = await warm.acquire(dir, dir, { devUrl: srv.url, needBrowser: false });
         await new Promise((r) => setTimeout(r, 80));
         expect(warm.getDevPort()).not.toBeNull();

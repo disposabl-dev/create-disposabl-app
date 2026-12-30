@@ -4,14 +4,20 @@ _How agents and developers ship high-craft changes safely in an isolated worktre
 
 ## 1. Pull `main` and create an isolated worktree
 
-- **Repos with a remote `main` (default):** Never edit files directly in the main checkout. Fetch the latest `origin/main`, branch into a clean `disposabl/<slug>` worktree, and install dependencies fail-closed (`--frozen-lockfile` whenever `bun.lock` is committed):
+- **Already inside an isolated non-`main` worktree (e.g., T3 Code's `~/.t3/worktrees/...`):** Stay in that worktree — do not create a second worktree or sibling folder.
+- **Starting from a main checkout (default):** Never edit files directly in the main checkout, and keep the parent workspace folder clean by placing agent-created worktrees under `$HOME/.disposabl/worktrees/<repo>/<slug>` using standard `git worktree add` defaults:
 
 ```sh
-git fetch origin main && \
-  git worktree add ../<repo>-<slug> -b disposabl/<slug> origin/main && \
-  cd ../<repo>-<slug> && \
+REPO="$(basename "$(git rev-parse --show-toplevel)")" && \
+  WT="$HOME/.disposabl/worktrees/$REPO/<slug>" && \
+  mkdir -p "$(dirname "$WT")" && \
+  git fetch origin main && \
+  git worktree add "$WT" -b disposabl/<slug> origin/main && \
+  cd "$WT" && \
   if [ -f bun.lock ]; then bun install --frozen-lockfile; else bun install; fi
 ```
+
+  When you run `bun run dev` inside a fresh linked worktree, `disposabl-kit platforms --dev` and `scripts/dev.ts` automatically use Convex's native per-worktree provisioning (`convex deployment create <team>:<project>:dev/<user>/<branch>-<hash> --type dev --expiration "in 5 days" --select`) to spin up an isolated expiring dev deployment keyed by the worktree branch and path hash and mirror only `VITE_CONVEX_URL` into the root `.env.local`—so `convex dev` and `one dev` connect cleanly without prompting or sharing `main`'s backend. If your worktree tool (e.g. T3 Code, Codex, Cursor) already provisioned a deployment on worktree creation, `bun run dev` uses it directly.
 
 - **Brand-new apps (provision immediately after scaffolding):** Scaffold with `bunx create-disposabl-app@latest <dir>`, lock `platforms` and identity in `disposabl.json`, and **immediately** run `disposabl apps create --no-update` back-to-back before writing backend or UI code so the hosted app, GitHub remote, and Convex deployment are provisioned and visible to the user right away. Only stay local-only when the `disposabl` CLI is absent or signed out.
 - **Testing `@disposabl/kit` changes locally before publishing:** Use `bun patch @disposabl/kit` inside a worktree, test Before vs. After (and browse `<preview-url>/docs/agent` if symlinked), then upstream the proven patch to `create-disposabl-app` and remove the patch entry once published.
@@ -84,13 +90,14 @@ Push updates to the same `disposabl/<slug>` branch, re-sync/re-verify affected U
 Verify fail-closed that a `<!-- disposabl_code_review -->` comment covers the current 7-char `headSha`, stop any running local Canvas board (`bunx disposabl-kit canvas stop 2>/dev/null || disposabl canvas stop --local 2>/dev/null || true`), merge without `--delete-branch` while the linked worktree is still attached, confirm GitHub reports `MERGED`, and only then remove the worktree, delete the branch, and fast-forward the main checkout:
 
 ```sh
-HEAD7="$(gh pr view <pr> --json headRefOid --jq '.headRefOid[0:7]')" && \
+WT="$(git rev-parse --show-toplevel)" && \
+  HEAD7="$(gh pr view <pr> --json headRefOid --jq '.headRefOid[0:7]')" && \
   gh pr view <pr> --json comments --jq '[.comments[].body | select(contains("<!-- disposabl_code_review -->") and contains("'"$HEAD7"'"))] | length' | grep -qx '[1-9][0-9]*' && \
   (bunx disposabl-kit canvas stop 2>/dev/null || disposabl canvas stop --local 2>/dev/null || true) && \
   gh pr merge <pr> --squash && \
   [ "$(gh pr view <pr> --json state --jq .state)" = "MERGED" ] && \
   cd <main-checkout> && \
-  git worktree remove ../<repo>-<slug> && \
+  git worktree remove "$WT" && \
   git branch -D disposabl/<slug> && \
   (git push origin --delete disposabl/<slug> 2>/dev/null || true) && \
   git pull --ff-only origin main

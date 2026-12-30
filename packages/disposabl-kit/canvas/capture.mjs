@@ -1,9 +1,9 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { buildSyncPlan, findAppDir, normalizeRoutePath, TARGET_SPECS } from "./planner.mjs";
 import { createSandboxManager, isSandboxEnvironment, mapMobileSimStep } from "./sandbox.mjs";
@@ -72,53 +72,185 @@ function parseEnvFile(filePath) {
   return out;
 }
 
+function safeRealpath(dir) {
+  const abs = resolve(dir);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
 function resolveMainWorktreeRoot(worktreeRoot) {
   try {
-    const common = execFileSync("git", ["rev-parse", "--git-common-dir"], {
-      cwd: worktreeRoot,
+    const out = execFileSync(
+      "git",
+      ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--is-bare-repository"],
+      {
+        cwd: worktreeRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    )
+      .trim()
+      .split(/\r?\n/);
+    if (out.length < 4) return null;
+    const [toplevel, gitDir, commonDir, isBare] = out;
+    if (!toplevel || !gitDir || !commonDir || isBare !== "false") return null;
+    const realRoot = safeRealpath(worktreeRoot);
+    if (safeRealpath(toplevel) !== realRoot) return null;
+
+    const absGitDir = resolve(worktreeRoot, gitDir);
+    const absCommon = resolve(worktreeRoot, commonDir);
+    if (safeRealpath(absGitDir) === safeRealpath(absCommon)) return null;
+    if (basename(absCommon) !== ".git") return null;
+
+    const parent = dirname(absCommon);
+    if (safeRealpath(parent) === realRoot) return null;
+
+    const mainIsBare = execFileSync("git", ["rev-parse", "--is-bare-repository"], {
+      cwd: parent,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
-    if (!common) return null;
-    const absCommon = resolve(worktreeRoot, common);
-    const parent = resolve(absCommon, "..");
-    return parent !== resolve(worktreeRoot) ? parent : null;
+    return mainIsBare === "false" ? parent : null;
   } catch {
     return null;
   }
 }
 
-export function loadWorktreeDevEnv(worktreeRoot, appDir, baseEnv = process.env) {
-  // Linked worktrees don't track gitignored `.env.local`; inherit ONLY dev Convex
-  // deployment coordinates from the main checkout when the worktree lacks its own.
-  const mainRoot = resolveMainWorktreeRoot(worktreeRoot);
-  const mainFallback = {};
-  if (mainRoot && !existsSync(join(worktreeRoot, "packages", "backend", ".env.local"))) {
-    const rawMain = {
-      ...parseEnvFile(join(mainRoot, "packages", "backend", ".env.local")),
-      ...parseEnvFile(join(mainRoot, ".env.local")),
-    };
-    if (isDevConvexDeployment(rawMain.CONVEX_DEPLOYMENT)) {
-      for (const k of ["CONVEX_DEPLOYMENT", "CONVEX_URL", "VITE_CONVEX_URL", "CONVEX_SITE_URL"]) {
-        if (rawMain[k]) mainFallback[k] = rawMain[k];
+const OWN_CONVEX_ENV_KEYS = [
+  "CONVEX_DEPLOYMENT",
+  "CONVEX_URL",
+  "VITE_CONVEX_URL",
+  "CONVEX_SITE_URL",
+  "CONVEX_DEPLOY_KEY",
+  "CONVEX_DEPLOYMENT_TOKEN",
+  "CONVEX_DEPLOY_CONFIG",
+  "CONVEX_SELF_HOSTED_URL",
+  "CONVEX_SELF_HOSTED_ADMIN_KEY",
+];
+
+const RESTRICTED_CONVEX_ENV_KEYS = [
+  "CONVEX_DEPLOY_KEY",
+  "CONVEX_DEPLOYMENT_TOKEN",
+  "CONVEX_DEPLOY_CONFIG",
+  "CONVEX_SELF_HOSTED_URL",
+  "CONVEX_SELF_HOSTED_ADMIN_KEY",
+];
+
+function isLoopbackUrlHost(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
+function isUrlMatchingDevDeployment(rawUrl, deployment, kind) {
+  const trimmed = String(rawUrl || "").trim();
+  const match = /^(dev|local):([a-zA-Z0-9._-]+)$/.exec(String(deployment || "").trim());
+  if (!trimmed || !match) return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  const [, mode, slug] = match;
+  if (mode === "local") {
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      isLoopbackUrlHost(parsed.hostname)
+    );
+  }
+  const suffix = kind === "site" ? ".convex.site" : ".convex.cloud";
+  return (
+    parsed.protocol === "https:" &&
+    parsed.hostname.toLowerCase() === `${slug.toLowerCase()}${suffix}`
+  );
+}
+
+function mergeNonEmptyEnv(...sources) {
+  const out = {};
+  for (const src of sources) {
+    if (!src) continue;
+    for (const [k, v] of Object.entries(src)) {
+      if (v === undefined) continue;
+      if (String(v).trim() || !(k in out)) {
+        out[k] = v;
       }
     }
   }
-  const merged = {
-    ...mainFallback,
-    ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env")),
-    ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env.local")),
-    ...parseEnvFile(join(worktreeRoot, ".env")),
-    ...parseEnvFile(join(worktreeRoot, ".env.local")),
+  return out;
+}
+
+export function loadWorktreeDevEnv(worktreeRoot, appDir, baseEnv = process.env) {
+  const localSources = [
+    parseEnvFile(join(worktreeRoot, "packages", "backend", ".env")),
+    parseEnvFile(join(worktreeRoot, "packages", "backend", ".env.local")),
+    parseEnvFile(join(worktreeRoot, ".env")),
+    parseEnvFile(join(worktreeRoot, ".env.local")),
     ...(appDir && appDir !== worktreeRoot
-      ? {
-          ...parseEnvFile(join(appDir, ".env")),
-          ...parseEnvFile(join(appDir, ".env.local")),
+      ? [parseEnvFile(join(appDir, ".env")), parseEnvFile(join(appDir, ".env.local"))]
+      : []),
+    baseEnv ?? {},
+  ];
+  const localEnv = mergeNonEmptyEnv(...localSources);
+  const hasOwnConvex = localSources.some((src) =>
+    OWN_CONVEX_ENV_KEYS.some((key) => Boolean(String(src?.[key] || "").trim())),
+  );
+  // Linked worktrees don't track gitignored `.env.local`; inherit ONLY validated dev
+  // Convex coordinates from the main checkout when the worktree defines none of its own.
+  const mainRoot = hasOwnConvex ? null : resolveMainWorktreeRoot(worktreeRoot);
+  const mainFallback = {};
+  if (mainRoot) {
+    const mainBackendFiles = [
+      parseEnvFile(join(mainRoot, "packages", "backend", ".env")),
+      parseEnvFile(join(mainRoot, "packages", "backend", ".env.local")),
+    ];
+    const mainExtraFiles = [
+      parseEnvFile(join(mainRoot, ".env")),
+      parseEnvFile(join(mainRoot, ".env.local")),
+      parseEnvFile(join(mainRoot, "apps", "app", ".env")),
+      parseEnvFile(join(mainRoot, "apps", "app", ".env.local")),
+    ];
+    const allMainFiles = [...mainBackendFiles, ...mainExtraFiles];
+    const mainHasRestricted = allMainFiles.some((src) =>
+      RESTRICTED_CONVEX_ENV_KEYS.some((k) => Boolean(String(src[k] || "").trim())),
+    );
+    const mainHasNonDev = allMainFiles.some((src) => {
+      const dep = String(src.CONVEX_DEPLOYMENT || "")
+        .trim()
+        .split(/\s+/)[0];
+      return Boolean(dep && !isDevConvexDeployment(dep));
+    });
+    if (!mainHasRestricted && !mainHasNonDev) {
+      const mainBackend = mergeNonEmptyEnv(...mainBackendFiles);
+      const mainExtra = mergeNonEmptyEnv(...mainExtraFiles);
+      const dep = String(mainBackend.CONVEX_DEPLOYMENT || mainExtra.CONVEX_DEPLOYMENT || "")
+        .trim()
+        .split(/\s+/)[0];
+      if (isDevConvexDeployment(dep)) {
+        mainFallback.CONVEX_DEPLOYMENT = dep;
+        const cloudUrl = mainBackend.CONVEX_URL || mainExtra.CONVEX_URL;
+        const viteUrl = mainExtra.VITE_CONVEX_URL || cloudUrl;
+        const siteUrl = mainBackend.CONVEX_SITE_URL || mainExtra.CONVEX_SITE_URL;
+        if (isUrlMatchingDevDeployment(cloudUrl, dep, "cloud")) {
+          mainFallback.CONVEX_URL = cloudUrl;
         }
-      : {}),
-    ...baseEnv,
-  };
-  if (!merged.VITE_CONVEX_URL && merged.CONVEX_URL) merged.VITE_CONVEX_URL = merged.CONVEX_URL;
+        if (isUrlMatchingDevDeployment(viteUrl, dep, "cloud")) {
+          mainFallback.VITE_CONVEX_URL = viteUrl;
+        } else if (mainFallback.CONVEX_URL) {
+          mainFallback.VITE_CONVEX_URL = mainFallback.CONVEX_URL;
+        }
+        if (isUrlMatchingDevDeployment(siteUrl, dep, "site")) {
+          mainFallback.CONVEX_SITE_URL = siteUrl;
+        }
+      }
+    }
+  }
+  const merged = mergeNonEmptyEnv(mainFallback, localEnv);
+  if (!String(merged.VITE_CONVEX_URL || "").trim() && String(merged.CONVEX_URL || "").trim()) {
+    merged.VITE_CONVEX_URL = merged.CONVEX_URL;
+  }
   return merged;
 }
 
@@ -752,9 +884,13 @@ export async function captureWebGroup(
                 const landed = new URL(page.url()).pathname.replace(/\/+$/, "") || "/";
                 if (!AUTH_REDIRECT_RE.test(job.route) && AUTH_REDIRECT_RE.test(landed)) {
                   invalidated = true;
-                  clearSignedInSession(paths);
+                  const cleared = snap.hasSession
+                    ? clearSignedInSession(paths, { expectedFingerprint: snap.fingerprint })
+                    : false;
                   warnings.push(
-                    `Saved sign-in expired (redirected to ${landed}); sign in again to refresh Signed-in frames.`,
+                    cleared
+                      ? `Saved sign-in expired (redirected to ${landed}); sign in again to refresh Signed-in frames.`
+                      : `Skipped ${job.route} (${job.variantKey}): saved sign-in changed during capture.`,
                   );
                   break;
                 }
