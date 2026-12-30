@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -590,6 +591,47 @@ console.log(String(server.port));
       });
       expect(ephFailOpen).toEqual({ updated: false });
       expect(ephErr).toContain("Auto-update skipped");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("semver.mjs executes its CLI entrypoint when invoked through a symlinked node_modules path", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "dsp-semver-sym-"));
+    try {
+      const repoDir = join(tmp, "repo");
+      mkdirSync(join(repoDir, "node_modules/@disposabl"), { recursive: true });
+      const kitDir = join(import.meta.dir, "..");
+      symlinkSync(kitDir, join(repoDir, "node_modules/@disposabl/kit"));
+      writeFileSync(
+        join(repoDir, "package.json"),
+        JSON.stringify({ name: "demo", version: "1.0.0" }),
+      );
+      const git = (args: string[]) => {
+        const r = spawnSync("git", args, {
+          cwd: repoDir,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+          encoding: "utf8",
+        });
+        if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+      };
+      git(["init", "-q"]);
+      git(["add", "package.json"]);
+      git(["commit", "-q", "-m", "feat(cli): initial release"]);
+
+      const run = spawnSync("node", ["node_modules/@disposabl/kit/scripts/semver.mjs"], {
+        cwd: repoDir,
+        input: "",
+        encoding: "utf8",
+      });
+      expect(run.status).toBe(0);
+      expect(run.stdout.trim()).toBe("v1.0.0");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
