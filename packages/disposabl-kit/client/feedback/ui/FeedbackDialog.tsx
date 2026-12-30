@@ -43,7 +43,7 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
   return (
     <div className="flex flex-col gap-4">
       <div
-        role="tablist"
+        role="group"
         aria-label="Report type"
         className="flex w-full items-center gap-1 rounded-lg bg-muted p-1"
       >
@@ -58,8 +58,7 @@ export function FeedbackForm({ api, onClose }: { api: FeedbackApi; onClose: () =
             <Button
               key={value}
               type="button"
-              role="tab"
-              aria-selected={active}
+              aria-pressed={active}
               variant="ghost"
               size="sm"
               onClick={() => feedback.setKind(value)}
