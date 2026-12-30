@@ -3,17 +3,19 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openHttpUrl } from "../cli/auth.mjs";
-import { runCanvasSync } from "./capture.mjs";
-import { routeToScreenId } from "./planner.mjs";
+import { buildLiveSnapshot, runCanvasInteract, runCanvasSync } from "./capture.mjs";
+import { normalizeRoutePath, routeToScreenId } from "./planner.mjs";
 import { startCanvasBoardServer } from "./server.mjs";
 import {
   addComment,
   clearInstance,
+  DEFAULT_SESSION_ID,
   deleteComment,
   formatCommentsPrompt,
   readComments,
   readInstance,
   resolveCanvasPaths,
+  SIGNED_IN_SESSION_ID,
   updateComment,
 } from "./store.mjs";
 
@@ -23,7 +25,10 @@ Worktree-aware Disposabl Canvas — Web + Mobile Web locally, auto-connecting cl
 
 Commands:
   open (default)           Start Canvas board and open in browser
-  sync                     Capture/refresh frames headlessly
+  status                   Inspect local board, screens, frame paths, and open comments
+  sync                     Capture/refresh frames (scope with --route, --target, --theme)
+  view                     Control the running board view (target, theme, route, live mode)
+  interact                 Drive and test a screen (clicks, fills, assertions, errors, screenshot)
   comments [add|edit|resolve|reopen|delete]
                            Read, prompt, or manage comments (user & agent parity)
   stop                     Stop the running Canvas board for this worktree
@@ -33,15 +38,88 @@ Options:
   --dev-port <port>        Attach to an already running local dev server
   --dev-url <url>          Attach to a custom dev server URL
   --port <port>            Board HTTP port (deterministic per worktree by default)
+  --route <path>           Route(s) to sync, control, test, or comment on (repeatable / comma-list)
+  --target <id>            Target(s): web-desktop|web-mobile|ios|ios-duo|android
+  --theme <mode>           Theme(s): light|dark
+  --orientation <mode>     Orientation(s): portrait|landscape|closed|open|laptop
+  --session <id>           Session: signed-out|signed-in
+  --steps <json>           JSON array of interaction steps for \`interact\`
+  --tool <browse|comment>  Active board tool for \`view\`
+  --live / --no-live       Enter or exit live interactive mode for \`view\`
+  --x <0..1> --y <0..1>    Comment pin coordinates for \`comments add\`
+  --connect                Connect cloud mobile sandbox if stopped during \`sync\`/\`interact\`
   --fresh                  Bypass cache and recapture frames
   --no-open                Do not open browser tab automatically
-  --target <id>            Target for comments (web-desktop|web-mobile|ios|ios-duo|android)
-  --theme <mode>           Theme for comments (light|dark)
-  --orientation <mode>     Orientation for comments (portrait|landscape|closed|open)
   --open / --prompt        Filter open comments / output AI fix prompt
   --json                   Output machine-readable JSON`;
 
+const VALUE_FLAGS = new Set([
+  "--app",
+  "--dev-port",
+  "--dev-url",
+  "--port",
+  "--route",
+  "--body",
+  "--selector",
+  "--label",
+  "--source",
+  "--source-file",
+  "--author",
+  "--note",
+  "--target",
+  "--theme",
+  "--orientation",
+  "--session",
+  "--steps",
+  "--tool",
+  "--x",
+  "--y",
+]);
+
+function expandEqualsArgs(argv) {
+  const out = [];
+  for (const raw of argv) {
+    const eq = raw.indexOf("=");
+    if (eq > 0 && VALUE_FLAGS.has(raw.slice(0, eq))) {
+      out.push(raw.slice(0, eq), raw.slice(eq + 1));
+    } else {
+      out.push(raw);
+    }
+  }
+  return out;
+}
+
+function pushCsv(arr, raw) {
+  for (const part of String(raw || "").split(",")) {
+    const trimmed = part.trim();
+    if (trimmed) arr.push(trimmed);
+  }
+}
+
+function parseUnitCoord(raw, flag) {
+  if (raw === undefined || raw === "") {
+    throw new Error(`Missing value for ${flag}; expected a number between 0 and 1.`);
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 1) {
+    throw new Error(`Invalid ${flag} "${raw}"; expected a number between 0 and 1.`);
+  }
+  return n;
+}
+
+function parsePortValue(raw, flag) {
+  if (raw === undefined || !/^\d+$/.test(String(raw))) {
+    throw new Error(`Invalid ${flag} "${raw}".`);
+  }
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    throw new Error(`Invalid ${flag} "${raw}".`);
+  }
+  return n;
+}
+
 export function parseCanvasArgs(argv = []) {
+  const args = expandEqualsArgs(argv);
   const opts = {
     command: "open",
     appId: null,
@@ -53,22 +131,38 @@ export function parseCanvasArgs(argv = []) {
     json: false,
     openOnly: false,
     prompt: false,
+    connect: false,
     route: "/",
+    routes: [],
+    hasRoute: false,
     body: null,
     selector: null,
     label: null,
     sourceLocation: null,
+    sourceFile: null,
     author: "agent",
     note: null,
     target: "web-desktop",
+    targets: [],
+    hasTarget: false,
     theme: "dark",
+    themes: [],
+    hasTheme: false,
     orientation: null,
+    orientations: [],
+    hasOrientation: false,
+    sessionId: null,
+    stepsRaw: null,
+    tool: null,
+    live: null,
+    xPct: null,
+    yPct: null,
     positional: [],
     help: false,
   };
-  const SUBS = new Set(["open", "sync", "comments", "stop"]);
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+  const SUBS = new Set(["open", "status", "sync", "view", "interact", "comments", "stop"]);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
     if (a === "-h" || a === "--help") {
       opts.help = true;
     } else if (a === "--fresh") opts.fresh = true;
@@ -76,20 +170,45 @@ export function parseCanvasArgs(argv = []) {
     else if (a === "--json") opts.json = true;
     else if (a === "--open") opts.openOnly = true;
     else if (a === "--prompt") opts.prompt = true;
-    else if (a === "--app") opts.appId = argv[++i];
-    else if (a === "--dev-port") opts.devPort = Number(argv[++i]);
-    else if (a === "--dev-url") opts.devUrl = argv[++i];
-    else if (a === "--port") opts.port = Number(argv[++i]);
-    else if (a === "--route") opts.route = argv[++i];
-    else if (a === "--body") opts.body = argv[++i];
-    else if (a === "--selector") opts.selector = argv[++i];
-    else if (a === "--label") opts.label = argv[++i];
-    else if (a === "--source") opts.sourceLocation = argv[++i];
-    else if (a === "--author") opts.author = argv[++i];
-    else if (a === "--note") opts.note = argv[++i];
-    else if (a === "--target") opts.target = argv[++i];
-    else if (a === "--theme") opts.theme = argv[++i];
-    else if (a === "--orientation") opts.orientation = argv[++i];
+    else if (a === "--connect") opts.connect = true;
+    else if (a === "--live") opts.live = true;
+    else if (a === "--no-live") opts.live = false;
+    else if (a === "--app") opts.appId = args[++i];
+    else if (a === "--dev-port") opts.devPort = parsePortValue(args[++i], "--dev-port");
+    else if (a === "--dev-url") opts.devUrl = args[++i];
+    else if (a === "--port") opts.port = parsePortValue(args[++i], "--port");
+    else if (a === "--route") {
+      const v = args[++i];
+      opts.route = v;
+      opts.hasRoute = true;
+      pushCsv(opts.routes, v);
+    } else if (a === "--body") opts.body = args[++i];
+    else if (a === "--selector") opts.selector = args[++i];
+    else if (a === "--label") opts.label = args[++i];
+    else if (a === "--source") opts.sourceLocation = args[++i];
+    else if (a === "--source-file") opts.sourceFile = args[++i];
+    else if (a === "--author") opts.author = args[++i];
+    else if (a === "--note") opts.note = args[++i];
+    else if (a === "--target") {
+      const v = args[++i];
+      opts.target = v;
+      opts.hasTarget = true;
+      pushCsv(opts.targets, v);
+    } else if (a === "--theme") {
+      const v = args[++i];
+      opts.theme = v;
+      opts.hasTheme = true;
+      pushCsv(opts.themes, v);
+    } else if (a === "--orientation") {
+      const v = args[++i];
+      opts.orientation = v;
+      opts.hasOrientation = true;
+      pushCsv(opts.orientations, v);
+    } else if (a === "--session") opts.sessionId = args[++i];
+    else if (a === "--steps") opts.stepsRaw = args[++i];
+    else if (a === "--tool") opts.tool = args[++i];
+    else if (a === "--x") opts.xPct = parseUnitCoord(args[++i], "--x");
+    else if (a === "--y") opts.yPct = parseUnitCoord(args[++i], "--y");
     else if (!a.startsWith("-")) {
       if (opts.command === "open" && opts.positional.length === 0 && SUBS.has(a)) {
         opts.command = a;
@@ -113,6 +232,31 @@ async function probeRunning(inst) {
   } catch {
     return false;
   }
+}
+
+async function boardApiRequest(inst, method, pathname, body = undefined, timeoutMs = 120_000) {
+  const headers = {
+    ...(inst.authToken ? { "X-Canvas-Token": inst.authToken } : {}),
+    ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+  };
+  const res = await fetch(`${inst.url}${pathname}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Canvas board ${pathname} failed (HTTP ${res.status}).`);
+  }
+  return data;
+}
+
+function canReuseBoard(inst, opts) {
+  if (!inst) return false;
+  if (opts.devUrl) return false;
+  if (opts.devPort && inst.devPort && inst.devPort !== opts.devPort) return false;
+  return true;
 }
 
 export async function runCanvasCommand(
@@ -140,20 +284,164 @@ export async function runCanvasCommand(
     return 0;
   }
 
+  if (opts.command === "status") {
+    const inst = readInstance(paths);
+    const running = Boolean(inst && (await probeRunning(inst)));
+    if (running) {
+      const state = await boardApiRequest(inst, "GET", "/api/state", undefined, 15_000);
+      const out = {
+        running: true,
+        url: inst.url,
+        pid: inst.pid,
+        devUrl: state.devUrl,
+        view: state.view,
+        sandbox: state.sandbox,
+        snapshot: state.snapshot,
+        comments: state.comments,
+        syncing: state.syncing,
+        syncError: state.syncError,
+      };
+      if (opts.json) {
+        console.log(JSON.stringify(out, null, 2));
+      } else {
+        const openCount = (state.comments || []).filter((c) => c.status !== "resolved").length;
+        console.log(
+          `Disposabl Canvas running at ${inst.url} (${state.snapshot.appName} · ${state.snapshot.branch})`,
+        );
+        console.log(
+          `  Screens: ${state.snapshot.screens.length} · Open comments: ${openCount} · Objects: ${state.snapshot.objectsDir}`,
+        );
+      }
+      return 0;
+    }
+    const snapshot = buildLiveSnapshot(paths);
+    const comments = readComments(paths);
+    const out = { running: false, url: null, snapshot, comments };
+    if (opts.json) {
+      console.log(JSON.stringify(out, null, 2));
+    } else {
+      const openCount = comments.filter((c) => c.status !== "resolved").length;
+      console.log(
+        `Disposabl Canvas stopped (${snapshot.appName} · ${snapshot.branch}) · Screens: ${snapshot.screens.length} · Open comments: ${openCount}`,
+      );
+    }
+    return 0;
+  }
+
+  if (opts.command === "view") {
+    const inst = readInstance(paths);
+    if (!inst || !(await probeRunning(inst))) {
+      throw new Error(
+        `No running Disposabl Canvas board for this worktree. Start it with \`${bin} canvas open --no-open\`.`,
+      );
+    }
+    const payload = {
+      ...(opts.hasTarget ? { target: opts.targets[0] || opts.target } : {}),
+      ...(opts.hasTheme ? { theme: opts.themes[0] || opts.theme } : {}),
+      ...(opts.hasOrientation ? { orientation: opts.orientations[0] || opts.orientation } : {}),
+      ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+      ...(opts.tool ? { tool: opts.tool } : {}),
+      ...(opts.hasRoute ? { route: opts.routes[0] || opts.route } : {}),
+      ...(opts.live !== null ? { live: opts.live } : {}),
+    };
+    const res = await boardApiRequest(inst, "POST", "/api/view", payload, 15_000);
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      const v = res.view;
+      console.log(
+        `Canvas view updated → ${v.target} · ${v.theme} · ${v.orientation}${v.route ? ` · ${v.route}` : ""}${v.live ? " (live)" : ""}`,
+      );
+    }
+    return 0;
+  }
+
+  if (opts.command === "interact") {
+    let steps = [];
+    if (opts.stepsRaw !== null) {
+      try {
+        steps = JSON.parse(opts.stepsRaw);
+      } catch {
+        throw new Error("Invalid --steps JSON; expected a JSON array of step objects.");
+      }
+      if (!Array.isArray(steps)) {
+        throw new Error("Invalid --steps JSON; expected a JSON array of step objects.");
+      }
+    }
+    const route = normalizeRoutePath(opts.routes[0] || opts.route);
+    const target = opts.targets[0] || opts.target;
+    const theme = opts.themes[0] || opts.theme;
+    const orientation = opts.orientations[0] || opts.orientation || undefined;
+    const sessionId = opts.sessionId || DEFAULT_SESSION_ID;
+    const inst = readInstance(paths);
+    let result;
+    if (canReuseBoard(inst, opts) && (await probeRunning(inst))) {
+      result = await boardApiRequest(
+        inst,
+        "POST",
+        "/api/interact",
+        {
+          route,
+          target,
+          theme,
+          orientation,
+          sessionId,
+          steps,
+          connectSandbox: opts.connect,
+        },
+        180_000,
+      );
+    } else {
+      result = await runCanvasInteract(paths, {
+        route,
+        target,
+        theme,
+        orientation,
+        sessionId,
+        steps,
+        connectSandbox: opts.connect,
+        devPort: opts.devPort,
+        devUrl: opts.devUrl,
+      });
+    }
+    if (opts.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(
+        `${result.ok ? "PASS" : "FAIL"} ${result.target} ${result.route || result.slotId || ""} (${result.theme}/${result.orientation}) → ${result.framePath}`,
+      );
+    }
+    return result.ok ? 0 : 1;
+  }
+
   if (opts.command === "comments") {
     const sub = opts.positional[0];
     if (sub === "add") {
+      if (
+        opts.sessionId &&
+        opts.sessionId !== DEFAULT_SESSION_ID &&
+        opts.sessionId !== SIGNED_IN_SESSION_ID
+      ) {
+        throw new Error(
+          `Invalid --session "${opts.sessionId}". Expected "signed-out" or "signed-in".`,
+        );
+      }
+      const route = normalizeRoutePath(opts.route);
       const payload = {
-        screenId: routeToScreenId(opts.route),
-        route: opts.route,
+        screenId: routeToScreenId(route),
+        route,
         body: opts.body || opts.positional.slice(1).join(" "),
         selector: opts.selector,
         label: opts.label,
+        sourceFile: opts.sourceFile,
         sourceLocation: opts.sourceLocation,
         author: opts.author,
         target: opts.target,
         theme: opts.theme,
         ...(opts.orientation ? { orientation: opts.orientation } : {}),
+        ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        ...(opts.xPct !== null ? { xPct: opts.xPct } : {}),
+        ...(opts.yPct !== null ? { yPct: opts.yPct } : {}),
       };
       const c = addComment(paths, payload);
       console.log(opts.json ? JSON.stringify(c, null, 2) : `Added comment ${c.id} on ${c.route}`);
@@ -207,15 +495,60 @@ export async function runCanvasCommand(
   }
 
   if (opts.command === "sync") {
-    const snap = await runCanvasSync(paths, {
-      devPort: opts.devPort,
-      devUrl: opts.devUrl,
-      fresh: opts.fresh,
-    });
+    const routes = opts.routes.length ? opts.routes.map((r) => normalizeRoutePath(r)) : undefined;
+    const targets = opts.targets.length ? opts.targets : undefined;
+    const themes = opts.themes.length ? opts.themes : undefined;
+    const orientations = opts.orientations.length ? opts.orientations : undefined;
+    const sessionId = opts.sessionId || DEFAULT_SESSION_ID;
+    const inst = readInstance(paths);
+    let snap;
+    if (canReuseBoard(inst, opts) && (await probeRunning(inst))) {
+      if (opts.connect) {
+        await boardApiRequest(
+          inst,
+          "POST",
+          "/api/sandbox/connect",
+          { allowLogin: false, ...(themes?.[0] ? { theme: themes[0] } : {}) },
+          240_000,
+        );
+      }
+      const res = await boardApiRequest(
+        inst,
+        "POST",
+        "/api/sync",
+        {
+          fresh: opts.fresh,
+          ...(routes ? { routes } : {}),
+          ...(targets ? { targets } : {}),
+          ...(themes ? { themes } : {}),
+          ...(orientations ? { orientations } : {}),
+          sessionId,
+        },
+        240_000,
+      );
+      snap = res.snapshot;
+    } else {
+      snap = await runCanvasSync(paths, {
+        devPort: opts.devPort,
+        devUrl: opts.devUrl,
+        fresh: opts.fresh,
+        routes,
+        targets,
+        themes,
+        orientations,
+        sessionId,
+        attachSandbox: true,
+        connectSandbox: opts.connect,
+      });
+    }
+    const outputSnap =
+      routes && routes.length
+        ? { ...snap, screens: snap.screens.filter((s) => routes.includes(s.route)) }
+        : snap;
     console.log(
       opts.json
-        ? JSON.stringify(snap, null, 2)
-        : `Synced ${snap.screens.length} screen${snap.screens.length === 1 ? "" : "s"} for ${snap.appName}.`,
+        ? JSON.stringify(outputSnap, null, 2)
+        : `Synced ${outputSnap.screens.length} screen${outputSnap.screens.length === 1 ? "" : "s"} for ${outputSnap.appName}.`,
     );
     return 0;
   }
@@ -260,10 +593,16 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
+  const wantsJson = process.argv.slice(2).includes("--json");
   runCanvasCommand().then(
     (code) => process.exit(code ?? 0),
     (err) => {
-      console.error(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      if (wantsJson) {
+        console.log(JSON.stringify({ ok: false, error: msg }));
+      } else {
+        console.error(msg);
+      }
       process.exit(1);
     },
   );

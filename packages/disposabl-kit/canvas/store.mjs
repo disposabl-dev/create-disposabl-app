@@ -367,8 +367,12 @@ export function addComment(paths, input) {
       orientation,
       sessionId:
         input.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID,
-      xPct: Number.isFinite(Number(input.xPct)) ? Number(input.xPct) : 0.5,
-      yPct: Number.isFinite(Number(input.yPct)) ? Number(input.yPct) : 0.5,
+      xPct: Number.isFinite(Number(input.xPct))
+        ? Math.max(0, Math.min(1, Number(input.xPct)))
+        : 0.5,
+      yPct: Number.isFinite(Number(input.yPct))
+        ? Math.max(0, Math.min(1, Number(input.yPct)))
+        : 0.5,
       selector: input.selector ? String(input.selector).slice(0, 240) : null,
       label: input.label ? String(input.label).slice(0, 140) : null,
       body: body.slice(0, 4000),

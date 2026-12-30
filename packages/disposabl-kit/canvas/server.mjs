@@ -11,9 +11,10 @@ import {
   loadWorktreeDevEnv,
   resolveInteractiveTargetUrl,
   resolveSourceKey,
+  runCanvasInteract,
   runCanvasSync,
 } from "./capture.mjs";
-import { findAppDir } from "./planner.mjs";
+import { findAppDir, normalizeRoutePath, TARGET_SPECS } from "./planner.mjs";
 import { createSandboxManager } from "./sandbox.mjs";
 import {
   addComment,
@@ -258,6 +259,17 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   let closed = false;
   let activeTheme = "dark";
   let activeSessionId = DEFAULT_SESSION_ID;
+  const extraRoutes = new Set();
+  const viewState = {
+    seq: 0,
+    target: "web-desktop",
+    theme: "dark",
+    orientation: "landscape",
+    sessionId: DEFAULT_SESSION_ID,
+    tool: "browse",
+    route: null,
+    live: null,
+  };
 
   const getDevUrl = () => {
     if (opts.devUrl) return String(opts.devUrl).replace(/\/+$/, "");
@@ -270,6 +282,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       sourceKey,
       mobileUnlocked: sandboxManager.getStatus().mobileUnlocked,
       syncedAt: lastSyncedAt,
+      extraRoutes: [...extraRoutes],
       warnings: lastSnapshot?.warnings ?? [],
     });
     lastSnapshot = snap;
@@ -309,6 +322,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     if (closed) return Promise.resolve(currentSnapshot());
     const key = JSON.stringify({
       fresh: Boolean(syncOpts.fresh),
+      routes: syncOpts.routes ?? null,
       targets: syncOpts.targets ?? null,
       themes: syncOpts.themes ?? null,
       orientations: syncOpts.orientations ?? null,
@@ -446,6 +460,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           snapshot,
           comments: readComments(paths),
           sandbox: sandboxManager.getStatus(),
+          view: viewState,
           devUrl: getDevUrl(),
           syncing,
           syncError,
@@ -477,6 +492,17 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/sync" && method === "POST") {
         const body = await readJsonBody(req);
+        let routes;
+        if (Array.isArray(body.routes) && body.routes.length > 0) {
+          try {
+            routes = body.routes.map((r) => normalizeRoutePath(r));
+          } catch (err) {
+            return sendJson(res, 400, {
+              error: err instanceof Error ? err.message : "Invalid route in routes array.",
+            });
+          }
+          for (const r of routes) extraRoutes.add(r);
+        }
         const requestedTheme =
           body.theme === "light" || body.theme === "dark"
             ? body.theme
@@ -490,6 +516,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         }
         const snap = await triggerSync({
           fresh: Boolean(body.fresh),
+          routes,
           targets: Array.isArray(body.targets) ? body.targets : undefined,
           themes: Array.isArray(body.themes)
             ? body.themes
@@ -504,6 +531,107 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           snapshot: snap,
           sandbox: sandboxManager.getStatus(),
         });
+      }
+
+      if (p === "/api/view" && method === "POST") {
+        const body = await readJsonBody(req);
+        if (body.target !== undefined) {
+          if (!TARGET_SPECS[body.target]) {
+            return sendJson(res, 400, { error: `Unknown target "${body.target}".` });
+          }
+          const changedTarget = body.target !== viewState.target;
+          viewState.target = body.target;
+          if (
+            changedTarget ||
+            !TARGET_SPECS[body.target].orientations.includes(viewState.orientation)
+          ) {
+            viewState.orientation = TARGET_SPECS[body.target].orientations[0];
+          }
+        }
+        if (body.theme !== undefined) {
+          if (body.theme !== "light" && body.theme !== "dark") {
+            return sendJson(res, 400, { error: `Invalid theme "${body.theme}".` });
+          }
+          viewState.theme = body.theme;
+          activeTheme = body.theme;
+        }
+        if (body.orientation !== undefined) {
+          const allowed = TARGET_SPECS[viewState.target]?.orientations ?? [];
+          if (!allowed.includes(body.orientation)) {
+            return sendJson(res, 400, {
+              error: `Invalid orientation "${body.orientation}" for ${viewState.target}.`,
+            });
+          }
+          viewState.orientation = body.orientation;
+        }
+        if (body.sessionId !== undefined) {
+          if (body.sessionId !== DEFAULT_SESSION_ID && body.sessionId !== SIGNED_IN_SESSION_ID) {
+            return sendJson(res, 400, { error: `Invalid sessionId "${body.sessionId}".` });
+          }
+          viewState.sessionId = body.sessionId;
+          activeSessionId = body.sessionId;
+        }
+        if (body.tool !== undefined) {
+          if (body.tool !== "browse" && body.tool !== "comment") {
+            return sendJson(res, 400, { error: `Invalid tool "${body.tool}".` });
+          }
+          viewState.tool = body.tool;
+        }
+        if (body.route !== undefined) {
+          if (body.route === null || body.route === "") {
+            viewState.route = null;
+          } else {
+            try {
+              const clean = normalizeRoutePath(body.route);
+              viewState.route = clean;
+              extraRoutes.add(clean);
+            } catch (err) {
+              return sendJson(res, 400, {
+                error: err instanceof Error ? err.message : "Invalid route.",
+              });
+            }
+          }
+        } else {
+          viewState.route = null;
+        }
+        if (body.live !== undefined) {
+          if (body.live !== null && typeof body.live !== "boolean") {
+            return sendJson(res, 400, { error: "Invalid `live` flag; expected boolean or null." });
+          }
+          viewState.live = body.live;
+        } else {
+          viewState.live = null;
+        }
+        viewState.seq += 1;
+        return sendJson(res, 200, { ok: true, view: viewState });
+      }
+
+      if (p === "/api/interact" && method === "POST") {
+        const body = await readJsonBody(req);
+        try {
+          const result = await runCanvasInteract(paths, {
+            route: body.route,
+            target: body.target,
+            theme: body.theme,
+            orientation: body.orientation,
+            sessionId: body.sessionId,
+            steps: body.steps,
+            connectSandbox: Boolean(body.connectSandbox),
+            devPort: opts.devPort,
+            devUrl: opts.devUrl,
+            warmRuntime,
+            sandboxManager,
+            signal: shutdownController.signal,
+          });
+          return sendJson(res, 200, result);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isClientErr =
+            /^(Unknown|Invalid|Unsupported|Too many|Step |`steps`|Refusing|Signed-in session)/.test(
+              msg,
+            );
+          return sendJson(res, isClientErr ? 400 : 500, { ok: false, error: msg });
+        }
       }
 
       if (p === "/api/sandbox/status" && method === "GET") {

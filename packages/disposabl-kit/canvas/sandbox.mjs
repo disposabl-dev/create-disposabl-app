@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import http from "node:http";
 import { loadSession, loginBrowser, normalizeOrigin, rotateCliApiKey } from "../cli/auth.mjs";
@@ -102,13 +103,14 @@ function forwardLocalHttp(localPort, reqMsg, tunnelPort) {
         id: reqMsg.id,
         status: 400,
         headers: { "content-type": "text/plain" },
-        body: Buffer.from("Invalid request path").toString("base64"),
+        bodyBase64: Buffer.from("Invalid request path").toString("base64"),
       });
       return;
     }
     const reqHeaders = { ...(reqMsg.headers || {}), host: `127.0.0.1:${localPort}` };
     delete reqHeaders["content-length"];
-    const bodyBuf = reqMsg.body ? Buffer.from(reqMsg.body, "base64") : null;
+    const rawBodyB64 = reqMsg.bodyBase64 || reqMsg.body || "";
+    const bodyBuf = rawBodyB64 ? Buffer.from(rawBodyB64, "base64") : null;
     if (bodyBuf) reqHeaders["content-length"] = String(bodyBuf.byteLength);
 
     let totalBytes = 0;
@@ -139,7 +141,7 @@ function forwardLocalHttp(localPort, reqMsg, tunnelPort) {
               id: reqMsg.id,
               status: 502,
               headers: { "content-type": "text/plain" },
-              body: Buffer.from("Local dev response exceeded size limit").toString("base64"),
+              bodyBase64: Buffer.from("Local dev response exceeded size limit").toString("base64"),
             });
             return;
           }
@@ -164,7 +166,7 @@ function forwardLocalHttp(localPort, reqMsg, tunnelPort) {
             id: reqMsg.id,
             status: res.statusCode || 200,
             headers,
-            body: buf.toString("base64"),
+            bodyBase64: buf.toString("base64"),
           });
         });
       },
@@ -176,7 +178,7 @@ function forwardLocalHttp(localPort, reqMsg, tunnelPort) {
         id: reqMsg.id,
         status: 502,
         headers: { "content-type": "text/plain" },
-        body: Buffer.from(`Local dev proxy error: ${err.message}`).toString("base64"),
+        bodyBase64: Buffer.from(`Local dev proxy error: ${err.message}`).toString("base64"),
       }),
     );
     if (bodyBuf) req.write(bodyBuf);
@@ -184,13 +186,13 @@ function forwardLocalHttp(localPort, reqMsg, tunnelPort) {
   });
 }
 
-function openReverseTunnel({ wsUrl, localDevPort, tunnelPort, onDrop }) {
+function openReverseTunnel({ wsUrl, wsOptions, localDevPort, tunnelPort, onDrop }) {
   return new Promise((resolve, reject) => {
     const WS = globalThis.WebSocket;
     if (!WS) return reject(new Error("WebSocket is not available in this Node/Bun runtime."));
     let settled = false;
     let ready = false;
-    const ws = new WS(wsUrl);
+    const ws = wsOptions ? new WS(wsUrl, wsOptions) : new WS(wsUrl);
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
@@ -234,6 +236,12 @@ function openReverseTunnel({ wsUrl, localDevPort, tunnelPort, onDrop }) {
         } catch {
           /* ignore */
         }
+      } else if (msg.type === "stopped") {
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
       }
     });
 
@@ -257,12 +265,111 @@ function openReverseTunnel({ wsUrl, localDevPort, tunnelPort, onDrop }) {
   });
 }
 
+export function mapMobileSimStep(step) {
+  if (!step || typeof step !== "object") {
+    throw new Error("Mobile interaction step must be an object.");
+  }
+  const action = String(step.action || "").trim();
+  if (action === "tap-text") {
+    const text = String(step.text || "").trim();
+    if (!text) throw new Error('Mobile step "tap-text" requires a non-empty "text".');
+    return ["do", "tap-text", text, ...(step.first === false ? [] : ["--first"])];
+  }
+  if (action === "tap") {
+    const x = Number(step.x);
+    const y = Number(step.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error('Mobile step "tap" requires finite numeric "x" and "y".');
+    }
+    return ["do", "tap", String(Math.round(x)), String(Math.round(y))];
+  }
+  if (action === "swipe") {
+    const coords = [step.x1, step.y1, step.x2, step.y2].map(Number);
+    if (coords.some((n) => !Number.isFinite(n))) {
+      throw new Error('Mobile step "swipe" requires finite numeric x1, y1, x2, y2.');
+    }
+    return ["do", "swipe", ...coords.map((n) => String(Math.round(n)))];
+  }
+  if (action === "type") {
+    const text = String(step.text ?? step.value ?? "");
+    return ["do", "type", text];
+  }
+  if (action === "key") {
+    const key = String(step.key || "").trim();
+    if (!key) throw new Error('Mobile step "key" requires a non-empty "key".');
+    return ["do", "key", key];
+  }
+  if (action === "posture") {
+    const posture = String(step.posture || "").trim();
+    if (!["closed", "book", "open", "laptop", "tent"].includes(posture)) {
+      throw new Error(`Invalid mobile posture "${posture}".`);
+    }
+    return ["device", "posture", posture];
+  }
+  if (action === "orientation") {
+    const orientation = String(step.orientation || "").trim();
+    if (!["portrait", "landscape"].includes(orientation)) {
+      throw new Error(`Invalid mobile orientation "${orientation}".`);
+    }
+    return ["device", "orientation", orientation];
+  }
+  if (action === "theme") {
+    const theme = String(step.theme || "").trim();
+    if (theme !== "light" && theme !== "dark") {
+      throw new Error(`Invalid mobile theme "${theme}".`);
+    }
+    return ["settings", "--theme", theme];
+  }
+  if (action === "errors") {
+    const count = Math.max(1, Math.min(50, Math.trunc(Number(step.count ?? 5) || 5)));
+    return ["get", "errors", String(count)];
+  }
+  if (action === "describe") {
+    return ["describe"];
+  }
+  if (action === "wait") {
+    const ms = Math.max(0, Math.min(10_000, Math.trunc(Number(step.ms ?? 300) || 0)));
+    return { waitMs: ms };
+  }
+  throw new Error(
+    `Unsupported mobile interaction action "${action}". Allowed: tap-text, tap, swipe, type, key, posture, orientation, theme, errors, describe, wait.`,
+  );
+}
+
+export function buildRemotePreviewAuth(info) {
+  const rawCanvasUrl = String(info?.canvasUrl || info?.url || "");
+  if (!rawCanvasUrl) throw new Error("Sandbox response missing canvasUrl.");
+  const safeCanvasUrl = assertSafeRemoteUrl(rawCanvasUrl, "sandbox canvasUrl");
+  const parsed = new URL(safeCanvasUrl);
+  const token = String(info?.previewToken || info?.token || "");
+  const authMode = info?.authMode || (token ? "cubicle_token" : "boat_cookie");
+  if (authMode === "cubicle_token" && !token) {
+    throw new Error("Sandbox response missing previewToken.");
+  }
+  const browserUrl = info?.browserUrl
+    ? assertSafeRemoteUrl(info.browserUrl, "sandbox browserUrl")
+    : authMode === "cubicle_token"
+      ? `${parsed.origin}/?token=${encodeURIComponent(token)}`
+      : safeCanvasUrl;
+  return {
+    authMode,
+    token,
+    hostOrigin: parsed.origin,
+    query: parsed.search,
+    canvasUrl: safeCanvasUrl,
+    browserUrl,
+  };
+}
+
 export function createSandboxManager(callbacks = {}) {
   const localSandbox =
     typeof callbacks.localSandbox === "boolean" ? callbacks.localSandbox : isSandboxEnvironment();
+  const apiCall = typeof callbacks.callApi === "function" ? callbacks.callApi : callCanvasApi;
+  const checkHasSession =
+    typeof callbacks.hasSession === "function" ? callbacks.hasSession : hasCliSession;
   let state = {
     localSandbox,
-    signedIn: hasCliSession(),
+    signedIn: checkHasSession(),
     connected: localSandbox,
     connecting: false,
     sandboxRunning: localSandbox,
@@ -270,6 +377,10 @@ export function createSandboxManager(callbacks = {}) {
     error: null,
     browserUrl: null,
     canvasUrl: null,
+    hostOrigin: null,
+    query: "",
+    authMode: null,
+    cookie: null,
     token: null,
     tunnelPort: null,
     billingUrl: BILLING_URL,
@@ -289,9 +400,18 @@ export function createSandboxManager(callbacks = {}) {
   };
 
   const getStatus = () => ({
-    ...state,
-    signedIn: state.localSandbox ? true : hasCliSession(),
+    localSandbox: state.localSandbox,
+    signedIn: state.localSandbox ? true : checkHasSession(),
+    connected: state.connected,
+    connecting: state.connecting,
+    sandboxRunning: state.sandboxRunning,
     mobileUnlocked: state.localSandbox || state.connected,
+    disconnectedReason: state.disconnectedReason,
+    error: state.error,
+    browserUrl: state.browserUrl,
+    canvasUrl: state.canvasUrl,
+    tunnelPort: state.tunnelPort,
+    billingUrl: state.billingUrl,
   });
 
   const markDisconnected = (reason = "stopped", message = null) => {
@@ -306,6 +426,10 @@ export function createSandboxManager(callbacks = {}) {
       disconnectedReason: reason,
       error: message,
       canvasUrl: null,
+      hostOrigin: null,
+      query: "",
+      authMode: null,
+      cookie: null,
       token: null,
       tunnelPort: null,
     };
@@ -313,19 +437,47 @@ export function createSandboxManager(callbacks = {}) {
   };
 
   const attachToRemote = async (info, localDevPort, myGen) => {
-    const rawCanvasUrl = String(info.canvasUrl || info.url || "").replace(/\/+$/, "");
-    const token = String(info.token || "");
-    if (!rawCanvasUrl || !token) throw new Error("Sandbox response missing canvasUrl or token.");
-    const canvasUrl = assertSafeRemoteUrl(rawCanvasUrl, "sandbox canvasUrl").replace(/\/+$/, "");
-    const browserUrl = info.browserUrl
-      ? assertSafeRemoteUrl(info.browserUrl, "sandbox browserUrl")
-      : `${canvasUrl}/?token=${encodeURIComponent(token)}`;
+    const auth = buildRemotePreviewAuth(info);
+    let cookie = null;
+    if (auth.authMode === "boat_cookie") {
+      try {
+        const authRes = await fetch(auth.canvasUrl, {
+          redirect: "manual",
+          signal: AbortSignal.timeout(20_000),
+        });
+        const raw =
+          typeof authRes.headers.getSetCookie === "function"
+            ? authRes.headers.getSetCookie()
+            : [authRes.headers.get("set-cookie")].filter(Boolean);
+        cookie =
+          raw
+            .map((c) => c.split(";")[0])
+            .filter(Boolean)
+            .join("; ") || null;
+      } catch {
+        /* fallback to query param */
+      }
+      if (connectGen !== myGen) throw new Error("Connection cancelled.");
+    }
     const tunnelPort = resolveSandboxTunnelPort(localDevPort);
-    const wsBase = canvasUrl.replace(/^http/, "ws");
-    const wsUrl = `${wsBase}/tunnel?port=${tunnelPort}&token=${encodeURIComponent(token)}`;
+    const tunnelId = randomUUID();
+    const wsBase = auth.hostOrigin.replace(/^http/, "ws");
+    const wsUrl =
+      auth.authMode === "cubicle_token"
+        ? `${wsBase}/tunnel?port=${tunnelPort}&id=${encodeURIComponent(tunnelId)}`
+        : `${wsBase}/tunnel?port=${tunnelPort}&id=${encodeURIComponent(tunnelId)}${
+            auth.query ? `&${auth.query.replace(/^\?/, "")}` : ""
+          }`;
+    const wsOptions =
+      auth.authMode === "cubicle_token"
+        ? { headers: { "X-Cubicle-Preview-Token": auth.token } }
+        : cookie
+          ? { headers: { Cookie: cookie } }
+          : undefined;
     closeTunnel();
     const opened = await openReverseTunnel({
       wsUrl,
+      wsOptions,
       localDevPort,
       tunnelPort,
       onDrop: () => {
@@ -350,9 +502,13 @@ export function createSandboxManager(callbacks = {}) {
       sandboxRunning: true,
       disconnectedReason: null,
       error: null,
-      browserUrl,
-      canvasUrl,
-      token,
+      browserUrl: auth.browserUrl,
+      canvasUrl: auth.hostOrigin,
+      hostOrigin: auth.hostOrigin,
+      query: auth.query,
+      authMode: auth.authMode,
+      cookie,
+      token: auth.token || null,
       tunnelPort,
     };
     return getStatus();
@@ -364,18 +520,30 @@ export function createSandboxManager(callbacks = {}) {
    */
   const checkRunning = async ({ localDevPort = null } = {}) => {
     if (localSandbox) return getStatus();
-    if (!hasCliSession()) {
+    if (!checkHasSession()) {
       state = { ...state, signedIn: false, sandboxRunning: false };
       return getStatus();
     }
     try {
-      const info = await callCanvasApi("/api/canvas/status", {}, 10_000);
-      state = { ...state, signedIn: true, sandboxRunning: Boolean(info?.running) };
-      if (info?.running && info.canvasUrl && info.token && localDevPort && !state.connected) {
+      const info = await apiCall("/api/canvas/status", {}, 10_000);
+      const isRunning = Boolean(info?.running);
+      state = { ...state, signedIn: true, sandboxRunning: isRunning };
+      if (isRunning && localDevPort && !state.connected) {
         const myGen = ++connectGen;
-        return await attachToRemote(info, localDevPort, myGen);
+        const hasAttachCreds = Boolean(
+          (info.canvasUrl || info.url) &&
+          (info.previewToken || info.token || info.authMode === "boat_cookie"),
+        );
+        const attachInfo = hasAttachCreds
+          ? info
+          : info.canvasReady !== false
+            ? await apiCall("/api/canvas/start", {}, 45_000)
+            : null;
+        if (attachInfo && connectGen === myGen) {
+          return await attachToRemote(attachInfo, localDevPort, myGen);
+        }
       }
-      if (!info?.running && state.connected) {
+      if (!isRunning && state.connected) {
         markDisconnected("stopped", "Mobile sandbox stopped.");
       }
       return getStatus();
@@ -400,7 +568,7 @@ export function createSandboxManager(callbacks = {}) {
     const myGen = ++connectGen;
     state = { ...state, connecting: true, error: null };
     try {
-      if (!hasCliSession()) {
+      if (!checkHasSession()) {
         if (!allowLogin)
           throw new Error(
             "Not signed in to Disposabl CLI. Run `disposabl login` or click Connect.",
@@ -422,12 +590,14 @@ export function createSandboxManager(callbacks = {}) {
         }
         if (connectGen !== myGen) throw new Error("Connection cancelled.");
       }
-      const status = await callCanvasApi("/api/canvas/status", {}, 12_000).catch(() => null);
+      const status = await apiCall("/api/canvas/status", {}, 12_000).catch(() => null);
       if (connectGen !== myGen) throw new Error("Connection cancelled.");
-      const info =
-        status?.running && status.canvasUrl && status.token
-          ? status
-          : await callCanvasApi("/api/canvas/start", {}, 240_000);
+      const hasAttachCreds = Boolean(
+        status?.running &&
+        (status.canvasUrl || status.url) &&
+        (status.previewToken || status.token || status.authMode === "boat_cookie"),
+      );
+      const info = hasAttachCreds ? status : await apiCall("/api/canvas/start", {}, 240_000);
       if (connectGen !== myGen) throw new Error("Connection cancelled.");
       return await attachToRemote(info, localDevPort, myGen);
     } catch (err) {
@@ -441,15 +611,21 @@ export function createSandboxManager(callbacks = {}) {
   const disconnect = () => markDisconnected(null, null);
 
   const remotePost = async (path, body, timeoutMs = 45_000) => {
-    if (!state.connected || !state.canvasUrl || !state.token) {
+    if (!state.connected || !state.hostOrigin) {
       throw new Error("Mobile sandbox is not connected.");
     }
-    const res = await fetch(`${state.canvasUrl}${path}`, {
+    const headers = { "Content-Type": "application/json" };
+    if (state.authMode === "cubicle_token" && state.token) {
+      headers["X-Cubicle-Preview-Token"] = state.token;
+    } else if (state.cookie) {
+      headers.Cookie = state.cookie;
+    } else if (state.token) {
+      headers.Authorization = `Bearer ${state.token}`;
+    }
+    const url = `${state.hostOrigin}${path}${state.authMode === "boat_cookie" ? state.query : ""}`;
+    const res = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${state.token}`,
-      },
+      headers,
       body: JSON.stringify(body ?? {}),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -479,28 +655,90 @@ export function createSandboxManager(callbacks = {}) {
     return data;
   };
 
+  const extractCapturedFrame = (cap, slotId) => {
+    const list = Array.isArray(cap?.files)
+      ? cap.files
+      : Array.isArray(cap?.frames)
+        ? cap.frames
+        : [];
+    const hit = list.find((f) => f?.id === slotId || f?.slot === slotId) || list[0];
+    const b64 = hit?.dataBase64 || hit?.base64;
+    if (!b64) throw new Error(`Sandbox did not return a frame for ${slotId}.`);
+    return Buffer.from(b64, "base64");
+  };
+
   const captureRemoteFrame = async ({ slotId, theme, posture, orientation, appName }) => {
-    await remotePost("/api/load", { port: state.tunnelPort, slots: [slotId], appName }, 60_000);
+    await remotePost(
+      "/api/load",
+      { target: String(state.tunnelPort), slots: [slotId], appName },
+      60_000,
+    );
     if (posture) {
-      await remotePost("/api/sim", { slot: slotId, args: ["device", "posture", posture] }, 15_000);
+      await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
     } else if (orientation) {
       await remotePost(
         "/api/sim",
-        { slot: slotId, args: ["device", "orientation", orientation] },
+        { id: slotId, args: ["device", "orientation", orientation] },
         15_000,
       );
     }
-    await remotePost("/api/sim", { slot: slotId, args: ["settings", "--theme", theme] }, 15_000);
+    await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
     const cap = await remotePost(
       "/api/capture",
       { slots: [slotId], fresh: true, includeData: true },
       45_000,
     );
-    const frames = Array.isArray(cap?.frames) ? cap.frames : [];
-    const hit = frames.find((f) => f?.slot === slotId || f?.id === slotId) || frames[0];
-    const b64 = hit?.dataBase64 || hit?.base64;
-    if (!b64) throw new Error(`Sandbox did not return a frame for ${slotId}.`);
-    return Buffer.from(b64, "base64");
+    return extractCapturedFrame(cap, slotId);
+  };
+
+  const interactRemote = async ({ slotId, theme, posture, orientation, appName, steps = [] }) => {
+    const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
+    await remotePost(
+      "/api/load",
+      { target: String(state.tunnelPort), slots: [slotId], appName },
+      60_000,
+    );
+    if (posture) {
+      await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
+    } else if (orientation) {
+      await remotePost(
+        "/api/sim",
+        { id: slotId, args: ["device", "orientation", orientation] },
+        15_000,
+      );
+    }
+    if (theme) {
+      await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
+    }
+    const stepResults = [];
+    for (const { step, cmd } of mapped) {
+      if (!Array.isArray(cmd) && typeof cmd?.waitMs === "number") {
+        await new Promise((r) => setTimeout(r, cmd.waitMs));
+        stepResults.push({ action: step.action, ok: true });
+        continue;
+      }
+      const res = await remotePost("/api/sim", { id: slotId, args: cmd }, 25_000);
+      stepResults.push({
+        action: step.action,
+        ok: res?.ok !== false,
+        output: typeof res?.output === "string" ? res.output : "",
+      });
+    }
+    const errRes = await remotePost(
+      "/api/sim",
+      { id: slotId, args: ["get", "errors", "5"] },
+      15_000,
+    ).catch(() => null);
+    const cap = await remotePost(
+      "/api/capture",
+      { slots: [slotId], fresh: true, includeData: true },
+      45_000,
+    );
+    return {
+      png: extractCapturedFrame(cap, slotId),
+      stepResults,
+      errors: typeof errRes?.output === "string" ? errRes.output.trim() : "",
+    };
   };
 
   return {
@@ -511,5 +749,6 @@ export function createSandboxManager(callbacks = {}) {
     disconnect,
     markDisconnected,
     captureRemoteFrame,
+    interactRemote,
   };
 }

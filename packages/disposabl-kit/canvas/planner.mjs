@@ -106,8 +106,22 @@ export function resolveEnabledTargets(config) {
   return targets;
 }
 
+export function normalizeRoutePath(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "/";
+  if (!/^\/(?!\/)/.test(trimmed)) {
+    throw new Error(`Invalid route "${trimmed}"; expected a relative path starting with "/".`);
+  }
+  const qIdx = trimmed.search(/[?#]/);
+  const pathPart = qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed;
+  const suffix = qIdx >= 0 ? trimmed.slice(qIdx) : "";
+  const cleanPath = pathPart.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+  return `${cleanPath}${suffix}`;
+}
+
 export function routeToScreenId(route) {
-  const clean = String(route || "/").replace(/^\/+|\/+$/g, "");
+  const pathOnly = String(route || "/").split(/[?#]/)[0];
+  const clean = pathOnly.replace(/^\/+|\/+$/g, "");
   return clean ? clean.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase() : "home";
 }
 
@@ -356,10 +370,46 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
       : enabledTargets;
   const themes = Array.isArray(opts.themes) && opts.themes.length ? opts.themes : ["light", "dark"];
   const allScreens = discoverScreens(worktreeRoot, appDir, config);
-  const screens =
-    Array.isArray(opts.routes) && opts.routes.length
-      ? allScreens.filter((s) => opts.routes.includes(s.route))
-      : allScreens;
+  const byRoute = new Map(allScreens.map((s) => [s.route, s]));
+  if (Array.isArray(opts.extraRoutes)) {
+    for (const raw of opts.extraRoutes) {
+      if (typeof raw !== "string" || !/^\/(?!\/)/.test(raw.trim())) continue;
+      const clean = normalizeRoutePath(raw);
+      if (!byRoute.has(clean)) {
+        const pathOnly = clean.split(/[?#]/)[0];
+        byRoute.set(clean, {
+          id: routeToScreenId(pathOnly),
+          label: humanizeRoute(pathOnly),
+          route: clean,
+          sourceFile: null,
+        });
+      }
+    }
+  }
+  const mergedScreens = [...byRoute.values()].sort((a, b) =>
+    a.route === "/" ? -1 : b.route === "/" ? 1 : a.route.localeCompare(b.route),
+  );
+  let screens = mergedScreens;
+  if (Array.isArray(opts.routes) && opts.routes.length) {
+    const requested = [];
+    const seen = new Set();
+    for (const raw of opts.routes) {
+      const clean = normalizeRoutePath(raw);
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+      const pathOnly = clean.split(/[?#]/)[0];
+      requested.push(
+        byRoute.get(clean) ??
+          byRoute.get(pathOnly) ?? {
+            id: routeToScreenId(pathOnly),
+            label: humanizeRoute(pathOnly),
+            route: clean,
+            sourceFile: null,
+          },
+      );
+    }
+    screens = requested;
+  }
 
   const appFingerprint = fingerprintTree([
     join(appDir, "routes"),

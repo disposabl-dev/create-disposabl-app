@@ -9,18 +9,22 @@ import {
   prepareCommandInvocation,
   remapLoopbackStorageState,
   resolveInteractiveTargetUrl,
+  validateWebInteractSteps,
 } from "../canvas/capture.mjs";
-import { parseCanvasArgs } from "../canvas/index.mjs";
+import { parseCanvasArgs, runCanvasCommand } from "../canvas/index.mjs";
 import {
   buildSyncPlan,
   discoverScreens,
   extractAppThemeCss,
   findAppDir,
+  normalizeRoutePath,
   resolveEnabledTargets,
 } from "../canvas/planner.mjs";
 import {
+  buildRemotePreviewAuth,
   createSandboxManager,
   isSandboxEnvironment,
+  mapMobileSimStep,
   resolveSandboxTunnelPort,
 } from "../canvas/sandbox.mjs";
 import { openHttpUrl } from "../cli/auth.mjs";
@@ -377,7 +381,320 @@ describe("@disposabl/kit slim canvas", () => {
         scrollable: false,
       });
       const snap = buildLiveSnapshot(paths);
-      expect(snap.screens[0].variants["web-desktop:dark:landscape"]).toBeTruthy();
+      expect(snap.objectsDir).toBe(paths.objectsDir);
+      const desktopVar = snap.screens[0].variants["web-desktop:dark:landscape"];
+      expect(desktopVar).toBeTruthy();
+      expect(desktopVar.framePath).toBe(join(paths.objectsDir, blob.fileName));
+      expect(desktopVar.nodesPath).toBeNull();
+
+      // Ad-hoc route scoping + authority override rejection
+      expect(normalizeRoutePath("/items/demo-1/")).toBe("/items/demo-1");
+      expect(() => normalizeRoutePath("//evil.example/phish")).toThrow();
+      const scopedPlan = buildSyncPlan(dir, {
+        routes: ["/items/demo-1"],
+        targets: ["web-desktop"],
+        themes: ["dark"],
+      });
+      expect(scopedPlan.screens.map((s) => s.route)).toEqual(["/items/demo-1"]);
+      expect(scopedPlan.jobs).toHaveLength(1);
+
+      // Mobile step whitelist blocks shell execution & validates wire protocol
+      expect(mapMobileSimStep({ action: "tap-text", text: "Settings" })).toEqual([
+        "do",
+        "tap-text",
+        "Settings",
+        "--first",
+      ]);
+      expect(mapMobileSimStep({ action: "posture", posture: "open" })).toEqual([
+        "device",
+        "posture",
+        "open",
+      ]);
+      expect(() => mapMobileSimStep({ action: "shell", cmd: "id" })).toThrow();
+      expect(() => validateWebInteractSteps([{ action: "eval", code: "1" }])).toThrow();
+      expect(() =>
+        validateWebInteractSteps([{ action: "goto", route: "//evil.example" }]),
+      ).toThrow();
+
+      // Remote preview auth parses previewToken (Cubicle) and boat_cookie cleanly
+      const cubicleAuth = buildRemotePreviewAuth({
+        canvasUrl: "https://preview.example.com",
+        previewToken: "tok_123",
+        authMode: "cubicle_token",
+      });
+      expect(cubicleAuth.token).toBe("tok_123");
+      expect(cubicleAuth.authMode).toBe("cubicle_token");
+      expect(cubicleAuth.browserUrl).toContain("token=tok_123");
+      const boatAuth = buildRemotePreviewAuth({
+        canvasUrl: "https://boat.example.com/?k=abc",
+        authMode: "boat_cookie",
+      });
+      expect(boatAuth.authMode).toBe("boat_cookie");
+      expect(boatAuth.query).toBe("?k=abc");
+
+      // CLI arg parsing for scoped sync, view, interact, and pinned comments
+      const syncOpts = parseCanvasArgs([
+        "sync",
+        "--route=/,/pricing",
+        "--route",
+        "/apps/demo",
+        "--target=web-desktop,web-mobile",
+        "--theme",
+        "light,dark",
+        "--fresh",
+        "--json",
+      ]);
+      expect(syncOpts.command).toBe("sync");
+      expect(syncOpts.routes).toEqual(["/", "/pricing", "/apps/demo"]);
+      expect(syncOpts.targets).toEqual(["web-desktop", "web-mobile"]);
+      expect(syncOpts.themes).toEqual(["light", "dark"]);
+      const commentOpts = parseCanvasArgs([
+        "comments",
+        "add",
+        "--route=/pricing",
+        "--x=0.25",
+        "--y",
+        "0.75",
+        "--session=signed-in",
+        "--body",
+        "Fix contrast",
+      ]);
+      expect(commentOpts.xPct).toBe(0.25);
+      expect(commentOpts.yPct).toBe(0.75);
+      expect(commentOpts.sessionId).toBe("signed-in");
+      expect(() => parseCanvasArgs(["comments", "add", "--x", "1.5"])).toThrow();
+      expect(() => parseCanvasArgs(["open", "--port", "nope"])).toThrow();
+
+      // View control, validation, and CLI status/view/comments round-trip against live board
+      const ctlSrv = await startCanvasBoardServer(paths, { port: 0, noSync: true, watch: false });
+      try {
+        const authHdr = { "X-Canvas-Token": ctlSrv.authToken, "Content-Type": "application/json" };
+        expect(
+          (
+            await fetch(`${ctlSrv.url}/api/sync`, {
+              method: "POST",
+              headers: authHdr,
+              body: JSON.stringify({ routes: ["//evil.example"] }),
+            })
+          ).status,
+        ).toBe(400);
+        expect(
+          (
+            await fetch(`${ctlSrv.url}/api/interact`, {
+              method: "POST",
+              headers: authHdr,
+              body: JSON.stringify({ route: "//evil.example", steps: [] }),
+            })
+          ).status,
+        ).toBe(400);
+        expect(
+          (
+            await fetch(`${ctlSrv.url}/api/interact`, {
+              method: "POST",
+              headers: authHdr,
+              body: JSON.stringify({ target: "ios", steps: [{ action: "shell" }] }),
+            })
+          ).status,
+        ).toBe(400);
+
+        const viewRes = await fetch(`${ctlSrv.url}/api/view`, {
+          method: "POST",
+          headers: authHdr,
+          body: JSON.stringify({
+            target: "web-mobile",
+            theme: "light",
+            route: "/pricing",
+            live: true,
+          }),
+        });
+        expect(viewRes.status).toBe(200);
+        const viewData = await viewRes.json();
+        expect(viewData.view.seq).toBe(1);
+        expect(viewData.view.target).toBe("web-mobile");
+        expect(viewData.view.orientation).toBe("portrait");
+        expect(viewData.view.route).toBe("/pricing");
+        expect(viewData.view.live).toBe(true);
+
+        // Subsequent view update without route/live resets transient route/live while keeping sticky target/theme
+        const viewRes2 = await fetch(`${ctlSrv.url}/api/view`, {
+          method: "POST",
+          headers: authHdr,
+          body: JSON.stringify({ theme: "dark" }),
+        });
+        const viewData2 = await viewRes2.json();
+        expect(viewData2.view.seq).toBe(2);
+        expect(viewData2.view.target).toBe("web-mobile");
+        expect(viewData2.view.theme).toBe("dark");
+        expect(viewData2.view.route).toBeNull();
+        expect(viewData2.view.live).toBeNull();
+
+        // CLI commands round-trip against running board
+        const origLog = console.log;
+        const cliLines: string[] = [];
+        console.log = (...a: unknown[]) => cliLines.push(a.map(String).join(" "));
+        try {
+          expect(
+            await runCanvasCommand(["status", "--app", "sec-app", "--json"], { cwd: dir }),
+          ).toBe(0);
+          const statusJson = JSON.parse(cliLines.at(-1) || "{}");
+          expect(statusJson.running).toBe(true);
+          expect(statusJson.sandbox.token).toBeUndefined();
+          expect(statusJson.sandbox.cookie).toBeUndefined();
+          expect(
+            await runCanvasCommand(
+              [
+                "view",
+                "--app",
+                "sec-app",
+                "--route",
+                "/",
+                "--theme",
+                "light",
+                "--no-live",
+                "--json",
+              ],
+              { cwd: dir },
+            ),
+          ).toBe(0);
+          expect(
+            await runCanvasCommand(
+              [
+                "comments",
+                "add",
+                "--app",
+                "sec-app",
+                "--route",
+                "/",
+                "--x",
+                "0.3",
+                "--y",
+                "0.8",
+                "--session",
+                "signed-in",
+                "--body",
+                "Pinned from CLI",
+              ],
+              { cwd: dir },
+            ),
+          ).toBe(0);
+        } finally {
+          console.log = origLog;
+        }
+        const savedComments = readComments(paths);
+        const pinned = savedComments.find((c) => c.body === "Pinned from CLI");
+        expect(pinned?.xPct).toBe(0.3);
+        expect(pinned?.yPct).toBe(0.8);
+        expect(pinned?.sessionId).toBe("signed-in");
+      } finally {
+        await ctlSrv.close();
+      }
+
+      // Remote mobile sandbox producer -> consumer wire protocol round-trip
+      const localApp = Bun.serve({
+        port: 0,
+        fetch(req) {
+          return req.text().then((txt) => new Response(`echo:${req.method}:${txt}`));
+        },
+      });
+      const seenReqs: Array<{ path: string; token: string | null; body: unknown }> = [];
+      let tunnelEcho = "";
+      const fakePngB64 = Buffer.from("fake-png-bytes").toString("base64");
+      const mockSandbox = Bun.serve({
+        port: 0,
+        async fetch(req, server) {
+          const u = new URL(req.url);
+          const tok = req.headers.get("x-cubicle-preview-token");
+          if (u.pathname === "/tunnel") {
+            if (tok !== "cubicle-tok-42") return new Response("unauthorized", { status: 401 });
+            return server.upgrade(req)
+              ? undefined
+              : new Response("upgrade failed", { status: 400 });
+          }
+          if (tok !== "cubicle-tok-42") return new Response("unauthorized", { status: 401 });
+          const body = await req.json().catch(() => ({}));
+          seenReqs.push({ path: u.pathname, token: tok, body });
+          if (u.pathname === "/api/load") return Response.json({ ok: true });
+          if (u.pathname === "/api/sim")
+            return Response.json({ ok: true, output: "no errors captured" });
+          if (u.pathname === "/api/capture") {
+            return Response.json({
+              ok: true,
+              files: [{ id: "and-pixel-10", dataBase64: fakePngB64 }],
+            });
+          }
+          return new Response("not found", { status: 404 });
+        },
+        websocket: {
+          open(ws) {
+            ws.send(JSON.stringify({ type: "ready" }));
+            ws.send(
+              JSON.stringify({
+                type: "req",
+                id: "r1",
+                method: "POST",
+                path: "/ping",
+                headers: { "content-type": "text/plain" },
+                bodyBase64: Buffer.from("hello").toString("base64"),
+              }),
+            );
+          },
+          message(_ws, raw) {
+            const msg = JSON.parse(String(raw));
+            if (msg.type === "res" && msg.id === "r1" && typeof msg.bodyBase64 === "string") {
+              tunnelEcho = Buffer.from(msg.bodyBase64, "base64").toString("utf8");
+            }
+          },
+        },
+      });
+      try {
+        const remoteMgr = createSandboxManager({
+          localSandbox: false,
+          hasSession: () => true,
+          callApi: async (p: string) => {
+            if (p === "/api/canvas/status") return { running: true, canvasReady: true };
+            if (p === "/api/canvas/start") {
+              return {
+                canvasUrl: `http://127.0.0.1:${mockSandbox.port}`,
+                previewToken: "cubicle-tok-42",
+                authMode: "cubicle_token",
+              };
+            }
+            throw new Error(`unexpected ${p}`);
+          },
+        });
+        try {
+          const st = await remoteMgr.checkRunning({ localDevPort: localApp.port });
+          expect(st.connected).toBe(true);
+          expect((st as Record<string, unknown>).token).toBeUndefined();
+          const out = await remoteMgr.interactRemote({
+            slotId: "and-pixel-10",
+            theme: "dark",
+            orientation: "portrait",
+            appName: "SecApp",
+            steps: [{ action: "tap-text", text: "Settings" }],
+          });
+          expect(out.png.toString("utf8")).toBe("fake-png-bytes");
+          expect(out.stepResults).toHaveLength(1);
+          expect(out.errors).toBe("no errors captured");
+          expect(tunnelEcho).toBe("echo:POST:hello");
+          const loadCall = seenReqs.find((r) => r.path === "/api/load");
+          expect((loadCall?.body as Record<string, unknown>)?.target).toBe(String(st.tunnelPort));
+          const simCalls = seenReqs.filter((r) => r.path === "/api/sim");
+          expect(
+            simCalls.every((r) => (r.body as Record<string, unknown>)?.id === "and-pixel-10"),
+          ).toBe(true);
+          expect(
+            simCalls.some((r) =>
+              JSON.stringify((r.body as Record<string, unknown>)?.args).includes("tap-text"),
+            ),
+          ).toBe(true);
+        } finally {
+          remoteMgr.disconnect();
+        }
+      } finally {
+        mockSandbox.stop(true);
+        localApp.stop(true);
+      }
 
       clearSignedInSession(paths);
       expect(readSessionSnapshot(paths, "signed-in").hasSession).toBe(false);

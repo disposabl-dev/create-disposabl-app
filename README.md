@@ -34,7 +34,7 @@ bun install
 bun run dev:web
 ```
 
-Open the local URL printed by One. Edit [Home.tsx](apps/app/components/Home.tsx) and save to see your changes. The starter page works without Convex or an environment file.
+Open the local URL printed by One — `bun run dev` / `bun run dev:web` also launches **Disposabl Canvas** in a second tab so you (and coding agents) can inspect desktop Web, Mobile Web, and cloud mobile simulators side by side, control screens, and pin source-linked comments per worktree (`bunx disposabl-kit canvas --help`). Edit [Home.tsx](apps/app/components/Home.tsx) and save to see your changes refresh automatically. The starter page works without Convex or an environment file.
 
 ## Mobile starter
 
