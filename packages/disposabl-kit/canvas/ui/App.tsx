@@ -86,11 +86,11 @@ type SandboxState = {
 };
 type ViewState = {
   seq: number;
-  target?: string;
-  theme?: Theme;
-  orientation?: string;
-  sessionId?: string;
-  tool?: "browse" | "comment";
+  target?: string | null;
+  theme?: Theme | null;
+  orientation?: string | null;
+  sessionId?: string | null;
+  tool?: "browse" | "comment" | null;
   route?: string | null;
   live?: boolean | null;
 };

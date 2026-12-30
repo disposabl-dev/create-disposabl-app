@@ -43,46 +43,47 @@ When a repository includes `e2e` (`e2e.config.ts`), use it for real end-to-end u
 - **Built-in Canvas Studio targets** (auto-selected from `disposabl.json` `platforms`):
   - **Local Web (always free, zero setup):** `web-desktop` (`1440×900`, `landscape`) and `web-mobile` (`390×844` `portrait`, `844×390` `landscape`), captured with DOM bounding boxes and One's `data-one-source` (`file:line`) metadata, supporting both `signed-out` and saved local `signed-in` sessions.
   - **Native Mobile Simulators (zero Xcode / Android KVM):** `ios` (`iphone-17-pro`), `ios-duo` (`iphone-duo` `closed`/`open`/`laptop`), and `android` (`pixel-10`). Automatically unlocked inside cloud sandboxes, and from laptops automatically attaches for free when a cloud sandbox is already running (never boots or bills on passive status probes; pass `--connect` or run `disposabl canvas start` to boot one).
-- **Dynamic `[id]` routes:** Static routes are discovered automatically from `routes/` and `routes.d.ts`. Add concrete sample URLs under `"canvas": { "routes": ["/items/demo-1"] }` in `disposabl.json` or pass `--route /items/demo-1` directly to `sync` / `view` / `interact`.
+- **Zero custom env vars & loopback token security:** Canvas reads zero custom environment variables — use CLI flags (`bun run dev --no-canvas` / `--no-open`, `disposabl canvas open --no-open`, `--dev-port <p>`, `--port <p>`). The local board binds `127.0.0.1` by default and enforces a per-instance `X-Canvas-Token` (stored `0o600` in `.disposabl/canvas/<appId>/instance.json`) plus Host/Origin checks to block cross-port CSRF; prefer the `disposabl canvas` CLI commands which handle the token automatically.
+- **Dynamic `[id]` routes:** Static routes are discovered automatically from `routes/` and `routes.d.ts`. Add concrete sample URLs under `"canvas": { "routes": ["/items/demo-1"] }` in `disposabl.json` or pass `--route /items/demo-1` directly to `sync` / `view` / `interact` (native mobile targets navigate via `--steps` actions such as `tap-text` rather than web URL routes).
 
 ### Controlling Screens, Testing & Subagent Comment Loop
 
 ```sh
 # 1. Start (or reuse) the worktree Canvas board without opening a browser tab
-disposabl canvas open --no-open   # or `bunx disposabl-kit canvas open --no-open`
+bunx disposabl-kit canvas open --no-open   # or `disposabl canvas open --no-open`
 
 # 2. Sync ONLY the screens where changes took place (returns `objectsDir`, `framePath`, `nodesPath`)
-disposabl canvas sync --route /,/pricing --target web-desktop,web-mobile --theme light,dark --fresh --json
+bunx disposabl-kit canvas sync --route /,/pricing --target web-desktop,web-mobile --theme light,dark --fresh --json
 # Include `--connect` to boot/attach cloud mobile simulators if `ios`/`android` changed:
-disposabl canvas sync --route / --target ios,ios-duo,android --theme light,dark --fresh --connect --json
+bunx disposabl-kit canvas sync --route / --target ios,ios-duo,android --theme light,dark --fresh --connect --json
 
 # 3. Inspect board state, active view, frame paths, and open comments
-disposabl canvas status --local --json   # (`disposabl-kit canvas status --json`)
+bunx disposabl-kit canvas status --json   # (`disposabl canvas status --local --json` once CLI forwards it)
 
 # 4. Control the live Canvas board view (switches target/theme/route/live iframe in real time)
-disposabl canvas view --route /pricing --target web-mobile --theme dark --live
+bunx disposabl-kit canvas view --route /pricing --target web-mobile --theme dark --live
 
 # 5. Drive & test interactions on a changed screen (clicks, fills, assertions, overflowX, console/page errors, fresh screenshot)
-disposabl canvas interact --route /pricing --target web-mobile --theme dark \
+bunx disposabl-kit canvas interact --route /pricing --target web-mobile --theme dark \
   --steps '[{"action":"click","role":"tab","name":"Annual"},{"action":"assert","text":"Save 20%"}]' --json
-# Mobile simulator actions (tap-text, tap, swipe, type, key, posture, orientation, theme, errors, describe, wait):
-disposabl canvas interact --target ios --theme dark \
+# Mobile simulator actions (tap-text, tap, swipe, type, key, posture, theme, errors, describe, wait):
+bunx disposabl-kit canvas interact --target ios --theme dark \
   --steps '[{"action":"tap-text","text":"Settings"},{"action":"errors"}]' --json
 
 # 6. Pin defects directly onto Canvas (file-locked so parallel verification subagents & humans write safely)
-disposabl canvas comments add --route /pricing --target web-mobile --theme dark \
+bunx disposabl-kit canvas comments add --route /pricing --target web-mobile --theme dark \
   --selector "button.upgrade" --label "Upgrade" --source "apps/app/components/PaymentsPanel.tsx:84" \
   --x 0.5 --y 0.78 --author agent --body "CTA clips at 390px dark mode; switch to min-h-11 and remove truncate."
 
 # 7. Export all open comments as a prioritized fix prompt for a dedicated fixer subagent
-disposabl canvas comments --open --prompt
-disposabl canvas comments --open --json
+bunx disposabl-kit canvas comments --open --prompt
+bunx disposabl-kit canvas comments --open --json
 
 # 8. After fixing code, re-sync, visually verify the fresh `framePath`, and resolve each comment
-disposabl canvas comments resolve <id> --note "Removed truncate and verified fresh 390x844 dark frame."
+bunx disposabl-kit canvas comments resolve <id> --note "Removed truncate and verified fresh 390x844 dark frame."
 
 # 9. Stop the local Canvas board before cleaning up the worktree
-disposabl canvas stop --local
+bunx disposabl-kit canvas stop   # or `disposabl canvas stop --local`
 ```
 
 - **Browser control bridge (`window.__disposablCanvas`):** When driving the Canvas UI directly in a browser, use `setView({ target, theme, orientation, sessionId, tool, route, live })`, `focusScreen(route)`, `openLive(route)`, `exitLive()`, `getNodes(route)` (returns `selector`, `label`, `source`, and `xPct`/`yPct`), `interact(opts)`, `refresh(fresh)`, and full comment CRUD (`getComments`, `getPrompt`, `addComment`, `editComment`, `resolveComment`, `reopenComment`, `deleteComment`).

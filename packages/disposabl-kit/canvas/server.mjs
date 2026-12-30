@@ -260,13 +260,28 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   let activeTheme = "dark";
   let activeSessionId = DEFAULT_SESSION_ID;
   const extraRoutes = new Set();
+  let mobileQueue = Promise.resolve();
+  const withMobileLock = (fn) => {
+    const run = mobileQueue.then(() => {
+      if (closed || shutdownController.signal.aborted) {
+        throw new Error("Canvas board closed.");
+      }
+      return fn();
+    });
+    mobileQueue = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  };
+  let viewTargetContext = "web-desktop";
   const viewState = {
     seq: 0,
-    target: "web-desktop",
-    theme: "dark",
-    orientation: "landscape",
-    sessionId: DEFAULT_SESSION_ID,
-    tool: "browse",
+    target: null,
+    theme: null,
+    orientation: null,
+    sessionId: null,
+    tool: null,
     route: null,
     live: null,
   };
@@ -301,9 +316,13 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           devUrl: opts.devUrl,
           warmRuntime,
           sandboxManager,
+          attachSandbox: true,
+          withMobileLock,
+          extraRoutes: [...extraRoutes],
           signal: shutdownController.signal,
           ...item.syncOpts,
         });
+        if (sandboxManager.getStatus().connected) holdSandboxLease();
         lastSnapshot = snap;
         lastSyncedAt = snap.syncedAt || new Date().toISOString();
         item.resolve(snap);
@@ -535,74 +554,78 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/view" && method === "POST") {
         const body = await readJsonBody(req);
+        let nextTarget = null;
+        let effectiveTarget = viewTargetContext;
         if (body.target !== undefined) {
           if (!TARGET_SPECS[body.target]) {
             return sendJson(res, 400, { error: `Unknown target "${body.target}".` });
           }
-          const changedTarget = body.target !== viewState.target;
-          viewState.target = body.target;
-          if (
-            changedTarget ||
-            !TARGET_SPECS[body.target].orientations.includes(viewState.orientation)
-          ) {
-            viewState.orientation = TARGET_SPECS[body.target].orientations[0];
-          }
+          nextTarget = body.target;
+          effectiveTarget = body.target;
         }
+        let nextTheme = null;
         if (body.theme !== undefined) {
           if (body.theme !== "light" && body.theme !== "dark") {
             return sendJson(res, 400, { error: `Invalid theme "${body.theme}".` });
           }
-          viewState.theme = body.theme;
-          activeTheme = body.theme;
+          nextTheme = body.theme;
         }
+        let nextOrientation = null;
         if (body.orientation !== undefined) {
-          const allowed = TARGET_SPECS[viewState.target]?.orientations ?? [];
+          const allowed = TARGET_SPECS[effectiveTarget]?.orientations ?? [];
           if (!allowed.includes(body.orientation)) {
             return sendJson(res, 400, {
-              error: `Invalid orientation "${body.orientation}" for ${viewState.target}.`,
+              error: `Invalid orientation "${body.orientation}" for ${effectiveTarget}.`,
             });
           }
-          viewState.orientation = body.orientation;
+          nextOrientation = body.orientation;
+        } else if (nextTarget && nextTarget !== viewTargetContext) {
+          nextOrientation = TARGET_SPECS[nextTarget].orientations[0];
         }
+        let nextSessionId = null;
         if (body.sessionId !== undefined) {
           if (body.sessionId !== DEFAULT_SESSION_ID && body.sessionId !== SIGNED_IN_SESSION_ID) {
             return sendJson(res, 400, { error: `Invalid sessionId "${body.sessionId}".` });
           }
-          viewState.sessionId = body.sessionId;
-          activeSessionId = body.sessionId;
+          nextSessionId = body.sessionId;
         }
+        let nextTool = null;
         if (body.tool !== undefined) {
           if (body.tool !== "browse" && body.tool !== "comment") {
             return sendJson(res, 400, { error: `Invalid tool "${body.tool}".` });
           }
-          viewState.tool = body.tool;
+          nextTool = body.tool;
         }
-        if (body.route !== undefined) {
-          if (body.route === null || body.route === "") {
-            viewState.route = null;
-          } else {
-            try {
-              const clean = normalizeRoutePath(body.route);
-              viewState.route = clean;
-              extraRoutes.add(clean);
-            } catch (err) {
-              return sendJson(res, 400, {
-                error: err instanceof Error ? err.message : "Invalid route.",
-              });
-            }
+        let nextRoute = null;
+        if (body.route !== undefined && body.route !== null && body.route !== "") {
+          try {
+            nextRoute = normalizeRoutePath(body.route);
+          } catch (err) {
+            return sendJson(res, 400, {
+              error: err instanceof Error ? err.message : "Invalid route.",
+            });
           }
-        } else {
-          viewState.route = null;
         }
+        let nextLive = null;
         if (body.live !== undefined) {
           if (body.live !== null && typeof body.live !== "boolean") {
             return sendJson(res, 400, { error: "Invalid `live` flag; expected boolean or null." });
           }
-          viewState.live = body.live;
-        } else {
-          viewState.live = null;
+          nextLive = body.live;
         }
+        // Commit all validated changes atomically after every field passes validation
+        viewTargetContext = effectiveTarget;
+        if (nextTheme) activeTheme = nextTheme;
+        if (nextSessionId) activeSessionId = nextSessionId;
+        if (nextRoute) extraRoutes.add(nextRoute);
         viewState.seq += 1;
+        viewState.target = nextTarget;
+        viewState.theme = nextTheme;
+        viewState.orientation = nextOrientation;
+        viewState.sessionId = nextSessionId;
+        viewState.tool = nextTool;
+        viewState.route = nextRoute;
+        viewState.live = nextLive;
         return sendJson(res, 200, { ok: true, view: viewState });
       }
 
@@ -621,8 +644,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             devUrl: opts.devUrl,
             warmRuntime,
             sandboxManager,
+            withMobileLock,
             signal: shutdownController.signal,
           });
+          if (sandboxManager.getStatus().connected) holdSandboxLease();
           return sendJson(res, 200, result);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -684,6 +709,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           devUrl,
           devPort: localDevPort,
           sandboxStatus: sandboxManager.getStatus(),
+          sandboxBrowserUrl: sandboxManager.getBrowserUrl(),
         });
         if (live.interactive) setLiveLease(true);
         return sendJson(res, 200, {
@@ -818,6 +844,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       setLiveLease(false);
       while (syncQueue.length) syncQueue.shift().resolve(currentSnapshot());
       await activeSyncPromise?.catch(() => {});
+      await mobileQueue.catch(() => {});
       await warmRuntime.close().catch(() => {});
       clearInstance(paths);
       server.closeAllConnections?.();

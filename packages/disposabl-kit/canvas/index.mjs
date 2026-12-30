@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openHttpUrl } from "../cli/auth.mjs";
 import { buildLiveSnapshot, runCanvasInteract, runCanvasSync } from "./capture.mjs";
-import { normalizeRoutePath, routeToScreenId } from "./planner.mjs";
+import { normalizeRoutePath, routeToScreenId, TARGET_SPECS } from "./planner.mjs";
 import { startCanvasBoardServer } from "./server.mjs";
 import {
   addComment,
@@ -252,10 +252,10 @@ async function boardApiRequest(inst, method, pathname, body = undefined, timeout
   return data;
 }
 
-function canReuseBoard(inst, opts) {
+export function canReuseBoard(inst, opts) {
   if (!inst) return false;
   if (opts.devUrl) return false;
-  if (opts.devPort && inst.devPort && inst.devPort !== opts.devPort) return false;
+  if (opts.devPort && inst.devPort !== opts.devPort) return false;
   return true;
 }
 
@@ -349,8 +349,9 @@ export async function runCanvasCommand(
       console.log(JSON.stringify(res, null, 2));
     } else {
       const v = res.view;
+      const parts = [v.target, v.theme, v.orientation, v.route].filter(Boolean);
       console.log(
-        `Canvas view updated → ${v.target} · ${v.theme} · ${v.orientation}${v.route ? ` · ${v.route}` : ""}${v.live ? " (live)" : ""}`,
+        `Canvas view updated → ${parts.join(" · ") || "no change"}${v.live === true ? " (live)" : v.live === false ? " (exit live)" : ""}`,
       );
     }
     return 0;
@@ -541,9 +542,16 @@ export async function runCanvasCommand(
         connectSandbox: opts.connect,
       });
     }
+    const includesPeach = !targets || targets.some((t) => TARGET_SPECS[t]?.engine === "peach");
+    const rootRoute = snap.screens[0]?.route ?? null;
     const outputSnap =
       routes && routes.length
-        ? { ...snap, screens: snap.screens.filter((s) => routes.includes(s.route)) }
+        ? {
+            ...snap,
+            screens: snap.screens.filter(
+              (s) => routes.includes(s.route) || (includesPeach && s.route === rootRoute),
+            ),
+          }
         : snap;
     console.log(
       opts.json

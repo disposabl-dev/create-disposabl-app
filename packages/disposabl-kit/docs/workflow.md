@@ -25,25 +25,25 @@ Keep each branch focused on one clear change. When fixing a tracked GitHub issue
    - Always run `one check` (every platform in `disposabl.json`), `bun run check`, `bun run lint`, and `bun run build`.
    - **Docs/backend-only changes:** Skip browsers, Disposabl Canvas, and video — verify with deterministic checks, unit/integration tests, and behavioral CLI/HTTP checks.
    - **UI & interactive changes (worktree Disposabl Canvas loop):** Use Disposabl Canvas inside your worktree (each worktree gets its own deterministic board port, `.disposabl/canvas/<appId>/comments.json`, and shared frame cache) to control, test, verify, and polish every changed screen before opening a PR:
-     1. **Launch & sync the changed screens:** Start or reuse the worktree board (`disposabl canvas open --no-open`, or `bunx disposabl-kit canvas open --no-open`; `bun run dev` also starts Canvas automatically). Capture the changed routes across affected targets (`web-desktop`, `web-mobile`, plus `ios`, `ios-duo`, `android` whenever mobile is affected) in `light` and `dark`:
+     1. **Launch & sync the changed screens:** Start or reuse the worktree board (`bunx disposabl-kit canvas open --no-open`, or `disposabl canvas open --no-open`; `bun run dev` also starts Canvas automatically). Capture the changed routes across affected targets (`web-desktop`, `web-mobile`, plus `ios`, `ios-duo`, `android` whenever mobile is affected) in `light` and `dark`:
         ```sh
-        disposabl canvas sync --route /,/changed --target web-desktop,web-mobile --theme light,dark --fresh --json
+        bunx disposabl-kit canvas sync --route /,/changed --target web-desktop,web-mobile --theme light,dark --fresh --json
         ```
         Pass `--connect` (or run `disposabl canvas start`) when mobile targets need a stopped cloud sandbox booted; already-running sandboxes attach automatically for free. Also run `one verify --fps --json` and local `e2e` (when configured).
      2. **Verify, control screens & pin comments with fresh subagents:** Spawn fresh-context verification subagents (zero author reasoning; run in parallel by surface/lens — e.g., Web visual/UX craft, interactive flow/state QA, and Native iOS/Android/Duo parity). Each subagent:
-        - Focuses and controls the changed screens on Canvas via `disposabl canvas view --route <route> --target <target> --theme <light|dark>` (or browser `window.__disposablCanvas.setView` / `openLive`), drives real clicks/inputs/postures/tabs and checks runtime errors + overflow via `disposabl canvas interact --route <route> --target <target> --theme <mode> --steps '[...]' --json` (plus `disposabl-canvas` for iPad / 10-device sweeps when needed), and visually inspects the captured `framePath` PNGs (`read_file`/`view_image`) + DOM `data-one-source` nodes (`nodesPath`) against [design-craft.md](./design-craft.md) and the 9-point audit in [verify-and-ship.md](./verify-and-ship.md).
+        - Focuses and controls the changed screens on Canvas via `bunx disposabl-kit canvas view --route <route> --target <target> --theme <light|dark>` (or browser `window.__disposablCanvas.setView` / `openLive`), drives real clicks/inputs/postures/tabs and checks runtime errors + overflow via `bunx disposabl-kit canvas interact --route <route> --target <target> --theme <mode> --steps '[...]' --json` (omit `--route` on native mobile targets and navigate via `tap-text` steps; plus `disposabl-canvas` for iPad / 10-device sweeps when needed), and visually inspects the captured `framePath` PNGs (`read_file`/`view_image`) + DOM `data-one-source` nodes (`nodesPath`) against [design-craft.md](./design-craft.md) and the 9-point audit in [verify-and-ship.md](./verify-and-ship.md).
         - Pins every concrete defect, layout overlap, contrast failure, broken interaction, or craft gap directly onto Canvas as a comment (file-locked for safe parallel writes alongside human comments):
           ```sh
-          disposabl canvas comments add --route /changed --target web-mobile --theme dark \
+          bunx disposabl-kit canvas comments add --route /changed --target web-mobile --theme dark \
             --selector "button.primary" --label "Save" --source "apps/app/components/Form.tsx:48" \
             --x 0.5 --y 0.82 --author agent --body "<concrete issue and expected fix>"
           ```
-     3. **Address all Canvas comments with a dedicated fixer subagent & re-verify:** Once all verification subagents finish, read the consolidated prompt with `disposabl canvas comments --open --prompt` (and `--open --json`) and spawn a fixer subagent to resolve every open comment in priority order (**human Canvas comments first**, then functional/blocking defects, then visual/craft polish). After editing code in the same worktree, re-sync and re-test the affected screens (`disposabl canvas sync --route ... --fresh --json` and `interact`), visually confirm the fresh `framePath` screenshots actually fixed the pixels, and mark each verified item resolved:
+     3. **Address all Canvas comments with a dedicated fixer subagent & re-verify:** Once all verification subagents finish, read the consolidated prompt with `bunx disposabl-kit canvas comments --open --prompt` (and `--open --json`) and spawn a fixer subagent to resolve every open comment in priority order (**human Canvas comments first**, then functional/blocking defects, then visual/craft polish). After editing code in the same worktree, re-sync and re-test the affected screens (`bunx disposabl-kit canvas sync --route ... --fresh --json` and `interact`), visually confirm the fresh `framePath` screenshots actually fixed the pixels, and mark each verified item resolved:
         ```sh
-        disposabl canvas comments resolve <id> --note "<what changed and how it was verified>"
+        bunx disposabl-kit canvas comments resolve <id> --note "<what changed and how it was verified>"
         ```
-        Repeat until `disposabl canvas comments --open --json` returns `[]` (cap at 2–3 focused passes).
-     4. **Stop the local Canvas board** when finished (`disposabl canvas stop --local` or `bunx disposabl-kit canvas stop`) so no background dev server holds the worktree open.
+        Repeat until `bunx disposabl-kit canvas comments --open --json` returns `[]` (cap at 2–3 focused passes).
+     4. **Stop the local Canvas board** when finished (`bunx disposabl-kit canvas stop` or `disposabl canvas stop --local`) so no background dev server holds the worktree open.
 3. For user-facing changes, add a short plain-English entry at the top of `CHANGELOG.md` (skip for internal `chore:`/`ci:`/`refactor:`/`docs:`/`test:` PRs).
 
 ## 3. Open the PR and run CI + fresh-subagent review in parallel
@@ -81,10 +81,10 @@ Push updates to the same `disposabl/<slug>` branch, re-sync/re-verify affected U
   - the PR / code review is **approved** (human approval, or bot + Disposabl review approval at `>= 4/5` for non-sensitive changes).
 - **Hold for human merge** when the PR changes sensitive areas without **explicit human approval** (DB schema cutovers, auth, payments, secrets, release CI, verifier gates) or leaves an open product question.
 
-Stop any running local Canvas board (`disposabl canvas stop --local 2>/dev/null || true`), merge without `--delete-branch` while the linked worktree is still attached, confirm GitHub reports `MERGED`, and only then remove the worktree, delete the branch, and fast-forward the main checkout:
+Stop any running local Canvas board (`bunx disposabl-kit canvas stop 2>/dev/null || disposabl canvas stop --local 2>/dev/null || true`), merge without `--delete-branch` while the linked worktree is still attached, confirm GitHub reports `MERGED`, and only then remove the worktree, delete the branch, and fast-forward the main checkout:
 
 ```sh
-(disposabl canvas stop --local 2>/dev/null || true) && \
+(bunx disposabl-kit canvas stop 2>/dev/null || disposabl canvas stop --local 2>/dev/null || true) && \
   gh pr merge <pr> --squash && \
   [ "$(gh pr view <pr> --json state --jq .state)" = "MERGED" ] && \
   cd <main-checkout> && \

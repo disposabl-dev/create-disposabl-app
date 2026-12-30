@@ -321,6 +321,7 @@ export async function resolveInteractiveTargetUrl({
   devUrl,
   devPort,
   sandboxStatus = null,
+  sandboxBrowserUrl = null,
 }) {
   const spec = TARGET_SPECS[target];
   if (spec?.engine === "peach") {
@@ -346,8 +347,9 @@ export async function resolveInteractiveTargetUrl({
         return { kind: "peach", interactive: true, url: `${meta.runtimeHost}/rn/${devPort}?${qs}` };
       }
     }
-    if (sandboxStatus?.connected && sandboxStatus.browserUrl) {
-      return { kind: "remote-sandbox", interactive: false, url: sandboxStatus.browserUrl };
+    const remoteBrowserUrl = sandboxBrowserUrl || sandboxStatus?.browserUrl || null;
+    if (sandboxStatus?.connected && remoteBrowserUrl) {
+      return { kind: "remote-sandbox", interactive: false, url: remoteBrowserUrl };
     }
     return { kind: "unavailable", interactive: false, url: null };
   }
@@ -811,7 +813,6 @@ async function captureRemoteSandboxBatch(
         slotId,
         theme: job.theme,
         posture,
-        orientation: posture ? null : job.orientation,
         appName,
       });
       if (signal?.aborted) break;
@@ -1109,7 +1110,12 @@ export async function runCanvasSync(paths, opts = {}) {
   const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
   const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
   const sourceKey = resolveSourceKey(opts, devEnv);
-  const extraRoutes = Array.isArray(opts.routes) ? opts.routes : [];
+  const extraRoutes = [
+    ...new Set([
+      ...(Array.isArray(opts.extraRoutes) ? opts.extraRoutes : []),
+      ...(Array.isArray(opts.routes) ? opts.routes : []),
+    ]),
+  ];
   let sandboxManager = opts.sandboxManager ?? null;
   let ephemeralSandbox = false;
   const localSandbox = sandboxManager ? sandboxManager.isLocalSandbox() : isSandboxEnvironment();
@@ -1145,20 +1151,24 @@ export async function runCanvasSync(paths, opts = {}) {
   const hasNativePlanJobs = plan.jobs.some((j) => j.engine === "peach");
   if (
     !localSandbox &&
-    !sandboxManager &&
+    !remoteConnected &&
     hasNativePlanJobs &&
     (opts.attachSandbox || opts.connectSandbox)
   ) {
-    const probe = createSandboxManager({ localSandbox: false });
+    const probe = sandboxManager ?? createSandboxManager({ localSandbox: false });
     if (opts.connectSandbox) {
-      sandboxManager = probe;
-      ephemeralSandbox = true;
+      if (!sandboxManager) {
+        sandboxManager = probe;
+        ephemeralSandbox = true;
+      }
       wantRemoteMobileAttach = true;
     } else {
       const st = await probe.checkRunning({ localDevPort: null }).catch(() => null);
       if (st?.sandboxRunning) {
-        sandboxManager = probe;
-        ephemeralSandbox = true;
+        if (!sandboxManager) {
+          sandboxManager = probe;
+          ephemeralSandbox = true;
+        }
         wantRemoteMobileAttach = true;
       }
     }
@@ -1235,35 +1245,43 @@ export async function runCanvasSync(paths, opts = {}) {
           })(),
           (async () => {
             if (!nativeJobs.length) return;
-            if (remoteConnected) {
-              await captureRemoteSandboxBatch(
-                sandboxManager,
-                nativeJobs,
-                paths,
-                plan.appName,
-                warnings,
-                opts.signal,
-              );
-            } else if (localPeachReady && peachBin) {
-              const groups = new Map();
-              for (const j of nativeJobs) {
-                const k = `${j.target}|${j.orientation}`;
-                if (!groups.has(k)) groups.set(k, []);
-                groups.get(k).push(j);
-              }
-              for (const group of groups.values()) {
-                if (opts.signal?.aborted) break;
-                await captureLocalPeachBatch(
-                  browser,
-                  peachBin,
-                  meta,
-                  dev,
-                  group,
+            const runNative = async () => {
+              if (opts.signal?.aborted) return;
+              if (remoteConnected) {
+                await captureRemoteSandboxBatch(
+                  sandboxManager,
+                  nativeJobs,
                   paths,
+                  plan.appName,
                   warnings,
                   opts.signal,
                 );
+              } else if (localPeachReady && peachBin) {
+                const groups = new Map();
+                for (const j of nativeJobs) {
+                  const k = `${j.target}|${j.orientation}`;
+                  if (!groups.has(k)) groups.set(k, []);
+                  groups.get(k).push(j);
+                }
+                for (const group of groups.values()) {
+                  if (opts.signal?.aborted) break;
+                  await captureLocalPeachBatch(
+                    browser,
+                    peachBin,
+                    meta,
+                    dev,
+                    group,
+                    paths,
+                    warnings,
+                    opts.signal,
+                  );
+                }
               }
+            };
+            if (typeof opts.withMobileLock === "function") {
+              await opts.withMobileLock(runNative);
+            } else {
+              await runNative();
             }
           })(),
         ]);
@@ -1347,17 +1365,9 @@ function resolveWebLocator(page, step) {
   return step.first === false ? loc : loc.first();
 }
 
-async function runLocalCanvasServiceInteract({
-  port,
-  slotId,
-  theme,
-  posture,
-  orientation,
-  appName,
-  steps,
-}) {
+async function runLocalCanvasServiceInteract({ port, slotId, theme, posture, appName, steps }) {
   const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-  const postLocal = async (path, body, timeoutMs = 45_000) => {
+  const postLocal = async (path, body, timeoutMs = 45_000, { allowSoftFailure = false } = {}) => {
     const res = await fetch(`http://127.0.0.1:7670${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1365,20 +1375,16 @@ async function runLocalCanvasServiceInteract({
       signal: AbortSignal.timeout(timeoutMs),
     });
     const data = await res.json().catch(() => null);
-    if (!res.ok || data?.ok === false) {
-      throw new Error(data?.error || `Local Canvas service ${path} failed (HTTP ${res.status}).`);
+    if (!res.ok || (!allowSoftFailure && data?.ok === false)) {
+      throw new Error(
+        data?.error || data?.output || `Local Canvas service ${path} failed (HTTP ${res.status}).`,
+      );
     }
     return data;
   };
   await postLocal("/api/load", { target: String(port), slots: [slotId], appName }, 60_000);
   if (posture) {
     await postLocal("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
-  } else if (orientation) {
-    await postLocal(
-      "/api/sim",
-      { id: slotId, args: ["device", "orientation", orientation] },
-      15_000,
-    );
   }
   if (theme) {
     await postLocal("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
@@ -1390,18 +1396,22 @@ async function runLocalCanvasServiceInteract({
       stepResults.push({ action: step.action, ok: true });
       continue;
     }
-    const res = await postLocal("/api/sim", { id: slotId, args: cmd }, 25_000);
-    stepResults.push({
-      action: step.action,
-      ok: res?.ok !== false,
-      output: typeof res?.output === "string" ? res.output : "",
+    const res = await postLocal("/api/sim", { id: slotId, args: cmd }, 25_000, {
+      allowSoftFailure: true,
     });
+    const ok = res?.ok !== false;
+    const output =
+      typeof res?.output === "string"
+        ? res.output
+        : typeof res?.error === "string"
+          ? res.error
+          : "";
+    stepResults.push({ action: step.action, ok, output });
+    if (!ok) break;
   }
-  const errRes = await postLocal(
-    "/api/sim",
-    { id: slotId, args: ["get", "errors", "5"] },
-    15_000,
-  ).catch(() => null);
+  const errRes = await postLocal("/api/sim", { id: slotId, args: ["get", "errors", "5"] }, 15_000, {
+    allowSoftFailure: true,
+  }).catch(() => null);
   const cap = await postLocal(
     "/api/capture",
     { slots: [slotId], fresh: true, includeData: true },
@@ -1450,7 +1460,10 @@ export async function runCanvasInteract(paths, opts = {}) {
     throw new Error(`Invalid session "${opts.sessionId}". Expected "signed-out" or "signed-in".`);
   }
   const route = normalizeRoutePath(opts.route || "/");
-  const steps = Array.isArray(opts.steps) ? opts.steps : [];
+  if (opts.steps !== undefined && !Array.isArray(opts.steps)) {
+    throw new Error("`steps` must be an array of step objects.");
+  }
+  const steps = opts.steps ?? [];
 
   const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
   const plan = buildSyncPlan(paths.worktreeRoot, {
@@ -1461,6 +1474,11 @@ export async function runCanvasInteract(paths, opts = {}) {
   });
 
   if (spec.engine === "peach") {
+    if (route !== "/") {
+      throw new Error(
+        `Unsupported route "${route}" for native mobile target "${target}". Native mobile apps navigate via UI steps (e.g. {"action":"tap-text","text":"..."}); omit --route (or pass "/") and drive navigation in steps.`,
+      );
+    }
     if (steps.length > MAX_INTERACT_STEPS) {
       throw new Error(`Too many interaction steps (max ${MAX_INTERACT_STEPS}).`);
     }
@@ -1473,89 +1491,93 @@ export async function runCanvasInteract(paths, opts = {}) {
     let ephemeralSandbox = false;
     const localSandbox = sandboxManager ? sandboxManager.isLocalSandbox() : isSandboxEnvironment();
 
-    let dev = null;
-    let warmRelease = null;
-    try {
-      if (opts.warmRuntime) {
-        ({ dev, release: warmRelease } = await opts.warmRuntime.acquire(
-          appDir,
-          paths.worktreeRoot,
-          {
-            devPort: opts.devPort,
-            devUrl: opts.devUrl,
-            needBrowser: false,
-            signal: opts.signal,
-          },
-        ));
-      } else {
-        dev = await resolveOrStartDevServer(appDir, paths.worktreeRoot, opts);
-      }
+    const executeMobile = async () => {
+      let dev = null;
+      let warmRelease = null;
+      try {
+        if (opts.warmRuntime) {
+          ({ dev, release: warmRelease } = await opts.warmRuntime.acquire(
+            appDir,
+            paths.worktreeRoot,
+            {
+              devPort: opts.devPort,
+              devUrl: opts.devUrl,
+              needBrowser: false,
+              signal: opts.signal,
+            },
+          ));
+        } else {
+          dev = await resolveOrStartDevServer(appDir, paths.worktreeRoot, opts);
+        }
 
-      if (!localSandbox && (!sandboxManager || !sandboxManager.getStatus().connected)) {
-        if (!sandboxManager) {
-          sandboxManager = createSandboxManager({ localSandbox: false });
-          ephemeralSandbox = true;
+        if (!localSandbox && (!sandboxManager || !sandboxManager.getStatus().connected)) {
+          if (!sandboxManager) {
+            sandboxManager = createSandboxManager({ localSandbox: false });
+            ephemeralSandbox = true;
+          }
+          const st = opts.connectSandbox
+            ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
+            : await sandboxManager.checkRunning({ localDevPort: dev.port });
+          if (!st?.connected) {
+            throw new Error(
+              "Mobile sandbox is not connected. Start it with `disposabl canvas start` or pass `--connect`.",
+            );
+          }
         }
-        const st = opts.connectSandbox
-          ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
-          : await sandboxManager.checkRunning({ localDevPort: dev.port });
-        if (!st?.connected) {
-          throw new Error(
-            "Mobile sandbox is not connected. Start it with `disposabl canvas start` or pass `--connect`.",
-          );
-        }
-      }
 
-      let out;
-      if (localSandbox) {
-        const alive = await fetch("http://127.0.0.1:7670/health", {
-          signal: AbortSignal.timeout(1500),
-        })
-          .then((r) => r.ok)
-          .catch(() => false);
-        if (!alive) {
-          throw new Error(
-            "Local Disposabl Canvas simulator service (:7670) is not running. Start it or use `disposabl-canvas` directly.",
-          );
+        let out;
+        if (localSandbox) {
+          const alive = await fetch("http://127.0.0.1:7670/health", {
+            signal: AbortSignal.timeout(1500),
+          })
+            .then((r) => r.ok)
+            .catch(() => false);
+          if (!alive) {
+            throw new Error(
+              "Local Disposabl Canvas simulator service (:7670) is not running. Start it or use `disposabl-canvas` directly.",
+            );
+          }
+          out = await runLocalCanvasServiceInteract({
+            port: dev.port,
+            slotId,
+            theme,
+            posture,
+            appName: plan.appName,
+            steps,
+          });
+        } else {
+          out = await sandboxManager.interactRemote({
+            slotId,
+            theme,
+            posture,
+            appName: plan.appName,
+            steps,
+          });
         }
-        out = await runLocalCanvasServiceInteract({
-          port: dev.port,
+
+        const frameBlob = writeObjectBlob(paths, out.png, "png");
+        const allStepsOk = out.stepResults.every((r) => r.ok !== false);
+        return {
+          ok: allStepsOk,
+          target,
           slotId,
           theme,
-          posture,
-          orientation: posture ? null : orientation,
-          appName: plan.appName,
-          steps,
-        });
-      } else {
-        out = await sandboxManager.interactRemote({
-          slotId,
-          theme,
-          posture,
-          orientation: posture ? null : orientation,
-          appName: plan.appName,
-          steps,
-        });
+          orientation,
+          frameFile: frameBlob.fileName,
+          framePath: join(paths.objectsDir, frameBlob.fileName),
+          stepResults: out.stepResults,
+          errors: out.errors,
+        };
+      } finally {
+        warmRelease?.();
+        if (!opts.warmRuntime) dev?.stop();
+        if (ephemeralSandbox) sandboxManager?.disconnect();
       }
+    };
 
-      const frameBlob = writeObjectBlob(paths, out.png, "png");
-      const allStepsOk = out.stepResults.every((r) => r.ok !== false);
-      return {
-        ok: allStepsOk,
-        target,
-        slotId,
-        theme,
-        orientation,
-        frameFile: frameBlob.fileName,
-        framePath: join(paths.objectsDir, frameBlob.fileName),
-        stepResults: out.stepResults,
-        errors: out.errors,
-      };
-    } finally {
-      warmRelease?.();
-      if (!opts.warmRuntime) dev?.stop();
-      if (ephemeralSandbox) sandboxManager?.disconnect();
-    }
+    return typeof opts.withMobileLock === "function"
+      ? opts.withMobileLock(executeMobile)
+      : executeMobile();
   }
 
   const validatedSteps = validateWebInteractSteps(steps);

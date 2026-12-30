@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   buildLiveSnapshot,
   captureWebGroup,
@@ -9,9 +9,11 @@ import {
   prepareCommandInvocation,
   remapLoopbackStorageState,
   resolveInteractiveTargetUrl,
+  runCanvasInteract,
+  runCanvasSync,
   validateWebInteractSteps,
 } from "../canvas/capture.mjs";
-import { parseCanvasArgs, runCanvasCommand } from "../canvas/index.mjs";
+import { canReuseBoard, parseCanvasArgs, runCanvasCommand } from "../canvas/index.mjs";
 import {
   buildSyncPlan,
   discoverScreens,
@@ -19,6 +21,7 @@ import {
   findAppDir,
   normalizeRoutePath,
   resolveEnabledTargets,
+  routeToScreenId,
 } from "../canvas/planner.mjs";
 import {
   buildRemotePreviewAuth,
@@ -387,16 +390,57 @@ describe("@disposabl/kit slim canvas", () => {
       expect(desktopVar.framePath).toBe(join(paths.objectsDir, blob.fileName));
       expect(desktopVar.nodesPath).toBeNull();
 
-      // Ad-hoc route scoping + authority override rejection
+      // Ad-hoc & query-string route scoping, distinct screen IDs, and authority override rejection
       expect(normalizeRoutePath("/items/demo-1/")).toBe("/items/demo-1");
+      expect(normalizeRoutePath("/pricing/?plan=annual#top")).toBe("/pricing?plan=annual");
       expect(() => normalizeRoutePath("//evil.example/phish")).toThrow();
+      expect(() => normalizeRoutePath("/\\evil.example")).toThrow();
+      expect(() => normalizeRoutePath("/\t/evil.example")).toThrow();
+      expect(routeToScreenId("/pricing")).toBe("pricing");
+      expect(routeToScreenId("/pricing?plan=annual")).not.toBe("pricing");
+      expect(routeToScreenId("/pricing?plan=annual")).toBe(routeToScreenId("/pricing?plan=annual"));
+      expect(routeToScreenId("/pricing?plan=annual")).not.toBe(
+        routeToScreenId("/pricing?plan=monthly"),
+      );
+      const qBase = addComment(paths, { route: "/pricing", body: "Base route" });
+      const qAnnual = addComment(paths, { route: "/pricing?plan=annual", body: "Annual query" });
+      expect(qBase.screenId).not.toBe(qAnnual.screenId);
+      deleteComment(paths, qBase.id);
+      deleteComment(paths, qAnnual.id);
+
       const scopedPlan = buildSyncPlan(dir, {
-        routes: ["/items/demo-1"],
+        routes: ["/items/demo-1", "/pricing?plan=annual"],
         targets: ["web-desktop"],
         themes: ["dark"],
       });
-      expect(scopedPlan.screens.map((s) => s.route)).toEqual(["/items/demo-1"]);
-      expect(scopedPlan.jobs).toHaveLength(1);
+      expect(scopedPlan.screens.map((s) => s.route)).toEqual([
+        "/items/demo-1",
+        "/pricing?plan=annual",
+      ]);
+      expect(scopedPlan.screens[0].id).not.toBe(scopedPlan.screens[1].id);
+      expect(scopedPlan.jobs).toHaveLength(2);
+
+      // Scoped mobile plan anchors peach jobs to root "/" so buildLiveSnapshot finds cached frames
+      const scopedMobilePlan = buildSyncPlan(dir, {
+        routes: ["/pricing"],
+        targets: ["ios"],
+        themes: ["dark"],
+      });
+      expect(scopedMobilePlan.jobs.every((j) => j.route === "/")).toBe(true);
+
+      // Saved extraRoutes stay included in unscoped refreshes
+      const unscopedWithExtra = buildSyncPlan(dir, {
+        extraRoutes: ["/items/demo-1"],
+        targets: ["web-desktop"],
+        themes: ["dark"],
+      });
+      expect(unscopedWithExtra.screens.map((s) => s.route)).toContain("/items/demo-1");
+
+      // Board reuse honors explicit --dev-port when board has no saved devPort
+      expect(canReuseBoard({ devPort: null }, { devPort: 4500 })).toBe(false);
+      expect(canReuseBoard({ devPort: 4500 }, { devPort: 4500 })).toBe(true);
+      expect(canReuseBoard({ devPort: null }, {})).toBe(true);
+      expect(canReuseBoard({ devPort: 4500 }, { devUrl: "http://127.0.0.1:4500" })).toBe(false);
 
       // Mobile step whitelist blocks shell execution & validates wire protocol
       expect(mapMobileSimStep({ action: "tap-text", text: "Settings" })).toEqual([
@@ -410,6 +454,7 @@ describe("@disposabl/kit slim canvas", () => {
         "posture",
         "open",
       ]);
+      expect(() => mapMobileSimStep({ action: "orientation", orientation: "landscape" })).toThrow();
       expect(() => mapMobileSimStep({ action: "shell", cmd: "id" })).toThrow();
       expect(() => validateWebInteractSteps([{ action: "eval", code: "1" }])).toThrow();
       expect(() =>
@@ -496,6 +541,25 @@ describe("@disposabl/kit slim canvas", () => {
             })
           ).status,
         ).toBe(400);
+        // Reject malformed non-array steps and unsupported non-root mobile routes
+        expect(
+          (
+            await fetch(`${ctlSrv.url}/api/interact`, {
+              method: "POST",
+              headers: authHdr,
+              body: JSON.stringify({ route: "/", steps: { action: "click", selector: "button" } }),
+            })
+          ).status,
+        ).toBe(400);
+        expect(
+          (
+            await fetch(`${ctlSrv.url}/api/interact`, {
+              method: "POST",
+              headers: authHdr,
+              body: JSON.stringify({ target: "ios", route: "/pricing", steps: [] }),
+            })
+          ).status,
+        ).toBe(400);
 
         const viewRes = await fetch(`${ctlSrv.url}/api/view`, {
           method: "POST",
@@ -515,7 +579,7 @@ describe("@disposabl/kit slim canvas", () => {
         expect(viewData.view.route).toBe("/pricing");
         expect(viewData.view.live).toBe(true);
 
-        // Subsequent view update without route/live resets transient route/live while keeping sticky target/theme
+        // Subsequent single-field view update only carries explicitly provided fields (never clobbers UI)
         const viewRes2 = await fetch(`${ctlSrv.url}/api/view`, {
           method: "POST",
           headers: authHdr,
@@ -523,10 +587,33 @@ describe("@disposabl/kit slim canvas", () => {
         });
         const viewData2 = await viewRes2.json();
         expect(viewData2.view.seq).toBe(2);
-        expect(viewData2.view.target).toBe("web-mobile");
+        expect(viewData2.view.target).toBeNull();
+        expect(viewData2.view.orientation).toBeNull();
         expect(viewData2.view.theme).toBe("dark");
         expect(viewData2.view.route).toBeNull();
         expect(viewData2.view.live).toBeNull();
+
+        // Rejected 400 /api/view does not partially mutate viewState or extraRoutes
+        const badViewRes = await fetch(`${ctlSrv.url}/api/view`, {
+          method: "POST",
+          headers: authHdr,
+          body: JSON.stringify({
+            theme: "light",
+            route: "/should-not-persist",
+            live: "not-a-bool",
+          }),
+        });
+        expect(badViewRes.status).toBe(400);
+        const stateAfterBad = await (
+          await fetch(`${ctlSrv.url}/api/state`, { headers: authHdr })
+        ).json();
+        expect(stateAfterBad.view.seq).toBe(2);
+        expect(stateAfterBad.view.theme).toBe("dark");
+        expect(
+          stateAfterBad.snapshot.screens.some(
+            (s: { route: string }) => s.route === "/should-not-persist",
+          ),
+        ).toBe(false);
 
         // CLI commands round-trip against running board
         const origLog = console.log;
@@ -614,8 +701,15 @@ describe("@disposabl/kit slim canvas", () => {
           const body = await req.json().catch(() => ({}));
           seenReqs.push({ path: u.pathname, token: tok, body });
           if (u.pathname === "/api/load") return Response.json({ ok: true });
-          if (u.pathname === "/api/sim")
+          if (u.pathname === "/api/sim") {
+            const simArgs = Array.isArray((body as Record<string, unknown>)?.args)
+              ? ((body as Record<string, unknown>).args as string[])
+              : [];
+            if (simArgs[0] === "do" && simArgs[1] === "tap-text" && simArgs[2] === "MissingTab") {
+              return Response.json({ ok: false, output: "No element matching MissingTab" });
+            }
             return Response.json({ ok: true, output: "no errors captured" });
+          }
           if (u.pathname === "/api/capture") {
             return Response.json({
               ok: true,
@@ -666,15 +760,18 @@ describe("@disposabl/kit slim canvas", () => {
           const st = await remoteMgr.checkRunning({ localDevPort: localApp.port });
           expect(st.connected).toBe(true);
           expect((st as Record<string, unknown>).token).toBeUndefined();
+          expect((st as Record<string, unknown>).browserUrl).toBeUndefined();
+          expect(remoteMgr.getBrowserUrl()).toContain("token=cubicle-tok-42");
+
           const out = await remoteMgr.interactRemote({
             slotId: "and-pixel-10",
             theme: "dark",
-            orientation: "portrait",
             appName: "SecApp",
             steps: [{ action: "tap-text", text: "Settings" }],
           });
           expect(out.png.toString("utf8")).toBe("fake-png-bytes");
           expect(out.stepResults).toHaveLength(1);
+          expect(out.stepResults[0].ok).toBe(true);
           expect(out.errors).toBe("no errors captured");
           expect(tunnelEcho).toBe("echo:POST:hello");
           const loadCall = seenReqs.find((r) => r.path === "/api/load");
@@ -683,13 +780,149 @@ describe("@disposabl/kit slim canvas", () => {
           expect(
             simCalls.every((r) => (r.body as Record<string, unknown>)?.id === "and-pixel-10"),
           ).toBe(true);
+          // Never sends unsupported `device orientation` command to Peach
+          expect(
+            simCalls.some(
+              (r) =>
+                Array.isArray((r.body as Record<string, unknown>)?.args) &&
+                ((r.body as Record<string, unknown>).args as string[])[1] === "orientation",
+            ),
+          ).toBe(false);
           expect(
             simCalls.some((r) =>
               JSON.stringify((r.body as Record<string, unknown>)?.args).includes("tap-text"),
             ),
           ).toBe(true);
+
+          // Failed mobile step records ok:false, stops subsequent steps, and still captures frame & errors
+          const softFail = await remoteMgr.interactRemote({
+            slotId: "and-pixel-10",
+            theme: "dark",
+            appName: "SecApp",
+            steps: [
+              { action: "tap-text", text: "MissingTab" },
+              { action: "tap-text", text: "NeverReached" },
+            ],
+          });
+          expect(softFail.stepResults).toEqual([
+            { action: "tap-text", ok: false, output: "No element matching MissingTab" },
+          ]);
+          expect(softFail.png.toString("utf8")).toBe("fake-png-bytes");
+          expect(softFail.errors).toBe("no errors captured");
+
+          // Running board's disconnected sandboxManager still passively attaches during runCanvasSync
+          writeFileSync(
+            join(dir, "disposabl.json"),
+            JSON.stringify({ name: "SecApp", platforms: ["web", "ios", "android"] }),
+          );
+          const passiveMgr = createSandboxManager({
+            localSandbox: false,
+            hasSession: () => true,
+            callApi: async (p: string) => {
+              if (p === "/api/canvas/status") return { running: true, canvasReady: true };
+              if (p === "/api/canvas/start") {
+                return {
+                  canvasUrl: `http://127.0.0.1:${mockSandbox.port}`,
+                  previewToken: "cubicle-tok-42",
+                  authMode: "cubicle_token",
+                };
+              }
+              throw new Error(`unexpected ${p}`);
+            },
+          });
+          try {
+            const synced = await runCanvasSync(paths, {
+              targets: ["android"],
+              themes: ["dark"],
+              orientations: ["portrait"],
+              fresh: true,
+              attachSandbox: true,
+              devPort: localApp.port,
+              sandboxManager: passiveMgr,
+            });
+            expect(passiveMgr.getStatus().connected).toBe(true);
+            expect(synced.screens[0].variants["android:dark:portrait"]?.framePath).toBeTruthy();
+          } finally {
+            passiveMgr.disconnect();
+            expect(passiveMgr.getBrowserUrl()).toBeNull();
+            writeFileSync(
+              join(dir, "disposabl.json"),
+              JSON.stringify({ name: "SecApp", platforms: ["web"] }),
+            );
+          }
+          // Mobile lock serializes concurrent interact calls so steps/captures never interleave
+          const events: string[] = [];
+          let mobileLock = Promise.resolve();
+          const withMobileLock = <T>(fn: () => Promise<T>) => {
+            const p = mobileLock.then(fn);
+            mobileLock = p.then(
+              () => {},
+              () => {},
+            );
+            return p;
+          };
+          const fakeMgr = {
+            isLocalSandbox: () => false,
+            getStatus: () => ({ connected: true }),
+            interactRemote: async ({ theme }: { theme: string }) => {
+              events.push(`start:${theme}`);
+              await new Promise((r) => setTimeout(r, 25));
+              events.push(`end:${theme}`);
+              return { png: Buffer.from("png"), stepResults: [], errors: "" };
+            },
+          };
+          const fakeWarm = {
+            acquire: async () => ({
+              dev: { url: `http://127.0.0.1:${localApp.port}`, port: localApp.port },
+              release: () => {},
+            }),
+          };
+          await Promise.all([
+            runCanvasInteract(paths, {
+              target: "ios",
+              theme: "light",
+              warmRuntime: fakeWarm,
+              sandboxManager: fakeMgr,
+              withMobileLock,
+            }),
+            runCanvasInteract(paths, {
+              target: "ios",
+              theme: "dark",
+              warmRuntime: fakeWarm,
+              sandboxManager: fakeMgr,
+              withMobileLock,
+            }),
+          ]);
+          expect(events).toEqual(["start:light", "end:light", "start:dark", "end:dark"]);
+
+          // Verify authenticated WebSocket tunnel headers also succeed when executed under Node
+          const sandboxMod = resolve(import.meta.dir, "../canvas/sandbox.mjs");
+          const nodeProc = Bun.spawn(
+            [
+              "node",
+              "--input-type=module",
+              "-e",
+              `import { createSandboxManager } from ${JSON.stringify(sandboxMod)};
+const mgr = createSandboxManager({
+  localSandbox: false,
+  hasSession: () => true,
+  callApi: async (p) => p === "/api/canvas/status"
+    ? { running: true, canvasReady: true }
+    : { canvasUrl: ${JSON.stringify(`http://127.0.0.1:${mockSandbox.port}`)}, previewToken: "cubicle-tok-42", authMode: "cubicle_token" },
+});
+const st = await mgr.checkRunning({ localDevPort: ${localApp.port} });
+if (!st.connected) process.exit(2);
+const out = await mgr.interactRemote({ slotId: "and-pixel-10", theme: "dark", appName: "NodeTest", steps: [] });
+mgr.disconnect();
+if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
+            ],
+            { stdout: "pipe", stderr: "pipe" },
+          );
+          const nodeExit = await nodeProc.exited;
+          expect(nodeExit).toBe(0);
         } finally {
           remoteMgr.disconnect();
+          expect(remoteMgr.getBrowserUrl()).toBeNull();
         }
       } finally {
         mockSandbox.stop(true);

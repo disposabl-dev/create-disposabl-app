@@ -192,7 +192,16 @@ function openReverseTunnel({ wsUrl, wsOptions, localDevPort, tunnelPort, onDrop 
     if (!WS) return reject(new Error("WebSocket is not available in this Node/Bun runtime."));
     let settled = false;
     let ready = false;
-    const ws = wsOptions ? new WS(wsUrl, wsOptions) : new WS(wsUrl);
+    let ws;
+    try {
+      ws = wsOptions ? new WS(wsUrl, wsOptions) : new WS(wsUrl);
+    } catch (err) {
+      return reject(
+        new Error(
+          `Failed creating authenticated WebSocket tunnel (requires Node 22+ or Bun): ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
+    }
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
@@ -306,13 +315,6 @@ export function mapMobileSimStep(step) {
     }
     return ["device", "posture", posture];
   }
-  if (action === "orientation") {
-    const orientation = String(step.orientation || "").trim();
-    if (!["portrait", "landscape"].includes(orientation)) {
-      throw new Error(`Invalid mobile orientation "${orientation}".`);
-    }
-    return ["device", "orientation", orientation];
-  }
   if (action === "theme") {
     const theme = String(step.theme || "").trim();
     if (theme !== "light" && theme !== "dark") {
@@ -332,7 +334,7 @@ export function mapMobileSimStep(step) {
     return { waitMs: ms };
   }
   throw new Error(
-    `Unsupported mobile interaction action "${action}". Allowed: tap-text, tap, swipe, type, key, posture, orientation, theme, errors, describe, wait.`,
+    `Unsupported mobile interaction action "${action}". Allowed: tap-text, tap, swipe, type, key, posture, theme, errors, describe, wait.`,
   );
 }
 
@@ -408,11 +410,12 @@ export function createSandboxManager(callbacks = {}) {
     mobileUnlocked: state.localSandbox || state.connected,
     disconnectedReason: state.disconnectedReason,
     error: state.error,
-    browserUrl: state.browserUrl,
     canvasUrl: state.canvasUrl,
     tunnelPort: state.tunnelPort,
     billingUrl: state.billingUrl,
   });
+
+  const getBrowserUrl = () => (state.connected ? state.browserUrl : null);
 
   const markDisconnected = (reason = "stopped", message = null) => {
     connectGen += 1;
@@ -425,6 +428,7 @@ export function createSandboxManager(callbacks = {}) {
       sandboxRunning: false,
       disconnectedReason: reason,
       error: message,
+      browserUrl: null,
       canvasUrl: null,
       hostOrigin: null,
       query: "",
@@ -610,7 +614,7 @@ export function createSandboxManager(callbacks = {}) {
 
   const disconnect = () => markDisconnected(null, null);
 
-  const remotePost = async (path, body, timeoutMs = 45_000) => {
+  const remotePost = async (path, body, timeoutMs = 45_000, { allowSoftFailure = false } = {}) => {
     if (!state.connected || !state.hostOrigin) {
       throw new Error("Mobile sandbox is not connected.");
     }
@@ -647,9 +651,12 @@ export function createSandboxManager(callbacks = {}) {
       markDisconnected("stopped", "Mobile sandbox stopped. Click a mobile platform to reconnect.");
       throw new Error(`Mobile sandbox unreachable (HTTP ${res.status}).`);
     }
-    if (!res.ok || data?.ok === false) {
+    if (!res.ok || (!allowSoftFailure && data?.ok === false)) {
       throw new Error(
-        data?.error || text.slice(0, 180) || `Sandbox request failed (HTTP ${res.status}).`,
+        data?.error ||
+          data?.output ||
+          text.slice(0, 180) ||
+          `Sandbox request failed (HTTP ${res.status}).`,
       );
     }
     return data;
@@ -667,7 +674,7 @@ export function createSandboxManager(callbacks = {}) {
     return Buffer.from(b64, "base64");
   };
 
-  const captureRemoteFrame = async ({ slotId, theme, posture, orientation, appName }) => {
+  const captureRemoteFrame = async ({ slotId, theme, posture, appName }) => {
     await remotePost(
       "/api/load",
       { target: String(state.tunnelPort), slots: [slotId], appName },
@@ -675,12 +682,6 @@ export function createSandboxManager(callbacks = {}) {
     );
     if (posture) {
       await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
-    } else if (orientation) {
-      await remotePost(
-        "/api/sim",
-        { id: slotId, args: ["device", "orientation", orientation] },
-        15_000,
-      );
     }
     await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
     const cap = await remotePost(
@@ -691,7 +692,7 @@ export function createSandboxManager(callbacks = {}) {
     return extractCapturedFrame(cap, slotId);
   };
 
-  const interactRemote = async ({ slotId, theme, posture, orientation, appName, steps = [] }) => {
+  const interactRemote = async ({ slotId, theme, posture, appName, steps = [] }) => {
     const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
     await remotePost(
       "/api/load",
@@ -700,12 +701,6 @@ export function createSandboxManager(callbacks = {}) {
     );
     if (posture) {
       await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
-    } else if (orientation) {
-      await remotePost(
-        "/api/sim",
-        { id: slotId, args: ["device", "orientation", orientation] },
-        15_000,
-      );
     }
     if (theme) {
       await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
@@ -717,17 +712,24 @@ export function createSandboxManager(callbacks = {}) {
         stepResults.push({ action: step.action, ok: true });
         continue;
       }
-      const res = await remotePost("/api/sim", { id: slotId, args: cmd }, 25_000);
-      stepResults.push({
-        action: step.action,
-        ok: res?.ok !== false,
-        output: typeof res?.output === "string" ? res.output : "",
+      const res = await remotePost("/api/sim", { id: slotId, args: cmd }, 25_000, {
+        allowSoftFailure: true,
       });
+      const ok = res?.ok !== false;
+      const output =
+        typeof res?.output === "string"
+          ? res.output
+          : typeof res?.error === "string"
+            ? res.error
+            : "";
+      stepResults.push({ action: step.action, ok, output });
+      if (!ok) break;
     }
     const errRes = await remotePost(
       "/api/sim",
       { id: slotId, args: ["get", "errors", "5"] },
       15_000,
+      { allowSoftFailure: true },
     ).catch(() => null);
     const cap = await remotePost(
       "/api/capture",
@@ -744,6 +746,7 @@ export function createSandboxManager(callbacks = {}) {
   return {
     isLocalSandbox: () => localSandbox,
     getStatus,
+    getBrowserUrl,
     checkRunning,
     connect,
     disconnect,
