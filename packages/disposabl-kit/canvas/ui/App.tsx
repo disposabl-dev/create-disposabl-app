@@ -84,6 +84,16 @@ type SandboxState = {
   browserUrl: string | null;
   billingUrl: string;
 };
+type ViewState = {
+  seq: number;
+  target?: string | null;
+  theme?: Theme | null;
+  orientation?: string | null;
+  sessionId?: string | null;
+  tool?: "browse" | "comment" | null;
+  route?: string | null;
+  live?: boolean | null;
+};
 type ApiState = {
   snapshot: {
     appId: string;
@@ -91,6 +101,7 @@ type ApiState = {
     appFingerprint?: string;
     branch: string;
     headSha: string;
+    objectsDir?: string;
     syncedAt?: string | null;
     targets: TargetInfo[];
     sessions: { id: string; label: string; hasSession: boolean; fingerprint?: string }[];
@@ -99,6 +110,8 @@ type ApiState = {
   };
   comments: CommentItem[];
   sandbox: SandboxState;
+  view?: ViewState;
+  viewEvents?: ViewState[];
   devUrl: string | null;
   syncing: boolean;
   syncError: string | null;
@@ -207,21 +220,197 @@ function CanvasApp() {
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const dragRef = useRef<{ sx: number; sy: number; px: number; py: number } | null>(null);
+  const screenCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastViewSeqRef = useRef(0);
+  const viewDefaultsRef = useRef({ target, orientation, theme, sessionId });
+  viewDefaultsRef.current = { target, orientation, theme, sessionId };
+  const pendingViewRef = useRef<{
+    route: string;
+    live: boolean | null;
+    target: string;
+    orientation: string;
+    theme: Theme;
+    sessionId: string;
+  } | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
   }, []);
 
+  const exitLiveCard = useCallback(() => {
+    setLiveCard((prev) => {
+      if (prev)
+        void api("/api/live", { method: "POST", body: JSON.stringify({ active: false }) }).catch(
+          () => {},
+        );
+      return null;
+    });
+  }, []);
+
+  const focusScreen = useCallback(
+    (routeOrId: string, screensOverride?: ScreenInfo[]) => {
+      const list = screensOverride ?? data?.snapshot.screens ?? [];
+      const match = list.find((s) => s.route === routeOrId || s.id === routeOrId);
+      if (!match) return false;
+      const el = screenCardRefs.current[match.id];
+      if (!el) return false;
+      const nextX = Math.round(window.innerWidth / 2 - (el.offsetLeft + el.offsetWidth / 2) * zoom);
+      const nextY = Math.round(88 - el.offsetTop * zoom);
+      setPan({ x: nextX, y: nextY });
+      return true;
+    },
+    [data, zoom],
+  );
+
+  const openLiveForScreen = useCallback(
+    async (
+      screen: ScreenInfo,
+      frame: VariantFrame | null,
+      overrides?: { target?: string; orientation?: string },
+    ) => {
+      const tgt = overrides?.target ?? target;
+      const orient = overrides?.orientation ?? orientation;
+      try {
+        const res = await api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
+          "/api/dev-server/ensure",
+          {
+            method: "POST",
+            body: JSON.stringify({ target: tgt, orientation: orient }),
+          },
+        );
+        if (res.liveKind === "remote-sandbox" && res.liveUrl) {
+          if (/^https?:\/\//i.test(res.liveUrl)) {
+            window.open(res.liveUrl, "_blank", "noopener,noreferrer");
+          }
+          return true;
+        }
+        if (!res.interactive || !res.liveUrl) {
+          showToast("Interactive mode unavailable for this platform.");
+          return false;
+        }
+        const liveUrl =
+          res.liveKind === "web"
+            ? `${res.liveUrl.replace(/\/+$/, "")}${screen.route}`
+            : res.liveUrl;
+        const fallbackW = tgt === "web-desktop" ? 1440 : orient === "landscape" ? 844 : 390;
+        const fallbackH = tgt === "web-desktop" ? 900 : orient === "landscape" ? 390 : 844;
+        setLiveCard({
+          screenId: screen.id,
+          url: liveUrl,
+          width: frame?.viewportWidth || fallbackW,
+          height: frame?.viewportHeight || fallbackH,
+        });
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed starting live preview");
+        return false;
+      }
+    },
+    [target, orientation, showToast],
+  );
+
   const loadState = useCallback(async () => {
     try {
       const next = await api<ApiState>("/api/state");
       setData(next);
+      const events =
+        Array.isArray(next.viewEvents) && next.viewEvents.length
+          ? next.viewEvents.filter((ev) => ev.seq > lastViewSeqRef.current)
+          : next.view && next.view.seq > lastViewSeqRef.current
+            ? [next.view]
+            : [];
+      if (events.length > 0) {
+        const cur = viewDefaultsRef.current;
+        let nextTarget = cur.target;
+        let nextOrient = cur.orientation;
+        let nextTheme = cur.theme;
+        let nextSession = cur.sessionId;
+        let targetChanged = false;
+        let themeChanged = false;
+        let orientChanged = false;
+        let sessionChanged = false;
+        let nextTool: "browse" | "comment" | null = null;
+        let nextRoute: string | null = null;
+        let nextLive: boolean | null = null;
+        let shouldExitLive = false;
+        for (const ev of events) {
+          lastViewSeqRef.current = Math.max(lastViewSeqRef.current, ev.seq);
+          if (ev.target) {
+            nextTarget = ev.target;
+            targetChanged = true;
+          }
+          if (ev.theme) {
+            nextTheme = ev.theme;
+            themeChanged = true;
+          }
+          if (ev.orientation) {
+            nextOrient = ev.orientation;
+            orientChanged = true;
+          }
+          if (ev.sessionId) {
+            nextSession = ev.sessionId;
+            sessionChanged = true;
+          }
+          if (ev.tool) nextTool = ev.tool;
+          if (ev.route) {
+            // Keep each `live` action scoped to its own route update
+            nextRoute = ev.route;
+            nextLive = ev.live !== undefined && ev.live !== null ? ev.live : null;
+            if (ev.live === false) shouldExitLive = true;
+          } else if (ev.live === false) {
+            nextLive = false;
+            shouldExitLive = true;
+          } else if (ev.live === true && nextRoute) {
+            nextLive = true;
+          }
+        }
+        if (targetChanged) setTarget(nextTarget);
+        if (themeChanged) setTheme(nextTheme);
+        if (orientChanged) setOrientation(nextOrient);
+        if (sessionChanged) setSessionId(nextSession);
+        if (nextTool) setTool(nextTool);
+        if (shouldExitLive || nextLive === false) exitLiveCard();
+        if (nextRoute) {
+          pendingViewRef.current = {
+            route: nextRoute,
+            live: nextLive,
+            target: nextTarget,
+            orientation: nextOrient,
+            theme: nextTheme,
+            sessionId: nextSession,
+          };
+        }
+      }
       return next;
     } catch {
       return null;
     }
-  }, []);
+  }, [exitLiveCard]);
+
+  useEffect(() => {
+    const pending = pendingViewRef.current;
+    if (!pending || !data) return;
+    pendingViewRef.current = null;
+    focusScreen(pending.route, data.snapshot.screens);
+    if (pending.live === true) {
+      const match = data.snapshot.screens.find(
+        (s) => s.route === pending.route || s.id === pending.route,
+      );
+      if (match) {
+        const key = variantKey(
+          pending.target,
+          pending.theme,
+          pending.orientation,
+          pending.sessionId,
+        );
+        void openLiveForScreen(match, match.variants[key] ?? null, {
+          target: pending.target,
+          orientation: pending.orientation,
+        });
+      }
+    }
+  }, [data, focusScreen, openLiveForScreen]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -247,16 +436,6 @@ function CanvasApp() {
   }, [activeTargetInfo, orientation]);
 
   const effectiveSessionId = activeTargetInfo?.engine === "peach" ? "signed-out" : sessionId;
-
-  const exitLiveCard = useCallback(() => {
-    setLiveCard((prev) => {
-      if (prev)
-        void api("/api/live", { method: "POST", body: JSON.stringify({ active: false }) }).catch(
-          () => {},
-        );
-      return null;
-    });
-  }, []);
 
   useEffect(() => {
     const onUnload = () => {
@@ -432,39 +611,9 @@ function CanvasApp() {
   const handleDoubleClickCard = useCallback(
     async (screen: ScreenInfo, frame: VariantFrame) => {
       if (tool === "comment") return;
-      try {
-        const res = await api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
-          "/api/dev-server/ensure",
-          {
-            method: "POST",
-            body: JSON.stringify({ target, orientation }),
-          },
-        );
-        if (res.liveKind === "remote-sandbox" && res.liveUrl) {
-          if (/^https?:\/\//i.test(res.liveUrl)) {
-            window.open(res.liveUrl, "_blank", "noopener,noreferrer");
-          }
-          return;
-        }
-        if (!res.interactive || !res.liveUrl) {
-          showToast("Interactive mode unavailable for this platform.");
-          return;
-        }
-        const liveUrl =
-          res.liveKind === "web"
-            ? `${res.liveUrl.replace(/\/+$/, "")}${screen.route}`
-            : res.liveUrl;
-        setLiveCard({
-          screenId: screen.id,
-          url: liveUrl,
-          width: frame.viewportWidth,
-          height: frame.viewportHeight,
-        });
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : "Failed starting live preview");
-      }
+      await openLiveForScreen(screen, frame);
     },
-    [tool, target, orientation, showToast],
+    [tool, openLiveForScreen],
   );
 
   const handleAddComment = useCallback(async () => {
@@ -543,19 +692,98 @@ function CanvasApp() {
       deleteComment: (id: string) =>
         api(`/api/comments/${id}`, { method: "DELETE" }).then(() => loadState()),
       refresh: (fresh = true) => triggerSync({ fresh }),
+      interact: (opts: Record<string, unknown>) =>
+        api("/api/interact", {
+          method: "POST",
+          body: JSON.stringify({
+            target,
+            theme,
+            orientation,
+            sessionId: effectiveSessionId,
+            ...opts,
+          }),
+        }),
+      focusScreen: (routeOrId: string) => focusScreen(routeOrId),
+      openLive: async (routeOrId: string) => {
+        const match = (data?.snapshot.screens ?? []).find(
+          (s) => s.route === routeOrId || s.id === routeOrId,
+        );
+        if (!match) return false;
+        focusScreen(match.route);
+        const key = variantKey(target, theme, orientation, effectiveSessionId);
+        return openLiveForScreen(match, match.variants[key] ?? null);
+      },
+      exitLive: () => exitLiveCard(),
+      getNodes: async (routeOrId: string) => {
+        const match = (data?.snapshot.screens ?? []).find(
+          (s) => s.route === routeOrId || s.id === routeOrId,
+        );
+        if (!match) return [];
+        const key = variantKey(target, theme, orientation, effectiveSessionId);
+        const frame = match.variants[key];
+        if (!frame?.nodesFile) return [];
+        const tok = (window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__;
+        const res = await fetch(
+          `/api/objects/${encodeURIComponent(frame.nodesFile)}`,
+          tok ? { headers: { "X-Canvas-Token": tok } } : undefined,
+        );
+        const nodes = (await res.json().catch(() => [])) as DomNode[];
+        const w = frame.contentWidth || frame.viewportWidth || 1;
+        const h = frame.contentHeight || frame.viewportHeight || 1;
+        return (Array.isArray(nodes) ? nodes : []).map((n) => ({
+          ...n,
+          xPct: +((n.rect.x + n.rect.w / 2) / w).toFixed(4),
+          yPct: +((n.rect.y + n.rect.h / 2) / h).toFixed(4),
+        }));
+      },
       setView: (v: {
         target?: string;
         theme?: Theme;
         orientation?: string;
+        sessionId?: string;
         tool?: "browse" | "comment";
+        route?: string;
+        live?: boolean;
       }) => {
         if (v.target) setTarget(v.target);
         if (v.theme) setTheme(v.theme);
         if (v.orientation) setOrientation(v.orientation);
+        if (v.sessionId) setSessionId(v.sessionId);
         if (v.tool) setTool(v.tool);
+        if (v.live === false) exitLiveCard();
+        if (v.route) {
+          focusScreen(v.route);
+          if (v.live === true) {
+            const match = (data?.snapshot.screens ?? []).find(
+              (s) => s.route === v.route || s.id === v.route,
+            );
+            if (match) {
+              const nextTgt = v.target ?? target;
+              const nextOrient = v.orientation ?? orientation;
+              const nextTheme = v.theme ?? theme;
+              const nextSess = v.sessionId ?? effectiveSessionId;
+              const key = variantKey(nextTgt, nextTheme, nextOrient, nextSess);
+              void openLiveForScreen(match, match.variants[key] ?? null, {
+                target: nextTgt,
+                orientation: nextOrient,
+              });
+            }
+          }
+        }
       },
     };
-  }, [loadState, triggerSync, target, theme, orientation, effectiveSessionId]);
+  }, [
+    loadState,
+    triggerSync,
+    focusScreen,
+    openLiveForScreen,
+    exitLiveCard,
+    data,
+    target,
+    theme,
+    orientation,
+    effectiveSessionId,
+  ]);
 
   const vk = variantKey(target, theme, orientation, effectiveSessionId);
   const openComments = useMemo(
@@ -846,7 +1074,14 @@ function CanvasApp() {
             const hovered = hoverNode?.screenId === screen.id ? hoverNode.node : null;
 
             return (
-              <div key={screen.id} className="flex flex-col gap-2">
+              <div
+                key={screen.id}
+                data-screen-route={screen.route}
+                ref={(el) => {
+                  screenCardRefs.current[screen.id] = el;
+                }}
+                className="flex flex-col gap-2"
+              >
                 <div className="flex items-center justify-between gap-3 px-1 text-xs">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-foreground">{screen.label}</span>

@@ -4,6 +4,15 @@
 
 ## 2026-12-30
 
+### Scoped screen control, interactive testing, and comment-driven verification on Disposabl Canvas
+Platforms: Web, iOS, Android, Mac, CLI
+
+Disposabl Canvas now lets you and coding agents focus on only the screens that changed, drive live interactions directly from the board or command line, and run end-to-end comment-and-fix passes per worktree.
+
+- Scope captures to specific routes, platforms, themes, and orientations instead of recapturing every screen in your app, with direct frame and element metadata paths for instant inspection.
+- Control the live Canvas view remotely to switch platforms, themes, routes, and interactive previews, and run automated screen interactions that verify clicks, form inputs, assertions, layout overflow, and runtime errors across Web and connected mobile simulators.
+- Pin comments to exact coordinates and signed-in sessions from the command line, reliably connect cloud mobile simulator tunnels, and follow updated worktree verification guides built around Disposabl Canvas.
+
 ### Disposabl Canvas live preview board and element-linked comments
 Platforms: Web, iOS, Android, Mac
 

@@ -5,8 +5,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { buildSyncPlan, findAppDir, TARGET_SPECS } from "./planner.mjs";
-import { isSandboxEnvironment } from "./sandbox.mjs";
+import { buildSyncPlan, findAppDir, normalizeRoutePath, TARGET_SPECS } from "./planner.mjs";
+import { createSandboxManager, isSandboxEnvironment, mapMobileSimStep } from "./sandbox.mjs";
 import {
   clearSignedInSession,
   DEFAULT_SESSION_ID,
@@ -321,6 +321,7 @@ export async function resolveInteractiveTargetUrl({
   devUrl,
   devPort,
   sandboxStatus = null,
+  sandboxBrowserUrl = null,
 }) {
   const spec = TARGET_SPECS[target];
   if (spec?.engine === "peach") {
@@ -346,8 +347,9 @@ export async function resolveInteractiveTargetUrl({
         return { kind: "peach", interactive: true, url: `${meta.runtimeHost}/rn/${devPort}?${qs}` };
       }
     }
-    if (sandboxStatus?.connected && sandboxStatus.browserUrl) {
-      return { kind: "remote-sandbox", interactive: false, url: sandboxStatus.browserUrl };
+    const remoteBrowserUrl = sandboxBrowserUrl || sandboxStatus?.browserUrl || null;
+    if (sandboxStatus?.connected && remoteBrowserUrl) {
+      return { kind: "remote-sandbox", interactive: false, url: remoteBrowserUrl };
     }
     return { kind: "unavailable", interactive: false, url: null };
   }
@@ -803,6 +805,12 @@ async function captureRemoteSandboxBatch(
     }
     const spec = TARGET_SPECS[job.target];
     if (!spec?.slotId) continue;
+    if (job.target !== "ios-duo" && job.orientation && job.orientation !== "portrait") {
+      warnings.push(
+        `Skipped ${job.variantKey}: cloud mobile simulator slots capture portrait only (use ios-duo for foldable postures).`,
+      );
+      continue;
+    }
     const slotId =
       job.target === "ios-duo" && job.orientation === "closed" ? "ios-duo-closed" : spec.slotId;
     const posture = job.target === "ios-duo" ? job.orientation : null;
@@ -811,7 +819,6 @@ async function captureRemoteSandboxBatch(
         slotId,
         theme: job.theme,
         posture,
-        orientation: posture ? null : job.orientation,
         appName,
       });
       if (signal?.aborted) break;
@@ -1029,8 +1036,10 @@ export function buildLiveSnapshot(paths, extra = {}) {
     },
   ];
 
+  const extraRoutes = Array.isArray(extra.extraRoutes) ? extra.extraRoutes : [];
   const basePlan = buildSyncPlan(paths.worktreeRoot, {
     invocationDir: paths.invocationDir,
+    extraRoutes,
     sourceKey,
     sessionId: DEFAULT_SESSION_ID,
     sessionFingerprint: DEFAULT_SESSION_ID,
@@ -1038,6 +1047,7 @@ export function buildLiveSnapshot(paths, extra = {}) {
   const signedInPlan = signedInSnap.hasSession
     ? buildSyncPlan(paths.worktreeRoot, {
         invocationDir: paths.invocationDir,
+        extraRoutes,
         sourceKey,
         sessionId: SIGNED_IN_SESSION_ID,
         sessionFingerprint: signedInSnap.fingerprint,
@@ -1060,7 +1070,17 @@ export function buildLiveSnapshot(paths, extra = {}) {
           for (const orientation of spec.orientations) {
             const vk = makeVariantKey(target, theme, orientation, sess.id);
             const hit = jobMap.get(`${s.route}|${vk}`);
-            if (hit) variants[vk] = { target, theme, orientation, sessionId: sess.id, ...hit };
+            if (hit) {
+              variants[vk] = {
+                target,
+                theme,
+                orientation,
+                sessionId: sess.id,
+                ...hit,
+                framePath: join(paths.objectsDir, hit.frameFile),
+                nodesPath: hit.nodesFile ? join(paths.objectsDir, hit.nodesFile) : null,
+              };
+            }
           }
         }
       }
@@ -1074,6 +1094,7 @@ export function buildLiveSnapshot(paths, extra = {}) {
     appFingerprint: basePlan.appFingerprint,
     branch: paths.branch,
     headSha: paths.headSha,
+    objectsDir: paths.objectsDir,
     themeCss: basePlan.themeCss,
     targets: basePlan.targets.map((id) => ({
       id,
@@ -1095,12 +1116,19 @@ export async function runCanvasSync(paths, opts = {}) {
   const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
   const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
   const sourceKey = resolveSourceKey(opts, devEnv);
-  const sandboxManager = opts.sandboxManager ?? null;
+  const extraRoutes = [
+    ...new Set([
+      ...(Array.isArray(opts.extraRoutes) ? opts.extraRoutes : []),
+      ...(Array.isArray(opts.routes) ? opts.routes : []),
+    ]),
+  ];
+  let sandboxManager = opts.sandboxManager ?? null;
+  let ephemeralSandbox = false;
   const localSandbox = sandboxManager ? sandboxManager.isLocalSandbox() : isSandboxEnvironment();
-  const remoteConnected = Boolean(
+  let remoteConnected = Boolean(
     sandboxManager && !localSandbox && sandboxManager.getStatus().connected,
   );
-  const mobileUnlocked = localSandbox || remoteConnected;
+  let mobileUnlocked = localSandbox || remoteConnected;
   const sessionId =
     opts.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
   const sessionSnap = readSessionSnapshot(paths, sessionId);
@@ -1110,13 +1138,14 @@ export async function runCanvasSync(paths, opts = {}) {
     warnings.push(
       "Signed-in session is not saved yet. Click Sign in from the toolbar to capture authenticated screens.",
     );
-    return buildLiveSnapshot(paths, { sourceKey, mobileUnlocked, warnings });
+    return buildLiveSnapshot(paths, { sourceKey, mobileUnlocked, warnings, extraRoutes });
   }
 
   const plan = buildSyncPlan(paths.worktreeRoot, {
     invocationDir: paths.invocationDir,
     targets: opts.targets ?? null,
     routes: opts.routes ?? null,
+    extraRoutes,
     themes: opts.themes ?? null,
     orientations: opts.orientations ?? null,
     sourceKey,
@@ -1124,107 +1153,644 @@ export async function runCanvasSync(paths, opts = {}) {
     sessionFingerprint: sessionSnap.fingerprint,
   });
 
-  const pending = plan.jobs.filter((job) => {
-    if (job.engine === "peach" && !mobileUnlocked) return false;
-    return opts.fresh || !lookupCacheEntry(paths, job.inputHash);
-  });
-
-  if (pending.length > 0 && !opts.signal?.aborted) {
-    const webJobs = pending.filter((j) => j.engine === "web");
-    const nativeJobs = pending.filter((j) => j.engine === "peach");
-    const meta = localSandbox && nativeJobs.length ? readPeachBridgeMeta() : null;
-    const localPeachReady = meta ? await isPeachBridgeAlive(meta) : false;
-    const peachBin = localPeachReady
-      ? resolveExecutable("peach", [plan.appDir, paths.worktreeRoot])
-      : null;
-    const needBrowser = webJobs.length > 0 || (localPeachReady && nativeJobs.length > 0);
-
-    let dev = null;
-    let browser = null;
-    let warmRelease = null;
-    try {
-      if (opts.warmRuntime) {
-        ({
-          dev,
-          browser,
-          release: warmRelease,
-        } = await opts.warmRuntime.acquire(plan.appDir, paths.worktreeRoot, {
-          devPort: opts.devPort,
-          devUrl: opts.devUrl,
-          needBrowser,
-          spki: meta?.spki ?? null,
-          signal: opts.signal,
-        }));
-      } else {
-        dev = await resolveOrStartDevServer(plan.appDir, paths.worktreeRoot, opts);
-        if (needBrowser)
-          browser = await launchChromium(
-            [plan.appDir, paths.worktreeRoot, process.cwd()],
-            meta?.spki ?? null,
-          );
+  let wantRemoteMobileAttach = false;
+  const hasNativePlanJobs = plan.jobs.some((j) => j.engine === "peach");
+  if (
+    !localSandbox &&
+    !remoteConnected &&
+    hasNativePlanJobs &&
+    (opts.attachSandbox || opts.connectSandbox)
+  ) {
+    const probe = sandboxManager ?? createSandboxManager({ localSandbox: false });
+    if (opts.connectSandbox) {
+      if (!sandboxManager) {
+        sandboxManager = probe;
+        ephemeralSandbox = true;
       }
-
-      const webGroups = new Map();
-      for (const j of webJobs) {
-        const k = `${j.target}|${j.theme}|${j.orientation}`;
-        if (!webGroups.has(k)) webGroups.set(k, []);
-        webGroups.get(k).push(j);
-      }
-      const workers = computeWorkerCount(opts.workers ?? null);
-      await Promise.all([
-        (async () => {
-          for (const group of webGroups.values()) {
-            if (opts.signal?.aborted) break;
-            await captureWebGroup(browser, dev.url, group, paths, workers, warnings, opts.signal);
-          }
-        })(),
-        (async () => {
-          if (!nativeJobs.length) return;
-          if (remoteConnected) {
-            await captureRemoteSandboxBatch(
-              sandboxManager,
-              nativeJobs,
-              paths,
-              plan.appName,
-              warnings,
-              opts.signal,
-            );
-          } else if (localPeachReady && peachBin) {
-            const groups = new Map();
-            for (const j of nativeJobs) {
-              const k = `${j.target}|${j.orientation}`;
-              if (!groups.has(k)) groups.set(k, []);
-              groups.get(k).push(j);
-            }
-            for (const group of groups.values()) {
-              if (opts.signal?.aborted) break;
-              await captureLocalPeachBatch(
-                browser,
-                peachBin,
-                meta,
-                dev,
-                group,
-                paths,
-                warnings,
-                opts.signal,
-              );
-            }
-          }
-        })(),
-      ]);
-    } finally {
-      warmRelease?.();
-      if (!opts.warmRuntime) {
-        await browser?.close().catch(() => {});
-        dev?.stop();
+      wantRemoteMobileAttach = true;
+    } else {
+      const st = await probe.checkRunning({ localDevPort: null }).catch(() => null);
+      if (st?.sandboxRunning) {
+        if (!sandboxManager) {
+          sandboxManager = probe;
+          ephemeralSandbox = true;
+        }
+        wantRemoteMobileAttach = true;
       }
     }
   }
 
-  return buildLiveSnapshot(paths, {
-    syncedAt: new Date().toISOString(),
-    sourceKey,
-    mobileUnlocked,
-    warnings: [...new Set(warnings)],
+  const pending = plan.jobs.filter((job) => {
+    if (job.engine === "peach" && !mobileUnlocked && !wantRemoteMobileAttach) return false;
+    return opts.fresh || !lookupCacheEntry(paths, job.inputHash);
   });
+
+  try {
+    if (pending.length > 0 && !opts.signal?.aborted) {
+      const webJobs = pending.filter((j) => j.engine === "web");
+      const nativeJobs = pending.filter((j) => j.engine === "peach");
+      const meta = localSandbox && nativeJobs.length ? readPeachBridgeMeta() : null;
+      const localPeachReady = meta ? await isPeachBridgeAlive(meta) : false;
+      const peachBin = localPeachReady
+        ? resolveExecutable("peach", [plan.appDir, paths.worktreeRoot])
+        : null;
+      const needBrowser = webJobs.length > 0 || (localPeachReady && nativeJobs.length > 0);
+
+      let dev = null;
+      let browser = null;
+      let warmRelease = null;
+      try {
+        if (opts.warmRuntime) {
+          ({
+            dev,
+            browser,
+            release: warmRelease,
+          } = await opts.warmRuntime.acquire(plan.appDir, paths.worktreeRoot, {
+            devPort: opts.devPort,
+            devUrl: opts.devUrl,
+            needBrowser,
+            spki: meta?.spki ?? null,
+            signal: opts.signal,
+          }));
+        } else {
+          dev = await resolveOrStartDevServer(plan.appDir, paths.worktreeRoot, opts);
+          if (needBrowser)
+            browser = await launchChromium(
+              [plan.appDir, paths.worktreeRoot, process.cwd()],
+              meta?.spki ?? null,
+            );
+        }
+
+        const webGroups = new Map();
+        for (const j of webJobs) {
+          const k = `${j.target}|${j.theme}|${j.orientation}`;
+          if (!webGroups.has(k)) webGroups.set(k, []);
+          webGroups.get(k).push(j);
+        }
+        const workers = computeWorkerCount(opts.workers ?? null);
+        await Promise.all([
+          (async () => {
+            for (const group of webGroups.values()) {
+              if (opts.signal?.aborted) break;
+              await captureWebGroup(browser, dev.url, group, paths, workers, warnings, opts.signal);
+            }
+          })(),
+          (async () => {
+            if (!nativeJobs.length) return;
+            const runNative = async () => {
+              if (opts.signal?.aborted) return;
+              if (wantRemoteMobileAttach && sandboxManager && dev?.port) {
+                if (sandboxManager.getStatus().connected) {
+                  remoteConnected = true;
+                  mobileUnlocked = true;
+                } else {
+                  try {
+                    const st = opts.connectSandbox
+                      ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
+                      : await sandboxManager.checkRunning({ localDevPort: dev.port });
+                    remoteConnected = Boolean(st?.connected);
+                    mobileUnlocked = localSandbox || remoteConnected;
+                  } catch (err) {
+                    warnings.push(
+                      `Mobile sandbox attach failed: ${err instanceof Error ? err.message : String(err)}`,
+                    );
+                  }
+                }
+              }
+              if (opts.signal?.aborted) return;
+              if (remoteConnected) {
+                await captureRemoteSandboxBatch(
+                  sandboxManager,
+                  nativeJobs,
+                  paths,
+                  plan.appName,
+                  warnings,
+                  opts.signal,
+                );
+              } else if (localPeachReady && peachBin) {
+                const groups = new Map();
+                for (const j of nativeJobs) {
+                  const k = `${j.target}|${j.orientation}`;
+                  if (!groups.has(k)) groups.set(k, []);
+                  groups.get(k).push(j);
+                }
+                for (const group of groups.values()) {
+                  if (opts.signal?.aborted) break;
+                  await captureLocalPeachBatch(
+                    browser,
+                    peachBin,
+                    meta,
+                    dev,
+                    group,
+                    paths,
+                    warnings,
+                    opts.signal,
+                  );
+                }
+              }
+            };
+            if (typeof opts.withMobileLock === "function") {
+              await opts.withMobileLock(runNative);
+            } else {
+              await runNative();
+            }
+          })(),
+        ]);
+      } finally {
+        warmRelease?.();
+        if (!opts.warmRuntime) {
+          await browser?.close().catch(() => {});
+          dev?.stop();
+        }
+      }
+    }
+
+    return buildLiveSnapshot(paths, {
+      syncedAt: new Date().toISOString(),
+      sourceKey,
+      mobileUnlocked,
+      extraRoutes,
+      warnings: [...new Set(warnings)],
+    });
+  } finally {
+    if (ephemeralSandbox) sandboxManager?.disconnect();
+  }
+}
+
+const MAX_INTERACT_STEPS = 30;
+const WEB_INTERACT_ACTIONS = new Set([
+  "goto",
+  "click",
+  "fill",
+  "press",
+  "hover",
+  "scroll",
+  "wait",
+  "assert",
+]);
+
+export function validateWebInteractSteps(steps) {
+  if (!Array.isArray(steps)) throw new Error("`steps` must be an array.");
+  if (steps.length > MAX_INTERACT_STEPS) {
+    throw new Error(`Too many interaction steps (max ${MAX_INTERACT_STEPS}).`);
+  }
+  return steps.map((step, i) => {
+    if (!step || typeof step !== "object") {
+      throw new Error(`Step ${i} must be an object.`);
+    }
+    const action = String(step.action || "").trim();
+    if (!WEB_INTERACT_ACTIONS.has(action)) {
+      throw new Error(
+        `Unsupported web interaction action "${action}" at step ${i}. Allowed: ${[...WEB_INTERACT_ACTIONS].join(", ")}.`,
+      );
+    }
+    if (action === "goto") {
+      return { ...step, action, route: normalizeRoutePath(step.route) };
+    }
+    if (action === "wait" && step.ms !== undefined) {
+      const ms = Number(step.ms);
+      if (!Number.isFinite(ms) || ms < 0 || ms > 10_000) {
+        throw new Error(`Step ${i} wait.ms must be between 0 and 10000.`);
+      }
+    }
+    return { ...step, action };
+  });
+}
+
+function resolveWebLocator(page, step) {
+  let loc = null;
+  if (typeof step.selector === "string" && step.selector.trim()) {
+    loc = page.locator(step.selector);
+  } else if (typeof step.role === "string" && step.role.trim()) {
+    loc = page.getByRole(step.role, step.name ? { name: String(step.name) } : undefined);
+  } else if (typeof step.label === "string" && step.label.trim()) {
+    loc = page.getByLabel(step.label);
+  } else if (typeof step.placeholder === "string" && step.placeholder.trim()) {
+    loc = page.getByPlaceholder(step.placeholder);
+  } else if (typeof step.text === "string" && step.text.trim()) {
+    loc = page.getByText(step.text);
+  }
+  if (!loc) {
+    throw new Error(`Step "${step.action}" requires selector, role, label, placeholder, or text.`);
+  }
+  return step.first === false ? loc : loc.first();
+}
+
+async function runLocalCanvasServiceInteract({ port, slotId, theme, posture, appName, steps }) {
+  const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
+  const postLocal = async (path, body, timeoutMs = 45_000, { allowSoftFailure = false } = {}) => {
+    const res = await fetch(`http://127.0.0.1:7670${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || (!allowSoftFailure && data?.ok === false)) {
+      throw new Error(
+        data?.error || data?.output || `Local Canvas service ${path} failed (HTTP ${res.status}).`,
+      );
+    }
+    return data;
+  };
+  await postLocal("/api/load", { target: String(port), slots: [slotId], appName }, 60_000);
+  if (posture) {
+    await postLocal("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
+  }
+  if (theme) {
+    await postLocal("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
+  }
+  const stepResults = [];
+  for (const { step, cmd } of mapped) {
+    if (!Array.isArray(cmd) && typeof cmd?.waitMs === "number") {
+      await new Promise((r) => setTimeout(r, cmd.waitMs));
+      stepResults.push({ action: step.action, ok: true });
+      continue;
+    }
+    const res = await postLocal("/api/sim", { id: slotId, args: cmd }, 25_000, {
+      allowSoftFailure: true,
+    });
+    const ok = res?.ok !== false;
+    const output =
+      typeof res?.output === "string"
+        ? res.output
+        : typeof res?.error === "string"
+          ? res.error
+          : "";
+    stepResults.push({ action: step.action, ok, output });
+    if (!ok) break;
+  }
+  const errRes = await postLocal("/api/sim", { id: slotId, args: ["get", "errors", "5"] }, 15_000, {
+    allowSoftFailure: true,
+  }).catch(() => null);
+  const cap = await postLocal(
+    "/api/capture",
+    { slots: [slotId], fresh: true, includeData: true },
+    45_000,
+  );
+  const list = Array.isArray(cap?.files) ? cap.files : Array.isArray(cap?.frames) ? cap.frames : [];
+  const hit = list.find((f) => f?.id === slotId || f?.slot === slotId) || list[0];
+  const b64 = hit?.dataBase64 || hit?.base64;
+  if (!b64) throw new Error(`Local Canvas service did not return a frame for ${slotId}.`);
+  return {
+    png: Buffer.from(b64, "base64"),
+    stepResults,
+    errors: typeof errRes?.output === "string" ? errRes.output.trim() : "",
+  };
+}
+
+/**
+ * Controls and tests a changed screen on Disposabl Canvas (Web or connected Mobile simulator),
+ * captures a fresh post-interaction screenshot + DOM/source nodes, and reports runtime errors.
+ */
+export async function runCanvasInteract(paths, opts = {}) {
+  ensureCanvasDirs(paths);
+  const target = String(opts.target || "web-desktop");
+  const spec = TARGET_SPECS[target];
+  if (!spec) {
+    throw new Error(
+      `Unknown target "${target}". Valid targets: ${Object.keys(TARGET_SPECS).join(", ")}.`,
+    );
+  }
+  const theme =
+    opts.theme === "light" ? "light" : opts.theme === "dark" || !opts.theme ? "dark" : null;
+  if (!theme) throw new Error(`Invalid theme "${opts.theme}". Expected "light" or "dark".`);
+  const orientation = opts.orientation ? String(opts.orientation) : spec.orientations[0];
+  if (!spec.orientations.includes(orientation)) {
+    throw new Error(
+      `Invalid orientation "${orientation}" for ${target}. Valid: ${spec.orientations.join(", ")}.`,
+    );
+  }
+  const sessionId =
+    opts.sessionId === SIGNED_IN_SESSION_ID
+      ? SIGNED_IN_SESSION_ID
+      : !opts.sessionId || opts.sessionId === DEFAULT_SESSION_ID
+        ? DEFAULT_SESSION_ID
+        : null;
+  if (!sessionId) {
+    throw new Error(`Invalid session "${opts.sessionId}". Expected "signed-out" or "signed-in".`);
+  }
+  const route = normalizeRoutePath(opts.route || "/");
+  if (opts.steps !== undefined && !Array.isArray(opts.steps)) {
+    throw new Error("`steps` must be an array of step objects.");
+  }
+  const steps = opts.steps ?? [];
+
+  const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
+  const plan = buildSyncPlan(paths.worktreeRoot, {
+    invocationDir: paths.invocationDir,
+    targets: [target],
+    themes: [theme],
+    orientations: [orientation],
+  });
+
+  if (spec.engine === "peach") {
+    if (route !== "/") {
+      throw new Error(
+        `Unsupported route "${route}" for native mobile target "${target}". Native mobile apps navigate via UI steps (e.g. {"action":"tap-text","text":"..."}); omit --route (or pass "/") and drive navigation in steps.`,
+      );
+    }
+    if (target !== "ios-duo" && orientation !== "portrait") {
+      throw new Error(
+        `Unsupported orientation "${orientation}" for mobile simulator target "${target}". Simulator slots run in "portrait" (use target "ios-duo" with posture "closed"|"open"|"laptop" for foldable layouts).`,
+      );
+    }
+    if (steps.length > MAX_INTERACT_STEPS) {
+      throw new Error(`Too many interaction steps (max ${MAX_INTERACT_STEPS}).`);
+    }
+    // Validate all mobile steps before acquiring runtime or touching simulator
+    for (const s of steps) mapMobileSimStep(s);
+    const slotId =
+      target === "ios-duo" && orientation === "closed" ? "ios-duo-closed" : spec.slotId;
+    const posture = target === "ios-duo" ? orientation : null;
+    let sandboxManager = opts.sandboxManager ?? null;
+    let ephemeralSandbox = false;
+    const localSandbox = sandboxManager ? sandboxManager.isLocalSandbox() : isSandboxEnvironment();
+
+    const executeMobile = async () => {
+      let dev = null;
+      let warmRelease = null;
+      try {
+        if (opts.warmRuntime) {
+          ({ dev, release: warmRelease } = await opts.warmRuntime.acquire(
+            appDir,
+            paths.worktreeRoot,
+            {
+              devPort: opts.devPort,
+              devUrl: opts.devUrl,
+              needBrowser: false,
+              signal: opts.signal,
+            },
+          ));
+        } else {
+          dev = await resolveOrStartDevServer(appDir, paths.worktreeRoot, opts);
+        }
+
+        if (!localSandbox && (!sandboxManager || !sandboxManager.getStatus().connected)) {
+          if (!sandboxManager) {
+            sandboxManager = createSandboxManager({ localSandbox: false });
+            ephemeralSandbox = true;
+          }
+          const st = opts.connectSandbox
+            ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
+            : await sandboxManager.checkRunning({ localDevPort: dev.port });
+          if (!st?.connected) {
+            throw new Error(
+              "Mobile sandbox is not connected. Start it with `disposabl canvas start` or pass `--connect`.",
+            );
+          }
+        }
+
+        let out;
+        if (localSandbox) {
+          const alive = await fetch("http://127.0.0.1:7670/health", {
+            signal: AbortSignal.timeout(1500),
+          })
+            .then((r) => r.ok)
+            .catch(() => false);
+          if (!alive) {
+            throw new Error(
+              "Local Disposabl Canvas simulator service (:7670) is not running. Start it or use `disposabl-canvas` directly.",
+            );
+          }
+          out = await runLocalCanvasServiceInteract({
+            port: dev.port,
+            slotId,
+            theme,
+            posture,
+            appName: plan.appName,
+            steps,
+          });
+        } else {
+          out = await sandboxManager.interactRemote({
+            slotId,
+            theme,
+            posture,
+            appName: plan.appName,
+            steps,
+          });
+        }
+
+        const frameBlob = writeObjectBlob(paths, out.png, "png");
+        const allStepsOk = out.stepResults.every((r) => r.ok !== false);
+        return {
+          ok: allStepsOk,
+          target,
+          slotId,
+          theme,
+          orientation,
+          frameFile: frameBlob.fileName,
+          framePath: join(paths.objectsDir, frameBlob.fileName),
+          stepResults: out.stepResults,
+          errors: out.errors,
+        };
+      } finally {
+        warmRelease?.();
+        if (!opts.warmRuntime) dev?.stop();
+        if (ephemeralSandbox) sandboxManager?.disconnect();
+      }
+    };
+
+    return typeof opts.withMobileLock === "function"
+      ? opts.withMobileLock(executeMobile)
+      : executeMobile();
+  }
+
+  const validatedSteps = validateWebInteractSteps(steps);
+  const vp = spec.viewports[orientation] || Object.values(spec.viewports)[0];
+  const dpr = vp.dpr ?? 1;
+  const maxCssH = Math.floor(14_000 / Math.max(1, dpr));
+  let dev = null;
+  let browser = null;
+  let warmRelease = null;
+  let ctx = null;
+
+  try {
+    if (opts.warmRuntime) {
+      ({
+        dev,
+        browser,
+        release: warmRelease,
+      } = await opts.warmRuntime.acquire(appDir, paths.worktreeRoot, {
+        devPort: opts.devPort,
+        devUrl: opts.devUrl,
+        needBrowser: true,
+        signal: opts.signal,
+      }));
+    } else {
+      dev = await resolveOrStartDevServer(appDir, paths.worktreeRoot, opts);
+      browser = await launchChromium([appDir, paths.worktreeRoot, process.cwd()]);
+    }
+
+    if (sessionId !== DEFAULT_SESSION_ID && !isLoopbackHttpUrl(dev.url)) {
+      throw new Error("Refusing to send local signed-in session to non-loopback dev URL.");
+    }
+    const sessionSnap = readSessionSnapshot(paths, sessionId);
+    if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession) {
+      throw new Error("Signed-in session is not saved yet. Sign in from Canvas first.");
+    }
+    const storageState = remapLoopbackStorageState(sessionSnap.storageState, dev.url);
+
+    ctx = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      deviceScaleFactor: dpr,
+      colorScheme: theme,
+      isMobile: target === "web-mobile",
+      hasTouch: target === "web-mobile",
+      ...(storageState ? { storageState } : {}),
+    });
+    const page = await ctx.newPage();
+    const consoleErrors = [];
+    const pageErrors = [];
+    const failedRequests = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text().slice(0, 500));
+    });
+    page.on("pageerror", (err) => {
+      pageErrors.push(String(err?.message || err).slice(0, 500));
+    });
+    page.on("response", (res) => {
+      if (res.status() >= 400) {
+        failedRequests.push({ status: res.status(), url: res.url().slice(0, 300) });
+      }
+    });
+
+    const baseUrl = dev.url.replace(/\/+$/, "");
+    let navRes = await page
+      .goto(`${baseUrl}${route}`, { waitUntil: "networkidle", timeout: 18_000 })
+      .catch(() => null);
+    if (!navRes) {
+      navRes = await page
+        .goto(`${baseUrl}${route}`, { waitUntil: "domcontentloaded", timeout: 15_000 })
+        .catch(() => null);
+    }
+    if (!navRes || navRes.status() >= 400) {
+      throw new Error(`Failed loading ${route}: HTTP ${navRes ? navRes.status() : "unreachable"}.`);
+    }
+    await page.evaluate(() => document.fonts?.ready).catch(() => {});
+
+    const stepResults = [];
+    let failedStep = false;
+    for (let i = 0; i < validatedSteps.length; i++) {
+      const step = validatedSteps[i];
+      const timeout = Math.max(500, Math.min(15_000, Number(step.timeoutMs ?? 6000) || 6000));
+      try {
+        if (step.action === "goto") {
+          const r = await page.goto(`${baseUrl}${step.route}`, {
+            waitUntil: "domcontentloaded",
+            timeout: 15_000,
+          });
+          if (!r || r.status() >= 400) {
+            throw new Error(`HTTP ${r ? r.status() : "unreachable"} on ${step.route}`);
+          }
+        } else if (step.action === "click") {
+          await resolveWebLocator(page, step).click({ timeout });
+        } else if (step.action === "fill") {
+          await resolveWebLocator(page, step).fill(String(step.value ?? ""), { timeout });
+        } else if (step.action === "press") {
+          if (step.selector || step.role || step.label || step.placeholder || step.text) {
+            await resolveWebLocator(page, step).press(String(step.key || "Enter"), { timeout });
+          } else {
+            await page.keyboard.press(String(step.key || "Enter"));
+          }
+        } else if (step.action === "hover") {
+          await resolveWebLocator(page, step).hover({ timeout });
+        } else if (step.action === "scroll") {
+          const sx = Number.isFinite(Number(step.x)) ? Number(step.x) : 0;
+          const sy = Number.isFinite(Number(step.y)) ? Number(step.y) : 400;
+          await page.evaluate(([x, y]) => window.scrollBy(x, y), [sx, sy]);
+        } else if (step.action === "wait") {
+          if (step.ms !== undefined) {
+            await page.waitForTimeout(Number(step.ms));
+          } else {
+            await resolveWebLocator(page, step).waitFor({ state: "visible", timeout });
+          }
+        } else if (step.action === "assert") {
+          const wantVisible = step.visible !== false;
+          await resolveWebLocator(page, step).waitFor({
+            state: wantVisible ? "visible" : "hidden",
+            timeout,
+          });
+        }
+        stepResults.push({ index: i, action: step.action, ok: true });
+      } catch (err) {
+        failedStep = true;
+        stepResults.push({
+          index: i,
+          action: step.action,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        break;
+      }
+    }
+
+    await page.waitForTimeout(160);
+    const meta = await page
+      .evaluate(EXTRACT_NODES_SCRIPT)
+      .catch(() => ({ docHeight: vp.height, nodes: [] }));
+    const overflowX = await page
+      .evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+      .catch(() => false);
+    const title = await page.title().catch(() => "");
+    const finalUrl = page.url();
+    const tooTall = (meta.docHeight || 0) > maxCssH;
+    const png = tooTall
+      ? await page.screenshot({
+          type: "png",
+          clip: { x: 0, y: 0, width: vp.width, height: maxCssH },
+          animations: "disabled",
+        })
+      : await page
+          .screenshot({ type: "png", fullPage: true, animations: "disabled" })
+          .catch(() => page.screenshot({ type: "png", fullPage: false, animations: "disabled" }));
+
+    const actual = readPngCssDimensions(
+      png,
+      dpr,
+      vp.width,
+      Math.min(meta.docHeight || vp.height, maxCssH),
+    );
+    const enrichedNodes = (meta.nodes || []).map((n) => ({
+      ...n,
+      xPct: actual.width > 0 ? +((n.rect.x + n.rect.w / 2) / actual.width).toFixed(4) : 0.5,
+      yPct: actual.height > 0 ? +((n.rect.y + n.rect.h / 2) / actual.height).toFixed(4) : 0.5,
+    }));
+    const frameBlob = writeObjectBlob(paths, png, "png");
+    const nodesBlob = writeObjectBlob(
+      paths,
+      Buffer.from(JSON.stringify(enrichedNodes), "utf8"),
+      "json",
+    );
+
+    return {
+      ok: !failedStep && pageErrors.length === 0,
+      route,
+      finalUrl,
+      title,
+      target,
+      theme,
+      orientation,
+      sessionId,
+      viewport: { width: vp.width, height: vp.height },
+      contentSize: { width: actual.width, height: actual.height },
+      overflowX,
+      frameFile: frameBlob.fileName,
+      framePath: join(paths.objectsDir, frameBlob.fileName),
+      nodesFile: nodesBlob.fileName,
+      nodesPath: join(paths.objectsDir, nodesBlob.fileName),
+      nodeCount: enrichedNodes.length,
+      consoleErrors,
+      pageErrors,
+      failedRequests,
+      stepResults,
+    };
+  } finally {
+    await ctx?.close().catch(() => {});
+    warmRelease?.();
+    if (!opts.warmRuntime) {
+      await browser?.close().catch(() => {});
+      dev?.stop();
+    }
+  }
 }

@@ -15,8 +15,8 @@ Start with [what-to-use-when.md](./what-to-use-when.md) to pick the exact guide 
 - [notifications.md](./notifications.md) — Direct APNs, FCM, and Web Push notifications with scheduled delivery.
 - [starter-services.md](./starter-services.md) — Deployment URLs, DB-first feedback relay, filing bugs/RFCs, and GDPR account deletion.
 - [payments.md](./payments.md) — Zero-table Apple IAP, Google Play Billing, Autumn Stripe Web/CLI checkout, and paywall craft.
-- [verify-and-ship.md](./verify-and-ship.md) — Affected-surface verification matrix, `one check`/`one verify --fps`, local zero-key `e2e`, Disposabl Canvas, Proof v2, and clean `CHANGELOG.md`.
-- [workflow.md](./workflow.md) — Isolated `disposabl/<slug>` worktrees, patched-kit testing, preview verification, parallel CI + fresh-subagent review, and auto-merge cleanup.
+- [verify-and-ship.md](./verify-and-ship.md) — Affected-surface verification matrix, `one check`/`one verify --fps`, local `e2e`, worktree Disposabl Canvas (screen control, `interact`, comments & mobile simulators), Proof v2, and clean `CHANGELOG.md`.
+- [workflow.md](./workflow.md) — Isolated `disposabl/<slug>` worktrees, Disposabl Canvas subagent verification & comment-resolution loop, parallel CI + fresh-subagent PR review, and auto-merge cleanup.
 - [code-review.md](./code-review.md) — Fresh-subagent code, visual proof, and completeness review guide.
 - [publishing.md](./publishing.md) — npm Trusted Publishing (OIDC) for CLI & SDK packages and planned app store flows.
 

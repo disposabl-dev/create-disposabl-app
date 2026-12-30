@@ -1,6 +1,14 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import { DEFAULT_SESSION_ID, makeVariantKey, sha256String } from "./store.mjs";
+import {
+  DEFAULT_SESSION_ID,
+  makeVariantKey,
+  normalizeRoutePath,
+  routeToScreenId,
+  sha256String,
+} from "./store.mjs";
+
+export { normalizeRoutePath, routeToScreenId };
 
 export const TARGET_SPECS = {
   "web-desktop": {
@@ -29,10 +37,9 @@ export const TARGET_SPECS = {
     engine: "peach",
     device: "iphone-17-pro",
     slotId: "ios-17-pro",
-    orientations: ["portrait", "landscape"],
+    orientations: ["portrait"],
     viewports: {
       portrait: { width: 393, height: 852, dpr: 2 },
-      landscape: { width: 852, height: 393, dpr: 2 },
     },
   },
   "ios-duo": {
@@ -56,10 +63,9 @@ export const TARGET_SPECS = {
     engine: "peach",
     device: "pixel-10",
     slotId: "and-pixel-10",
-    orientations: ["portrait", "landscape"],
+    orientations: ["portrait"],
     viewports: {
       portrait: { width: 412, height: 915, dpr: 2 },
-      landscape: { width: 915, height: 412, dpr: 2 },
     },
   },
 };
@@ -106,18 +112,19 @@ export function resolveEnabledTargets(config) {
   return targets;
 }
 
-export function routeToScreenId(route) {
-  const clean = String(route || "/").replace(/^\/+|\/+$/g, "");
-  return clean ? clean.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase() : "home";
-}
-
 function humanizeRoute(route) {
-  if (route === "/") return "Home";
-  return route
-    .replace(/^\/+/, "")
-    .split("/")
-    .map((seg) => seg.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()))
-    .join(" / ");
+  const qIdx = route.indexOf("?");
+  const pathOnly = qIdx >= 0 ? route.slice(0, qIdx) : route;
+  const query = qIdx >= 0 ? route.slice(qIdx) : "";
+  const base =
+    pathOnly === "/"
+      ? "Home"
+      : pathOnly
+          .replace(/^\/+/, "")
+          .split("/")
+          .map((seg) => seg.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()))
+          .join(" / ");
+  return query ? `${base} (${query})` : base;
 }
 
 function scanRouteDir(rootDir, prefix = "", out = []) {
@@ -356,10 +363,50 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
       : enabledTargets;
   const themes = Array.isArray(opts.themes) && opts.themes.length ? opts.themes : ["light", "dark"];
   const allScreens = discoverScreens(worktreeRoot, appDir, config);
-  const screens =
-    Array.isArray(opts.routes) && opts.routes.length
-      ? allScreens.filter((s) => opts.routes.includes(s.route))
-      : allScreens;
+  const byRoute = new Map(allScreens.map((s) => [s.route, s]));
+  if (Array.isArray(opts.extraRoutes)) {
+    for (const raw of opts.extraRoutes) {
+      if (typeof raw !== "string") continue;
+      let clean;
+      try {
+        clean = normalizeRoutePath(raw);
+      } catch {
+        continue;
+      }
+      if (!byRoute.has(clean)) {
+        const pathOnly = clean.split("?")[0];
+        byRoute.set(clean, {
+          id: routeToScreenId(clean),
+          label: humanizeRoute(clean),
+          route: clean,
+          sourceFile: byRoute.get(pathOnly)?.sourceFile ?? null,
+        });
+      }
+    }
+  }
+  const mergedScreens = [...byRoute.values()].sort((a, b) =>
+    a.route === "/" ? -1 : b.route === "/" ? 1 : a.route.localeCompare(b.route),
+  );
+  let screens = mergedScreens;
+  if (Array.isArray(opts.routes) && opts.routes.length) {
+    const requested = [];
+    const seen = new Set();
+    for (const raw of opts.routes) {
+      const clean = normalizeRoutePath(raw);
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+      const pathOnly = clean.split("?")[0];
+      requested.push(
+        byRoute.get(clean) ?? {
+          id: routeToScreenId(clean),
+          label: humanizeRoute(clean),
+          route: clean,
+          sourceFile: byRoute.get(pathOnly)?.sourceFile ?? null,
+        },
+      );
+    }
+    screens = requested;
+  }
 
   const appFingerprint = fingerprintTree([
     join(appDir, "routes"),
@@ -387,7 +434,8 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
       Array.isArray(opts.orientations) && opts.orientations.length
         ? spec.orientations.filter((o) => opts.orientations.includes(o))
         : spec.orientations;
-    const screenList = spec.engine === "peach" ? [screens[0]] : screens;
+    const rootScreen = mergedScreens[0] ?? screens[0];
+    const screenList = spec.engine === "peach" ? (rootScreen ? [rootScreen] : []) : screens;
     for (const screen of screenList) {
       for (const theme of themes) {
         for (const orientation of orientations) {

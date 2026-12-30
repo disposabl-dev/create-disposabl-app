@@ -20,6 +20,43 @@ export const SIGNED_IN_SESSION_ID = "signed-in";
 const APP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const FILE_RE = /^[a-f0-9]{16,64}\.(png|json)$/;
 
+export function normalizeRoutePath(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "/";
+  if (!/^\/(?!\/)/.test(trimmed) || /[\x00-\x1f\x7f\\]/.test(trimmed)) {
+    throw new Error(`Invalid route "${trimmed}"; expected a relative path starting with "/".`);
+  }
+  const hashIdx = trimmed.indexOf("#");
+  const withoutHash = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const qIdx = withoutHash.indexOf("?");
+  const pathPart = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const query = qIdx >= 0 ? withoutHash.slice(qIdx) : "";
+  const cleanPath = pathPart.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+  const normalized = `${cleanPath}${query}`;
+  let parsed;
+  try {
+    parsed = new URL(normalized, "http://127.0.0.1");
+  } catch {
+    throw new Error(`Invalid route "${trimmed}".`);
+  }
+  if (parsed.origin !== "http://127.0.0.1") {
+    throw new Error(`Invalid route "${trimmed}"; authority override is not allowed.`);
+  }
+  return normalized;
+}
+
+export function routeToScreenId(route) {
+  const raw = String(route || "/").trim();
+  const hashIdx = raw.indexOf("#");
+  const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const qIdx = withoutHash.indexOf("?");
+  const pathOnly = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const query = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "";
+  const clean = pathOnly.replace(/^\/+|\/+$/g, "");
+  const base = clean ? clean.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase() : "home";
+  return query ? `${base}--${sha256String(query).slice(0, 8)}` : base;
+}
+
 export const isValidAppId = (id) => typeof id === "string" && APP_ID_RE.test(id);
 export const sha256Buffer = (buf) => createHash("sha256").update(buf).digest("hex");
 export const sha256String = (str) => createHash("sha256").update(String(str), "utf8").digest("hex");
@@ -301,11 +338,6 @@ export function clearSignedInSession(paths) {
 
 // ── Per-worktree Comments (full User + Agent CRUD, locked against concurrent CLI/server writes) ──
 
-function routeToId(route) {
-  const clean = String(route || "/").replace(/^\/+|\/+$/g, "");
-  return clean ? clean.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase() : "home";
-}
-
 function withFileLock(lockPath, fn) {
   mkdirSync(resolve(lockPath, ".."), { recursive: true });
   const deadline = Date.now() + 3000;
@@ -358,7 +390,7 @@ export function addComment(paths, input) {
     const list = readComments(paths);
     const comment = {
       id: `c_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`,
-      screenId: String(input.screenId || routeToId(route)).slice(0, 120),
+      screenId: String(input.screenId || routeToScreenId(route)).slice(0, 120),
       route,
       sourceFile: input.sourceFile ? String(input.sourceFile).slice(0, 260) : null,
       sourceLocation: input.sourceLocation ? String(input.sourceLocation).slice(0, 260) : null,
@@ -367,8 +399,12 @@ export function addComment(paths, input) {
       orientation,
       sessionId:
         input.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID,
-      xPct: Number.isFinite(Number(input.xPct)) ? Number(input.xPct) : 0.5,
-      yPct: Number.isFinite(Number(input.yPct)) ? Number(input.yPct) : 0.5,
+      xPct: Number.isFinite(Number(input.xPct))
+        ? Math.max(0, Math.min(1, Number(input.xPct)))
+        : 0.5,
+      yPct: Number.isFinite(Number(input.yPct))
+        ? Math.max(0, Math.min(1, Number(input.yPct)))
+        : 0.5,
       selector: input.selector ? String(input.selector).slice(0, 240) : null,
       label: input.label ? String(input.label).slice(0, 140) : null,
       body: body.slice(0, 4000),

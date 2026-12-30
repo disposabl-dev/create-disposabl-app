@@ -15,8 +15,8 @@ All kit code and docs come from `@disposabl/kit` (`node_modules/@disposabl/kit/`
 | **Sending push notifications or scheduling reminders** | [notifications.md](./notifications.md) |
 | **Setting up payments, IAP, Stripe checkout, or paywalls** | [payments.md](./payments.md) |
 | **Configuring deployment URLs, feedback relay, filing bugs/RFCs, or GDPR deletion** | [starter-services.md](./starter-services.md) |
-| **Verifying changes, running E2E / Disposabl Canvas, Proof v2, or changelog** | [verify-and-ship.md](./verify-and-ship.md) |
-| **Opening a PR in a worktree, waiting on CI, or auto-merging** | [workflow.md](./workflow.md) |
+| **Verifying changes, controlling Disposabl Canvas, commenting, E2E, or changelog** | [verify-and-ship.md](./verify-and-ship.md) |
+| **Working in a worktree, Canvas subagent comment/fix loop, CI, or auto-merging** | [workflow.md](./workflow.md) |
 | **Running an independent fresh-subagent PR review** | [code-review.md](./code-review.md) |
 | **Publishing CLI / SDK packages to npm** | [publishing.md](./publishing.md) |
 
@@ -28,4 +28,4 @@ All kit code and docs come from `@disposabl/kit` (`node_modules/@disposabl/kit/`
 - **UI controls** → compose from `@disposabl/kit/client/ui` (19 core `one/ui` + Tailwind v4 primitives + `cn`) and author bespoke widgets directly with `one/ui` + Tailwind v4 inside `apps/app/components/`.
 - **Headless kit plumbing** → `@disposabl/kit/client/auth`, `@disposabl/kit/client/payments`, `@disposabl/kit/client/feedback`, `@disposabl/kit/client/notifications`, `@disposabl/kit/client/mcp-consent`, `@disposabl/kit/client/mcp`.
 - **Content routes & legal URLs** → Markdown in `docs/`, `blog/`, `CHANGELOG.md`; canonical legal paths from `@disposabl/kit/routes`.
-- **Kit CLI** → `disposabl-kit <command>` (`changelog`, `static-docs`, `seo`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `proof-contract`, `eslint-config`).
+- **Kit CLI** → `disposabl-kit <command>` (`canvas`, `changelog`, `static-docs`, `seo`, `build-mcp-apps`, `platforms`, `diagrams`, `plan-release`, `check-changelog`, `publish-ota`, `store-version`, `macos-build`, `proof-contract`, `eslint-config`).
