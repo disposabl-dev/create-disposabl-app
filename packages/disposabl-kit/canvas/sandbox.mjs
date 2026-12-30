@@ -390,6 +390,8 @@ export function createSandboxManager(callbacks = {}) {
 
   let tunnel = null;
   let connectGen = 0;
+  let balanceGen = 0;
+  let inFlightBalance = null;
   let loginController = null;
   let balanceCache = null;
 
@@ -443,6 +445,7 @@ export function createSandboxManager(callbacks = {}) {
   const checkBalance = async ({ force = false } = {}) => {
     if (localSandbox) return getStatus();
     if (!checkHasSession()) {
+      balanceGen += 1;
       balanceCache = null;
       return getStatus();
     }
@@ -454,54 +457,66 @@ export function createSandboxManager(callbacks = {}) {
     ) {
       return getStatus();
     }
-    try {
-      const res = await apiCall("/api/payments/balance", {}, 20_000);
-      const rawCredits =
-        typeof res?.credits === "number" && Number.isFinite(res.credits)
-          ? res.credits
-          : typeof res?.balance === "number" && Number.isFinite(res.balance)
-            ? res.balance
-            : null;
-      if (rawCredits !== null) {
-        balanceCache = {
-          credits: rawCredits,
-          plan: typeof res?.plan === "string" ? res.plan : null,
-          checkedAt: Date.now(),
-          error: null,
-        };
-        if (rawCredits > 0) {
-          if (state.error && /credit/i.test(state.error)) {
-            state = { ...state, error: null };
-          }
-          if (state.disconnectedReason === "credits") {
-            state = { ...state, disconnectedReason: null };
+    if (!force && inFlightBalance) {
+      return inFlightBalance;
+    }
+    const myBalGen = ++balanceGen;
+    const reqPromise = (async () => {
+      try {
+        const res = await apiCall("/api/payments/balance", {}, 20_000);
+        if (myBalGen !== balanceGen) return getStatus();
+        const rawCredits =
+          typeof res?.credits === "number" && Number.isFinite(res.credits)
+            ? res.credits
+            : typeof res?.balance === "number" && Number.isFinite(res.balance)
+              ? res.balance
+              : null;
+        if (rawCredits !== null) {
+          balanceCache = {
+            credits: rawCredits,
+            plan: typeof res?.plan === "string" ? res.plan : null,
+            checkedAt: Date.now(),
+            error: null,
+          };
+          if (rawCredits > 0) {
+            if (state.error && /credit/i.test(state.error)) {
+              state = { ...state, error: null };
+            }
+            if (state.disconnectedReason === "credits") {
+              state = { ...state, disconnectedReason: null };
+            }
           }
         }
+      } catch (err) {
+        if (myBalGen !== balanceGen) return getStatus();
+        if (err?.code === "OUT_OF_CREDITS") {
+          balanceCache = {
+            credits: 0,
+            plan: balanceCache?.plan ?? null,
+            checkedAt: Date.now(),
+            error: null,
+          };
+        } else {
+          balanceCache = {
+            credits: balanceCache?.credits ?? null,
+            plan: balanceCache?.plan ?? null,
+            checkedAt: Date.now(),
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      } finally {
+        if (inFlightBalance === reqPromise) inFlightBalance = null;
       }
-    } catch (err) {
-      if (err?.code === "OUT_OF_CREDITS") {
-        balanceCache = {
-          credits: 0,
-          plan: balanceCache?.plan ?? null,
-          checkedAt: Date.now(),
-          error: null,
-        };
-      } else {
-        balanceCache = {
-          credits: balanceCache?.credits ?? null,
-          plan: balanceCache?.plan ?? null,
-          checkedAt: Date.now(),
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-    }
-    return getStatus();
+      return getStatus();
+    })();
+    inFlightBalance = reqPromise;
+    return reqPromise;
   };
 
   const getBrowserUrl = () => (state.connected ? state.browserUrl : null);
 
   const markDisconnected = (reason = "stopped", message = null) => {
-    connectGen += 1;
+    const myGen = ++connectGen;
     closeTunnel();
     const wasConnected = state.connected;
     state = {
@@ -524,7 +539,8 @@ export function createSandboxManager(callbacks = {}) {
     if (!localSandbox && reason && reason !== "credits" && checkHasSession()) {
       void checkBalance({ force: true })
         .then((st) => {
-          if (!state.connected && typeof st?.credits === "number" && st.credits <= 0) {
+          if (connectGen !== myGen || state.connected) return;
+          if (typeof st?.credits === "number" && st.credits <= 0) {
             state = {
               ...state,
               disconnectedReason: "credits",
@@ -804,17 +820,67 @@ export function createSandboxManager(callbacks = {}) {
     return png;
   };
 
-  const interactRemote = async ({ slotId, theme, posture, appName, steps = [] }) => {
+  const remoteGet = async (path, timeoutMs = 8_000) => {
+    if (!state.connected || !state.hostOrigin) return null;
+    const headers = {};
+    if (state.authMode === "cubicle_token" && state.token) {
+      headers["X-Cubicle-Preview-Token"] = state.token;
+    } else if (state.cookie) {
+      headers.Cookie = state.cookie;
+    } else if (state.token) {
+      headers.Authorization = `Bearer ${state.token}`;
+    }
+    const url = `${state.hostOrigin}${path}${state.authMode === "boat_cookie" ? state.query : ""}`;
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return null;
+      return await res.json().catch(() => null);
+    } catch {
+      return null;
+    }
+  };
+
+  const interactRemote = async ({
+    slotId,
+    theme,
+    posture,
+    appName,
+    steps = [],
+    preserveSession = false,
+  }) => {
     const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-    await remotePost(
-      "/api/load",
-      { target: String(state.tunnelPort), slots: [slotId], appName },
-      60_000,
-    );
-    if (posture) {
+    let alreadyLoaded = false;
+    let slotPosture = null;
+    if (preserveSession) {
+      const health = await remoteGet("/health", 6_000);
+      const item = Array.isArray(health?.items)
+        ? health.items.find((it) => it?.id === slotId)
+        : null;
+      if (
+        item &&
+        item.status === "ready" &&
+        item.simId &&
+        String(item.appTarget || "") === String(state.tunnelPort)
+      ) {
+        alreadyLoaded = true;
+        slotPosture = item.posture ?? null;
+      }
+    }
+    if (!alreadyLoaded) {
+      await remotePost(
+        "/api/load",
+        { target: String(state.tunnelPort), slots: [slotId], appName },
+        60_000,
+      );
+    }
+    if (posture && (!alreadyLoaded || slotPosture !== posture)) {
       await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
     }
-    if (theme) {
+    if (theme && !alreadyLoaded) {
       await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
     }
     const stepResults = [];

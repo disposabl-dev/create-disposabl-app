@@ -1906,7 +1906,15 @@ function resolveWebLocator(page, step) {
   return step.first === false ? loc : loc.first();
 }
 
-async function runLocalCanvasServiceInteract({ port, slotId, theme, posture, appName, steps }) {
+async function runLocalCanvasServiceInteract({
+  port,
+  slotId,
+  theme,
+  posture,
+  appName,
+  steps,
+  preserveSession = false,
+}) {
   const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
   const postLocal = async (path, body, timeoutMs = 45_000, { allowSoftFailure = false } = {}) => {
     const res = await fetch(`http://127.0.0.1:7670${path}`, {
@@ -1923,11 +1931,32 @@ async function runLocalCanvasServiceInteract({ port, slotId, theme, posture, app
     }
     return data;
   };
-  await postLocal("/api/load", { target: String(port), slots: [slotId], appName }, 60_000);
-  if (posture) {
+  let alreadyLoaded = false;
+  let slotPosture = null;
+  if (preserveSession) {
+    const health = await fetch("http://127.0.0.1:7670/health", {
+      signal: AbortSignal.timeout(4000),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    const item = Array.isArray(health?.items) ? health.items.find((it) => it?.id === slotId) : null;
+    if (
+      item &&
+      item.status === "ready" &&
+      item.simId &&
+      String(item.appTarget || "") === String(port)
+    ) {
+      alreadyLoaded = true;
+      slotPosture = item.posture ?? null;
+    }
+  }
+  if (!alreadyLoaded) {
+    await postLocal("/api/load", { target: String(port), slots: [slotId], appName }, 60_000);
+  }
+  if (posture && (!alreadyLoaded || slotPosture !== posture)) {
     await postLocal("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
   }
-  if (theme) {
+  if (theme && !alreadyLoaded) {
     await postLocal("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
   }
   const stepResults = [];
@@ -2090,6 +2119,7 @@ export async function runCanvasInteract(paths, opts = {}) {
             posture,
             appName: plan.appName,
             steps,
+            preserveSession: Boolean(opts.preserveSession),
           });
         } else {
           out = await sandboxManager.interactRemote({
@@ -2098,6 +2128,7 @@ export async function runCanvasInteract(paths, opts = {}) {
             posture,
             appName: plan.appName,
             steps,
+            preserveSession: Boolean(opts.preserveSession),
           });
         }
 

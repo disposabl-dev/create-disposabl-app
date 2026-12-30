@@ -200,6 +200,7 @@ function resolveAppIconFile(worktreeRoot, appDir, theme) {
       let realCandidate;
       try {
         realCandidate = realpathSync(candidate);
+        if (!statSync(realCandidate).isFile()) continue;
       } catch {
         continue;
       }
@@ -559,10 +560,15 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/state" && method === "GET") {
         const snapshot = currentSnapshot();
+        const sandbox = sandboxManager.getStatus();
+        if (!sandbox.localSandbox && sandbox.signedIn) {
+          // Non-blocking periodic balance refresh (rate-limited by sandboxManager's 15s cache)
+          void sandboxManager.checkBalance().catch(() => {});
+        }
         return sendJson(res, 200, {
           snapshot,
           comments: readComments(paths),
-          sandbox: sandboxManager.getStatus(),
+          sandbox,
           view: viewState,
           viewEvents: viewLog,
           devUrl: getDevUrl(),
@@ -580,6 +586,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           "Content-Type": found.contentType,
           "Content-Length": buf.byteLength,
           "Cache-Control": "private, max-age=300",
+          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
           ...SECURITY_HEADERS,
         });
         return res.end(buf);
@@ -740,6 +747,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             orientation: body.orientation,
             sessionId: body.sessionId,
             steps: body.steps,
+            preserveSession: Boolean(body.preserveSession),
             connectSandbox: Boolean(body.connectSandbox),
             devPort: opts.devPort,
             devUrl: opts.devUrl,
@@ -766,6 +774,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         const wantCheck = url.searchParams.get("check") === "1";
         const preferredTarget = url.searchParams.get("target") || null;
         const preferredOrientation = url.searchParams.get("orientation") || null;
+        const reqTheme = url.searchParams.get("theme");
+        if (reqTheme === "light" || reqTheme === "dark") activeTheme = reqTheme;
         if (wantCheck && !sandboxManager.getStatus().connected) {
           const localDevPort =
             opts.devPort || warmRuntime.getDevPort() || (await ensureDevPort().catch(() => null));
@@ -779,9 +789,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         }
         if (
           wantRefresh ||
-          (!sandboxManager.isLocalSandbox() &&
-            !sandboxManager.getStatus().balanceChecked &&
-            sandboxManager.getStatus().signedIn)
+          (!sandboxManager.isLocalSandbox() && sandboxManager.getStatus().signedIn)
         ) {
           await sandboxManager.checkBalance({ force: wantRefresh });
         }

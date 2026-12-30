@@ -276,16 +276,21 @@ function CanvasApp() {
   const [refreshingBalance, setRefreshingBalance] = useState(false);
   const [appIconFailed, setAppIconFailed] = useState(false);
   const [liveCard, setLiveCard] = useState<{
+    sessionId: number;
     screenId: string;
+    target: string;
+    orientation: string;
     kind: "iframe" | "mobile-remote";
     url: string | null;
     width: number;
     height: number;
     devicePtW?: number;
     devicePtH?: number;
-    frameFile?: string | null;
+    baselineFrameFile?: string | null;
+    overrideFrameFile?: string | null;
     runtimeError?: string | null;
   } | null>(null);
+  const liveSessionSeqRef = useRef(0);
   const [mobileInputText, setMobileInputText] = useState("");
   const [mobileBusy, setMobileBusy] = useState(false);
   const [tapRipple, setTapRipple] = useState<{ x: number; y: number; key: number } | null>(null);
@@ -357,6 +362,8 @@ function CanvasApp() {
   }, []);
 
   const exitLiveCard = useCallback(() => {
+    liveSessionSeqRef.current += 1;
+    mobilePointerRef.current = null;
     setLiveCard((prev) => {
       if (prev)
         void api("/api/live", { method: "POST", body: JSON.stringify({ active: false }) }).catch(
@@ -417,13 +424,18 @@ function CanvasApp() {
                 ? 390
                 : 844;
         if (res.liveKind === "remote-sandbox") {
+          const nextSessionId = ++liveSessionSeqRef.current;
           void api("/api/live", { method: "POST", body: JSON.stringify({ active: true }) }).catch(
             () => {},
           );
           setHoverNode(null);
           setMobileInputText("");
+          mobilePointerRef.current = null;
           setLiveCard({
+            sessionId: nextSessionId,
             screenId: screen.id,
+            target: tgt,
+            orientation: orient,
             kind: "mobile-remote",
             url: null,
             width: frame?.viewportWidth || fallbackW,
@@ -446,7 +458,8 @@ function CanvasApp() {
                   : tgt === "android"
                     ? 808
                     : 874),
-            frameFile: frame?.frameFile ?? null,
+            baselineFrameFile: frame?.frameFile ?? null,
+            overrideFrameFile: null,
             runtimeError: frame?.runtimeError ?? null,
           });
           return true;
@@ -455,13 +468,17 @@ function CanvasApp() {
           showToast("Interactive mode unavailable for this platform.");
           return false;
         }
+        const nextSessionId = ++liveSessionSeqRef.current;
         const liveUrl =
           res.liveKind === "web"
             ? `${res.liveUrl.replace(/\/+$/, "")}${screen.route}`
             : res.liveUrl;
         setHoverNode(null);
         setLiveCard({
+          sessionId: nextSessionId,
           screenId: screen.id,
+          target: tgt,
+          orientation: orient,
           kind: "iframe",
           url: liveUrl,
           width: frame?.viewportWidth || fallbackW,
@@ -623,7 +640,13 @@ function CanvasApp() {
 
   const sendMobileSteps = useCallback(
     async (steps: Record<string, unknown>[]) => {
-      if (mobileBusy) return;
+      if (mobileBusy || !liveCard || liveCard.kind !== "mobile-remote") return;
+      const reqSessionId = liveCard.sessionId;
+      const reqTarget = liveCard.target;
+      const reqOrientation = liveCard.orientation;
+      const curScreen = data?.snapshot.screens.find((s) => s.id === liveCard.screenId);
+      const curVk = variantKey(reqTarget, theme, reqOrientation, "signed-out");
+      const baselineBefore = curScreen?.variants[curVk]?.frameFile ?? null;
       setMobileBusy(true);
       try {
         const res = await api<{
@@ -638,18 +661,24 @@ function CanvasApp() {
         }>("/api/interact", {
           method: "POST",
           body: JSON.stringify({
-            target,
+            target: reqTarget,
             theme,
-            orientation,
+            orientation: reqOrientation,
             sessionId: "signed-out",
+            preserveSession: true,
             steps,
           }),
         });
         setLiveCard((prev) =>
-          prev && prev.kind === "mobile-remote"
+          prev &&
+          prev.kind === "mobile-remote" &&
+          prev.sessionId === reqSessionId &&
+          prev.target === reqTarget &&
+          prev.orientation === reqOrientation
             ? {
                 ...prev,
-                frameFile: res.frameFile ?? prev.frameFile,
+                baselineFrameFile: baselineBefore,
+                overrideFrameFile: res.frameFile ?? prev.overrideFrameFile,
                 width: res.viewportWidth || prev.width,
                 height: res.viewportHeight || prev.height,
                 devicePtW: res.devicePtW || prev.devicePtW,
@@ -665,8 +694,24 @@ function CanvasApp() {
         setMobileBusy(false);
       }
     },
-    [mobileBusy, target, theme, orientation, loadState, showToast],
+    [mobileBusy, liveCard, data, theme, loadState, showToast],
   );
+
+  // Exit live card whenever target, orientation, or theme changes so live coordinates/posture never go stale
+  useEffect(() => {
+    setLiveCard((prev) => {
+      if (!prev) return prev;
+      if (prev.target !== target || prev.orientation !== orientation) {
+        liveSessionSeqRef.current += 1;
+        mobilePointerRef.current = null;
+        void api("/api/live", { method: "POST", body: JSON.stringify({ active: false }) }).catch(
+          () => {},
+        );
+        return null;
+      }
+      return prev;
+    });
+  }, [target, orientation]);
 
   const activeTargetInfo = useMemo(
     () => data?.snapshot.targets.find((t) => t.id === target) ?? data?.snapshot.targets[0] ?? null,
@@ -915,6 +960,7 @@ function CanvasApp() {
             check: "1",
             target: t.id,
             orientation: nextOrient,
+            theme,
           });
           const check = await api<{ sandbox: SandboxState }>(`/api/sandbox/status?${qs}`);
           await loadState();
@@ -934,7 +980,7 @@ function CanvasApp() {
       setTarget(t.id);
       if (!t.orientations.includes(orientation)) setOrientation(t.orientations[0] || "portrait");
     },
-    [orientation, exitLiveCard, loadState, showToast],
+    [orientation, theme, exitLiveCard, loadState, showToast],
   );
 
   const handleConnectSandbox = useCallback(async () => {
@@ -1261,12 +1307,16 @@ function CanvasApp() {
             !sb.localSandbox &&
             (() => {
               const hasCreditCount = sb.signedIn && typeof sb.credits === "number";
-              const creditShort = hasCreditCount
-                ? `${Math.floor(sb.credits as number).toLocaleString()} credits`
-                : null;
+              const rawCredits = hasCreditCount ? (sb.credits as number) : null;
+              const creditShort =
+                rawCredits !== null
+                  ? rawCredits > 0 && rawCredits < 1
+                    ? "< 1 credit"
+                    : `${Math.floor(rawCredits).toLocaleString()} credits`
+                  : null;
               const outOfCredits =
-                sb.disconnectedReason === "credits" ||
-                (hasCreditCount && (sb.credits as number) <= 0);
+                !sb.connected &&
+                (sb.disconnectedReason === "credits" || (rawCredits !== null && rawCredits <= 0));
               return (
                 <button
                   type="button"
@@ -1320,7 +1370,7 @@ function CanvasApp() {
         </div>
 
         {/* Center Island: Platforms, Theme, Orientation, Session */}
-        <div className="pointer-events-auto flex max-w-[calc(100vw-380px)] items-center gap-1.5 overflow-x-auto rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
           <div className="flex items-center gap-0.5">
             {(data?.snapshot.targets ?? []).map((t) => {
               const active = t.id === target;
@@ -1540,10 +1590,21 @@ function CanvasApp() {
             const isExpanded = canExpand && Boolean(expandedScreens[screen.id]);
             const h = isLive && liveCard ? liveCard.height : isExpanded ? fullH : viewportH;
             const hovered = hoverNode?.screenId === screen.id ? hoverNode.node : null;
+            const cacheAdvanced = Boolean(
+              isMobileRemoteLive &&
+              frame?.frameFile &&
+              frame.frameFile !== liveCard?.baselineFrameFile,
+            );
             const activeRuntimeError =
-              (isMobileRemoteLive ? liveCard?.runtimeError : frame?.runtimeError) || null;
+              (isMobileRemoteLive && !cacheAdvanced
+                ? (liveCard?.runtimeError ?? frame?.runtimeError)
+                : frame?.runtimeError) || null;
             const activeFrameFile =
-              (isMobileRemoteLive ? liveCard?.frameFile : frame?.frameFile) || null;
+              (isMobileRemoteLive
+                ? cacheAdvanced
+                  ? frame?.frameFile
+                  : (liveCard?.overrideFrameFile ?? frame?.frameFile)
+                : frame?.frameFile) || null;
 
             return (
               <div
@@ -1735,8 +1796,13 @@ function CanvasApp() {
                             tool === "comment" ? "cursor-crosshair" : "cursor-pointer",
                           )}
                           onPointerDown={(e) => {
-                            if (tool === "comment" || mobileBusy) return;
+                            if (tool === "comment" || mobileBusy || e.button !== 0) return;
                             e.stopPropagation();
+                            try {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                            } catch {
+                              /* synthetic pointer event */
+                            }
                             const rect = e.currentTarget.getBoundingClientRect();
                             const relX = Math.max(
                               0,
@@ -1753,10 +1819,28 @@ function CanvasApp() {
                               ptY: Math.round(relY * (liveCard.devicePtH || h)),
                             };
                           }}
+                          onPointerCancel={() => {
+                            mobilePointerRef.current = null;
+                          }}
+                          onLostPointerCapture={() => {
+                            mobilePointerRef.current = null;
+                          }}
                           onPointerUp={(e) => {
-                            if (tool === "comment" || !mobilePointerRef.current || mobileBusy)
+                            if (
+                              tool === "comment" ||
+                              !mobilePointerRef.current ||
+                              mobileBusy ||
+                              e.button !== 0
+                            )
                               return;
                             e.stopPropagation();
+                            try {
+                              if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                                e.currentTarget.releasePointerCapture(e.pointerId);
+                              }
+                            } catch {
+                              /* ignore */
+                            }
                             const start = mobilePointerRef.current;
                             mobilePointerRef.current = null;
                             const rect = e.currentTarget.getBoundingClientRect();
@@ -1880,7 +1964,11 @@ function CanvasApp() {
                       alt={screen.label}
                       draggable={false}
                       decoding="async"
-                      className="block h-full w-full object-contain"
+                      className={
+                        activeTargetInfo?.engine === "peach"
+                          ? "block h-full w-full object-contain"
+                          : "block w-full"
+                      }
                     />
                   ) : (
                     <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
@@ -2263,29 +2351,37 @@ function CanvasApp() {
           {(() => {
             const appName = data?.snapshot.appName || "Disposabl";
             const hasCreditsNumber = sb?.signedIn && typeof sb.credits === "number";
-            const creditWhole = hasCreditsNumber ? Math.floor(sb.credits as number) : null;
+            const rawCredits = hasCreditsNumber ? (sb.credits as number) : null;
+            const creditWhole = rawCredits !== null ? Math.floor(rawCredits) : null;
+            const creditsExhausted = rawCredits !== null && rawCredits <= 0;
             const isOutOfCredits =
-              sb?.disconnectedReason === "credits" || (creditWhole !== null && creditWhole <= 0);
+              !sb?.connected && (sb?.disconnectedReason === "credits" || creditsExhausted);
             const isResuming = !sb?.connected && sb?.disconnectedReason === "stopped";
+            const creditDisplay =
+              rawCredits !== null
+                ? rawCredits > 0 && rawCredits < 1
+                  ? "< 1 credit available"
+                  : `${(creditWhole as number).toLocaleString()} credits available`
+                : null;
             const accountDotClass = !sb?.signedIn
               ? "bg-muted-foreground/50"
-              : isOutOfCredits || refreshingBalance
+              : isOutOfCredits || creditsExhausted || refreshingBalance
                 ? "bg-amber-400"
                 : "bg-emerald-500";
             const accountTitle = !sb?.signedIn
               ? "Not signed in to Disposabl"
-              : refreshingBalance && creditWhole === null
+              : refreshingBalance && rawCredits === null
                 ? "Checking Disposabl credits…"
-                : isOutOfCredits
+                : creditsExhausted || isOutOfCredits
                   ? "Signed in · 0 credits remaining"
-                  : creditWhole !== null
-                    ? `Signed in · ${creditWhole.toLocaleString()} credits available`
+                  : creditDisplay
+                    ? `Signed in · ${creditDisplay}`
                     : sb?.balanceError
                       ? "Signed in · Could not load credits"
                       : "Signed in · Ready to connect";
             const accountSub = !sb?.signedIn
               ? "Shared login across Canvas, browser & Disposabl CLI"
-              : isOutOfCredits
+              : creditsExhausted || isOutOfCredits
                 ? "Add credits in Billing to resume cloud mobile simulators"
                 : `Disposabl CLI · ${sb?.origin || "www.disposabl.dev"}`;
             return (
