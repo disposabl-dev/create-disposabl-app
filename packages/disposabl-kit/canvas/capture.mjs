@@ -1091,19 +1091,39 @@ export async function ensureAutoSignedInSession(
       return { ok: true, provisioned: false, session: existing, fingerprint: existing.fingerprint };
     }
 
-    if (!deployment) {
+    const deployKey = String(devEnv.CONVEX_DEPLOY_KEY || "").trim();
+    const deployToken = String(devEnv.CONVEX_DEPLOYMENT_TOKEN || "").trim();
+    const selfHostedUrl = String(devEnv.CONVEX_SELF_HOSTED_URL || "").trim();
+    const selfHostedAdminKey = String(devEnv.CONVEX_SELF_HOSTED_ADMIN_KEY || "").trim();
+    if (deployToken || selfHostedUrl || selfHostedAdminKey) {
+      return {
+        ok: false,
+        code: "non-dev",
+        reason:
+          "Refusing to auto-create a Canvas user while CONVEX_DEPLOYMENT_TOKEN or self-hosted Convex admin overrides are set. Clear them and use a local/dev CONVEX_DEPLOYMENT.",
+      };
+    }
+    const deployKeyTarget = deployKey ? deployKey.split("|")[0].trim() : "";
+    if (deployKey && !isDevConvexDeployment(deployKeyTarget)) {
+      return {
+        ok: false,
+        code: "non-dev",
+        reason: `Refusing to auto-create a Canvas user with non-dev CONVEX_DEPLOY_KEY ("${deployKeyTarget.split(":")[0] || "unknown"}"). Only dev:/local: deployments are permitted.`,
+      };
+    }
+    if (deployment && !isDevConvexDeployment(deployment)) {
+      return {
+        ok: false,
+        code: "non-dev",
+        reason: `Refusing to auto-create a Canvas user against non-dev Convex deployment "${deployment.split(/\s+/)[0]}". Only dev:/local: deployments are permitted.`,
+      };
+    }
+    if (!deployment && !deployKey) {
       return {
         ok: false,
         code: "missing-env",
         reason:
           "No local Convex dev deployment found (missing CONVEX_DEPLOYMENT in packages/backend/.env.local). Run `bun run dev` or `bunx convex dev` in packages/backend first.",
-      };
-    }
-    if (!isDevConvexDeployment(deployment)) {
-      return {
-        ok: false,
-        code: "non-dev",
-        reason: `Refusing to auto-create a Canvas user against non-dev Convex deployment "${deployment.split(/\s+/)[0]}". Only dev:/local: deployments are permitted.`,
       };
     }
     if (!convexUrl) {
@@ -1146,29 +1166,49 @@ export async function ensureAutoSignedInSession(
       ...(reusableUserId ? { existingUserId: reusableUserId } : {}),
     };
 
+    const childEnv = { ...devEnv };
+    delete childEnv.CONVEX_DEPLOYMENT_TOKEN;
+    delete childEnv.CONVEX_SELF_HOSTED_URL;
+    delete childEnv.CONVEX_SELF_HOSTED_ADMIN_KEY;
+    if (!deployKey) delete childEnv.CONVEX_DEPLOY_KEY;
+
+    const runConvexCli = async (cliArgs) => {
+      if (typeof opts.runCommand === "function") {
+        const res = await opts.runCommand({
+          bin: convexBin || "convex",
+          args: cliArgs,
+          cwd: backendDir,
+          env: childEnv,
+        });
+        return { stdout: res?.stdout || "", stderr: res?.stderr || "" };
+      }
+      const inv = prepareCommandInvocation(convexBin, cliArgs);
+      return execFileAsync(inv.command, inv.args, {
+        cwd: backendDir,
+        env: childEnv,
+        timeout: 25_000,
+        maxBuffer: 4 * 1024 * 1024,
+        ...inv.extraOpts,
+      });
+    };
+
+    const mintArgs = ["run", "auth:mintCanvasSession", JSON.stringify(fnArgs)];
     try {
       let stdout = "";
       let stderr = "";
-      if (typeof opts.runCommand === "function") {
-        ({ stdout = "", stderr = "" } = await opts.runCommand({
-          bin: convexBin || "convex",
-          args: ["run", "auth:mintCanvasSession", JSON.stringify(fnArgs)],
-          cwd: backendDir,
-          env: devEnv,
-        }));
-      } else {
-        const inv = prepareCommandInvocation(convexBin, [
-          "run",
-          "auth:mintCanvasSession",
-          JSON.stringify(fnArgs),
-        ]);
-        ({ stdout, stderr } = await execFileAsync(inv.command, inv.args, {
-          cwd: backendDir,
-          env: devEnv,
-          timeout: 25_000,
-          maxBuffer: 4 * 1024 * 1024,
-          ...inv.extraOpts,
-        }));
+      try {
+        ({ stdout, stderr } = await runConvexCli(mintArgs));
+      } catch (firstErr) {
+        const firstMsg =
+          (firstErr?.stderr && String(firstErr.stderr).trim()) ||
+          (firstErr?.stdout && String(firstErr.stdout).trim()) ||
+          (firstErr instanceof Error ? firstErr.message : String(firstErr));
+        if (/requires DISPOSABL_ENV=development/i.test(firstMsg)) {
+          await runConvexCli(["env", "set", "DISPOSABL_ENV", "development"]);
+          ({ stdout, stderr } = await runConvexCli(mintArgs));
+        } else {
+          throw firstErr;
+        }
       }
       const minted = parseJsonFromCliOutput(stdout);
       if (!minted?.accessToken || !minted?.refreshToken || !minted?.userId) {

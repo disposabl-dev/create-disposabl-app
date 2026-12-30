@@ -139,12 +139,19 @@ describe("kit core contracts", () => {
     const prevDisposablEnv = process.env.DISPOSABL_ENV;
     const prevSiteUrl = process.env.DISPOSABL_SITE_URL;
     try {
+      // Unset DISPOSABL_ENV must fail closed on *.convex.site (which production also uses)
+      delete process.env.DISPOSABL_ENV;
+      delete process.env.DISPOSABL_SITE_URL;
+      await expect(
+        (enabledAuth.mintCanvasSession as any)._handler({}, { sessionKey: "signed-in-1" }),
+      ).rejects.toThrow(/DISPOSABL_ENV=development/i);
+
       process.env.DISPOSABL_ENV = "production";
       await expect(
         (enabledAuth.mintCanvasSession as any)._handler({}, { sessionKey: "signed-in-1" }),
       ).rejects.toThrow(/production/i);
-      delete process.env.DISPOSABL_ENV;
 
+      process.env.DISPOSABL_ENV = "development";
       process.env.DISPOSABL_SITE_URL = "https://www.disposabl.dev";
       await expect(
         (enabledAuth.mintCanvasSession as any)._handler({}, { sessionKey: "signed-in-1" }),
@@ -182,6 +189,19 @@ describe("kit core contracts", () => {
       expect(res.userId).toBe("user_dev_1");
       expect(res.email).toBe("canvas-signed-in-abcd1234@canvas.disposabl.local");
       expect(res.accessToken).toBe("jwt-dev-1");
+
+      // Localhost Convex backend works even without DISPOSABL_ENV=development
+      delete process.env.DISPOSABL_ENV;
+      const localAuth = setupEmailPasswordAuth(
+        proxy,
+        proxy,
+        { CONVEX_SITE_URL: "http://127.0.0.1:3211" },
+        { enabled: true },
+      );
+      const localRes = await (localAuth.mintCanvasSession as any)._handler(mockCtx, {
+        sessionKey: "signed-in-local1",
+      });
+      expect(localRes.userId).toBe("user_dev_1");
     } finally {
       if (prevDisposablEnv === undefined) delete process.env.DISPOSABL_ENV;
       else process.env.DISPOSABL_ENV = prevDisposablEnv;

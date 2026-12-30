@@ -125,18 +125,21 @@ type ApiState = {
 };
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
-const tryReloadOnStaleToken = () => {
-  if (typeof window === "undefined" || !LOOPBACK_HOSTS.has(window.location.hostname)) return;
+const tryReloadOnStaleToken = (): boolean => {
+  if (typeof window === "undefined" || !LOOPBACK_HOSTS.has(window.location.hostname)) return false;
   try {
     const now = Date.now();
     const last = Number(window.sessionStorage.getItem("disposabl_canvas_401_reload") || 0);
     if (now - last > 8_000) {
       window.sessionStorage.setItem("disposabl_canvas_401_reload", String(now));
       window.location.reload();
+      return true;
     }
   } catch {
-    window.location.reload();
+    // Storage blocked (e.g. strict privacy mode) — never enter an unbounded reload loop.
+    return false;
   }
+  return false;
 };
 
 const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
@@ -150,8 +153,12 @@ const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
-    tryReloadOnStaleToken();
-    throw new Error("Canvas session refreshed — reconnecting…");
+    const reloading = tryReloadOnStaleToken();
+    throw new Error(
+      reloading
+        ? "Canvas session refreshed — reconnecting…"
+        : "Canvas session expired — reload this tab to reconnect.",
+    );
   }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data as T;
@@ -379,6 +386,7 @@ function CanvasApp() {
             : res.liveUrl;
         const fallbackW = tgt === "web-desktop" ? 1440 : orient === "landscape" ? 844 : 390;
         const fallbackH = tgt === "web-desktop" ? 900 : orient === "landscape" ? 390 : 844;
+        setHoverNode(null);
         setLiveCard({
           screenId: screen.id,
           url: liveUrl,
@@ -643,16 +651,46 @@ function CanvasApp() {
     const blockBrowserZoom = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) e.preventDefault();
     };
-    const blockGesture = (e: Event) => e.preventDefault();
+    type SafariGestureEvent = Event & { scale?: number; clientX?: number; clientY?: number };
+    let gestureScale = 1;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      const s = (e as SafariGestureEvent).scale;
+      gestureScale = typeof s === "number" && s > 0 ? s : 1;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const ge = e as SafariGestureEvent;
+      const next = typeof ge.scale === "number" && ge.scale > 0 ? ge.scale : 1;
+      if (gestureScale > 0 && next !== gestureScale) {
+        const rect = el.getBoundingClientRect();
+        const cx =
+          typeof ge.clientX === "number" && Number.isFinite(ge.clientX)
+            ? ge.clientX - rect.left
+            : undefined;
+        const cy =
+          typeof ge.clientY === "number" && Number.isFinite(ge.clientY)
+            ? ge.clientY - rect.top
+            : undefined;
+        zoomAt(next / gestureScale, cx, cy);
+        gestureScale = next;
+      }
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
+      gestureScale = 1;
+    };
     el.addEventListener("wheel", onWheel, { passive: false });
     window.addEventListener("wheel", blockBrowserZoom, { passive: false });
-    el.addEventListener("gesturestart", blockGesture, { passive: false });
-    el.addEventListener("gesturechange", blockGesture, { passive: false });
+    el.addEventListener("gesturestart", onGestureStart, { passive: false });
+    el.addEventListener("gesturechange", onGestureChange, { passive: false });
+    el.addEventListener("gestureend", onGestureEnd, { passive: false });
     return () => {
       el.removeEventListener("wheel", onWheel);
       window.removeEventListener("wheel", blockBrowserZoom);
-      el.removeEventListener("gesturestart", blockGesture);
-      el.removeEventListener("gesturechange", blockGesture);
+      el.removeEventListener("gesturestart", onGestureStart);
+      el.removeEventListener("gesturechange", onGestureChange);
+      el.removeEventListener("gestureend", onGestureEnd);
     };
   }, [zoomAt]);
 
@@ -1427,15 +1465,6 @@ function CanvasApp() {
                           aria-label={`Comment overlay for live ${screen.label}`}
                           className="absolute inset-0 z-20 cursor-crosshair bg-transparent"
                           onMouseDown={(e) => e.stopPropagation()}
-                          onMouseMove={(e) => {
-                            if (!frame) return;
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            const px = (e.clientX - rect.left) / zoom;
-                            const py = (e.clientY - rect.top) / zoom;
-                            const hit = findHitNode(screen, frame, px, py);
-                            setHoverNode(hit ? { screenId: screen.id, node: hit } : null);
-                          }}
-                          onMouseLeave={() => setHoverNode(null)}
                           onClick={(e) => {
                             e.stopPropagation();
                             const rect = e.currentTarget.getBoundingClientRect();
@@ -1443,14 +1472,13 @@ function CanvasApp() {
                             const py = (e.clientY - rect.top) / zoom;
                             const xPct = Math.max(0, Math.min(1, px / w));
                             const yPct = Math.max(0, Math.min(1, py / fullH));
-                            const hit = frame ? findHitNode(screen, frame, px, py) : null;
                             setComposer({
                               screen,
                               xPct,
                               yPct,
-                              selector: hit?.selector ?? null,
-                              label: hit?.label ?? null,
-                              sourceLocation: hit?.source ?? screen.sourceFile ?? null,
+                              selector: null,
+                              label: null,
+                              sourceLocation: screen.sourceFile ?? null,
                               liveInteractive: true,
                             });
                             setDraftBody("");

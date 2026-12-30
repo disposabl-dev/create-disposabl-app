@@ -149,17 +149,21 @@ const CANVAS_EMAIL_DOMAIN = "canvas.disposabl.local";
 const CANVAS_SESSION_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CANVAS_SESSION_TTL_SECONDS = 24 * 60 * 60;
 
-export function isNonProdCanvasSite(siteUrl: string): boolean {
+export function isLocalCanvasSite(siteUrl: string): boolean {
   try {
     const u = new URL(siteUrl);
     const host = u.hostname.toLowerCase();
-    return (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host === "[::1]" ||
-      host.endsWith(".convex.site")
-    );
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+export function isNonProdCanvasSite(siteUrl: string): boolean {
+  if (isLocalCanvasSite(siteUrl)) return true;
+  try {
+    const u = new URL(siteUrl);
+    return u.hostname.toLowerCase().endsWith(".convex.site");
   } catch {
     return false;
   }
@@ -192,7 +196,8 @@ function createMintCanvasSession(components: SharedComponents, env: AuthEnv, ena
       if (!enabled) {
         throw new ConvexError("Authentication is disabled for this app.");
       }
-      if (process.env.DISPOSABL_ENV === "production") {
+      const disposablEnv = process.env.DISPOSABL_ENV?.trim().toLowerCase();
+      if (disposablEnv === "production") {
         throw new ConvexError("Canvas session minting is disabled in production.");
       }
       const configuredSite = process.env.DISPOSABL_SITE_URL?.trim();
@@ -202,6 +207,11 @@ function createMintCanvasSession(components: SharedComponents, env: AuthEnv, ena
       if (!isNonProdCanvasSite(env.CONVEX_SITE_URL)) {
         throw new ConvexError(
           "Canvas session minting is only allowed on localhost or dev .convex.site deployments.",
+        );
+      }
+      if (!isLocalCanvasSite(env.CONVEX_SITE_URL) && disposablEnv !== "development") {
+        throw new ConvexError(
+          "Canvas session minting requires DISPOSABL_ENV=development on dev Convex deployments.",
         );
       }
       const syntheticEmail = buildSyntheticCanvasEmail(sessionKey);
