@@ -74,6 +74,7 @@ function parseEnvFile(filePath) {
 
 export function loadWorktreeDevEnv(worktreeRoot, appDir, baseEnv = process.env) {
   const merged = {
+    ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env")),
     ...parseEnvFile(join(worktreeRoot, "packages", "backend", ".env.local")),
     ...parseEnvFile(join(worktreeRoot, ".env")),
     ...parseEnvFile(join(worktreeRoot, ".env.local")),
@@ -1080,7 +1081,17 @@ export async function ensureAutoSignedInSession(
 ) {
   const run = async () => {
     const appDir = opts.appDir || findAppDir(paths.worktreeRoot, paths.invocationDir);
-    const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir, opts.env ?? process.env);
+    const baseEnv = opts.env ?? process.env;
+    const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir, baseEnv);
+    const backendDir = existsSync(join(paths.worktreeRoot, "packages", "backend", "convex"))
+      ? join(paths.worktreeRoot, "packages", "backend")
+      : existsSync(join(appDir, "convex"))
+        ? appDir
+        : paths.worktreeRoot;
+    const backendDotEnv = parseEnvFile(join(backendDir, ".env"));
+    const backendDotEnvLocal = parseEnvFile(join(backendDir, ".env.local"));
+    const envLayers = [backendDotEnv, backendDotEnvLocal, devEnv, baseEnv];
+
     const deployment = String(devEnv.CONVEX_DEPLOYMENT || "").trim();
     const convexUrl = normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "");
 
@@ -1091,33 +1102,46 @@ export async function ensureAutoSignedInSession(
       return { ok: true, provisioned: false, session: existing, fingerprint: existing.fingerprint };
     }
 
+    // Inspect EVERY raw env source that `convex` CLI's `loadProjectEnvironmentVariables`
+    // or `readOrMintDeployKey` can read so an empty shell override never masks a non-dev key on disk.
+    for (const layer of envLayers) {
+      if (!layer || typeof layer !== "object") continue;
+      for (const blockedVar of [
+        "CONVEX_DEPLOYMENT_TOKEN",
+        "CONVEX_DEPLOY_CONFIG",
+        "CONVEX_SELF_HOSTED_URL",
+        "CONVEX_SELF_HOSTED_ADMIN_KEY",
+      ]) {
+        if (String(layer[blockedVar] || "").trim()) {
+          return {
+            ok: false,
+            code: "non-dev",
+            reason: `Refusing to auto-create a Canvas user while ${blockedVar} is configured. Clear it and use a local/dev CONVEX_DEPLOYMENT.`,
+          };
+        }
+      }
+      const layerDeployKey = String(layer.CONVEX_DEPLOY_KEY || "").trim();
+      if (layerDeployKey) {
+        const keyTarget = layerDeployKey.split("|")[0].trim();
+        if (!isDevConvexDeployment(keyTarget)) {
+          return {
+            ok: false,
+            code: "non-dev",
+            reason: `Refusing to auto-create a Canvas user with non-dev CONVEX_DEPLOY_KEY ("${keyTarget.split(":")[0] || "unknown"}"). Only dev:/local: deployments are permitted.`,
+          };
+        }
+      }
+      const layerDeployment = String(layer.CONVEX_DEPLOYMENT || "").trim();
+      if (layerDeployment && !isDevConvexDeployment(layerDeployment)) {
+        return {
+          ok: false,
+          code: "non-dev",
+          reason: `Refusing to auto-create a Canvas user against non-dev Convex deployment "${layerDeployment.split(/\s+/)[0]}". Only dev:/local: deployments are permitted.`,
+        };
+      }
+    }
+
     const deployKey = String(devEnv.CONVEX_DEPLOY_KEY || "").trim();
-    const deployToken = String(devEnv.CONVEX_DEPLOYMENT_TOKEN || "").trim();
-    const selfHostedUrl = String(devEnv.CONVEX_SELF_HOSTED_URL || "").trim();
-    const selfHostedAdminKey = String(devEnv.CONVEX_SELF_HOSTED_ADMIN_KEY || "").trim();
-    if (deployToken || selfHostedUrl || selfHostedAdminKey) {
-      return {
-        ok: false,
-        code: "non-dev",
-        reason:
-          "Refusing to auto-create a Canvas user while CONVEX_DEPLOYMENT_TOKEN or self-hosted Convex admin overrides are set. Clear them and use a local/dev CONVEX_DEPLOYMENT.",
-      };
-    }
-    const deployKeyTarget = deployKey ? deployKey.split("|")[0].trim() : "";
-    if (deployKey && !isDevConvexDeployment(deployKeyTarget)) {
-      return {
-        ok: false,
-        code: "non-dev",
-        reason: `Refusing to auto-create a Canvas user with non-dev CONVEX_DEPLOY_KEY ("${deployKeyTarget.split(":")[0] || "unknown"}"). Only dev:/local: deployments are permitted.`,
-      };
-    }
-    if (deployment && !isDevConvexDeployment(deployment)) {
-      return {
-        ok: false,
-        code: "non-dev",
-        reason: `Refusing to auto-create a Canvas user against non-dev Convex deployment "${deployment.split(/\s+/)[0]}". Only dev:/local: deployments are permitted.`,
-      };
-    }
     if (!deployment && !deployKey) {
       return {
         ok: false,
@@ -1133,12 +1157,6 @@ export async function ensureAutoSignedInSession(
         reason: "Missing CONVEX_URL / VITE_CONVEX_URL for this worktree.",
       };
     }
-
-    const backendDir = existsSync(join(paths.worktreeRoot, "packages", "backend", "convex"))
-      ? join(paths.worktreeRoot, "packages", "backend")
-      : existsSync(join(appDir, "convex"))
-        ? appDir
-        : paths.worktreeRoot;
 
     const convexBin =
       opts.convexBin || resolveExecutable("convex", [backendDir, paths.worktreeRoot, appDir]);
@@ -1166,11 +1184,18 @@ export async function ensureAutoSignedInSession(
       ...(reusableUserId ? { existingUserId: reusableUserId } : {}),
     };
 
-    const childEnv = { ...devEnv };
-    delete childEnv.CONVEX_DEPLOYMENT_TOKEN;
+    // Pin blocked deploy-key/OIDC vars to empty string (not `undefined`) so convex's
+    // `loadProjectEnvironmentVariables` cannot reload them from backend `.env`/`.env.local`.
+    // `CONVEX_SELF_HOSTED_*` were already verified absent across all layers and must stay unset.
+    const childEnv = {
+      ...devEnv,
+      CONVEX_DEPLOY_KEY: deployKey || "",
+      CONVEX_DEPLOYMENT_TOKEN: "",
+      CONVEX_DEPLOY_CONFIG: "",
+      VERCEL_OIDC_TOKEN: "",
+    };
     delete childEnv.CONVEX_SELF_HOSTED_URL;
     delete childEnv.CONVEX_SELF_HOSTED_ADMIN_KEY;
-    if (!deployKey) delete childEnv.CONVEX_DEPLOY_KEY;
 
     const runConvexCli = async (cliArgs) => {
       if (typeof opts.runCommand === "function") {
@@ -1203,7 +1228,9 @@ export async function ensureAutoSignedInSession(
           (firstErr?.stderr && String(firstErr.stderr).trim()) ||
           (firstErr?.stdout && String(firstErr.stdout).trim()) ||
           (firstErr instanceof Error ? firstErr.message : String(firstErr));
-        if (/requires DISPOSABL_ENV=development/i.test(firstMsg)) {
+        // Only auto-set DISPOSABL_ENV=development when genuinely unset — never overwrite
+        // an explicitly configured mode such as `staging` or `production`.
+        if (/DISPOSABL_ENV is unset/i.test(firstMsg)) {
           await runConvexCli(["env", "set", "DISPOSABL_ENV", "development"]);
           ({ stdout, stderr } = await runConvexCli(mintArgs));
         } else {

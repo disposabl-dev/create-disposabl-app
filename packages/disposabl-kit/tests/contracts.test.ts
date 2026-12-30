@@ -144,12 +144,17 @@ describe("kit core contracts", () => {
       delete process.env.DISPOSABL_SITE_URL;
       await expect(
         (enabledAuth.mintCanvasSession as any)._handler({}, { sessionKey: "signed-in-1" }),
-      ).rejects.toThrow(/DISPOSABL_ENV=development/i);
+      ).rejects.toThrow(/DISPOSABL_ENV is unset/i);
+
+      process.env.DISPOSABL_ENV = "staging";
+      await expect(
+        (enabledAuth.mintCanvasSession as any)._handler({}, { sessionKey: "signed-in-1" }),
+      ).rejects.toThrow(/DISPOSABL_ENV=staging/i);
 
       process.env.DISPOSABL_ENV = "production";
       await expect(
         (enabledAuth.mintCanvasSession as any)._handler({}, { sessionKey: "signed-in-1" }),
-      ).rejects.toThrow(/production/i);
+      ).rejects.toThrow(/DISPOSABL_ENV=production/i);
 
       process.env.DISPOSABL_ENV = "development";
       process.env.DISPOSABL_SITE_URL = "https://www.disposabl.dev";

@@ -5,7 +5,7 @@
 ## 2026-12-30
 
 ### Smoother Disposabl Canvas navigation, live interactive commenting, and automatic dev sign-in
-Platforms: Web, iOS, Android, Mac, CLI
+Platforms: Web, iOS, Android, Mac
 
 Disposabl Canvas now stays cleanly styled, collapsed by default, and responsive while you pan, zoom, switch into signed-in previews, and pin comments directly onto open dropdowns or dialogs.
 

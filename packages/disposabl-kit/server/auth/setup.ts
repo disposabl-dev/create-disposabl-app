@@ -197,8 +197,10 @@ function createMintCanvasSession(components: SharedComponents, env: AuthEnv, ena
         throw new ConvexError("Authentication is disabled for this app.");
       }
       const disposablEnv = process.env.DISPOSABL_ENV?.trim().toLowerCase();
-      if (disposablEnv === "production") {
-        throw new ConvexError("Canvas session minting is disabled in production.");
+      if (disposablEnv && disposablEnv !== "development") {
+        throw new ConvexError(
+          `Canvas session minting is disabled when DISPOSABL_ENV=${disposablEnv}.`,
+        );
       }
       const configuredSite = process.env.DISPOSABL_SITE_URL?.trim();
       if (configuredSite && !isNonProdCanvasSite(configuredSite)) {
@@ -209,9 +211,9 @@ function createMintCanvasSession(components: SharedComponents, env: AuthEnv, ena
           "Canvas session minting is only allowed on localhost or dev .convex.site deployments.",
         );
       }
-      if (!isLocalCanvasSite(env.CONVEX_SITE_URL) && disposablEnv !== "development") {
+      if (!isLocalCanvasSite(env.CONVEX_SITE_URL) && !disposablEnv) {
         throw new ConvexError(
-          "Canvas session minting requires DISPOSABL_ENV=development on dev Convex deployments.",
+          "Canvas session minting requires DISPOSABL_ENV=development on dev Convex deployments (DISPOSABL_ENV is unset).",
         );
       }
       const syntheticEmail = buildSyntheticCanvasEmail(sessionKey);

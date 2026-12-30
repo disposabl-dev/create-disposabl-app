@@ -1237,7 +1237,7 @@ function CanvasApp() {
                 aria-label={anyExpanded ? "Collapse all pages" : "Expand all pages"}
                 data-tip={anyExpanded ? "Collapse all pages" : "Expand all pages"}
                 onClick={toggleExpandAll}
-                className="h-8 w-8 p-0"
+                className="relative h-8 w-8 p-0 after:absolute after:-inset-1.5 after:content-['']"
               >
                 <ExpandCollapseIcon expanded={anyExpanded} />
               </Button>
@@ -1352,7 +1352,7 @@ function CanvasApp() {
                           size="sm"
                           variant={tool === "browse" ? "default" : "ghost"}
                           data-card-interactive="1"
-                          className="h-6 px-2 text-[11px]"
+                          className="relative h-6 min-w-11 px-2 text-[11px] after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']"
                           onClick={() => setTool("browse")}
                         >
                           Interact
@@ -1362,7 +1362,7 @@ function CanvasApp() {
                           variant={tool === "comment" ? "default" : "ghost"}
                           data-card-interactive="1"
                           data-tip="Pin a comment on this live state without closing open dropdowns or modals"
-                          className="h-6 px-2 text-[11px]"
+                          className="relative h-6 min-w-11 px-2 text-[11px] after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']"
                           onClick={() => setTool("comment")}
                         >
                           Comment
@@ -1371,7 +1371,7 @@ function CanvasApp() {
                           size="sm"
                           variant="secondary"
                           data-card-interactive="1"
-                          className="h-6 px-2 text-[11px]"
+                          className="relative h-6 px-2 text-[11px] after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']"
                           onClick={exitLiveCard}
                         >
                           Exit live (Esc)
@@ -1391,7 +1391,7 @@ function CanvasApp() {
                             data-card-interactive="1"
                             aria-label={isExpanded ? "Collapse page" : "Expand full page"}
                             data-tip={isExpanded ? "Collapse to viewport" : "Expand full page"}
-                            className="h-6 w-6 p-0"
+                            className="relative h-7 w-7 p-0 after:absolute after:-inset-2 after:content-['']"
                             onClick={(e) => {
                               e.stopPropagation();
                               setExpandedScreens((prev) => ({
@@ -1517,7 +1517,7 @@ function CanvasApp() {
                           e.stopPropagation();
                           setExpandedScreens((prev) => ({ ...prev, [screen.id]: true }));
                         }}
-                        className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1 text-xs font-medium text-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent"
+                        className="pointer-events-auto inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card/95 px-4 py-2 text-xs font-medium text-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                       >
                         <ExpandCollapseIcon expanded={false} size={13} />
                         Expand full page

@@ -182,19 +182,21 @@ const CANVAS_TOKEN_RE = /^[a-f0-9]{48,128}$/;
 
 export function readOrCreateCanvasToken(paths) {
   ensureCanvasDirs(paths);
-  if (existsSync(paths.tokenPath)) {
-    try {
-      const existing = readFileSync(paths.tokenPath, "utf8").trim();
-      if (CANVAS_TOKEN_RE.test(existing)) return existing;
-    } catch {
-      /* regenerate below */
+  return withFileLock(`${paths.tokenPath}.lock`, () => {
+    if (existsSync(paths.tokenPath)) {
+      try {
+        const existing = readFileSync(paths.tokenPath, "utf8").trim();
+        if (CANVAS_TOKEN_RE.test(existing)) return existing;
+      } catch {
+        /* regenerate below */
+      }
     }
-  }
-  const fresh = randomBytes(24).toString("hex");
-  const tmp = `${paths.tokenPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(tmp, `${fresh}\n`, { mode: 0o600 });
-  renameSync(tmp, paths.tokenPath);
-  return fresh;
+    const fresh = randomBytes(24).toString("hex");
+    const tmp = `${paths.tokenPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(tmp, `${fresh}\n`, { mode: 0o600 });
+    renameSync(tmp, paths.tokenPath);
+    return fresh;
+  });
 }
 
 export function ensureCanvasDirs(paths) {

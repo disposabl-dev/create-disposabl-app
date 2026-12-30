@@ -287,40 +287,58 @@ export function extractAppThemeCss(worktreeRoot, appDir) {
     /^--(background|foreground|card|card-foreground|popover|popover-foreground|primary|primary-foreground|secondary|secondary-foreground|muted|muted-foreground|accent|accent-foreground|destructive|destructive-foreground|success|success-foreground|warning|warning-foreground|info|info-foreground|border|input|ring|radius|font-sans|font-mono|font-display|surface|ink)[a-z0-9-]*$/i;
 
   const isSafeVal = (val) => val.length <= 200 && !/[<>]/.test(val) && !/url\s*\(/i.test(val);
-  const stripNestedBlocks = (block) => {
-    let out = "";
-    let depth = 0;
+  const parseBlock = (block, into) => {
+    const cleaned = block.replace(/\/\*[\s\S]*?\*\//g, "");
+    const recordStmt = (stmt) => {
+      const m = /^(--[a-zA-Z0-9_-]+)\s*:\s*([\s\S]+)$/.exec(stmt.trim());
+      if (!m) return;
+      const name = m[1].trim();
+      const val = m[2].trim();
+      if (isSafeVal(val)) into.set(name, val);
+    };
+    let braceDepth = 0;
+    let parenDepth = 0;
     let quote = null;
-    for (let i = 0; i < block.length; i++) {
-      const ch = block[i];
+    let stmt = "";
+    for (let i = 0; i < cleaned.length; i++) {
+      const ch = cleaned[i];
       if (quote) {
-        if (depth === 0) out += ch;
-        if (ch === "\\" && i + 1 < block.length) {
+        if (braceDepth === 0) stmt += ch;
+        if (ch === "\\" && i + 1 < cleaned.length) {
           i++;
-          if (depth === 0) out += block[i];
+          if (braceDepth === 0) stmt += cleaned[i];
           continue;
         }
         if (ch === quote) quote = null;
       } else if (ch === '"' || ch === "'") {
         quote = ch;
-        if (depth === 0) out += ch;
+        if (braceDepth === 0) stmt += ch;
       } else if (ch === "{") {
-        depth++;
+        // Discard accumulated prelude for nested rules/at-rules (e.g. `@supports (--x: ...)`, `&.dark`)
+        if (braceDepth === 0) {
+          stmt = "";
+          parenDepth = 0;
+        }
+        braceDepth++;
       } else if (ch === "}") {
-        if (depth > 0) depth--;
-        if (depth === 0) out += ";";
-      } else if (depth === 0) {
-        out += ch;
+        if (braceDepth > 0) braceDepth--;
+      } else if (braceDepth === 0) {
+        if (ch === "(") {
+          parenDepth++;
+          stmt += ch;
+        } else if (ch === ")") {
+          if (parenDepth > 0) parenDepth--;
+          stmt += ch;
+        } else if (ch === ";" && parenDepth === 0) {
+          recordStmt(stmt);
+          stmt = "";
+        } else {
+          stmt += ch;
+        }
       }
     }
-    return out;
-  };
-  const parseBlock = (block, into) => {
-    const cleaned = stripNestedBlocks(block.replace(/\/\*[\s\S]*?\*\//g, ""));
-    for (const m of cleaned.matchAll(/(--[a-zA-Z0-9_-]+)\s*:\s*([^;{}]+);/g)) {
-      const name = m[1].trim();
-      const val = m[2].trim();
-      if (isSafeVal(val)) into.set(name, val);
+    if (braceDepth === 0 && parenDepth === 0 && stmt.trim()) {
+      recordStmt(stmt);
     }
   };
   const collectVarNames = (val) => {

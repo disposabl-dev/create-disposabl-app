@@ -94,6 +94,12 @@ describe("@disposabl/kit slim canvas", () => {
     @media (prefers-contrast: more) {
       --ds-border: #111111;
     }
+    @supports (--primary: oklch(0.6 0.2 30)) {
+      --ds-primary: #333333;
+    }
+    @container style(--surface: dark) {
+      --surface: #444444;
+    }
     &.dark {
       --ds-bg: #222222;
     }
@@ -172,6 +178,9 @@ describe("@disposabl/kit slim canvas", () => {
       expect(css).not.toContain("#000000");
       expect(css).not.toContain("#111111;\n");
       expect(css).not.toContain("#222222");
+      expect(css).not.toContain("#333333");
+      expect(css).not.toContain("oklch(0.6 0.2 30)");
+      expect(css).not.toContain("--surface: dark");
       expect(css).not.toContain("--ds-unused");
       expect(css).not.toContain("--accent");
       expect(css).not.toContain("--muted");
@@ -1101,6 +1110,12 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           },
           {
             CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_DEPLOY_CONFIG: "prod-config",
+            VERCEL_OIDC_TOKEN: "oidc-tok",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+          },
+          {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
             CONVEX_SELF_HOSTED_URL: "https://self.example.com",
             CONVEX_URL: "https://happy-otter-123.convex.cloud",
           },
@@ -1112,19 +1127,54 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           expect(denied.code).toBe("non-dev");
         }
 
-        // First run against a fresh dev deployment auto-sets DISPOSABL_ENV=development and retries once
-        const bootstrapCalls: string[][] = [];
-        const bootstrapped = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+        // Backend `.env` prod deploy key must be caught even when shell shadows it with ""
+        const backendDotEnvPath = join(dir, "packages", "backend", ".env");
+        writeFileSync(backendDotEnvPath, "CONVEX_DEPLOY_KEY=prod:real-prod|secret\n");
+        try {
+          const diskKeyDenied = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+            env: {
+              CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+              CONVEX_DEPLOY_KEY: "",
+              CONVEX_URL: "https://happy-otter-123.convex.cloud",
+            },
+          });
+          expect(diskKeyDenied.ok).toBe(false);
+          expect(diskKeyDenied.code).toBe("non-dev");
+        } finally {
+          rmSync(backendDotEnvPath, { force: true });
+        }
+
+        // Explicitly configured non-dev mode (e.g. DISPOSABL_ENV=staging) must NEVER be overwritten
+        const stagingCalls: string[][] = [];
+        const stagingRes = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
           env: {
             CONVEX_DEPLOYMENT: "dev:happy-otter-123",
             CONVEX_URL: "https://happy-otter-123.convex.cloud",
           },
           runCommand: async ({ args }) => {
-            bootstrapCalls.push(args);
+            stagingCalls.push(args);
+            const e: any = new Error("Command failed");
+            e.stderr = "Canvas session minting is disabled when DISPOSABL_ENV=staging.";
+            throw e;
+          },
+        });
+        expect(stagingRes.ok).toBe(false);
+        expect(stagingCalls).toHaveLength(1);
+
+        // First run against a fresh dev deployment (DISPOSABL_ENV unset) auto-sets DISPOSABL_ENV=development and retries once
+        const bootstrapCalls: Array<{ args: string[]; env: Record<string, string> }> = [];
+        const bootstrapped = await ensureAutoSignedInSession(paths, "http://127.0.0.1:3000", {
+          env: {
+            CONVEX_DEPLOYMENT: "dev:happy-otter-123",
+            CONVEX_URL: "https://happy-otter-123.convex.cloud",
+            VERCEL_OIDC_TOKEN: "should-be-blanked",
+          },
+          runCommand: async ({ args, env }) => {
+            bootstrapCalls.push({ args, env });
             if (bootstrapCalls.length === 1) {
               const e: any = new Error("Command failed");
               e.stderr =
-                "Canvas session minting requires DISPOSABL_ENV=development on dev Convex deployments.";
+                "Canvas session minting requires DISPOSABL_ENV=development on dev Convex deployments (DISPOSABL_ENV is unset).";
               throw e;
             }
             if (args[0] === "env" && args[1] === "set") {
@@ -1143,11 +1193,16 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           },
         });
         expect(bootstrapped.ok).toBe(true);
-        expect(bootstrapCalls.map((a) => a.slice(0, 2))).toEqual([
+        expect(bootstrapCalls.map((c) => c.args.slice(0, 2))).toEqual([
           ["run", "auth:mintCanvasSession"],
           ["env", "set"],
           ["run", "auth:mintCanvasSession"],
         ]);
+        expect(bootstrapCalls[0].env.CONVEX_DEPLOY_KEY).toBe("");
+        expect(bootstrapCalls[0].env.CONVEX_DEPLOYMENT_TOKEN).toBe("");
+        expect(bootstrapCalls[0].env.CONVEX_DEPLOY_CONFIG).toBe("");
+        expect(bootstrapCalls[0].env.VERCEL_OIDC_TOKEN).toBe("");
+        expect("CONVEX_SELF_HOSTED_URL" in bootstrapCalls[0].env).toBe(false);
         clearSignedInSession(paths);
 
         const builtState = buildConvexAuthStorageState(
