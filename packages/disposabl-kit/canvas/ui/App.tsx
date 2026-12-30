@@ -440,7 +440,9 @@ function CanvasApp() {
           },
         );
         if (res.liveKind === "remote-sandbox" && res.liveUrl) {
-          window.open(res.liveUrl, "_blank", "noopener");
+          if (/^https?:\/\//i.test(res.liveUrl)) {
+            window.open(res.liveUrl, "_blank", "noopener,noreferrer");
+          }
           return;
         }
         if (!res.interactive || !res.liveUrl) {
@@ -917,7 +919,7 @@ function CanvasApp() {
                     />
                   ) : frame ? (
                     <img
-                      src={`/api/objects/${encodeURIComponent(frame.frameFile)}${(window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__ ? `?token=${encodeURIComponent((window as unknown as { __CANVAS_TOKEN__?: string }).__CANVAS_TOKEN__!)}` : ""}`}
+                      src={`/api/objects/${encodeURIComponent(frame.frameFile)}`}
                       alt={screen.label}
                       draggable={false}
                       className="block w-full"
@@ -1250,7 +1252,11 @@ function CanvasApp() {
               <>
                 <Button
                   variant="secondary"
-                  onClick={() => window.open(sb.billingUrl, "_blank", "noopener")}
+                  onClick={() => {
+                    if (/^https?:\/\//i.test(sb.billingUrl)) {
+                      window.open(sb.billingUrl, "_blank", "noopener,noreferrer");
+                    }
+                  }}
                 >
                   Add Credits ↗
                 </Button>
@@ -1288,6 +1294,19 @@ function CanvasApp() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {(data?.syncError || (data?.snapshot.warnings?.length ?? 0) > 0) && (
+        <div className="fixed top-16 right-4 z-40 max-w-md rounded-xl border border-destructive/40 bg-card/95 px-3.5 py-2.5 text-xs text-foreground shadow-lg backdrop-blur-md">
+          <div className="mb-1 font-semibold text-destructive">
+            {data?.syncError
+              ? "Canvas capture issue"
+              : `${data?.snapshot.warnings.length} capture warning${data?.snapshot.warnings.length === 1 ? "" : "s"}`}
+          </div>
+          <p className="m-0 line-clamp-4 whitespace-pre-wrap text-muted-foreground">
+            {data?.syncError || data?.snapshot.warnings[0]}
+          </p>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground shadow-lg">

@@ -1,23 +1,29 @@
 import { existsSync } from "node:fs";
 import http from "node:http";
-import {
-  loadSession,
-  loginBrowser,
-  normalizeOrigin,
-  resolveApiKey,
-  rotateCliApiKey,
-} from "../cli/auth.mjs";
+import { loadSession, loginBrowser, normalizeOrigin, rotateCliApiKey } from "../cli/auth.mjs";
 
 const DEFAULT_API_ORIGIN = "https://www.disposabl.dev";
 const DEFAULT_CLOUD_ORIGIN = "https://patient-giraffe-483.convex.cloud";
 const BILLING_URL = "https://www.disposabl.dev/pricing";
+const MAX_TUNNEL_RESPONSE_BYTES = 50 * 1024 * 1024;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
-export function isRemoteSandboxHost(env = process.env) {
-  return env.DISPOSABL_SANDBOX === "1" || existsSync("/run/peachd/daemon.json");
+export function isSandboxEnvironment() {
+  return existsSync("/run/peachd/daemon.json");
 }
 
-export function isSandboxEnvironment(env = process.env) {
-  return isRemoteSandboxHost(env) || env.DISPOSABL_CANVAS_LOCAL_PEACH === "1";
+function assertSafeRemoteUrl(rawUrl, label = "URL") {
+  let u;
+  try {
+    u = new URL(String(rawUrl));
+  } catch {
+    throw new Error(`Invalid ${label} returned by sandbox.`);
+  }
+  const ok = u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname));
+  if (!ok) {
+    throw new Error(`Refusing insecure ${label} protocol "${u.protocol}".`);
+  }
+  return u.href;
 }
 
 export function resolveSandboxTunnelPort(localDevPort) {
@@ -28,31 +34,26 @@ export function resolveSandboxTunnelPort(localDevPort) {
   return 4320 + (Math.abs(Number.isFinite(port) ? Math.trunc(port) : 0) % 500);
 }
 
-function getDisposablOrigins(env = process.env) {
-  const rawOrigin = env.DISPOSABL_API_ORIGIN || DEFAULT_API_ORIGIN;
-  const origin = normalizeOrigin(rawOrigin);
-  const cloudOrigin = env.DISPOSABL_CLOUD_ORIGIN
-    ? normalizeOrigin(env.DISPOSABL_CLOUD_ORIGIN)
-    : origin === DEFAULT_API_ORIGIN
-      ? DEFAULT_CLOUD_ORIGIN
-      : undefined;
-  return { origin, cloudOrigin };
+function getDisposablOrigins() {
+  return {
+    origin: normalizeOrigin(DEFAULT_API_ORIGIN),
+    cloudOrigin: normalizeOrigin(DEFAULT_CLOUD_ORIGIN),
+  };
 }
 
-function hasCliSession(env = process.env) {
-  if (env.DISPOSABL_API_KEY) return true;
+function hasCliSession() {
   try {
-    const { origin } = getDisposablOrigins(env);
-    loadSession(origin, { scheme: "disposabl", bin: "disposabl", env });
+    const { origin } = getDisposablOrigins();
+    loadSession(origin, { scheme: "disposabl", bin: "disposabl" });
     return true;
   } catch {
     return false;
   }
 }
 
-async function callCanvasApi(path, body, env = process.env, timeoutMs = 45_000) {
-  const { origin, cloudOrigin } = getDisposablOrigins(env);
-  const authOpts = { scheme: "disposabl", bin: "disposabl", env, cloudOrigin };
+async function callCanvasApi(path, body, timeoutMs = 45_000) {
+  const { origin, cloudOrigin } = getDisposablOrigins();
+  const authOpts = { scheme: "disposabl", bin: "disposabl", cloudOrigin };
   const doFetch = async (apiKey) => {
     const res = await fetch(`${origin}${path}`, {
       method: "POST",
@@ -73,9 +74,9 @@ async function callCanvasApi(path, body, env = process.env, timeoutMs = 45_000) 
     return { res, data, text };
   };
 
-  let { apiKey, managed } = await resolveApiKey(origin, authOpts);
+  let apiKey = loadSession(origin, authOpts).apiKey || (await rotateCliApiKey(origin, authOpts));
   let out = await doFetch(apiKey);
-  if (out.res.status === 401 && managed) {
+  if (out.res.status === 401) {
     apiKey = await rotateCliApiKey(origin, authOpts);
     out = await doFetch(apiKey);
   }
@@ -94,24 +95,58 @@ async function callCanvasApi(path, body, env = process.env, timeoutMs = 45_000) 
 
 function forwardLocalHttp(localPort, reqMsg, tunnelPort) {
   return new Promise((resolve) => {
+    const rawPath = typeof reqMsg.path === "string" ? reqMsg.path : "/";
+    if (!rawPath.startsWith("/") || /[\r\n]/.test(rawPath)) {
+      resolve({
+        type: "res",
+        id: reqMsg.id,
+        status: 400,
+        headers: { "content-type": "text/plain" },
+        body: Buffer.from("Invalid request path").toString("base64"),
+      });
+      return;
+    }
     const reqHeaders = { ...(reqMsg.headers || {}), host: `127.0.0.1:${localPort}` };
     delete reqHeaders["content-length"];
     const bodyBuf = reqMsg.body ? Buffer.from(reqMsg.body, "base64") : null;
     if (bodyBuf) reqHeaders["content-length"] = String(bodyBuf.byteLength);
+
+    let totalBytes = 0;
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
 
     const req = http.request(
       {
         hostname: "127.0.0.1",
         port: localPort,
         method: reqMsg.method || "GET",
-        path: reqMsg.path || "/",
+        path: rawPath,
         headers: reqHeaders,
         timeout: 25_000,
       },
       (res) => {
         const chunks = [];
-        res.on("data", (c) => chunks.push(c));
+        res.on("data", (c) => {
+          totalBytes += c.byteLength;
+          if (totalBytes > MAX_TUNNEL_RESPONSE_BYTES) {
+            req.destroy(new Error("Local dev response exceeded size limit"));
+            finish({
+              type: "res",
+              id: reqMsg.id,
+              status: 502,
+              headers: { "content-type": "text/plain" },
+              body: Buffer.from("Local dev response exceeded size limit").toString("base64"),
+            });
+            return;
+          }
+          chunks.push(c);
+        });
         res.on("end", () => {
+          if (settled) return;
           let buf = Buffer.concat(chunks);
           const ct = String(res.headers["content-type"] || "");
           if (tunnelPort !== localPort && /(javascript|json|text|html|css)/i.test(ct)) {
@@ -124,7 +159,7 @@ function forwardLocalHttp(localPort, reqMsg, tunnelPort) {
           const headers = { ...res.headers };
           delete headers["transfer-encoding"];
           headers["content-length"] = String(buf.byteLength);
-          resolve({
+          finish({
             type: "res",
             id: reqMsg.id,
             status: res.statusCode || 200,
@@ -134,8 +169,9 @@ function forwardLocalHttp(localPort, reqMsg, tunnelPort) {
         });
       },
     );
+    req.on("timeout", () => req.destroy(new Error("Local dev proxy timed out")));
     req.on("error", (err) =>
-      resolve({
+      finish({
         type: "res",
         id: reqMsg.id,
         status: 502,
@@ -221,13 +257,12 @@ function openReverseTunnel({ wsUrl, localDevPort, tunnelPort, onDrop }) {
   });
 }
 
-export function createSandboxManager(env = process.env, callbacks = {}) {
-  const localSandbox = isSandboxEnvironment(env);
-  const remoteHost = isRemoteSandboxHost(env);
+export function createSandboxManager(callbacks = {}) {
+  const localSandbox =
+    typeof callbacks.localSandbox === "boolean" ? callbacks.localSandbox : isSandboxEnvironment();
   let state = {
     localSandbox,
-    remoteHost,
-    signedIn: hasCliSession(env),
+    signedIn: hasCliSession(),
     connected: localSandbox,
     connecting: false,
     sandboxRunning: localSandbox,
@@ -242,16 +277,20 @@ export function createSandboxManager(env = process.env, callbacks = {}) {
 
   let tunnel = null;
   let connectGen = 0;
+  let loginController = null;
 
   const closeTunnel = () => {
     const t = tunnel;
     tunnel = null;
     t?.close();
+    const lc = loginController;
+    loginController = null;
+    lc?.abort();
   };
 
   const getStatus = () => ({
     ...state,
-    signedIn: state.localSandbox ? true : hasCliSession(env),
+    signedIn: state.localSandbox ? true : hasCliSession(),
     mobileUnlocked: state.localSandbox || state.connected,
   });
 
@@ -274,9 +313,13 @@ export function createSandboxManager(env = process.env, callbacks = {}) {
   };
 
   const attachToRemote = async (info, localDevPort, myGen) => {
-    const canvasUrl = String(info.canvasUrl || info.url || "").replace(/\/+$/, "");
+    const rawCanvasUrl = String(info.canvasUrl || info.url || "").replace(/\/+$/, "");
     const token = String(info.token || "");
-    if (!canvasUrl || !token) throw new Error("Sandbox response missing canvasUrl or token.");
+    if (!rawCanvasUrl || !token) throw new Error("Sandbox response missing canvasUrl or token.");
+    const canvasUrl = assertSafeRemoteUrl(rawCanvasUrl, "sandbox canvasUrl").replace(/\/+$/, "");
+    const browserUrl = info.browserUrl
+      ? assertSafeRemoteUrl(info.browserUrl, "sandbox browserUrl")
+      : `${canvasUrl}/?token=${encodeURIComponent(token)}`;
     const tunnelPort = resolveSandboxTunnelPort(localDevPort);
     const wsBase = canvasUrl.replace(/^http/, "ws");
     const wsUrl = `${wsBase}/tunnel?port=${tunnelPort}&token=${encodeURIComponent(token)}`;
@@ -307,7 +350,7 @@ export function createSandboxManager(env = process.env, callbacks = {}) {
       sandboxRunning: true,
       disconnectedReason: null,
       error: null,
-      browserUrl: info.browserUrl || `${canvasUrl}/?token=${encodeURIComponent(token)}`,
+      browserUrl,
       canvasUrl,
       token,
       tunnelPort,
@@ -321,12 +364,12 @@ export function createSandboxManager(env = process.env, callbacks = {}) {
    */
   const checkRunning = async ({ localDevPort = null } = {}) => {
     if (localSandbox) return getStatus();
-    if (!hasCliSession(env)) {
+    if (!hasCliSession()) {
       state = { ...state, signedIn: false, sandboxRunning: false };
       return getStatus();
     }
     try {
-      const info = await callCanvasApi("/api/canvas/status", {}, env, 10_000);
+      const info = await callCanvasApi("/api/canvas/status", {}, 10_000);
       state = { ...state, signedIn: true, sandboxRunning: Boolean(info?.running) };
       if (info?.running && info.canvasUrl && info.token && localDevPort && !state.connected) {
         const myGen = ++connectGen;
@@ -357,27 +400,32 @@ export function createSandboxManager(env = process.env, callbacks = {}) {
     const myGen = ++connectGen;
     state = { ...state, connecting: true, error: null };
     try {
-      if (!hasCliSession(env)) {
+      if (!hasCliSession()) {
         if (!allowLogin)
           throw new Error(
             "Not signed in to Disposabl CLI. Run `disposabl login` or click Connect.",
           );
-        const { origin, cloudOrigin } = getDisposablOrigins(env);
-        await loginBrowser(origin, {
-          scheme: "disposabl",
-          bin: "disposabl",
-          openBrowser: true,
-          cloudOrigin,
-          env,
-        });
+        const { origin, cloudOrigin } = getDisposablOrigins();
+        loginController = new AbortController();
+        try {
+          await loginBrowser(origin, {
+            scheme: "disposabl",
+            bin: "disposabl",
+            openBrowser: true,
+            cloudOrigin,
+            signal: loginController.signal,
+          });
+        } finally {
+          loginController = null;
+        }
         if (connectGen !== myGen) throw new Error("Connection cancelled.");
       }
-      const status = await callCanvasApi("/api/canvas/status", {}, env, 12_000).catch(() => null);
+      const status = await callCanvasApi("/api/canvas/status", {}, 12_000).catch(() => null);
       if (connectGen !== myGen) throw new Error("Connection cancelled.");
       const info =
         status?.running && status.canvasUrl && status.token
           ? status
-          : await callCanvasApi("/api/canvas/start", {}, env, 240_000);
+          : await callCanvasApi("/api/canvas/start", {}, 240_000);
       if (connectGen !== myGen) throw new Error("Connection cancelled.");
       return await attachToRemote(info, localDevPort, myGen);
     } catch (err) {
@@ -455,7 +503,6 @@ export function createSandboxManager(env = process.env, callbacks = {}) {
 
   return {
     isLocalSandbox: () => localSandbox,
-    isRemoteSandboxHost: () => remoteHost,
     getStatus,
     checkRunning,
     connect,

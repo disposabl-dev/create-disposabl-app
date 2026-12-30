@@ -40,17 +40,31 @@ if (command === "canvas") {
   const child = spawn(process.execPath, [join(kitDir, "canvas/index.mjs"), ...args], {
     stdio: "inherit",
   });
-  for (const sig of ["SIGINT", "SIGTERM"]) {
-    process.on(sig, () => {
-      try {
-        child.kill(sig);
-      } catch {
-        /* ignore */
-      }
-    });
-  }
-  child.on("exit", (code) => process.exit(code ?? 0));
+  let sigtermSent = false;
+  let sigintFallback = null;
+  const sendSigtermOnce = () => {
+    if (sigtermSent) return;
+    sigtermSent = true;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      /* ignore */
+    }
+  };
+  // Child already receives terminal process-group SIGINT; avoid double-killing before cleanup.
+  process.on("SIGINT", () => {
+    if (!sigintFallback) {
+      sigintFallback = setTimeout(sendSigtermOnce, 4000);
+      sigintFallback.unref?.();
+    }
+  });
+  process.on("SIGTERM", sendSigtermOnce);
+  child.on("exit", (code, signal) => {
+    if (sigintFallback) clearTimeout(sigintFallback);
+    process.exit(signal ? 1 : (code ?? 0));
+  });
   child.on("error", (err) => {
+    if (sigintFallback) clearTimeout(sigintFallback);
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   });

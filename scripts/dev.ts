@@ -1,5 +1,5 @@
 // Bun watches the manifest. One handles hot reload (including CHANGELOG.md via watchFile).
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,8 +19,8 @@ try {
 }
 
 const argv = Bun.argv.slice(2);
-const noCanvas = process.env.DISPOSABL_CANVAS === "0" || argv.includes("--no-canvas");
-const noOpen = Boolean(process.env.CI) || process.env.BROWSER === "none" || argv.includes("--no-open");
+const noCanvas = argv.includes("--no-canvas");
+const noOpen = Boolean(process.env.CI) || argv.includes("--no-open");
 
 function findExplicitPort(args: string[]): number | null {
   for (let i = 0; i < args.length; i++) {
@@ -54,13 +54,20 @@ async function pickFreePort(preferred: number): Promise<number> {
 }
 
 function openBrowserTab(url: string) {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return;
   try {
     const cmd =
       process.platform === "darwin"
-        ? ["open", url]
+        ? ["open", u.href]
         : process.platform === "win32"
-          ? ["cmd", "/c", "start", "", url]
-          : ["xdg-open", url];
+          ? ["rundll32.exe", "url.dll,FileProtocolHandler", u.href]
+          : ["xdg-open", u.href];
     const c = Bun.spawn(cmd, { stdio: ["ignore", "ignore", "ignore"], detached: true });
     c.unref();
   } catch {
@@ -69,11 +76,11 @@ function openBrowserTab(url: string) {
 }
 
 async function waitForReady(url: string, isAlive: () => boolean): Promise<boolean> {
-  const deadline = Date.now() + 45_000;
+  const deadline = Date.now() + 90_000;
   while (Date.now() < deadline && isAlive()) {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(1000) });
-      if (res.status < 500) return true;
+      await fetch(url, { signal: AbortSignal.timeout(1000) });
+      return true;
     } catch {
       /* waiting */
     }
@@ -102,15 +109,31 @@ void dev.exited.then(() => {
 });
 
 let canvasProc: ReturnType<typeof Bun.spawn> | null = null;
-const canvasEntry = [
+const rawCanvasEntry = [
   join(repoRoot, "packages", "disposabl-kit", "canvas", "index.mjs"),
   join(repoRoot, "node_modules", "@disposabl", "kit", "canvas", "index.mjs"),
 ].find((p) => existsSync(p));
+const canvasEntry = rawCanvasEntry
+  ? (() => {
+      try {
+        return realpathSync(rawCanvasEntry);
+      } catch {
+        return rawCanvasEntry;
+      }
+    })()
+  : undefined;
 
 // Requirement #1: Wait for the website dev server, then open 2 tabs (Website + Disposabl Canvas)
 void (async () => {
   const webUrl = `http://127.0.0.1:${devPort}`;
-  if (!(await waitForReady(webUrl, () => !devExited && !shuttingDown))) return;
+  if (!(await waitForReady(webUrl, () => !devExited && !shuttingDown))) {
+    if (!devExited && !shuttingDown && !noCanvas) {
+      console.warn(
+        `[dev] Timed out waiting for ${webUrl}; skipped Canvas launch — run \`disposabl canvas --dev-port ${devPort}\` once ready.`,
+      );
+    }
+    return;
+  }
   if (shuttingDown || devExited) return;
   if (!noOpen) openBrowserTab(webUrl);
   if (noCanvas || !canvasEntry || devExited || shuttingDown) return;
@@ -141,24 +164,54 @@ function shutdown(signal: NodeJS.Signals): Promise<void> {
   if (shutdownPromise) return shutdownPromise;
   shuttingDown = true;
   shutdownPromise = (async () => {
-    try {
-      dev.kill(signal);
-    } catch {
-      /* ignore */
-    }
-    if (canvasProc) {
+    const isSigint = signal === "SIGINT";
+    // On terminal Ctrl+C / process-group SIGINT both `one dev` and Canvas already
+    // receive SIGINT directly; re-sending SIGINT kills Canvas before `board.close()`
+    // finishes. Let them handle SIGINT first, then escalate to SIGTERM/SIGKILL only
+    // if still running after the grace window.
+    if (!isSigint) {
       try {
-        canvasProc.kill(signal);
+        dev.kill(signal);
       } catch {
         /* ignore */
       }
-      await Promise.race([canvasProc.exited, new Promise((r) => setTimeout(r, 3500))]);
-      if (canvasProc.exitCode === null) {
+      if (canvasProc) {
         try {
-          canvasProc.kill("SIGKILL");
+          canvasProc.kill(signal);
         } catch {
           /* ignore */
         }
+      }
+    }
+    if (isSigint) {
+      const waitGrace = (proc: ReturnType<typeof Bun.spawn>) =>
+        proc.exitCode === null
+          ? Promise.race([proc.exited, new Promise((r) => setTimeout(r, 3500))])
+          : Promise.resolve();
+      await Promise.all([waitGrace(dev), canvasProc ? waitGrace(canvasProc) : Promise.resolve()]);
+      if (dev.exitCode === null) {
+        try {
+          dev.kill("SIGTERM");
+        } catch {
+          /* ignore */
+        }
+      }
+      if (canvasProc && canvasProc.exitCode === null) {
+        try {
+          canvasProc.kill("SIGTERM");
+        } catch {
+          /* ignore */
+        }
+        await Promise.race([canvasProc.exited, new Promise((r) => setTimeout(r, 2000))]);
+      }
+    } else if (canvasProc) {
+      await Promise.race([canvasProc.exited, new Promise((r) => setTimeout(r, 3500))]);
+    }
+    if (canvasProc && canvasProc.exitCode === null) {
+      try {
+        canvasProc.kill("SIGKILL");
+      } catch {
+        /* ignore */
       }
     }
   })();
