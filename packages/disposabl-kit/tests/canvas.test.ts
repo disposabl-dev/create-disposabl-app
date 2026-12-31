@@ -181,8 +181,10 @@ describe("@disposabl/kit slim canvas", () => {
         expect(dtsRoutes).not.toContain("/(tabs)/apps");
         expect(dtsRoutes).not.toContain("/login");
 
-        // Explicit .web.tsx routes and web helper arrays in routes.ts must stay web-only on native
+        // Explicit .web.tsx routes (including with nested options), extra prefixed dir entries,
+        // explicit native routes, and web helper arrays in routes.ts are classified accurately
         mkdirSync(join(mono, "apps", "app", "routes", "(tabs)"), { recursive: true });
+        mkdirSync(join(mono, "apps", "app", "extra-screens"), { recursive: true });
         writeFileSync(
           join(mono, "apps", "app", "routes", "(tabs)", "apps.tsx"),
           "export default () => null;",
@@ -192,24 +194,40 @@ describe("@disposabl/kit slim canvas", () => {
           "export default () => null;",
         );
         writeFileSync(
+          join(mono, "apps", "app", "extra-screens", "board.tsx"),
+          "export default () => null;",
+        );
+        writeFileSync(
           join(mono, "apps", "app", "routes.ts"),
-          `export default [
+          `import { emailFlowPaths, getAccountPaths } from '@disposabl/kit/routes';
+const accountPaths = getAccountPaths(
+  features,
+  [...emailFlowPaths, '/download'],
+);
+export default [
   { kind: 'layout', file: './layout.tsx', children: [
     { kind: 'dir', prefix: '', directory: './routes' },
-    { kind: 'route', path: 'pricing', file: './web/pricing.web.tsx' },
+    { kind: 'dir', prefix: 'workspace', directory: './extra-screens' },
+    { kind: 'route', path: 'custom-native', file: './screens/Custom.tsx', options: { mode: 'spa' } },
+    { kind: 'route', path: 'pricing', file: './web/pricing.web.tsx', options: { mode: 'spa' } },
     { kind: 'route', path: 'showcase', file: './web/showcase.web.tsx' },
+    { kind: 'api', path: 'health', file: './api/health.ts' },
     ...webRoutes(accountPaths, './web/account.web.tsx'),
   ] },
 ];\n`,
         );
         writeFileSync(
           join(mono, "apps", "app", "routes.d.ts"),
-          `declare module 'one' {\n  export namespace OneRouter {\n    export interface __routes {\n      StaticRoutes:\n        | \`/\`\n        | \`/apps\`\n        | \`/guides\`\n        | \`/pricing\`\n        | \`/showcase\`\n        | \`/confirm-email-change\`\n      DynamicRoutes: never\n    }\n  }\n}\n`,
+          `declare module 'one' {\n  export namespace OneRouter {\n    export interface __routes {\n      StaticRoutes:\n        | \`/\`\n        | \`/apps\`\n        | \`/guides\`\n        | \`/workspace/board\`\n        | \`/custom-native\`\n        | \`/pricing\`\n        | \`/showcase\`\n        | \`/download\`\n        | \`/confirm-email-change\`\n      DynamicRoutes: never\n    }\n  }\n}\n`,
         );
         const filteredScreens = discoverScreens(mono, join(mono, "apps", "app"), {});
         const nativeOnly = filteredScreens.filter((s) => s.native).map((s) => s.route);
-        expect(nativeOnly).toEqual(["/", "/apps", "/guides"]);
+        expect(nativeOnly).toEqual(["/", "/apps", "/custom-native", "/guides", "/workspace/board"]);
         expect(filteredScreens.find((s) => s.route === "/pricing")).toMatchObject({
+          web: true,
+          native: false,
+        });
+        expect(filteredScreens.find((s) => s.route === "/download")).toMatchObject({
           web: true,
           native: false,
         });

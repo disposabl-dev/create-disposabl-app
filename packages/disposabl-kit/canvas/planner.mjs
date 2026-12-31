@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import {
   DEFAULT_SESSION_ID,
   makeVariantKey,
@@ -167,6 +167,222 @@ function scanRouteDir(rootDir, prefix = "", out = []) {
   return out;
 }
 
+function stripJsComments(src) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < src.length) {
+        out += src[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+      if (i < src.length) out += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i++;
+      out += " ";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function splitTopLevelCommas(src) {
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < src.length) i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    } else if (ch === "{" || ch === "[" || ch === "(") {
+      depth++;
+    } else if (ch === "}" || ch === "]" || ch === ")") {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === "," && depth === 0) {
+      parts.push(src.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(src.slice(start));
+  return parts;
+}
+
+function extractTopLevelStringProps(objInner) {
+  const props = {};
+  for (const part of splitTopLevelCommas(objInner)) {
+    const m = part
+      .trim()
+      .match(/^(?:["']?([A-Za-z_$][\w$]*)["']?)\s*:\s*(['"])((?:\\.|(?!\2)[^\\])*)\2(?:\s+as\s+\w+)?$/);
+    if (m) props[m[1]] = m[3];
+  }
+  return props;
+}
+
+function parseRoutesTsConfig(routesTsTxt) {
+  const clean = stripJsComments(routesTsTxt);
+  const dirs = [];
+  const webOnlyRoutes = new Set();
+  const nativeOnlyRoutes = new Set();
+  const nativeRoutes = new Set();
+  const normalizeCfgPath = (raw) => {
+    const trimmed = String(raw || "")
+      .trim()
+      .replace(/^\/+|\/+$/g, "");
+    return trimmed ? `/${trimmed}` : "/";
+  };
+
+  // Walk balanced `{ ... }` object literals so nested `options: { ... }` or `children: [...]`
+  // never break extraction of depth-1 `kind`, `path`, `file`, `directory`, `prefix` properties.
+  const stack = [];
+  let quote = null;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < clean.length) i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    } else if (ch === "{") {
+      stack.push(i);
+    } else if (ch === "}" && stack.length > 0) {
+      const openIdx = stack.pop();
+      const props = extractTopLevelStringProps(clean.slice(openIdx + 1, i));
+      if (props.kind === "dir" && props.directory) {
+        dirs.push({ directory: props.directory, prefix: props.prefix || "" });
+      } else if (
+        props.path !== undefined &&
+        props.file &&
+        props.kind !== "api" &&
+        props.kind !== "layout" &&
+        props.kind !== "notFound" &&
+        props.kind !== "middleware" &&
+        props.kind !== "document"
+      ) {
+        const p = normalizeCfgPath(props.path);
+        if (!p.includes(":") && !p.includes("[") && !p.includes("*")) {
+          if (/\.web\.[jt]sx?$/i.test(props.file)) {
+            webOnlyRoutes.add(p);
+          } else if (/\.(ios|android|native)\.[jt]sx?$/i.test(props.file)) {
+            nativeOnlyRoutes.add(p);
+            nativeRoutes.add(p);
+          } else {
+            nativeRoutes.add(p);
+          }
+        }
+      }
+    }
+  }
+
+  // Resolve simple `const <name> = <expr>` bindings (including multi-line calls) so
+  // `webRoutes(accountPaths, './web/account.web.tsx')` classifies helper-built web path arrays
+  // accurately without guessing about unrelated native routes.
+  const constBindings = new Map();
+  for (const m of clean.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*/g)) {
+    const start = m.index + m[0].length;
+    let end = start;
+    let depth = 0;
+    let q = null;
+    for (; end < clean.length; end++) {
+      const ch = clean[end];
+      if (q) {
+        if (ch === "\\" && end + 1 < clean.length) end++;
+        else if (ch === q) q = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === "`") {
+        q = ch;
+      } else if (ch === "(" || ch === "[" || ch === "{") {
+        depth++;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        if (depth === 0) break;
+        depth--;
+      } else if (depth === 0 && (ch === ";" || ch === "\n")) {
+        break;
+      }
+    }
+    constBindings.set(m[1], clean.slice(start, end).trim());
+  }
+  const addWebPathsFromExpr = (expr, depth = 0) => {
+    if (!expr || depth > 2) return;
+    if (/\bemailFlowPaths\b/.test(expr)) {
+      webOnlyRoutes.add("/validate-email");
+      webOnlyRoutes.add("/reset-password");
+      webOnlyRoutes.add("/confirm-email-change");
+    }
+    if (/\b(?:signupPaths|getAccountPaths|getWebPaths)\b/.test(expr)) {
+      webOnlyRoutes.add("/sign-up");
+      webOnlyRoutes.add("/signup");
+      webOnlyRoutes.add("/get-started");
+      webOnlyRoutes.add("/sign-in");
+    }
+    if (/\b(?:changelogPaths|getWebPaths)\b/.test(expr)) {
+      webOnlyRoutes.add("/changelog");
+      webOnlyRoutes.add("/changelog-full");
+    }
+    if (/\b(?:openApiPaths|getOpenApiPaths|getWebPaths)\b/.test(expr)) {
+      webOnlyRoutes.add("/openapi");
+    }
+    for (const lit of expr.matchAll(/["'](\/[a-zA-Z0-9/_-]+)["']/g)) {
+      webOnlyRoutes.add(normalizeCfgPath(lit[1]));
+    }
+    for (const ident of expr.matchAll(/\b([A-Za-z_$][\w$]*)\b/g)) {
+      const bound = constBindings.get(ident[1]);
+      if (bound) addWebPathsFromExpr(bound, depth + 1);
+    }
+  };
+  // Walk balanced call argument lists `fn(arg1, './...web.tsx')`
+  for (const m of clean.matchAll(/\b[A-Za-z_$][\w$]*\s*\(/g)) {
+    const start = m.index + m[0].length;
+    let depth = 1;
+    let q = null;
+    let end = start;
+    for (; end < clean.length && depth > 0; end++) {
+      const ch = clean[end];
+      if (q) {
+        if (ch === "\\" && end + 1 < clean.length) end++;
+        else if (ch === q) q = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === "`") q = ch;
+      else if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+    }
+    if (depth !== 0) continue;
+    const args = splitTopLevelCommas(clean.slice(start, end - 1)).map((s) => s.trim());
+    if (args.length >= 2 && /^(['"])[^'"]+\.web\.[jt]sx?\1$/i.test(args[1])) {
+      addWebPathsFromExpr(args[0]);
+    }
+  }
+
+  return { dirs, webOnlyRoutes, nativeOnlyRoutes, nativeRoutes };
+}
+
 export function discoverScreens(worktreeRoot, appDir, config = {}) {
   const byRoute = new Map();
   const add = (
@@ -239,44 +455,34 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     "/device",
     "/connect",
   ]);
-  const routesDirFound = byRoute.size > 0;
   const routesTs = join(appDir, "routes.ts");
   const routesTsTxt = existsSync(routesTs) ? readFileSync(routesTs, "utf8") : "";
-  const webOnlyRoutesFromConfig = new Set();
-  const nativeRoutesFromConfig = new Set();
-  let extraRoutesAreWebOnly = false;
-  if (routesTsTxt) {
-    const normalizeCfgPath = (raw) =>
-      "/" +
-      String(raw || "")
-        .trim()
-        .replace(/^\/+|\/+$/g, "");
-    for (const m of routesTsTxt.matchAll(
-      /\{[^{}]*?\bpath\s*:\s*["']([^"']+)["'][^{}]*?\bfile\s*:\s*["']([^"']+)["'][^{}]*?\}|\{[^{}]*?\bfile\s*:\s*["']([^"']+)["'][^{}]*?\bpath\s*:\s*["']([^"']+)["'][^{}]*?\}/g,
-    )) {
-      const p = normalizeCfgPath(m[1] ?? m[4]);
-      const f = String(m[2] ?? m[3] ?? "");
-      if (!p || p.includes(":") || p.includes("[") || p.includes("*")) continue;
-      if (/\.web\.[jt]sx?$/i.test(f)) {
-        webOnlyRoutesFromConfig.add(p);
-      } else {
-        nativeRoutesFromConfig.add(p);
-      }
+  const cfg = routesTsTxt
+    ? parseRoutesTsConfig(routesTsTxt)
+    : {
+        dirs: [],
+        webOnlyRoutes: new Set(),
+        nativeOnlyRoutes: new Set(),
+        nativeRoutes: new Set(),
+      };
+  const resolvedRoot = resolve(worktreeRoot);
+  for (const dirEntry of cfg.dirs) {
+    const resolvedDir = resolve(appDir, dirEntry.directory);
+    const rel = relative(resolvedRoot, resolvedDir);
+    if (rel.startsWith("..") || rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)) continue;
+    const normPrefix = dirEntry.prefix
+      ? `/${String(dirEntry.prefix).replace(/^\/+|\/+$/g, "")}`
+      : "";
+    for (const hit of scanRouteDir(resolvedDir, normPrefix)) {
+      add(hit.route, hit.sourceFile, { web: hit.web, native: hit.native });
     }
-    if (routesDirFound && nativeRoutesFromConfig.size === 0) {
-      // If `routes/` already supplies native routes and `routes.ts` references no non-layout,
-      // non-`.web.` static route files outside `routes/`, any route that only appears in
-      // `routes.d.ts` (e.g. `webRoutes(accountPaths, './web/account.web.tsx')`) is web-only.
-      const nonWebExtraFiles = [...routesTsTxt.matchAll(/["'](\.[^"']+\.[jt]sx?)["']/g)]
-        .map((m) => m[1])
-        .filter(
-          (f) =>
-            !/\.web\.[jt]sx?$/i.test(f) &&
-            !/(?:^|\/)_?layout\.[jt]sx?$/i.test(f) &&
-            !/^\.\/routes\//.test(f),
-        );
-      extraRoutesAreWebOnly = nonWebExtraFiles.length === 0;
-    }
+  }
+  for (const p of cfg.nativeRoutes) {
+    add(p, routesTs, {
+      web: !cfg.nativeOnlyRoutes.has(p),
+      native: true,
+      mergeFlags: false,
+    });
   }
 
   const routesDts = join(appDir, "routes.d.ts");
@@ -292,10 +498,8 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
         !/\/\([^/]+\)/.test(p)
       ) {
         const isNative =
-          nativeRoutesFromConfig.has(p) ||
-          (!WEB_ONLY_ROUTE_RE.test(p) &&
-            !webOnlyRoutesFromConfig.has(p) &&
-            !extraRoutesAreWebOnly);
+          cfg.nativeRoutes.has(p) ||
+          (!WEB_ONLY_ROUTE_RE.test(p) && !cfg.webOnlyRoutes.has(p));
         add(p, routesDts, { web: true, native: isNative, mergeFlags: false });
       }
     }
@@ -308,10 +512,8 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
       const p = m[1];
       if (!p.startsWith("/api/") && !p.startsWith("/_")) {
         const isNative =
-          nativeRoutesFromConfig.has(p) ||
-          (!WEB_ONLY_ROUTE_RE.test(p) &&
-            !webOnlyRoutesFromConfig.has(p) &&
-            !extraRoutesAreWebOnly);
+          cfg.nativeRoutes.has(p) ||
+          (!WEB_ONLY_ROUTE_RE.test(p) && !cfg.webOnlyRoutes.has(p));
         add(p, routesTs, { web: true, native: isNative, mergeFlags: false });
       }
     }
