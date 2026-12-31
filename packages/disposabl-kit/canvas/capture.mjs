@@ -799,6 +799,63 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000 } = {}) {
 
 const FREEZE_CSS = `*,*::before,*::after{animation-duration:0.001ms!important;transition-duration:0.001ms!important;scroll-behavior:auto!important}`;
 
+const POSTURE_ORDER = { closed: 0, open: 1, laptop: 2, book: 3, tent: 4 };
+const LOADED_SLOT_TTL_MS = 10 * 60 * 1000;
+const loadedSlotsByScope = new WeakMap();
+const LOCAL_SERVICE_SCOPE = { id: "local:7670" };
+
+function postureRank(orientation) {
+  return POSTURE_ORDER[String(orientation || "")] ?? 99;
+}
+
+export function resolveMobileSlotId(targetId, orientation) {
+  const spec = TARGET_SPECS[targetId];
+  if (!spec || spec.engine !== "peach") return null;
+  if (targetId === "ios-duo" && (orientation === "closed" || !orientation)) {
+    return "ios-duo-closed";
+  }
+  return spec.slotId || targetId;
+}
+
+function getLoadedSlotMap(scopeObj) {
+  const key = scopeObj && typeof scopeObj === "object" ? scopeObj : LOCAL_SERVICE_SCOPE;
+  let map = loadedSlotsByScope.get(key);
+  if (!map) {
+    map = new Map();
+    loadedSlotsByScope.set(key, map);
+  }
+  return map;
+}
+
+export function createSemaphore(limit) {
+  const max = Math.max(1, Number(limit) || 1);
+  let active = 0;
+  const queue = [];
+  return {
+    async acquire() {
+      if (active < max) {
+        active += 1;
+        return;
+      }
+      await new Promise((resolve) => queue.push(resolve));
+    },
+    release() {
+      const next = queue.shift();
+      if (next) next();
+      else active = Math.max(0, active - 1);
+    },
+  };
+}
+
+function normalizeReportedRoute(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    return normalizeRoutePath(raw);
+  } catch {
+    return null;
+  }
+}
+
 /** Extracts visible element boxes + One's native `data-one-source` (`file:line`) for DevTools comment pinning. */
 const EXTRACT_NODES_SCRIPT = `(() => {
   const out = [];
@@ -856,7 +913,9 @@ export async function captureWebGroup(
   warnings,
   signal = null,
   convexUrl = null,
+  extra = {},
 ) {
+  const { onFrameCaptured = null, semaphore = null } = extra || {};
   const first = jobs[0];
   const vp = first.viewport;
   const dpr = vp.dpr ?? 1;
@@ -891,18 +950,22 @@ export async function captureWebGroup(
   try {
     await Promise.all(
       Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
-        const page = await ctx.newPage();
+        if (semaphore) await semaphore.acquire();
+        let page = null;
         try {
+          if (cursor >= jobs.length || signal?.aborted || invalidated) return;
+          page = await ctx.newPage();
           while (cursor < jobs.length && !signal?.aborted && !invalidated) {
             const job = jobs[cursor++];
             const url = `${devUrl.replace(/\/+$/, "")}${job.route}`;
             try {
+              if (signal?.aborted || invalidated) break;
               let res = await page
-                .goto(url, { waitUntil: "networkidle", timeout: 18_000 })
+                .goto(url, { waitUntil: "load", timeout: 12_000 })
                 .catch(() => null);
               if (!res && !signal?.aborted) {
                 res = await page
-                  .goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 })
+                  .goto(url, { waitUntil: "domcontentloaded", timeout: 12_000 })
                   .catch(() => null);
               }
               if (signal?.aborted || !res || res.status() >= 400) {
@@ -913,8 +976,14 @@ export async function captureWebGroup(
                 continue;
               }
               await page.addStyleTag({ content: FREEZE_CSS }).catch(() => {});
-              await page.evaluate(() => document.fonts?.ready).catch(() => {});
-              await page.waitForTimeout(160);
+              await page
+                .evaluate(async () => {
+                  await document.fonts?.ready;
+                  await new Promise((r) =>
+                    requestAnimationFrame(() => requestAnimationFrame(r)),
+                  );
+                })
+                .catch(() => {});
 
               if (job.sessionId !== DEFAULT_SESSION_ID) {
                 const landed = new URL(page.url()).pathname.replace(/\/+$/, "") || "/";
@@ -973,6 +1042,7 @@ export async function captureWebGroup(
                 hasDeviceFrame: false,
               };
               writeCacheEntry(paths, job.inputHash, entry);
+              onFrameCaptured?.({ job, entry });
               results.push({ job, entry });
             } catch (err) {
               if (!signal?.aborted) {
@@ -983,7 +1053,11 @@ export async function captureWebGroup(
             }
           }
         } finally {
-          await page.close().catch(() => {});
+          try {
+            await page?.close().catch(() => {});
+          } finally {
+            semaphore?.release();
+          }
         }
       }),
     );
@@ -994,35 +1068,19 @@ export async function captureWebGroup(
   return results;
 }
 
-async function captureSandboxBatch(
+export async function captureSandboxBatch(
   sandboxManager,
   jobs,
   paths,
   appName,
   warnings,
   signal = null,
+  extra = {},
 ) {
+  const { onFrameCaptured = null, withMobileLock = null, slotScope = null } = extra || {};
   const results = [];
-  // Group jobs by slotId so each simulator cold-loads once and reuses its
-  // session to navigate between screens quickly via canvas-route.
-  const orderedJobs = [...jobs].sort((a, b) => {
-    const sa =
-      a.target === "ios-duo" && a.orientation === "closed"
-        ? "ios-duo-closed"
-        : TARGET_SPECS[a.target]?.slotId || a.target;
-    const sb =
-      b.target === "ios-duo" && b.orientation === "closed"
-        ? "ios-duo-closed"
-        : TARGET_SPECS[b.target]?.slotId || b.target;
-    if (sa !== sb) return sa.localeCompare(sb);
-    if (a.orientation !== b.orientation) return String(a.orientation).localeCompare(String(b.orientation));
-    if (a.route === "/" && b.route !== "/") return -1;
-    if (b.route === "/" && a.route !== "/") return 1;
-    return a.route.localeCompare(b.route);
-  });
-  const loadedSlots = new Set();
-  for (const job of orderedJobs) {
-    if (signal?.aborted) break;
+  const slotGroups = new Map();
+  for (const job of jobs) {
     if (job.sessionId !== DEFAULT_SESSION_ID) {
       warnings.push(`Skipped ${job.variantKey}: mobile simulators capture Signed-out view only.`);
       continue;
@@ -1035,60 +1093,155 @@ async function captureSandboxBatch(
       );
       continue;
     }
-    const slotId =
-      job.target === "ios-duo" && job.orientation === "closed" ? "ios-duo-closed" : spec.slotId;
-    const posture = job.target === "ios-duo" ? job.orientation : null;
-    const reuseSlot = loadedSlots.has(slotId);
-    try {
-      const captured =
-        typeof sandboxManager.captureRemoteFrameWithDiagnostics === "function"
-          ? await sandboxManager.captureRemoteFrameWithDiagnostics({
-              slotId,
-              theme: job.theme,
-              posture,
-              appName,
-              route: job.route,
-              preserveSession: reuseSlot,
-              navigateRoute: reuseSlot || job.route !== "/",
-            })
-          : {
-              png: await sandboxManager.captureRemoteFrame({
-                slotId,
-                theme: job.theme,
-                posture,
-                appName,
-                route: job.route,
-                preserveSession: reuseSlot,
-                navigateRoute: reuseSlot || job.route !== "/",
-              }),
-              errors: "",
-            };
-      loadedSlots.add(slotId);
-      const png = captured.png;
-      if (signal?.aborted) break;
-      const vp = job.viewport;
-      const dims = computeMobileCardDimensions(png, vp);
-      const frameBlob = writeObjectBlob(paths, png, "png");
-      const entry = {
-        frameHash: frameBlob.hash,
-        frameFile: frameBlob.fileName,
-        nodesFile: null,
-        ...dims,
-        scrollable: false,
-        hasDeviceFrame: false,
-        runtimeError: normalizeRuntimeError(captured.errors),
-      };
-      writeCacheEntry(paths, job.inputHash, entry);
-      results.push({ job, entry });
-    } catch (err) {
-      if (!signal?.aborted) {
-        warnings.push(
-          `Mobile capture failed for ${job.route} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
-        );
+    const slotId = resolveMobileSlotId(job.target, job.orientation);
+    if (!slotId) continue;
+    if (!slotGroups.has(slotId)) slotGroups.set(slotId, []);
+    slotGroups.get(slotId).push(job);
+  }
+
+  for (const group of slotGroups.values()) {
+    group.sort((a, b) => {
+      const pr = postureRank(a.orientation) - postureRank(b.orientation);
+      if (pr !== 0) return pr;
+      if (a.route === "/" && b.route !== "/") return -1;
+      if (b.route === "/" && a.route !== "/") return 1;
+      const rr = a.route.localeCompare(b.route);
+      if (rr !== 0) return rr;
+      return String(a.theme || "").localeCompare(String(b.theme || ""));
+    });
+  }
+
+  // Order distinct slot groups so primary devices start first (`ios-17-pro`, `and-pixel-10`,
+  // `ios-duo-closed`, then `ios-duo-book`).
+  const SLOT_PRIORITY = {
+    "ios-17-pro": 0,
+    "and-pixel-10": 1,
+    "ios-duo-closed": 2,
+    "ios-duo-book": 3,
+  };
+  const orderedSlotEntries = [...slotGroups.entries()].sort(
+    ([sa], [sb]) => (SLOT_PRIORITY[sa] ?? 10) - (SLOT_PRIORITY[sb] ?? 10) || sa.localeCompare(sb),
+  );
+  if (orderedSlotEntries.length === 0) return results;
+
+  const health =
+    typeof sandboxManager.getHealth === "function"
+      ? await sandboxManager.getHealth().catch(() => null)
+      : null;
+  const maxActive = Math.max(
+    1,
+    Math.min(
+      8,
+      Number.isInteger(Number(health?.maxActive)) && Number(health?.maxActive) > 0
+        ? Number(health.maxActive)
+        : 4,
+    ),
+  );
+  const loadedMap = getLoadedSlotMap(slotScope ?? sandboxManager);
+  const currentTargetUrl = String(
+    sandboxManager.getTunnelPort?.() ?? sandboxManager.getStatus?.()?.tunnelPort ?? "",
+  );
+
+  // Reconcile loaded state with authoritative /health items when available
+  if (Array.isArray(health?.items)) {
+    const readyNow = new Map();
+    for (const item of health.items) {
+      if (item?.id && item.status === "ready" && item.simId && item.appTarget) {
+        readyNow.set(item.id, { targetUrl: String(item.appTarget), at: Date.now() });
       }
-      if (!sandboxManager.getStatus().connected) break;
+    }
+    for (const slotId of slotGroups.keys()) {
+      if (readyNow.has(slotId)) {
+        loadedMap.set(slotId, readyNow.get(slotId));
+      } else {
+        loadedMap.delete(slotId);
+      }
     }
   }
+
+  const runSlotGroup = async ([slotId, slotJobs]) => {
+    const execGroup = async () => {
+      for (const job of slotJobs) {
+        if (signal?.aborted) break;
+        const posture = job.target === "ios-duo" ? job.orientation : null;
+        const cachedSlot = loadedMap.get(slotId);
+        const reuseSlot = Boolean(
+          cachedSlot &&
+            currentTargetUrl &&
+            cachedSlot.targetUrl === currentTargetUrl &&
+            Date.now() - cachedSlot.at < LOADED_SLOT_TTL_MS,
+        );
+        try {
+          const captured =
+            typeof sandboxManager.captureRemoteFrameWithDiagnostics === "function"
+              ? await sandboxManager.captureRemoteFrameWithDiagnostics({
+                  slotId,
+                  theme: job.theme,
+                  posture,
+                  appName,
+                  route: job.route,
+                  preserveSession: reuseSlot,
+                  navigateRoute: reuseSlot || job.route !== "/",
+                })
+              : {
+                  png: await sandboxManager.captureRemoteFrame({
+                    slotId,
+                    theme: job.theme,
+                    posture,
+                    appName,
+                    route: job.route,
+                    preserveSession: reuseSlot,
+                    navigateRoute: reuseSlot || job.route !== "/",
+                  }),
+                  errors: "",
+                };
+          loadedMap.set(slotId, { targetUrl: currentTargetUrl, at: Date.now() });
+          const png = captured.png;
+          if (signal?.aborted) break;
+          const vp = job.viewport;
+          const dims = computeMobileCardDimensions(png, vp);
+          const frameBlob = writeObjectBlob(paths, png, "png");
+          const entry = {
+            frameHash: frameBlob.hash,
+            frameFile: frameBlob.fileName,
+            nodesFile: null,
+            ...dims,
+            scrollable: false,
+            hasDeviceFrame: false,
+            runtimeError: normalizeRuntimeError(captured.errors),
+          };
+          writeCacheEntry(paths, job.inputHash, entry);
+          onFrameCaptured?.({ job, entry });
+          results.push({ job, entry });
+        } catch (err) {
+          loadedMap.delete(slotId);
+          if (!signal?.aborted) {
+            warnings.push(
+              `Mobile capture failed for ${job.route} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+          if (!sandboxManager.getStatus().connected) break;
+        }
+      }
+    };
+    if (typeof withMobileLock === "function") {
+      await withMobileLock(execGroup, slotId);
+    } else {
+      await execGroup();
+    }
+  };
+
+  let slotCursor = 0;
+  const workerCount = Math.min(maxActive, orderedSlotEntries.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (slotCursor < orderedSlotEntries.length && !signal?.aborted) {
+        const entry = orderedSlotEntries[slotCursor++];
+        if (!entry) break;
+        await runSlotGroup(entry);
+      }
+    }),
+  );
   return results;
 }
 
@@ -1101,7 +1254,9 @@ async function captureLocalPeachBatch(
   paths,
   warnings,
   signal = null,
+  extra = {},
 ) {
+  const { onFrameCaptured = null } = extra || {};
   const first = jobs[0];
   if (signal?.aborted || !peachBin || !isLoopbackHttpUrl(dev.url)) return [];
   if (first.sessionId !== DEFAULT_SESSION_ID) {
@@ -1246,6 +1401,7 @@ async function captureLocalPeachBatch(
           runtimeError: normalizeRuntimeError(errOut?.stdout || ""),
         };
         writeCacheEntry(paths, job.inputHash, entry);
+        onFrameCaptured?.({ job, entry });
         results.push({ job, entry });
       } finally {
         rmSync(tmp, { force: true });
@@ -1839,66 +1995,79 @@ export async function runCanvasSync(paths, opts = {}) {
           webGroups.get(k).push(j);
         }
         const workers = computeWorkerCount(opts.workers ?? null);
+        const webSemaphore = createSemaphore(workers);
+        const onFrameCaptured = typeof opts.onFrameCaptured === "function" ? opts.onFrameCaptured : null;
         await Promise.all([
-          (async () => {
-            for (const group of webGroups.values()) {
-              if (opts.signal?.aborted) break;
-              await captureWebGroup(
-                browser,
-                dev.url,
-                group,
-                paths,
-                workers,
-                warnings,
-                opts.signal,
-                convexUrl,
-              );
-            }
-          })(),
+          Promise.all(
+            [...webGroups.values()].map((group) =>
+              signalAborted(opts.signal)
+                ? Promise.resolve([])
+                : captureWebGroup(
+                    browser,
+                    dev.url,
+                    group,
+                    paths,
+                    workers,
+                    warnings,
+                    opts.signal,
+                    convexUrl,
+                    { onFrameCaptured, semaphore: webSemaphore },
+                  ),
+            ),
+          ),
           (async () => {
             if (!nativeJobs.length) return;
-            const runNative = async () => {
-              if (opts.signal?.aborted) return;
-              if (wantRemoteMobileAttach && sandboxManager && dev?.port) {
-                if (sandboxManager.getStatus().connected) {
-                  remoteConnected = true;
-                  mobileUnlocked = true;
-                } else {
-                  try {
-                    const st = opts.connectSandbox
-                      ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
-                      : await sandboxManager.checkRunning({ localDevPort: dev.port });
-                    remoteConnected = Boolean(st?.connected);
-                    mobileUnlocked = localSandbox || remoteConnected;
-                  } catch (err) {
-                    warnings.push(
-                      `Mobile sandbox attach failed: ${err instanceof Error ? err.message : String(err)}`,
-                    );
-                  }
+            if (opts.signal?.aborted) return;
+            if (wantRemoteMobileAttach && sandboxManager && dev?.port) {
+              if (sandboxManager.getStatus().connected) {
+                remoteConnected = true;
+                mobileUnlocked = true;
+              } else {
+                try {
+                  const st = opts.connectSandbox
+                    ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
+                    : await sandboxManager.checkRunning({ localDevPort: dev.port });
+                  remoteConnected = Boolean(st?.connected);
+                  mobileUnlocked = localSandbox || remoteConnected;
+                } catch (err) {
+                  warnings.push(
+                    `Mobile sandbox attach failed: ${err instanceof Error ? err.message : String(err)}`,
+                  );
                 }
               }
-              if (opts.signal?.aborted) return;
-              if (remoteConnected || (useLocalService && dev.port)) {
-                const service = remoteConnected ? sandboxManager : {
-                  getStatus: () => ({ connected: true }),
-                  captureRemoteFrameWithDiagnostics: (args) =>
-                    runLocalCanvasServiceInteract({ ...args, port: dev.port, steps: [] }),
-                };
-                await captureSandboxBatch(
-                  service,
-                  nativeJobs,
-                  paths,
-                  plan.appName,
-                  warnings,
-                  opts.signal,
-                );
-              } else if (localPeachReady && peachBin) {
-                const groups = new Map();
-                for (const j of nativeJobs) {
-                  const k = `${j.target}|${j.orientation}`;
-                  if (!groups.has(k)) groups.set(k, []);
-                  groups.get(k).push(j);
-                }
+            }
+            if (opts.signal?.aborted) return;
+            if (remoteConnected || (useLocalService && dev.port)) {
+              const service = remoteConnected
+                ? sandboxManager
+                : {
+                    getStatus: () => ({ connected: true }),
+                    getTunnelPort: () => String(dev.port),
+                    getHealth: () => getLocalCanvasHealth(4000),
+                    captureRemoteFrameWithDiagnostics: (args) =>
+                      runLocalCanvasServiceInteract({ ...args, port: dev.port, steps: [] }),
+                  };
+              await captureSandboxBatch(
+                service,
+                nativeJobs,
+                paths,
+                plan.appName,
+                warnings,
+                opts.signal,
+                {
+                  onFrameCaptured,
+                  withMobileLock: opts.withMobileLock,
+                  slotScope: remoteConnected ? sandboxManager : LOCAL_SERVICE_SCOPE,
+                },
+              );
+            } else if (localPeachReady && peachBin) {
+              const groups = new Map();
+              for (const j of nativeJobs) {
+                const k = `${j.target}|${j.orientation}`;
+                if (!groups.has(k)) groups.set(k, []);
+                groups.get(k).push(j);
+              }
+              const runLocal = async () => {
                 for (const group of groups.values()) {
                   if (opts.signal?.aborted) break;
                   await captureLocalPeachBatch(
@@ -1910,14 +2079,15 @@ export async function runCanvasSync(paths, opts = {}) {
                     paths,
                     warnings,
                     opts.signal,
+                    { onFrameCaptured },
                   );
                 }
+              };
+              if (typeof opts.withMobileLock === "function") {
+                await opts.withMobileLock(runLocal);
+              } else {
+                await runLocal();
               }
-            };
-            if (typeof opts.withMobileLock === "function") {
-              await opts.withMobileLock(runNative);
-            } else {
-              await runNative();
             }
           })(),
         ]);
@@ -2001,15 +2171,239 @@ function resolveWebLocator(page, step) {
   return step.first === false ? loc : loc.first();
 }
 
-async function localCanvasAvailable() {
-  return fetch("http://127.0.0.1:7670/health", {
-    signal: AbortSignal.timeout(1500),
-  })
-    .then(async (r) => r.ok && (await r.json())?.apiSim === true)
-    .catch(() => false);
+function signalAborted(signal) {
+  return Boolean(signal?.aborted);
 }
 
-async function runLocalCanvasServiceInteract({
+function composeSignal(timeoutMs, signal) {
+  return signal
+    ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
+    : AbortSignal.timeout(timeoutMs);
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw signal.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" });
+  }
+}
+
+export async function getLocalCanvasHealth(timeoutMs = 4000, signal = null) {
+  if (signal?.aborted) return null;
+  return fetch("http://127.0.0.1:7670/health", {
+    signal: composeSignal(timeoutMs, signal),
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null);
+}
+
+async function localCanvasAvailable() {
+  const health = await getLocalCanvasHealth(1500);
+  return health?.apiSim === true;
+}
+
+async function postLocalCanvas(
+  path,
+  body,
+  timeoutMs = 45_000,
+  { allowSoftFailure = false, signal = null } = {},
+) {
+  throwIfAborted(signal);
+  const res = await fetch(`http://127.0.0.1:7670${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body ?? {}),
+    signal: composeSignal(timeoutMs, signal),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || (!allowSoftFailure && data?.ok === false)) {
+    const err = new Error(
+      data?.error || data?.output || `Local Canvas service ${path} failed (HTTP ${res.status}).`,
+    );
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function ensureLocalSlotReady({
+  port,
+  slotId,
+  theme,
+  posture,
+  appName,
+  route = "/",
+  navigateRoute = false,
+  preserveSession = false,
+  health: providedHealth = null,
+  signal = null,
+}) {
+  throwIfAborted(signal);
+  let alreadyLoaded = false;
+  let slotPosture = null;
+  let slotTheme = null;
+  let slotRoute = null;
+  let health = providedHealth;
+  if (preserveSession) {
+    if (!health) {
+      health = await getLocalCanvasHealth(4000, signal);
+      throwIfAborted(signal);
+    }
+    const item = Array.isArray(health?.items) ? health.items.find((it) => it?.id === slotId) : null;
+    if (
+      item &&
+      item.status === "ready" &&
+      item.simId &&
+      String(item.appTarget || "") === String(port)
+    ) {
+      alreadyLoaded = true;
+      slotPosture = item.currentPosture ?? item.posture ?? null;
+      slotTheme = item.currentTheme ?? null;
+      slotRoute = normalizeReportedRoute(item.currentRoute);
+    }
+  }
+  if (!alreadyLoaded) {
+    await postLocalCanvas("/api/load", { target: String(port), slots: [slotId], appName }, 60_000, {
+      signal,
+    });
+  }
+  throwIfAborted(signal);
+  if (posture && (!alreadyLoaded || slotPosture !== posture)) {
+    await postLocalCanvas(
+      "/api/sim",
+      { id: slotId, args: ["device", "posture", posture], skipCapture: true },
+      15_000,
+      { signal },
+    );
+  }
+  throwIfAborted(signal);
+  if (theme && (!alreadyLoaded || slotTheme !== theme)) {
+    await postLocalCanvas(
+      "/api/sim",
+      { id: slotId, args: ["settings", "--theme", theme], skipCapture: true },
+      15_000,
+      { signal },
+    );
+  }
+  throwIfAborted(signal);
+  const cleanRoute = route ? normalizeRoutePath(route) : "/";
+  const shouldNavigate = navigateRoute
+    ? slotRoute !== cleanRoute
+    : !preserveSession
+      ? (cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute
+      : !alreadyLoaded && cleanRoute !== "/";
+  if (shouldNavigate) {
+    const navRes = await postLocalCanvas(
+      "/api/sim",
+      { id: slotId, args: ["canvas-route", cleanRoute], skipCapture: true },
+      20_000,
+      { allowSoftFailure: true, signal },
+    );
+    if (navRes?.ok === false && cleanRoute !== "/") {
+      throw new Error(
+        navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
+      );
+    }
+  }
+  return { alreadyLoaded, health };
+}
+
+export async function dispatchLocalLiveInput({ slotId, steps = [] }) {
+  const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
+  const stepResults = [];
+  let usedMode = "batch";
+  let pending = [];
+
+  const flushBatch = async () => {
+    if (pending.length === 0) return true;
+    const chunk = pending;
+    pending = [];
+    const commands = chunk.map((c) => c.cmd);
+    if (usedMode === "batch") {
+      try {
+        const res = await postLocalCanvas(
+          "/api/sim/batch",
+          {
+            id: slotId,
+            commands,
+            skipCapture: true,
+            capture: false,
+            includeErrors: false,
+          },
+          15_000,
+          { allowSoftFailure: true },
+        );
+        const results = Array.isArray(res?.results) ? res.results : null;
+        if (results) {
+          for (let i = 0; i < chunk.length; i++) {
+            const r = results[i];
+            const ok = r?.ok !== false;
+            stepResults.push({
+              action: chunk[i].step.action,
+              ok,
+              output:
+                typeof r?.output === "string"
+                  ? r.output
+                  : typeof r?.error === "string"
+                    ? r.error
+                    : "",
+            });
+            if (!ok) return false;
+          }
+          return res?.ok !== false;
+        }
+        const ok = res?.ok !== false;
+        for (const c of chunk) stepResults.push({ action: c.step.action, ok });
+        return ok;
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
+          usedMode = "sequential";
+        } else {
+          throw err;
+        }
+      }
+    }
+    for (const c of chunk) {
+      const res = await postLocalCanvas(
+        "/api/sim",
+        { id: slotId, args: c.cmd, skipCapture: true },
+        15_000,
+        { allowSoftFailure: true },
+      );
+      const ok = res?.ok !== false;
+      stepResults.push({
+        action: c.step.action,
+        ok,
+        output:
+          typeof res?.output === "string"
+            ? res.output
+            : typeof res?.error === "string"
+              ? res.error
+              : "",
+      });
+      if (!ok) return false;
+    }
+    return true;
+  };
+
+  for (const entry of mapped) {
+    if (!Array.isArray(entry.cmd) && typeof entry.cmd?.waitMs === "number") {
+      const ok = await flushBatch();
+      if (!ok) break;
+      await new Promise((r) => setTimeout(r, entry.cmd.waitMs));
+      stepResults.push({ action: entry.step.action, ok: true });
+      continue;
+    }
+    pending.push(entry);
+  }
+  if (pending.length > 0) await flushBatch();
+  return {
+    ok: stepResults.every((r) => r.ok !== false),
+    stepResults,
+    mode: usedMode,
+  };
+}
+
+export async function runLocalCanvasServiceInteract({
   port,
   slotId,
   theme,
@@ -2021,63 +2415,16 @@ async function runLocalCanvasServiceInteract({
   preserveSession = false,
 }) {
   const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-  const postLocal = async (path, body, timeoutMs = 45_000, { allowSoftFailure = false } = {}) => {
-    const res = await fetch(`http://127.0.0.1:7670${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body ?? {}),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || (!allowSoftFailure && data?.ok === false)) {
-      throw new Error(
-        data?.error || data?.output || `Local Canvas service ${path} failed (HTTP ${res.status}).`,
-      );
-    }
-    return data;
-  };
-  let alreadyLoaded = false;
-  let slotPosture = null;
-  if (preserveSession) {
-    const health = await fetch("http://127.0.0.1:7670/health", {
-      signal: AbortSignal.timeout(4000),
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null);
-    const item = Array.isArray(health?.items) ? health.items.find((it) => it?.id === slotId) : null;
-    if (
-      item &&
-      item.status === "ready" &&
-      item.simId &&
-      String(item.appTarget || "") === String(port)
-    ) {
-      alreadyLoaded = true;
-      slotPosture = item.posture ?? null;
-    }
-  }
-  if (!alreadyLoaded) {
-    await postLocal("/api/load", { target: String(port), slots: [slotId], appName }, 60_000);
-  }
-  if (posture && (!alreadyLoaded || slotPosture !== posture)) {
-    await postLocal("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
-  }
-  if (theme) {
-    await postLocal("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
-  }
-  const cleanRoute = route ? normalizeRoutePath(route) : "/";
-  if (navigateRoute || (!alreadyLoaded && cleanRoute !== "/")) {
-    const navRes = await postLocal(
-      "/api/sim",
-      { id: slotId, args: ["canvas-route", cleanRoute] },
-      20_000,
-      { allowSoftFailure: true },
-    );
-    if (navRes?.ok === false && cleanRoute !== "/") {
-      throw new Error(
-        navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
-      );
-    }
-  }
+  await ensureLocalSlotReady({
+    port,
+    slotId,
+    theme,
+    posture,
+    appName,
+    route,
+    navigateRoute,
+    preserveSession,
+  });
   const stepResults = [];
   for (const { step, cmd } of mapped) {
     if (!Array.isArray(cmd) && typeof cmd?.waitMs === "number") {
@@ -2085,9 +2432,12 @@ async function runLocalCanvasServiceInteract({
       stepResults.push({ action: step.action, ok: true });
       continue;
     }
-    const res = await postLocal("/api/sim", { id: slotId, args: cmd }, 25_000, {
-      allowSoftFailure: true,
-    });
+    const res = await postLocalCanvas(
+      "/api/sim",
+      { id: slotId, args: cmd, skipCapture: true },
+      25_000,
+      { allowSoftFailure: true },
+    );
     const ok = res?.ok !== false;
     const output =
       typeof res?.output === "string"
@@ -2098,14 +2448,15 @@ async function runLocalCanvasServiceInteract({
     stepResults.push({ action: step.action, ok, output });
     if (!ok) break;
   }
-  const errRes = await postLocal("/api/sim", { id: slotId, args: ["get", "errors", "5"] }, 15_000, {
-    allowSoftFailure: true,
-  }).catch(() => null);
-  const cap = await postLocal(
-    "/api/capture",
-    { slots: [slotId], fresh: true, includeData: true },
-    45_000,
-  );
+  const [cap, errRes] = await Promise.all([
+    postLocalCanvas("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
+    postLocalCanvas(
+      "/api/sim",
+      { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
+      15_000,
+      { allowSoftFailure: true },
+    ).catch(() => null),
+  ]);
   const list = Array.isArray(cap?.files) ? cap.files : Array.isArray(cap?.frames) ? cap.frames : [];
   const hit = list.find((f) => f?.id === slotId || f?.slot === slotId) || list[0];
   const b64 = hit?.dataBase64 || hit?.base64;
@@ -2268,7 +2619,7 @@ export async function runCanvasInteract(paths, opts = {}) {
         });
         const cacheJob = cachePlan.jobs.find((j) => j.route === route) ?? cachePlan.jobs[0];
         if (cacheJob) {
-          writeCacheEntry(paths, cacheJob.inputHash, {
+          const entry = {
             frameHash: frameBlob.hash,
             frameFile: frameBlob.fileName,
             nodesFile: null,
@@ -2276,7 +2627,9 @@ export async function runCanvasInteract(paths, opts = {}) {
             scrollable: false,
             hasDeviceFrame: false,
             runtimeError,
-          });
+          };
+          writeCacheEntry(paths, cacheJob.inputHash, entry);
+          opts.onFrameCaptured?.({ job: cacheJob, entry });
         }
         const allStepsOk = out.stepResults.every((r) => r.ok !== false);
         return {
@@ -2301,7 +2654,7 @@ export async function runCanvasInteract(paths, opts = {}) {
     };
 
     return typeof opts.withMobileLock === "function"
-      ? opts.withMobileLock(executeMobile)
+      ? opts.withMobileLock(executeMobile, slotId)
       : executeMobile();
   }
 
@@ -2374,17 +2727,22 @@ export async function runCanvasInteract(paths, opts = {}) {
 
     const baseUrl = dev.url.replace(/\/+$/, "");
     let navRes = await page
-      .goto(`${baseUrl}${route}`, { waitUntil: "networkidle", timeout: 18_000 })
+      .goto(`${baseUrl}${route}`, { waitUntil: "load", timeout: 12_000 })
       .catch(() => null);
     if (!navRes) {
       navRes = await page
-        .goto(`${baseUrl}${route}`, { waitUntil: "domcontentloaded", timeout: 15_000 })
+        .goto(`${baseUrl}${route}`, { waitUntil: "domcontentloaded", timeout: 12_000 })
         .catch(() => null);
     }
     if (!navRes || navRes.status() >= 400) {
       throw new Error(`Failed loading ${route}: HTTP ${navRes ? navRes.status() : "unreachable"}.`);
     }
-    await page.evaluate(() => document.fonts?.ready).catch(() => {});
+    await page
+      .evaluate(async () => {
+        await document.fonts?.ready;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      })
+      .catch(() => {});
 
     const stepResults = [];
     let failedStep = false;

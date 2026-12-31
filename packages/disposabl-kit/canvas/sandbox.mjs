@@ -733,7 +733,24 @@ export function createSandboxManager(callbacks = {}) {
 
   const disconnect = () => markDisconnected(null, null);
 
-  const remotePost = async (path, body, timeoutMs = 45_000, { allowSoftFailure = false } = {}) => {
+  const composeSignal = (timeoutMs, signal) =>
+    signal
+      ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
+      : AbortSignal.timeout(timeoutMs);
+
+  const throwIfAborted = (signal) => {
+    if (signal?.aborted) {
+      throw signal.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" });
+    }
+  };
+
+  const remotePost = async (
+    path,
+    body,
+    timeoutMs = 45_000,
+    { allowSoftFailure = false, signal = null } = {},
+  ) => {
+    throwIfAborted(signal);
     if (!state.connected || !state.hostOrigin) {
       throw new Error("Mobile sandbox is not connected.");
     }
@@ -750,7 +767,7 @@ export function createSandboxManager(callbacks = {}) {
       method: "POST",
       headers,
       body: JSON.stringify(body ?? {}),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: composeSignal(timeoutMs, signal),
     });
     const text = await res.text().catch(() => "");
     let data = null;
@@ -771,14 +788,37 @@ export function createSandboxManager(callbacks = {}) {
       throw new Error(`Mobile sandbox unreachable (HTTP ${res.status}).`);
     }
     if (!res.ok || (!allowSoftFailure && data?.ok === false)) {
-      throw new Error(
+      const err = new Error(
         data?.error ||
           data?.output ||
           text.slice(0, 180) ||
           `Sandbox request failed (HTTP ${res.status}).`,
       );
+      err.status = res.status;
+      throw err;
     }
     return data;
+  };
+
+  const buildRemoteAuthHeaders = () => {
+    const headers = {};
+    if (state.authMode === "cubicle_token" && state.token) {
+      headers["X-Cubicle-Preview-Token"] = state.token;
+    } else if (state.cookie) {
+      headers.Cookie = state.cookie;
+    } else if (state.token) {
+      headers.Authorization = `Bearer ${state.token}`;
+    }
+    return headers;
+  };
+
+  const normalizeReportedRoute = (raw) => {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    try {
+      return normalizeRoutePath(raw);
+    } catch {
+      return null;
+    }
   };
 
   const extractCapturedFrame = (cap, slotId) => {
@@ -793,7 +833,40 @@ export function createSandboxManager(callbacks = {}) {
     return Buffer.from(b64, "base64");
   };
 
-  const captureRemoteFrameWithDiagnostics = async ({
+  const remoteGet = async (path, timeoutMs = 8_000, signal = null) => {
+    if (!state.connected || !state.hostOrigin || signal?.aborted) return null;
+    const url = `${state.hostOrigin}${path}${state.authMode === "boat_cookie" ? state.query : ""}`;
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers: buildRemoteAuthHeaders(),
+        signal: composeSignal(timeoutMs, signal),
+      });
+      if (!res.ok) return null;
+      return await res.json().catch(() => null);
+    } catch {
+      return null;
+    }
+  };
+
+  const openRemoteStream = async (slotId, signal) => {
+    if (!state.connected || !state.hostOrigin) {
+      const err = new Error("Mobile sandbox is not connected.");
+      err.status = 404;
+      throw err;
+    }
+    const baseQuery = state.authMode === "boat_cookie" && state.query ? state.query : "";
+    const sep = baseQuery ? "&" : "?";
+    const url = `${state.hostOrigin}/api/stream${baseQuery}${sep}slot=${encodeURIComponent(slotId)}`;
+    const res = await fetch(url, {
+      method: "GET",
+      headers: buildRemoteAuthHeaders(),
+      signal,
+    });
+    return res;
+  };
+
+  const ensureRemoteSlotReady = async ({
     slotId,
     theme,
     posture,
@@ -801,11 +874,20 @@ export function createSandboxManager(callbacks = {}) {
     route = "/",
     preserveSession = false,
     navigateRoute = false,
+    health: providedHealth = null,
+    signal = null,
   }) => {
+    throwIfAborted(signal);
     let alreadyLoaded = false;
     let slotPosture = null;
+    let slotTheme = null;
+    let slotRoute = null;
+    let health = providedHealth;
     if (preserveSession) {
-      const health = await remoteGet("/health", 6_000);
+      if (!health) {
+        health = await remoteGet("/health", 6_000, signal);
+        throwIfAborted(signal);
+      }
       const item = Array.isArray(health?.items)
         ? health.items.find((it) => it?.id === slotId)
         : null;
@@ -816,7 +898,9 @@ export function createSandboxManager(callbacks = {}) {
         String(item.appTarget || "") === String(state.tunnelPort)
       ) {
         alreadyLoaded = true;
-        slotPosture = item.posture ?? null;
+        slotPosture = item.currentPosture ?? item.posture ?? null;
+        slotTheme = item.currentTheme ?? null;
+        slotRoute = normalizeReportedRoute(item.currentRoute);
       }
     }
     if (!alreadyLoaded) {
@@ -824,19 +908,40 @@ export function createSandboxManager(callbacks = {}) {
         "/api/load",
         { target: String(state.tunnelPort), slots: [slotId], appName },
         60_000,
+        { signal },
       );
     }
+    throwIfAborted(signal);
     if (posture && (!alreadyLoaded || slotPosture !== posture)) {
-      await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
+      await remotePost(
+        "/api/sim",
+        { id: slotId, args: ["device", "posture", posture], skipCapture: true },
+        15_000,
+        { signal },
+      );
     }
-    await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
+    throwIfAborted(signal);
+    if (theme && (!alreadyLoaded || slotTheme !== theme)) {
+      await remotePost(
+        "/api/sim",
+        { id: slotId, args: ["settings", "--theme", theme], skipCapture: true },
+        15_000,
+        { signal },
+      );
+    }
+    throwIfAborted(signal);
     const cleanRoute = route ? normalizeRoutePath(route) : "/";
-    if (navigateRoute || cleanRoute !== "/" || alreadyLoaded) {
+    const shouldNavigate = navigateRoute
+      ? slotRoute !== cleanRoute
+      : !preserveSession
+        ? (cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute
+        : !alreadyLoaded && cleanRoute !== "/";
+    if (shouldNavigate) {
       const navRes = await remotePost(
         "/api/sim",
-        { id: slotId, args: ["canvas-route", cleanRoute] },
+        { id: slotId, args: ["canvas-route", cleanRoute], skipCapture: true },
         20_000,
-        { allowSoftFailure: true },
+        { allowSoftFailure: true, signal },
       );
       if (navRes?.ok === false && cleanRoute !== "/") {
         throw new Error(
@@ -844,11 +949,35 @@ export function createSandboxManager(callbacks = {}) {
         );
       }
     }
+    return { alreadyLoaded, health };
+  };
+
+  const captureRemoteFrameWithDiagnostics = async ({
+    slotId,
+    theme,
+    posture,
+    appName,
+    route = "/",
+    preserveSession = false,
+    navigateRoute = false,
+  }) => {
+    await ensureRemoteSlotReady({
+      slotId,
+      theme,
+      posture,
+      appName,
+      route,
+      preserveSession,
+      navigateRoute,
+    });
     const [cap, errRes] = await Promise.all([
       remotePost("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
-      remotePost("/api/sim", { id: slotId, args: ["get", "errors", "5"] }, 12_000, {
-        allowSoftFailure: true,
-      }).catch(() => null),
+      remotePost(
+        "/api/sim",
+        { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
+        12_000,
+        { allowSoftFailure: true },
+      ).catch(() => null),
     ]);
     return {
       png: extractCapturedFrame(cap, slotId),
@@ -861,28 +990,102 @@ export function createSandboxManager(callbacks = {}) {
     return png;
   };
 
-  const remoteGet = async (path, timeoutMs = 8_000) => {
-    if (!state.connected || !state.hostOrigin) return null;
-    const headers = {};
-    if (state.authMode === "cubicle_token" && state.token) {
-      headers["X-Cubicle-Preview-Token"] = state.token;
-    } else if (state.cookie) {
-      headers.Cookie = state.cookie;
-    } else if (state.token) {
-      headers.Authorization = `Bearer ${state.token}`;
+  const dispatchRemoteLiveInput = async ({ slotId, steps = [] }) => {
+    const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
+    const stepResults = [];
+    let usedMode = "batch";
+    let pending = [];
+
+    const flushBatch = async () => {
+      if (pending.length === 0) return true;
+      const chunk = pending;
+      pending = [];
+      const commands = chunk.map((c) => c.cmd);
+      if (usedMode === "batch") {
+        try {
+          const res = await remotePost(
+            "/api/sim/batch",
+            {
+              id: slotId,
+              commands,
+              skipCapture: true,
+              capture: false,
+              includeErrors: false,
+            },
+            15_000,
+            { allowSoftFailure: true },
+          );
+          const results = Array.isArray(res?.results) ? res.results : null;
+          if (results) {
+            for (let i = 0; i < chunk.length; i++) {
+              const r = results[i];
+              const ok = r?.ok !== false;
+              stepResults.push({
+                action: chunk[i].step.action,
+                ok,
+                output:
+                  typeof r?.output === "string"
+                    ? r.output
+                    : typeof r?.error === "string"
+                      ? r.error
+                      : "",
+              });
+              if (!ok) return false;
+            }
+            return res?.ok !== false;
+          }
+          const ok = res?.ok !== false;
+          for (const c of chunk) {
+            stepResults.push({ action: c.step.action, ok });
+          }
+          return ok;
+        } catch (err) {
+          if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
+            usedMode = "sequential";
+          } else {
+            throw err;
+          }
+        }
+      }
+      for (const c of chunk) {
+        const res = await remotePost(
+          "/api/sim",
+          { id: slotId, args: c.cmd, skipCapture: true },
+          15_000,
+          { allowSoftFailure: true },
+        );
+        const ok = res?.ok !== false;
+        stepResults.push({
+          action: c.step.action,
+          ok,
+          output:
+            typeof res?.output === "string"
+              ? res.output
+              : typeof res?.error === "string"
+                ? res.error
+                : "",
+        });
+        if (!ok) return false;
+      }
+      return true;
+    };
+
+    for (const entry of mapped) {
+      if (!Array.isArray(entry.cmd) && typeof entry.cmd?.waitMs === "number") {
+        const ok = await flushBatch();
+        if (!ok) break;
+        await new Promise((r) => setTimeout(r, entry.cmd.waitMs));
+        stepResults.push({ action: entry.step.action, ok: true });
+        continue;
+      }
+      pending.push(entry);
     }
-    const url = `${state.hostOrigin}${path}${state.authMode === "boat_cookie" ? state.query : ""}`;
-    try {
-      const res = await fetch(url, {
-        method: "GET",
-        headers,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) return null;
-      return await res.json().catch(() => null);
-    } catch {
-      return null;
-    }
+    if (pending.length > 0) await flushBatch();
+    return {
+      ok: stepResults.every((r) => r.ok !== false),
+      stepResults,
+      mode: usedMode,
+    };
   };
 
   const interactRemote = async ({
@@ -896,50 +1099,15 @@ export function createSandboxManager(callbacks = {}) {
     preserveSession = false,
   }) => {
     const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-    let alreadyLoaded = false;
-    let slotPosture = null;
-    if (preserveSession) {
-      const health = await remoteGet("/health", 6_000);
-      const item = Array.isArray(health?.items)
-        ? health.items.find((it) => it?.id === slotId)
-        : null;
-      if (
-        item &&
-        item.status === "ready" &&
-        item.simId &&
-        String(item.appTarget || "") === String(state.tunnelPort)
-      ) {
-        alreadyLoaded = true;
-        slotPosture = item.posture ?? null;
-      }
-    }
-    if (!alreadyLoaded) {
-      await remotePost(
-        "/api/load",
-        { target: String(state.tunnelPort), slots: [slotId], appName },
-        60_000,
-      );
-    }
-    if (posture && (!alreadyLoaded || slotPosture !== posture)) {
-      await remotePost("/api/sim", { id: slotId, args: ["device", "posture", posture] }, 15_000);
-    }
-    if (theme) {
-      await remotePost("/api/sim", { id: slotId, args: ["settings", "--theme", theme] }, 15_000);
-    }
-    const cleanRoute = route ? normalizeRoutePath(route) : "/";
-    if (navigateRoute || (!alreadyLoaded && cleanRoute !== "/")) {
-      const navRes = await remotePost(
-        "/api/sim",
-        { id: slotId, args: ["canvas-route", cleanRoute] },
-        20_000,
-        { allowSoftFailure: true },
-      );
-      if (navRes?.ok === false && cleanRoute !== "/") {
-        throw new Error(
-          navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
-        );
-      }
-    }
+    await ensureRemoteSlotReady({
+      slotId,
+      theme,
+      posture,
+      appName,
+      route,
+      preserveSession,
+      navigateRoute,
+    });
     const stepResults = [];
     for (const { step, cmd } of mapped) {
       if (!Array.isArray(cmd) && typeof cmd?.waitMs === "number") {
@@ -947,9 +1115,12 @@ export function createSandboxManager(callbacks = {}) {
         stepResults.push({ action: step.action, ok: true });
         continue;
       }
-      const res = await remotePost("/api/sim", { id: slotId, args: cmd }, 25_000, {
-        allowSoftFailure: true,
-      });
+      const res = await remotePost(
+        "/api/sim",
+        { id: slotId, args: cmd, skipCapture: true },
+        25_000,
+        { allowSoftFailure: true },
+      );
       const ok = res?.ok !== false;
       const output =
         typeof res?.output === "string"
@@ -960,17 +1131,15 @@ export function createSandboxManager(callbacks = {}) {
       stepResults.push({ action: step.action, ok, output });
       if (!ok) break;
     }
-    const errRes = await remotePost(
-      "/api/sim",
-      { id: slotId, args: ["get", "errors", "5"] },
-      15_000,
-      { allowSoftFailure: true },
-    ).catch(() => null);
-    const cap = await remotePost(
-      "/api/capture",
-      { slots: [slotId], fresh: true, includeData: true },
-      45_000,
-    );
+    const [cap, errRes] = await Promise.all([
+      remotePost("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
+      remotePost(
+        "/api/sim",
+        { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
+        15_000,
+        { allowSoftFailure: true },
+      ).catch(() => null),
+    ]);
     return {
       png: extractCapturedFrame(cap, slotId),
       stepResults,
@@ -982,11 +1151,16 @@ export function createSandboxManager(callbacks = {}) {
     isLocalSandbox: () => localSandbox,
     getStatus,
     getBrowserUrl,
+    getTunnelPort: () => state.tunnelPort,
+    getHealth: () => remoteGet("/health", 5_000),
     checkBalance,
     checkRunning,
     connect,
     disconnect,
     markDisconnected,
+    ensureRemoteSlotReady,
+    openRemoteStream,
+    dispatchRemoteLiveInput,
     captureRemoteFrame,
     captureRemoteFrameWithDiagnostics,
     interactRemote,
