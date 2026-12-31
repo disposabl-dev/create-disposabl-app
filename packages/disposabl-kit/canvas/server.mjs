@@ -33,6 +33,7 @@ import {
   formatCommentsPrompt,
   pickAvailablePort,
   readComments,
+  readInstance,
   readOrCreateCanvasToken,
   sha256String,
   SIGNED_IN_SESSION_ID,
@@ -1116,7 +1117,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       await activeSyncPromise?.catch(() => {});
       await mobileQueue.catch(() => {});
       await warmRuntime.close().catch(() => {});
-      clearInstance(paths);
+      if (readInstance(paths)?.pid === process.pid) clearInstance(paths);
       server.closeAllConnections?.();
       await new Promise((r) => server.close(() => r()));
     })();

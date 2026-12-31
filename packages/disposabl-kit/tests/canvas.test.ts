@@ -49,6 +49,7 @@ import {
   deleteComment,
   formatCommentsPrompt,
   inferDefaultAppId,
+  pickAvailablePort,
   readComments,
   readSessionSnapshot,
   resolveCanvasPaths,
@@ -648,6 +649,8 @@ export default [
       expect(canReuseBoard({ devPort: 4500 }, { devPort: 4500 })).toBe(true);
       expect(canReuseBoard({ devPort: null }, {})).toBe(true);
       expect(canReuseBoard({ devPort: 4500 }, { devUrl: "http://127.0.0.1:4500" })).toBe(false);
+      expect(canReuseBoard({ port: 8400, devPort: 4500 }, { port: 8401 })).toBe(false);
+      expect(canReuseBoard({ port: 8400, devPort: 4500 }, { port: 8400 })).toBe(true);
 
       // Mobile step whitelist blocks shell execution & validates wire protocol
       expect(mapMobileSimStep({ action: "tap-text", text: "Settings" })).toEqual([
@@ -1761,7 +1764,7 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
 
     const dir = mkdtempSync(join(tmpdir(), "canvas-detach-"));
     const indexPath = join(import.meta.dir, "..", "canvas", "index.mjs");
-    let pid = null;
+    const pids = new Set<number>();
     try {
       mkdirSync(join(dir, "routes"), { recursive: true });
       writeFileSync(
@@ -1780,7 +1783,7 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(started.detached).toBe(true);
       expect(started.reused).toBe(false);
       expect(typeof started.pid).toBe("number");
-      pid = started.pid;
+      pids.add(started.pid);
 
       const health = await fetch(`${started.url}/api/health`);
       expect(health.status).toBe(200);
@@ -1796,17 +1799,49 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(reused.reused).toBe(true);
       expect(reused.pid).toBe(started.pid);
 
+      // Replacing the board on a different --port stops the previous board cleanly (no orphan)
+      const startedPort = Number(new URL(started.url).port);
+      const altPort = await pickAvailablePort(startedPort === 9188 ? 9189 : 9188);
+      const replaced = Bun.spawnSync(
+        [
+          process.execPath,
+          indexPath,
+          "open",
+          "--no-open",
+          "--detach",
+          "--port",
+          String(altPort),
+          "--json",
+        ],
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(replaced.exitCode).toBe(0);
+      const nextBoard = JSON.parse(replaced.stdout.toString("utf8").trim());
+      expect(nextBoard.ok).toBe(true);
+      expect(nextBoard.reused).toBe(false);
+      expect(nextBoard.pid).not.toBe(started.pid);
+      expect(new URL(nextBoard.url).port).toBe(String(altPort));
+      pids.add(nextBoard.pid);
+
+      // Verify old board is no longer reachable and new board is healthy
+      const oldReachable = await fetch(`${started.url}/api/health`)
+        .then((r) => r.ok)
+        .catch(() => false);
+      expect(oldReachable).toBe(false);
+      const nextHealth = await fetch(`${nextBoard.url}/api/health`);
+      expect(nextHealth.status).toBe(200);
+
       const stop = Bun.spawnSync([process.execPath, indexPath, "stop", "--json"], {
         cwd: dir,
         stdout: "pipe",
         stderr: "pipe",
       });
       expect(stop.exitCode).toBe(0);
-      pid = null;
+      pids.clear();
     } finally {
-      if (pid) {
+      for (const p of pids) {
         try {
-          process.kill(pid, "SIGTERM");
+          process.kill(p, "SIGTERM");
         } catch {
           /* already stopped */
         }
