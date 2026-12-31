@@ -635,12 +635,10 @@ export async function runCanvasCommand(
   // launch (e.g. EADDRINUSE on another port) leaves the working board intact.
   const targetPort = opts.port ?? deterministicCanvasPort(paths.worktreeRoot, paths.appId);
   const replaceSamePort = Boolean(existingRunning && targetPort === existing.port);
-  if (replaceSamePort) {
-    await stopExistingBoard(existing);
-    if (readInstance(paths)?.pid === existing.pid) clearInstance(paths);
-  }
 
   if (opts.detach) {
+    // Open the log file and assemble args BEFORE retiring any running board so a preparation error
+    // (e.g. EACCES on board.log) never tears down a healthy board.
     ensureCanvasDirs(paths);
     const logPath = join(paths.appRoot, "board.log");
     const logFd = openSync(logPath, "a", 0o600);
@@ -652,6 +650,10 @@ export async function runCanvasCommand(
 
     let child;
     try {
+      if (replaceSamePort) {
+        await stopExistingBoard(existing);
+        if (readInstance(paths)?.pid === existing.pid) clearInstance(paths);
+      }
       child = spawn(process.execPath, childArgs, {
         cwd,
         detached: true,
@@ -741,6 +743,11 @@ export async function runCanvasCommand(
     );
     if (!opts.noOpen && !process.env.CI) openUrlInBrowser(readyInst.url);
     return 0;
+  }
+
+  if (replaceSamePort) {
+    await stopExistingBoard(existing);
+    if (readInstance(paths)?.pid === existing.pid) clearInstance(paths);
   }
 
   const board = await startCanvasBoardServer(paths, {

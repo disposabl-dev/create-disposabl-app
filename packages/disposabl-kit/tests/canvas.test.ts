@@ -1970,9 +1970,13 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
     } finally {
       for (const p of pids) {
         try {
-          process.kill(p, "SIGTERM");
+          process.kill(-p, "SIGTERM");
         } catch {
-          /* already stopped */
+          try {
+            process.kill(p, "SIGTERM");
+          } catch {
+            /* already stopped */
+          }
         }
       }
       rmSync(dir, { recursive: true, force: true });
