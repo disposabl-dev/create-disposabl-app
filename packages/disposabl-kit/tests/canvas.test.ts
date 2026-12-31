@@ -200,7 +200,7 @@ describe("@disposabl/kit slim canvas", () => {
         writeFileSync(
           join(mono, "apps", "app", "routes.ts"),
           `import { emailFlowPaths, getAccountPaths } from '@disposabl/kit/routes';
-const accountPaths = getAccountPaths(
+const accountPaths: readonly string[] = getAccountPaths(
   features,
   [...emailFlowPaths, '/download'],
 );
@@ -209,8 +209,11 @@ export default [
     { kind: 'dir', prefix: '', directory: './routes' },
     { kind: 'dir', prefix: 'workspace', directory: './extra-screens' },
     { kind: 'route', path: 'custom-native', file: './screens/Custom.tsx', options: { mode: 'spa' } },
+    { kind: 'route', path: 'checkout', file: './web/checkout.web.tsx' },
+    { kind: 'route', path: 'checkout', file: './native/checkout.native.tsx' },
     { kind: 'route', path: 'pricing', file: './web/pricing.web.tsx', options: { mode: 'spa' } },
     { kind: 'route', path: 'showcase', file: './web/showcase.web.tsx' },
+    route('promo', './web/promo.web.tsx'),
     { kind: 'api', path: 'health', file: './api/health.ts' },
     ...webRoutes(accountPaths, './web/account.web.tsx'),
   ] },
@@ -218,12 +221,27 @@ export default [
         );
         writeFileSync(
           join(mono, "apps", "app", "routes.d.ts"),
-          `declare module 'one' {\n  export namespace OneRouter {\n    export interface __routes {\n      StaticRoutes:\n        | \`/\`\n        | \`/apps\`\n        | \`/guides\`\n        | \`/workspace/board\`\n        | \`/custom-native\`\n        | \`/pricing\`\n        | \`/showcase\`\n        | \`/download\`\n        | \`/confirm-email-change\`\n      DynamicRoutes: never\n    }\n  }\n}\n`,
+          `declare module 'one' {\n  export namespace OneRouter {\n    export interface __routes {\n      StaticRoutes:\n        | \`/\`\n        | \`/apps\`\n        | \`/guides\`\n        | \`/workspace/board\`\n        | \`/custom-native\`\n        | \`/checkout\`\n        | \`/pricing\`\n        | \`/showcase\`\n        | \`/promo\`\n        | \`/download\`\n        | \`/confirm-email-change\`\n      DynamicRoutes: never\n    }\n  }\n}\n`,
         );
         const filteredScreens = discoverScreens(mono, join(mono, "apps", "app"), {});
         const nativeOnly = filteredScreens.filter((s) => s.native).map((s) => s.route);
-        expect(nativeOnly).toEqual(["/", "/apps", "/custom-native", "/guides", "/workspace/board"]);
+        expect(nativeOnly).toEqual([
+          "/",
+          "/apps",
+          "/checkout",
+          "/custom-native",
+          "/guides",
+          "/workspace/board",
+        ]);
+        expect(filteredScreens.find((s) => s.route === "/checkout")).toMatchObject({
+          web: true,
+          native: true,
+        });
         expect(filteredScreens.find((s) => s.route === "/pricing")).toMatchObject({
+          web: true,
+          native: false,
+        });
+        expect(filteredScreens.find((s) => s.route === "/promo")).toMatchObject({
           web: true,
           native: false,
         });
@@ -235,6 +253,14 @@ export default [
           web: true,
           native: false,
         });
+        // Extra configured dir files participate in appFingerprint
+        const fp1 = buildSyncPlan(mono, { invocationDir: mono, targets: ["web-desktop"] }).appFingerprint;
+        writeFileSync(
+          join(mono, "apps", "app", "extra-screens", "board.tsx"),
+          "export default () => 'v2';",
+        );
+        const fp2 = buildSyncPlan(mono, { invocationDir: mono, targets: ["web-desktop"] }).appFingerprint;
+        expect(fp2).not.toBe(fp1);
       } finally {
         rmSync(mono, { recursive: true, force: true });
       }

@@ -14,7 +14,13 @@ import {
   runCanvasInteract,
   runCanvasSync,
 } from "./capture.mjs";
-import { findAppDir, normalizeRoutePath, readDisposablConfig, TARGET_SPECS } from "./planner.mjs";
+import {
+  findAppDir,
+  normalizeRoutePath,
+  readDisposablConfig,
+  resolveConfiguredRouteDirs,
+  TARGET_SPECS,
+} from "./planner.mjs";
 import { createSandboxManager } from "./sandbox.mjs";
 import {
   addComment,
@@ -546,17 +552,21 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const watchers = [];
   let watchTimer = null;
   if (opts.watch !== false) {
+    const extraDirs = resolveConfiguredRouteDirs(paths.worktreeRoot, appDir).map((d) => d.dir);
     const dirs = [
-      join(appDir, "routes"),
-      join(appDir, "routes.ts"),
-      join(appDir, "layout.tsx"),
-      join(appDir, "components"),
-      join(appDir, "web"),
-      join(appDir, "lib"),
-      join(appDir, "styles"),
-      join(appDir, "app"),
-      join(appDir, "src", "app"),
-      join(paths.worktreeRoot, "packages", "backend", "convex"),
+      ...new Set([
+        join(appDir, "routes"),
+        ...extraDirs,
+        join(appDir, "routes.ts"),
+        join(appDir, "layout.tsx"),
+        join(appDir, "components"),
+        join(appDir, "web"),
+        join(appDir, "lib"),
+        join(appDir, "styles"),
+        join(appDir, "app"),
+        join(appDir, "src", "app"),
+        join(paths.worktreeRoot, "packages", "backend", "convex"),
+      ]),
     ].filter((d) => existsSync(d));
     const scheduleWatchSync = () => {
       if (closed) return;
