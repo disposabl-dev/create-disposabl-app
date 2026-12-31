@@ -18,6 +18,7 @@ import {
   createSemaphore,
   createWarmCaptureRuntime,
   ensureAutoSignedInSession,
+  ensureLocalSlotReady,
   isDevConvexDeployment,
   prepareCommandInvocation,
   remapLoopbackStorageState,
@@ -50,11 +51,12 @@ import {
   resolveSandboxTunnelPort,
 } from "../canvas/sandbox.mjs";
 import { openHttpUrl } from "../cli/auth.mjs";
-import { startCanvasBoardServer } from "../canvas/server.mjs";
+import { createMobileConcurrencyGate, startCanvasBoardServer } from "../canvas/server.mjs";
 import {
   addComment,
   clearSignedInSession,
   deleteComment,
+  ensureCanvasDirs,
   formatCommentsPrompt,
   inferDefaultAppId,
   pickAvailablePort,
@@ -2071,15 +2073,16 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         expect(st.connected).toBe(true);
         healthItem = { ...healthItem, appTarget: String(st.tunnelPort) };
 
-        // 1a. Reused slot with no currentRoute/currentTheme in /health MUST navigate back to "/"
+        // 1a. Reused slot on "/inbox" (or unknown currentRoute) with navigateRoute: true MUST navigate back to "/"
         seen.length = 0;
+        healthItem = { ...healthItem, currentRoute: "/inbox" };
         await mgr.interactRemote({
           slotId: "ios-duo-book",
           theme: "dark",
           posture: "open",
           appName: "FastApp",
           route: "/",
-          navigateRoute: false,
+          navigateRoute: true,
           preserveSession: true,
           steps: [{ action: "tap", x: 10, y: 20 }],
         });
@@ -2089,6 +2092,51 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         expect(simCalls1.some((r) => JSON.stringify(r.body?.args) === JSON.stringify(["settings", "--theme", "dark"]))).toBe(true);
         expect(simCalls1.some((r) => JSON.stringify(r.body?.args) === JSON.stringify(["device", "posture", "open"]))).toBe(false);
         expect(simCalls1.every((r) => r.body?.skipCapture === true)).toBe(true);
+
+        // 1a-ii. Reused slot with preserveSession: false and route "/" still does a fresh load/capture path
+        seen.length = 0;
+        await mgr.interactRemote({
+          slotId: "ios-duo-book",
+          theme: "dark",
+          posture: "open",
+          appName: "FastApp",
+          route: "/",
+          navigateRoute: true,
+          preserveSession: false,
+          steps: [],
+        });
+        expect(seen.some((r) => r.path === "/api/load")).toBe(true);
+        expect(
+          seen
+            .filter((r) => r.path === "/api/sim")
+            .some((r) => JSON.stringify(r.body?.args) === JSON.stringify(["canvas-route", "/"])),
+        ).toBe(true);
+
+        // 1a-iii. Ongoing interaction (preserveSession: true, navigateRoute: false) on an already-loaded slot
+        //         MUST NOT reset back to "/" whether /health reports "/inbox" or omits currentRoute!
+        for (const reportedRoute of ["/inbox", undefined]) {
+          seen.length = 0;
+          healthItem = {
+            ...healthItem,
+            currentRoute: reportedRoute,
+            currentTheme: "dark",
+            currentPosture: "open",
+          };
+          await mgr.interactRemote({
+            slotId: "ios-duo-book",
+            theme: "dark",
+            posture: "open",
+            appName: "FastApp",
+            route: "/",
+            navigateRoute: false,
+            preserveSession: true,
+            steps: [{ action: "tap", x: 10, y: 20 }],
+          });
+          const ongoingSims = seen.filter((r) => r.path === "/api/sim");
+          expect(seen.some((r) => r.path === "/api/load")).toBe(false);
+          expect(ongoingSims.some((r) => (r.body?.args as string[])?.[0] === "canvas-route")).toBe(false);
+          expect(ongoingSims.some((r) => JSON.stringify(r.body?.args) === JSON.stringify(["do", "tap", "10", "20"]))).toBe(true);
+        }
 
         // 1b. When /health explicitly confirms currentRoute, currentTheme, and currentPosture match, skip all 3!
         seen.length = 0;
@@ -2411,5 +2459,205 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
     inFlight -= 1;
     sem.release();
     expect(inFlight).toBe(0);
+  });
+
+  test("ensureLocalSlotReady preserves current screen during ongoing interaction and resets on navigateRoute", async () => {
+    const origFetch = globalThis.fetch;
+    const calls: Array<{ url: string; body: Record<string, unknown> | null }> = [];
+    let reportedRoute: string | undefined = "/inbox";
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "http://127.0.0.1:7670/health") {
+        return Response.json({
+          ok: true,
+          items: [
+            {
+              id: "ios-17-pro",
+              status: "ready",
+              simId: "sim-local-1",
+              appTarget: "3000",
+              currentTheme: "dark",
+              ...(reportedRoute ? { currentRoute: reportedRoute } : {}),
+            },
+          ],
+        });
+      }
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
+      calls.push({ url, body });
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+    try {
+      // Ongoing interaction on already-loaded slot on /inbox -> MUST NOT send canvas-route
+      calls.length = 0;
+      await ensureLocalSlotReady({
+        port: 3000,
+        slotId: "ios-17-pro",
+        theme: "dark",
+        posture: null,
+        appName: "TestApp",
+        route: "/",
+        navigateRoute: false,
+        preserveSession: true,
+      });
+      expect(calls).toHaveLength(0);
+
+      // Ongoing interaction when /health omits currentRoute -> MUST NOT send canvas-route
+      reportedRoute = undefined;
+      calls.length = 0;
+      await ensureLocalSlotReady({
+        port: 3000,
+        slotId: "ios-17-pro",
+        theme: "dark",
+        posture: null,
+        appName: "TestApp",
+        route: "/",
+        navigateRoute: false,
+        preserveSession: true,
+      });
+      expect(calls).toHaveLength(0);
+
+      // Capture/open with navigateRoute: true on reused slot on /inbox -> MUST navigate back to "/"
+      reportedRoute = "/inbox";
+      calls.length = 0;
+      await ensureLocalSlotReady({
+        port: 3000,
+        slotId: "ios-17-pro",
+        theme: "dark",
+        posture: null,
+        appName: "TestApp",
+        route: "/",
+        navigateRoute: true,
+        preserveSession: true,
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0].body?.args).toEqual(["canvas-route", "/"]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  test("createMobileConcurrencyGate enforces daemon maxActive: 1 across concurrent mobile lanes", async () => {
+    let healthCalls = 0;
+    let active = 0;
+    let maxConcurrent = 0;
+    let advertisedMaxActive = 1;
+    const gate = createMobileConcurrencyGate({
+      defaultLimit: 2,
+      ttlMs: 10_000,
+      getMaxActive: async () => {
+        healthCalls += 1;
+        await new Promise((r) => setTimeout(r, 10));
+        return { value: advertisedMaxActive, cacheable: true };
+      },
+    });
+
+    const lanes = ["ios-17-pro", "and-pixel-10", "ios-duo-closed"];
+    await Promise.all(
+      lanes.map(() =>
+        gate.run(async () => {
+          active += 1;
+          maxConcurrent = Math.max(maxConcurrent, active);
+          await new Promise((r) => setTimeout(r, 20));
+          active -= 1;
+        }),
+      ),
+    );
+    expect(healthCalls).toBe(1);
+    expect(maxConcurrent).toBe(1);
+    expect(gate.getActive()).toBe(0);
+
+    // Abort while waiting cleans up without leaking permits
+    await gate.acquire();
+    const ac = new AbortController();
+    const waiter = gate.acquire(ac.signal);
+    ac.abort(new Error("cancelled"));
+    await expect(waiter).rejects.toThrow("cancelled");
+    gate.release();
+    expect(gate.getActive()).toBe(0);
+
+    // Reset re-queries daemon maxActive
+    advertisedMaxActive = 3;
+    maxConcurrent = 0;
+    gate.reset();
+    await Promise.all(
+      lanes.map(() =>
+        gate.run(async () => {
+          active += 1;
+          maxConcurrent = Math.max(maxConcurrent, active);
+          await new Promise((r) => setTimeout(r, 20));
+          active -= 1;
+        }),
+      ),
+    );
+    expect(healthCalls).toBe(2);
+    expect(maxConcurrent).toBe(3);
+  });
+
+  test("captureWebGroup never exceeds shared semaphore budget for open Playwright pages", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-web-budget-"));
+    try {
+      const paths = resolveCanvasPaths("web-budget", dir);
+      ensureCanvasDirs(paths);
+      const fakePng = Buffer.from("89504e470d0a1a0a0000000d4948445200000010000000100806000000", "hex");
+
+      let openPages = 0;
+      let maxOpenPages = 0;
+      const fakeBrowser = {
+        newContext: async () => ({
+          newPage: async () => {
+            openPages += 1;
+            maxOpenPages = Math.max(maxOpenPages, openPages);
+            await new Promise((r) => setTimeout(r, 5));
+            return {
+              goto: async () => ({ status: () => 200 }),
+              addStyleTag: async () => {},
+              evaluate: async () => ({ docHeight: 800, nodes: [] }),
+              url: () => "http://127.0.0.1:3000/",
+              screenshot: async () => fakePng,
+              close: async () => {
+                openPages -= 1;
+              },
+            };
+          },
+          close: async () => {},
+        }),
+      };
+
+      const makeJobs = (groupKey: string) =>
+        ["/", "/about"].map((route, i) => ({
+          target: "web-desktop",
+          theme: "dark",
+          orientation: "portrait",
+          route,
+          sessionId: "signed-out",
+          sessionFingerprint: "signed-out",
+          variantKey: `${groupKey}:${i}`,
+          inputHash: `${groupKey}-${i}`,
+          viewport: { width: 1280, height: 800, dpr: 1 },
+        }));
+
+      const sem = createSemaphore(2);
+      const warns: string[] = [];
+      await Promise.all(
+        ["g1", "g2", "g3", "g4"].map((g) =>
+          captureWebGroup(
+            fakeBrowser,
+            "http://127.0.0.1:3000",
+            makeJobs(g),
+            paths,
+            3,
+            warns,
+            null,
+            null,
+            { semaphore: sem },
+          ),
+        ),
+      );
+      expect(warns).toEqual([]);
+      expect(openPages).toBe(0);
+      expect(maxOpenPages).toBeLessThanOrEqual(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

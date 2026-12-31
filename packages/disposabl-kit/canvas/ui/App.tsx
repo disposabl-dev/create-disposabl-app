@@ -607,6 +607,7 @@ function CanvasApp() {
   const exitLiveCard = useCallback(() => {
     liveSessionSeqRef.current += 1;
     mobilePointerRef.current = null;
+    setMobileBusy(false);
     setLiveCard((prev) => {
       if (prev)
         void api("/api/live", { method: "POST", body: JSON.stringify({ active: false }) }).catch(
@@ -877,6 +878,7 @@ function CanvasApp() {
           }).catch(() => {});
           setHoverNode(null);
           setMobileInputText("");
+          setMobileBusy(false);
           mobilePointerRef.current = null;
           setLiveCard({
             sessionId: nextSessionId,
@@ -1155,7 +1157,11 @@ function CanvasApp() {
       // no UI "Updating…" lock, no theme resend, no loadState() / overrideFrameFile reset!
       if (useLiveInputFastPath) {
         try {
-          await api("/api/live/input", {
+          const res = await api<{
+            ok?: boolean;
+            error?: string;
+            stepResults?: Array<{ action?: string; ok?: boolean; output?: string }>;
+          }>("/api/live/input", {
             method: "POST",
             body: JSON.stringify({
               target: reqTarget,
@@ -1163,6 +1169,14 @@ function CanvasApp() {
               steps,
             }),
           });
+          if (liveSessionSeqRef.current !== reqSessionId) return;
+          const failedStep = Array.isArray(res?.stepResults)
+            ? res.stepResults.find((r) => r && r.ok === false)
+            : undefined;
+          if (res && (res.ok === false || Boolean(failedStep))) {
+            showToast(res.error || failedStep?.output || "Live input failed");
+            return;
+          }
           return;
         } catch {
           if (liveSessionSeqRef.current !== reqSessionId) return;
@@ -1234,24 +1248,16 @@ function CanvasApp() {
 
   // Exit live card whenever target filter, theme, or its orientation changes so coordinates/posture/theme never go stale
   useEffect(() => {
-    setLiveCard((prev) => {
-      if (!prev) return prev;
-      const curOrient = getOrientation(prev.target);
-      if (
-        (target !== "all" && prev.target !== target) ||
-        prev.theme !== theme ||
-        prev.orientation !== curOrient
-      ) {
-        liveSessionSeqRef.current += 1;
-        mobilePointerRef.current = null;
-        void api("/api/live", { method: "POST", body: JSON.stringify({ active: false }) }).catch(
-          () => {},
-        );
-        return null;
-      }
-      return prev;
-    });
-  }, [target, theme, getOrientation]);
+    if (!liveCard) return;
+    const curOrient = getOrientation(liveCard.target);
+    if (
+      (target !== "all" && liveCard.target !== target) ||
+      liveCard.theme !== theme ||
+      liveCard.orientation !== curOrient
+    ) {
+      exitLiveCard();
+    }
+  }, [liveCard, target, theme, getOrientation, exitLiveCard]);
 
   const effectiveSessionId = activeTargetInfo?.engine === "peach" ? "signed-out" : sessionId;
 

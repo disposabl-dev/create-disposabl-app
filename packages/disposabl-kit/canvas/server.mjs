@@ -271,6 +271,119 @@ function validateRequest(req, url, { isLoopbackBind, authToken, cookieName }) {
   }
 }
 
+export function createMobileConcurrencyGate({
+  getMaxActive,
+  defaultLimit = 2,
+  ttlMs = 10_000,
+} = {}) {
+  let active = 0;
+  let limit = Math.max(1, defaultLimit);
+  let resolvedAt = 0;
+  let inFlightRefresh = null;
+  const waiters = [];
+
+  const wake = () => {
+    while (active < limit && waiters.length > 0) {
+      const next = waiters.shift();
+      active += 1;
+      next();
+    }
+  };
+
+  const refresh = async ({ force = false } = {}) => {
+    if (!force && resolvedAt && Date.now() - resolvedAt < ttlMs) return limit;
+    if (inFlightRefresh) return inFlightRefresh;
+    if (typeof getMaxActive !== "function") {
+      resolvedAt = Date.now();
+      return limit;
+    }
+    inFlightRefresh = (async () => {
+      try {
+        const res = await getMaxActive();
+        const raw =
+          res && typeof res === "object" ? Number(res.value) : Number(res);
+        const cacheable =
+          res && typeof res === "object" ? res.cacheable !== false : res != null;
+        if (Number.isInteger(raw) && raw > 0) {
+          limit = Math.max(1, Math.min(8, raw));
+        }
+        if (cacheable) resolvedAt = Date.now();
+      } catch {
+        // Keep conservative current limit if health check fails.
+      } finally {
+        inFlightRefresh = null;
+        wake();
+      }
+      return limit;
+    })();
+    return inFlightRefresh;
+  };
+
+  const acquire = async (signal = null) => {
+    if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+    if (!resolvedAt || Date.now() - resolvedAt >= ttlMs) {
+      if (inFlightRefresh) {
+        await inFlightRefresh;
+      } else {
+        await refresh();
+      }
+      if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+    }
+    if (active < limit && waiters.length === 0) {
+      active += 1;
+      return;
+    }
+    await new Promise((resolve, reject) => {
+      const entry = () => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = waiters.indexOf(entry);
+        if (idx >= 0) waiters.splice(idx, 1);
+        reject(signal.reason ?? new Error("Aborted"));
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      waiters.push(entry);
+    });
+  };
+
+  const release = () => {
+    active = Math.max(0, active - 1);
+    wake();
+  };
+
+  const reset = () => {
+    limit = Math.max(1, defaultLimit);
+    resolvedAt = 0;
+  };
+
+  const run = async (fn, signal = null) => {
+    await acquire(signal);
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+
+  return {
+    acquire,
+    release,
+    run,
+    refresh,
+    reset,
+    getLimit: () => limit,
+    getActive: () => active,
+  };
+}
+
 export async function startCanvasBoardServer(paths, opts = {}) {
   ensureCanvasDirs(paths);
   const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
@@ -314,8 +427,31 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     }
   };
 
+  let mobileConcurrencyGate = null;
   const sandboxManager = createSandboxManager({
-    onDisconnect: () => releaseSandboxLease(),
+    onDisconnect: () => {
+      mobileConcurrencyGate?.reset();
+      releaseSandboxLease();
+    },
+  });
+  mobileConcurrencyGate = createMobileConcurrencyGate({
+    defaultLimit: 2,
+    ttlMs: 10_000,
+    getMaxActive: async () => {
+      const localMode = sandboxManager.isLocalSandbox();
+      if (!localMode && !sandboxManager.getStatus().connected) {
+        return { value: null, cacheable: false };
+      }
+      const health = localMode
+        ? await getLocalCanvasHealth(3000)
+        : await sandboxManager.getHealth().catch(() => null);
+      if (!health) return { value: 2, cacheable: true };
+      const raw = Number(health?.maxActive);
+      return {
+        value: Number.isInteger(raw) && raw > 0 ? Math.max(1, Math.min(8, raw)) : 4,
+        cacheable: true,
+      };
+    },
   });
   // Always bind loopback by default and ALWAYS enforce a per-worktree token (even on loopback)
   // so other localhost apps/tabs cannot trigger Canvas actions via cross-port CSRF, while
@@ -491,8 +627,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     syncError = null;
     laneState.activeTargets = item.targets;
     emitSseUpdate("sync", item.targets[0] ?? null);
+    const isMobileLane = laneState !== webQueueState;
     laneState.active = (async () => {
+      let releaseMobilePermit = false;
       try {
+        if (isMobileLane) {
+          await mobileConcurrencyGate.acquire(shutdownController.signal);
+          releaseMobilePermit = true;
+        }
         const snap = await runCanvasSync(paths, {
           devPort: opts.devPort,
           devUrl: opts.devUrl,
@@ -512,6 +654,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         syncError = err instanceof Error ? err.message : String(err);
         item.reject(err);
       } finally {
+        if (releaseMobilePermit) mobileConcurrencyGate.release();
         if (!closed && sandboxManager.getStatus().connected) holdSandboxLease();
         laneState.active = null;
         laneState.activeTargets = [];
@@ -1162,7 +1305,6 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                 route: routeParam,
                 navigateRoute: true,
                 preserveSession: true,
-                health,
                 signal: streamAbort.signal,
               });
             } else {
@@ -1174,7 +1316,6 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                 route: routeParam,
                 navigateRoute: true,
                 preserveSession: true,
-                health,
                 signal: streamAbort.signal,
               });
             }

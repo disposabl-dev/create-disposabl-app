@@ -931,7 +931,12 @@ export function createSandboxManager(callbacks = {}) {
     }
     throwIfAborted(signal);
     const cleanRoute = route ? normalizeRoutePath(route) : "/";
-    if ((navigateRoute || cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute) {
+    const shouldNavigate = navigateRoute
+      ? slotRoute !== cleanRoute
+      : !preserveSession
+        ? (cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute
+        : !alreadyLoaded && cleanRoute !== "/";
+    if (shouldNavigate) {
       const navRes = await remotePost(
         "/api/sim",
         { id: slotId, args: ["canvas-route", cleanRoute], skipCapture: true },

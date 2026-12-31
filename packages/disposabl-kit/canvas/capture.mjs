@@ -950,12 +950,14 @@ export async function captureWebGroup(
   try {
     await Promise.all(
       Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
-        const page = await ctx.newPage();
+        if (semaphore) await semaphore.acquire();
+        let page = null;
         try {
+          if (cursor >= jobs.length || signal?.aborted || invalidated) return;
+          page = await ctx.newPage();
           while (cursor < jobs.length && !signal?.aborted && !invalidated) {
             const job = jobs[cursor++];
             const url = `${devUrl.replace(/\/+$/, "")}${job.route}`;
-            if (semaphore) await semaphore.acquire();
             try {
               if (signal?.aborted || invalidated) break;
               let res = await page
@@ -1048,12 +1050,14 @@ export async function captureWebGroup(
                   `Capture failed for ${job.route} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
                 );
               }
-            } finally {
-              semaphore?.release();
             }
           }
         } finally {
-          await page.close().catch(() => {});
+          try {
+            await page?.close().catch(() => {});
+          } finally {
+            semaphore?.release();
+          }
         }
       }),
     );
@@ -2282,7 +2286,12 @@ export async function ensureLocalSlotReady({
   }
   throwIfAborted(signal);
   const cleanRoute = route ? normalizeRoutePath(route) : "/";
-  if ((navigateRoute || cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute) {
+  const shouldNavigate = navigateRoute
+    ? slotRoute !== cleanRoute
+    : !preserveSession
+      ? (cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute
+      : !alreadyLoaded && cleanRoute !== "/";
+  if (shouldNavigate) {
     const navRes = await postLocalCanvas(
       "/api/sim",
       { id: slotId, args: ["canvas-route", cleanRoute], skipCapture: true },
