@@ -12,6 +12,7 @@ import {
   clearInstance,
   DEFAULT_SESSION_ID,
   deleteComment,
+  deterministicCanvasPort,
   ensureCanvasDirs,
   formatCommentsPrompt,
   readComments,
@@ -248,8 +249,8 @@ async function probeRunning(inst) {
   }
 }
 
-async function stopExistingBoard(inst) {
-  if (!inst?.pid || inst.pid === process.pid) return;
+async function stopExistingBoard(inst, isAborted = () => false) {
+  if (!inst?.pid || inst.pid === process.pid || isAborted()) return;
   if (!(await probeRunning(inst))) return;
   try {
     process.kill(inst.pid, "SIGTERM");
@@ -257,17 +258,17 @@ async function stopExistingBoard(inst) {
     /* already gone */
   }
   const stopDeadline = Date.now() + 5_000;
-  while (Date.now() < stopDeadline && (await probeRunning(inst))) {
+  while (Date.now() < stopDeadline && !isAborted() && (await probeRunning(inst))) {
     await new Promise((r) => setTimeout(r, 100));
   }
-  if (await probeRunning(inst)) {
+  if (!isAborted() && (await probeRunning(inst))) {
     try {
       process.kill(inst.pid, "SIGKILL");
     } catch {
       /* already gone */
     }
     const killDeadline = Date.now() + 1_000;
-    while (Date.now() < killDeadline && (await probeRunning(inst))) {
+    while (Date.now() < killDeadline && !isAborted() && (await probeRunning(inst))) {
       await new Promise((r) => setTimeout(r, 100));
     }
   }
@@ -628,10 +629,12 @@ export async function runCanvasCommand(
     return 0;
   }
 
-  // Only stop an existing board BEFORE starting the replacement when the replacement explicitly
-  // requests the exact same port (so the port is freed). Otherwise start and verify the replacement
-  // first so a failed launch (e.g. EADDRINUSE on another port) leaves the working board intact.
-  const replaceSamePort = Boolean(existingRunning && opts.port && opts.port === existing.port);
+  // Stop an existing board BEFORE starting the replacement only when the replacement targets
+  // the exact same port (explicit `--port` or the worktree's deterministic default port) so the
+  // port is freed without URL drift. Otherwise start and verify the replacement first so a failed
+  // launch (e.g. EADDRINUSE on another port) leaves the working board intact.
+  const targetPort = opts.port ?? deterministicCanvasPort(paths.worktreeRoot, paths.appId);
+  const replaceSamePort = Boolean(existingRunning && targetPort === existing.port);
   if (replaceSamePort) {
     await stopExistingBoard(existing);
     if (readInstance(paths)?.pid === existing.pid) clearInstance(paths);
@@ -745,23 +748,33 @@ export async function runCanvasCommand(
     devPort: opts.devPort,
     devUrl: opts.devUrl,
   });
-  if (existingRunning && !replaceSamePort && existing.pid !== process.pid) {
-    await stopExistingBoard(existing);
+  let shutdownRequested = false;
+  let resolveShutdown = null;
+  const shutdownDone = new Promise((r) => {
+    resolveShutdown = r;
+  });
+  const shutdown = () => {
+    shutdownRequested = true;
+    void board.close().finally(() => {
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
+      resolveShutdown?.();
+    });
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  if (existingRunning && !replaceSamePort && existing.pid !== process.pid && !shutdownRequested) {
+    await stopExistingBoard(existing, () => shutdownRequested);
+  }
+  if (shutdownRequested) {
+    await shutdownDone;
+    return 0;
   }
   console.log(`Disposabl Canvas running at ${board.url}`);
   if (!opts.noOpen && !process.env.CI) openUrlInBrowser(board.url);
 
-  await new Promise((resolve) => {
-    const shutdown = () => {
-      void board.close().finally(() => {
-        process.off("SIGINT", shutdown);
-        process.off("SIGTERM", shutdown);
-        resolve();
-      });
-    };
-    process.on("SIGINT", shutdown);
-    process.on("SIGTERM", shutdown);
-  });
+  await shutdownDone;
   return 0;
 }
 

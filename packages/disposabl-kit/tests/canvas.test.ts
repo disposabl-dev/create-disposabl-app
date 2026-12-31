@@ -1826,6 +1826,19 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(reused.reused).toBe(true);
       expect(reused.pid).toBe(started.pid);
 
+      // Replacing a default-port board with a new --dev-port preserves the deterministic board port (no URL drift)
+      const samePortSwap = Bun.spawnSync(
+        [process.execPath, indexPath, "open", "--no-open", "--detach", "--dev-port", "4556", "--json"],
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(samePortSwap.exitCode).toBe(0);
+      const swapped = JSON.parse(samePortSwap.stdout.toString("utf8").trim());
+      expect(swapped.ok).toBe(true);
+      expect(swapped.reused).toBe(false);
+      expect(swapped.pid).not.toBe(started.pid);
+      expect(swapped.url).toBe(started.url);
+      pids.add(swapped.pid);
+
       // Replacing with an occupied --port fails cleanly without stopping the working board
       const blocker = Bun.serve({
         hostname: "127.0.0.1",
@@ -1847,14 +1860,14 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           { cwd: dir, stdout: "pipe", stderr: "pipe" },
         );
         expect(failedReplace.exitCode).toBe(1);
-        const stillHealthy = await fetch(`${started.url}/api/health`);
+        const stillHealthy = await fetch(`${swapped.url}/api/health`);
         expect(stillHealthy.status).toBe(200);
       } finally {
         blocker.stop(true);
       }
 
       // Replacing the board on a different --port stops the previous board cleanly (no orphan)
-      const startedPort = Number(new URL(started.url).port);
+      const startedPort = Number(new URL(swapped.url).port);
       const altPort = await pickAvailablePort(startedPort === 9188 ? 9189 : 9188);
       const replaced = Bun.spawnSync(
         [
@@ -1875,12 +1888,12 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       const nextBoard = JSON.parse(replaced.stdout.toString("utf8").trim());
       expect(nextBoard.ok).toBe(true);
       expect(nextBoard.reused).toBe(false);
-      expect(nextBoard.pid).not.toBe(started.pid);
+      expect(nextBoard.pid).not.toBe(swapped.pid);
       expect(new URL(nextBoard.url).port).toBe(String(altPort));
       pids.add(nextBoard.pid);
 
       // Verify old board is no longer reachable and new board is healthy
-      const oldReachable = await fetch(`${started.url}/api/health`)
+      const oldReachable = await fetch(`${swapped.url}/api/health`)
         .then((r) => r.ok)
         .catch(() => false);
       expect(oldReachable).toBe(false);
