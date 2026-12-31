@@ -1754,4 +1754,64 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       rmSync(parentDir, { recursive: true, force: true });
     }
   });
+
+  test("canvas open --no-open --detach starts a background board without blocking, reuses it, and stops cleanly", async () => {
+    expect(parseCanvasArgs(["open", "--no-open", "--detach"]).detach).toBe(true);
+    expect(parseCanvasArgs(["open", "--no-open", "-d"]).detach).toBe(true);
+
+    const dir = mkdtempSync(join(tmpdir(), "canvas-detach-"));
+    const indexPath = join(import.meta.dir, "..", "canvas", "index.mjs");
+    let pid = null;
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ name: "DetachApp", platforms: ["web"] }),
+      );
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;");
+
+      const start = Bun.spawnSync(
+        [process.execPath, indexPath, "open", "--no-open", "--detach", "--json"],
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(start.exitCode).toBe(0);
+      const started = JSON.parse(start.stdout.toString("utf8").trim());
+      expect(started.ok).toBe(true);
+      expect(started.detached).toBe(true);
+      expect(started.reused).toBe(false);
+      expect(typeof started.pid).toBe("number");
+      pid = started.pid;
+
+      const health = await fetch(`${started.url}/api/health`);
+      expect(health.status).toBe(200);
+
+      // Re-invoking with --detach reuses the live background board immediately
+      const reuse = Bun.spawnSync(
+        [process.execPath, indexPath, "open", "--no-open", "-d", "--json"],
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(reuse.exitCode).toBe(0);
+      const reused = JSON.parse(reuse.stdout.toString("utf8").trim());
+      expect(reused.ok).toBe(true);
+      expect(reused.reused).toBe(true);
+      expect(reused.pid).toBe(started.pid);
+
+      const stop = Bun.spawnSync([process.execPath, indexPath, "stop", "--json"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(stop.exitCode).toBe(0);
+      pid = null;
+    } finally {
+      if (pid) {
+        try {
+          process.kill(pid, "SIGTERM");
+        } catch {
+          /* already stopped */
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

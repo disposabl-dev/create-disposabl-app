@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openHttpUrl } from "../cli/auth.mjs";
 import { buildLiveSnapshot, runCanvasInteract, runCanvasSync } from "./capture.mjs";
@@ -11,6 +12,7 @@ import {
   clearInstance,
   DEFAULT_SESSION_ID,
   deleteComment,
+  ensureCanvasDirs,
   formatCommentsPrompt,
   readComments,
   readInstance,
@@ -51,6 +53,7 @@ Options:
   --connect                Connect cloud mobile sandbox if stopped during \`sync\`/\`interact\`
   --fresh                  Bypass cache and recapture frames
   --no-open                Do not open browser tab automatically
+  -d, --detach             Start the Canvas board in the background and exit once healthy
   --open / --prompt        Filter open comments / output AI fix prompt
   --json                   Output machine-readable JSON`;
 
@@ -130,6 +133,7 @@ export function parseCanvasArgs(argv = []) {
     port: undefined,
     fresh: false,
     noOpen: false,
+    detach: false,
     json: false,
     openOnly: false,
     prompt: false,
@@ -170,6 +174,7 @@ export function parseCanvasArgs(argv = []) {
       opts.help = true;
     } else if (a === "--fresh") opts.fresh = true;
     else if (a === "--no-open") opts.noOpen = true;
+    else if (a === "--detach" || a === "-d") opts.detach = true;
     else if (a === "--json") opts.json = true;
     else if (a === "--open") opts.openOnly = true;
     else if (a === "--prompt") opts.prompt = true;
@@ -336,7 +341,7 @@ export async function runCanvasCommand(
     const inst = readInstance(paths);
     if (!inst || !(await probeRunning(inst))) {
       throw new Error(
-        `No running Disposabl Canvas board for this worktree. Start it with \`${bin} canvas open --no-open\`.`,
+        `No running Disposabl Canvas board for this worktree. Start it with \`${bin} canvas open --no-open --detach\`.`,
       );
     }
     const payload = {
@@ -571,10 +576,122 @@ export async function runCanvasCommand(
   if (
     existing &&
     (await probeRunning(existing)) &&
-    (!opts.devPort || existing.devPort === opts.devPort)
+    (!opts.devPort || existing.devPort === opts.devPort) &&
+    (!opts.port || existing.port === opts.port)
   ) {
-    console.log(`Disposabl Canvas running at ${existing.url}`);
+    console.log(
+      opts.json
+        ? JSON.stringify({
+            ok: true,
+            url: existing.url,
+            pid: existing.pid,
+            reused: true,
+            detached: opts.detach,
+          })
+        : `Disposabl Canvas running at ${existing.url}`,
+    );
     if (!opts.noOpen && !process.env.CI) openUrlInBrowser(existing.url);
+    return 0;
+  }
+
+  if (opts.detach) {
+    ensureCanvasDirs(paths);
+    const logPath = join(paths.appRoot, "board.log");
+    const logFd = openSync(logPath, "a", 0o600);
+    const childArgs = [fileURLToPath(import.meta.url), "open", "--no-open"];
+    if (opts.appId) childArgs.push("--app", opts.appId);
+    if (opts.devPort) childArgs.push("--dev-port", String(opts.devPort));
+    if (opts.devUrl) childArgs.push("--dev-url", opts.devUrl);
+    if (opts.port) childArgs.push("--port", String(opts.port));
+
+    let child;
+    try {
+      child = spawn(process.execPath, childArgs, {
+        cwd,
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+        windowsHide: true,
+      });
+    } finally {
+      closeSync(logFd);
+    }
+
+    let childExited = false;
+    let childExitCode = null;
+    let spawnErr = null;
+    child.once("error", (err) => {
+      spawnErr = err;
+      childExited = true;
+    });
+    child.once("exit", (code) => {
+      childExited = true;
+      childExitCode = code;
+    });
+    child.unref();
+
+    const readLogTail = () => {
+      try {
+        if (!existsSync(logPath)) return "";
+        return readFileSync(logPath, "utf8").trim().split("\n").slice(-8).join("\n");
+      } catch {
+        return "";
+      }
+    };
+
+    const deadline = Date.now() + 20_000;
+    let readyInst = null;
+    while (Date.now() < deadline) {
+      if (spawnErr) break;
+      const inst = readInstance(paths);
+      const matchesChild =
+        inst &&
+        (inst.pid === child.pid ||
+          (childExited &&
+            childExitCode === 0 &&
+            (!opts.port || inst.port === opts.port) &&
+            (!opts.devPort || inst.devPort === opts.devPort)));
+      if (matchesChild && (await probeRunning(inst))) {
+        readyInst = inst;
+        break;
+      }
+      if (childExited) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    child.removeAllListeners();
+
+    if (spawnErr) {
+      throw new Error(
+        `Failed to spawn detached Disposabl Canvas board: ${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}`,
+      );
+    }
+    if (!readyInst) {
+      if (!childExited && child.pid) {
+        try {
+          process.kill(child.pid, "SIGTERM");
+        } catch {
+          /* ignore */
+        }
+      }
+      const tail = readLogTail();
+      throw new Error(
+        `Detached Disposabl Canvas board did not become ready${childExited ? ` (exited ${childExitCode ?? "unknown"})` : " within 20s"}.${tail ? `\n${tail}` : ""}`,
+      );
+    }
+
+    console.log(
+      opts.json
+        ? JSON.stringify({
+            ok: true,
+            url: readyInst.url,
+            pid: readyInst.pid,
+            reused: readyInst.pid !== child.pid,
+            detached: true,
+            logPath,
+          })
+        : `Disposabl Canvas running at ${readyInst.url} (pid ${readyInst.pid}, detached · logs: ${logPath})`,
+    );
+    if (!opts.noOpen && !process.env.CI) openUrlInBrowser(readyInst.url);
     return 0;
   }
 
