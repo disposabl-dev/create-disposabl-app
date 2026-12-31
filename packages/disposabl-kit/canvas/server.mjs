@@ -549,31 +549,35 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   };
 
   // Watch app & backend source directories for automatic live recapture
-  const watchers = [];
+  const watcherMap = new Map();
   let watchTimer = null;
   if (opts.watch !== false) {
-    const extraDirs = resolveConfiguredRouteDirs(paths.worktreeRoot, appDir).map((d) => d.dir);
-    const dirs = [
-      ...new Set([
-        join(appDir, "routes"),
-        ...extraDirs,
-        join(appDir, "routes.ts"),
-        join(appDir, "layout.tsx"),
-        join(appDir, "components"),
-        join(appDir, "web"),
-        join(appDir, "lib"),
-        join(appDir, "styles"),
-        join(appDir, "app"),
-        join(appDir, "src", "app"),
-        join(paths.worktreeRoot, "packages", "backend", "convex"),
-      ]),
-    ].filter((d) => existsSync(d));
+    const routesTsPath = join(appDir, "routes.ts");
+    const resolveWatchTargets = () => {
+      const extraDirs = resolveConfiguredRouteDirs(paths.worktreeRoot, appDir).map((d) => d.dir);
+      return [
+        ...new Set([
+          join(appDir, "routes"),
+          ...extraDirs,
+          routesTsPath,
+          join(appDir, "layout.tsx"),
+          join(appDir, "components"),
+          join(appDir, "web"),
+          join(appDir, "lib"),
+          join(appDir, "styles"),
+          join(appDir, "app"),
+          join(appDir, "src", "app"),
+          join(paths.worktreeRoot, "packages", "backend", "convex"),
+        ]),
+      ].filter((d) => existsSync(d));
+    };
     const scheduleWatchSync = () => {
       if (closed) return;
       if (watchTimer) clearTimeout(watchTimer);
       watchTimer = setTimeout(() => {
         watchTimer = null;
         if (closed) return;
+        syncWatchers();
         const targets = ["web-desktop", "web-mobile"];
         void triggerSync({ targets, themes: [activeTheme], sessionId: activeSessionId }).catch(
           () => {},
@@ -584,19 +588,37 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }, 450);
       watchTimer.unref();
     };
-    for (const d of dirs) {
-      try {
-        const isDir = statSync(d).isDirectory();
-        const w = watch(d, isDir ? { recursive: true } : undefined, (_ev, file) => {
-          if (file && /(node_modules|_generated|\.disposabl)/.test(String(file))) return;
-          scheduleWatchSync();
-        });
-        w.on("error", () => {});
-        watchers.push(w);
-      } catch {
-        /* ignore unsupported recursive watch */
+    const syncWatchers = () => {
+      if (closed) return;
+      const desired = new Set(resolveWatchTargets());
+      for (const [d, w] of watcherMap.entries()) {
+        if (!desired.has(d)) {
+          try {
+            w.close();
+          } catch {
+            /* ignore */
+          }
+          watcherMap.delete(d);
+        }
       }
-    }
+      for (const d of desired) {
+        if (watcherMap.has(d)) continue;
+        try {
+          const isDir = statSync(d).isDirectory();
+          const w = watch(d, isDir ? { recursive: true } : undefined, (_ev, file) => {
+            if (file && /(node_modules|_generated|\.disposabl)/.test(String(file))) return;
+            scheduleWatchSync();
+          });
+          w.on("error", () => {
+            watcherMap.delete(d);
+          });
+          watcherMap.set(d, w);
+        } catch {
+          /* ignore unsupported recursive watch */
+        }
+      }
+    };
+    syncWatchers();
   }
 
   let cookieName = "canvas_token";
@@ -1085,7 +1107,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     closePromise = (async () => {
       shutdownController.abort();
       if (watchTimer) clearTimeout(watchTimer);
-      for (const w of watchers) w.close();
+      for (const w of watcherMap.values()) w.close();
+      watcherMap.clear();
       sandboxManager.disconnect();
       releaseSandboxLease();
       setLiveLease(false);

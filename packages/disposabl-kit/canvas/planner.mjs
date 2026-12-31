@@ -351,8 +351,11 @@ function parseRoutesTsConfig(routesTsTxt) {
       } else if (depth === 0 && ch === ";") {
         break;
       } else if (depth === 0 && ch === "\n") {
+        const before = clean.slice(idx, end).trimEnd();
         const rest = clean.slice(end + 1).trimStart();
-        if (/^(?:const|let|var|export|import|function|return)\b/.test(rest)) break;
+        const prevContinues = /(?:[?:.+&=|,]|\?\?|&&|\|\|)$/.test(before);
+        const nextContinues = /^(?:[?:.+]|&&|\|\||\?\?)/.test(rest);
+        if (before.length > 0 && !prevContinues && !nextContinues) break;
       }
     }
     constBindings.set(m[1], clean.slice(idx, end).trim());
@@ -498,6 +501,8 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
   for (const [p, flags] of cfg.routeFlags.entries()) {
     if (flags.native) {
       add(p, routesTs, { web: flags.web, native: true, mergeFlags: true });
+    } else if (flags.web && byRoute.has(p)) {
+      add(p, routesTs, { web: true, native: false, mergeFlags: true });
     }
   }
 
