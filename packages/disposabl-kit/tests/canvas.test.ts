@@ -15,6 +15,7 @@ import {
   buildLiveSnapshot,
   captureSandboxBatch,
   captureWebGroup,
+  createSemaphore,
   createWarmCaptureRuntime,
   ensureAutoSignedInSession,
   isDevConvexDeployment,
@@ -2344,5 +2345,71 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       localApp.stop(true);
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("createSemaphore(1) never over-subscribes under interleaved acquire/release", async () => {
+    const sem = createSemaphore(1);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const events: string[] = [];
+
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    // Task 1 acquires immediately
+    await sem.acquire();
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    events.push("t1:acquired");
+
+    // Task 2 queues waiting for the permit
+    const t2 = sem.acquire().then(() => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      events.push("t2:acquired");
+    });
+
+    await flushMicrotasks();
+    expect(inFlight).toBe(1);
+    expect(events).toEqual(["t1:acquired"]);
+
+    // Task 1 releases (must transfer permit directly to Task 2 without dropping active to 0)
+    inFlight -= 1;
+    sem.release();
+
+    // Immediately after Task 1's release, BEFORE Task 2's `.then()` runs, Task 3 calls acquire().
+    // With the old bug, active was 0 here so Task 3 acquired concurrently with Task 2!
+    const t3 = sem.acquire().then(() => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      events.push("t3:acquired");
+    });
+
+    await flushMicrotasks();
+    expect(inFlight).toBe(1);
+    expect(maxInFlight).toBe(1);
+    expect(events).toEqual(["t1:acquired", "t2:acquired"]);
+
+    // Task 2 releases -> Task 3 acquires next
+    inFlight -= 1;
+    sem.release();
+    await Promise.all([t2, t3]);
+    expect(inFlight).toBe(1);
+    expect(maxInFlight).toBe(1);
+    expect(events).toEqual(["t1:acquired", "t2:acquired", "t3:acquired"]);
+
+    // Task 3 releases -> permit returns cleanly so Task 4 can acquire immediately
+    inFlight -= 1;
+    sem.release();
+    await sem.acquire();
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    expect(inFlight).toBe(1);
+    expect(maxInFlight).toBe(1);
+    inFlight -= 1;
+    sem.release();
+    expect(inFlight).toBe(0);
   });
 });

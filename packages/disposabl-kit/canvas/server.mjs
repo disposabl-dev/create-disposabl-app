@@ -1144,6 +1144,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         res.on("close", onClientClose);
         shutdownController.signal.addEventListener("abort", onShutdown, { once: true });
 
+        let reader = null;
         try {
           setLiveLease(true, targetId, orientParam);
           const snap = currentSnapshot();
@@ -1162,6 +1163,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                 navigateRoute: true,
                 preserveSession: true,
                 health,
+                signal: streamAbort.signal,
               });
             } else {
               await sandboxManager.ensureRemoteSlotReady({
@@ -1173,6 +1175,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                 navigateRoute: true,
                 preserveSession: true,
                 health,
+                signal: streamAbort.signal,
               });
             }
           }, slotId);
@@ -1203,7 +1206,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             ...SECURITY_HEADERS,
           });
           res.flushHeaders?.();
-          const reader = upRes.body.getReader();
+          reader = upRes.body.getReader();
           while (!streamAbort.signal.aborted) {
             const { value, done } = await reader.read();
             if (done) break;
@@ -1232,6 +1235,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             /* ignore */
           }
         } finally {
+          await reader?.cancel().catch(() => {});
           activeStreamAborts.delete(streamAbort);
           req.removeListener("close", onClientClose);
           res.removeListener("close", onClientClose);
@@ -1379,6 +1383,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }
 
       if (p === "/api/sandbox/disconnect" && method === "POST") {
+        for (const ctrl of activeStreamAborts) {
+          ctrl.abort();
+        }
+        activeStreamAborts.clear();
         sandboxManager.disconnect();
         releaseSandboxLease();
         emitSseUpdate("sandbox");

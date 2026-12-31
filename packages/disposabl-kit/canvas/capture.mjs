@@ -827,23 +827,22 @@ function getLoadedSlotMap(scopeObj) {
   return map;
 }
 
-function createSemaphore(limit) {
+export function createSemaphore(limit) {
   const max = Math.max(1, Number(limit) || 1);
   let active = 0;
-  const waiters = [];
+  const queue = [];
   return {
     async acquire() {
       if (active < max) {
         active += 1;
         return;
       }
-      await new Promise((resolve) => waiters.push(resolve));
-      active += 1;
+      await new Promise((resolve) => queue.push(resolve));
     },
     release() {
-      active = Math.max(0, active - 1);
-      const next = waiters.shift();
+      const next = queue.shift();
       if (next) next();
+      else active = Math.max(0, active - 1);
     },
   };
 }
@@ -2172,9 +2171,22 @@ function signalAborted(signal) {
   return Boolean(signal?.aborted);
 }
 
-export async function getLocalCanvasHealth(timeoutMs = 4000) {
+function composeSignal(timeoutMs, signal) {
+  return signal
+    ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
+    : AbortSignal.timeout(timeoutMs);
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw signal.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" });
+  }
+}
+
+export async function getLocalCanvasHealth(timeoutMs = 4000, signal = null) {
+  if (signal?.aborted) return null;
   return fetch("http://127.0.0.1:7670/health", {
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: composeSignal(timeoutMs, signal),
   })
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null);
@@ -2185,12 +2197,18 @@ async function localCanvasAvailable() {
   return health?.apiSim === true;
 }
 
-async function postLocalCanvas(path, body, timeoutMs = 45_000, { allowSoftFailure = false } = {}) {
+async function postLocalCanvas(
+  path,
+  body,
+  timeoutMs = 45_000,
+  { allowSoftFailure = false, signal = null } = {},
+) {
+  throwIfAborted(signal);
   const res = await fetch(`http://127.0.0.1:7670${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {}),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: composeSignal(timeoutMs, signal),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || (!allowSoftFailure && data?.ok === false)) {
@@ -2213,14 +2231,19 @@ export async function ensureLocalSlotReady({
   navigateRoute = false,
   preserveSession = false,
   health: providedHealth = null,
+  signal = null,
 }) {
+  throwIfAborted(signal);
   let alreadyLoaded = false;
   let slotPosture = null;
   let slotTheme = null;
   let slotRoute = null;
   let health = providedHealth;
   if (preserveSession) {
-    if (!health) health = await getLocalCanvasHealth(4000);
+    if (!health) {
+      health = await getLocalCanvasHealth(4000, signal);
+      throwIfAborted(signal);
+    }
     const item = Array.isArray(health?.items) ? health.items.find((it) => it?.id === slotId) : null;
     if (
       item &&
@@ -2235,29 +2258,36 @@ export async function ensureLocalSlotReady({
     }
   }
   if (!alreadyLoaded) {
-    await postLocalCanvas("/api/load", { target: String(port), slots: [slotId], appName }, 60_000);
+    await postLocalCanvas("/api/load", { target: String(port), slots: [slotId], appName }, 60_000, {
+      signal,
+    });
   }
+  throwIfAborted(signal);
   if (posture && (!alreadyLoaded || slotPosture !== posture)) {
     await postLocalCanvas(
       "/api/sim",
       { id: slotId, args: ["device", "posture", posture], skipCapture: true },
       15_000,
+      { signal },
     );
   }
+  throwIfAborted(signal);
   if (theme && (!alreadyLoaded || slotTheme !== theme)) {
     await postLocalCanvas(
       "/api/sim",
       { id: slotId, args: ["settings", "--theme", theme], skipCapture: true },
       15_000,
+      { signal },
     );
   }
+  throwIfAborted(signal);
   const cleanRoute = route ? normalizeRoutePath(route) : "/";
   if ((navigateRoute || cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute) {
     const navRes = await postLocalCanvas(
       "/api/sim",
       { id: slotId, args: ["canvas-route", cleanRoute], skipCapture: true },
       20_000,
-      { allowSoftFailure: true },
+      { allowSoftFailure: true, signal },
     );
     if (navRes?.ok === false && cleanRoute !== "/") {
       throw new Error(

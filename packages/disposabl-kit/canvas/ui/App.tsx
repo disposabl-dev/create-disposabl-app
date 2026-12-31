@@ -1165,6 +1165,7 @@ function CanvasApp() {
           });
           return;
         } catch {
+          if (liveSessionSeqRef.current !== reqSessionId) return;
           // Stream input unavailable — fall back cleanly to /api/interact PNG path below
           setLiveCard((prev) =>
             prev && prev.sessionId === reqSessionId
@@ -1219,9 +1220,13 @@ function CanvasApp() {
             : prev,
         );
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Mobile simulator interaction failed");
+        if (liveSessionSeqRef.current === reqSessionId) {
+          showToast(err instanceof Error ? err.message : "Mobile simulator interaction failed");
+        }
       } finally {
-        setMobileBusy(false);
+        if (liveSessionSeqRef.current === reqSessionId) {
+          setMobileBusy(false);
+        }
       }
     },
     [mobileBusy, liveCard, preloadFrameFile, showToast],
@@ -1636,19 +1641,6 @@ function CanvasApp() {
       setSigningIn(false);
     }
   }, [loadState, showToast]);
-
-  const handleDoubleClickCard = useCallback(
-    async (
-      screen: ScreenInfo,
-      frame: VariantFrame,
-      cardTarget: string,
-      cardOrientation: string,
-    ) => {
-      if (tool === "comment") return;
-      await openLiveForScreen(screen, frame, { target: cardTarget, orientation: cardOrientation });
-    },
-    [tool, openLiveForScreen],
-  );
 
   const handleAddComment = useCallback(async () => {
     if (!composer || !draftBody.trim()) return;
@@ -2418,6 +2410,9 @@ function CanvasApp() {
             return;
           }
           pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (pointersRef.current.size > 1) {
+            cardClickRef.current = null;
+          }
           if (pointersRef.current.size === 2) {
             dragRef.current = null;
             for (const pid of pointersRef.current.keys()) {
@@ -2852,6 +2847,7 @@ function CanvasApp() {
                                 isLive ||
                                 isSectionLocked ||
                                 e.button !== 0 ||
+                                pointersRef.current.size > 0 ||
                                 (e.target as HTMLElement).closest("[data-card-interactive]")
                               ) {
                                 cardClickRef.current = null;
@@ -2875,6 +2871,7 @@ function CanvasApp() {
                                 isLive ||
                                 isSectionLocked ||
                                 e.button !== 0 ||
+                                pointersRef.current.size > 1 ||
                                 (e.target as HTMLElement).closest("[data-card-interactive]")
                               ) {
                                 return;
@@ -2888,11 +2885,6 @@ function CanvasApp() {
                             }}
                             onPointerCancel={() => {
                               cardClickRef.current = null;
-                            }}
-                            onDoubleClick={() => {
-                              if (!isLive && frame) {
-                                void handleDoubleClickCard(screen, frame, secTarget.id, secOrient);
-                              }
                             }}
                             onMouseMove={(e) => {
                               if (tool !== "comment" || !frame || isLive) return;
