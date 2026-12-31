@@ -2591,6 +2591,52 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
     );
     expect(healthCalls).toBe(2);
     expect(maxConcurrent).toBe(3);
+
+    // Stale in-flight refresh() settling after reset() must not overwrite limit/resolvedAt
+    let resolveStale!: (v: { value: number; cacheable: boolean }) => void;
+    let calls = 0;
+    const staleGate = createMobileConcurrencyGate({
+      defaultLimit: 2,
+      ttlMs: 10_000,
+      getMaxActive: () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise((r) => {
+            resolveStale = r;
+          });
+        }
+        return Promise.resolve({ value: 1, cacheable: true });
+      },
+    });
+    const staleRefresh = staleGate.refresh();
+    staleGate.reset();
+    resolveStale({ value: 4, cacheable: true });
+    await staleRefresh;
+    expect(staleGate.getLimit()).toBe(2);
+    await staleGate.acquire();
+    expect(calls).toBe(2);
+    expect(staleGate.getLimit()).toBe(1);
+    staleGate.release();
+
+    // Transient /health failure returning { value: 1, cacheable: false } caps at 1 and retries next acquire
+    let retryCalls = 0;
+    const retryGate = createMobileConcurrencyGate({
+      defaultLimit: 2,
+      ttlMs: 10_000,
+      getMaxActive: async () => {
+        retryCalls += 1;
+        return retryCalls === 1
+          ? { value: 1, cacheable: false }
+          : { value: 4, cacheable: true };
+      },
+    });
+    await retryGate.acquire();
+    expect(retryGate.getLimit()).toBe(1);
+    retryGate.release();
+    await retryGate.acquire();
+    expect(retryCalls).toBe(2);
+    expect(retryGate.getLimit()).toBe(4);
+    retryGate.release();
   });
 
   test("captureWebGroup never exceeds shared semaphore budget for open Playwright pages", async () => {

@@ -279,6 +279,7 @@ export function createMobileConcurrencyGate({
   let active = 0;
   let limit = Math.max(1, defaultLimit);
   let resolvedAt = 0;
+  let epoch = 0;
   let inFlightRefresh = null;
   const waiters = [];
 
@@ -297,9 +298,11 @@ export function createMobileConcurrencyGate({
       resolvedAt = Date.now();
       return limit;
     }
-    inFlightRefresh = (async () => {
+    const myEpoch = epoch;
+    const p = (async () => {
       try {
         const res = await getMaxActive();
+        if (myEpoch !== epoch) return limit;
         const raw =
           res && typeof res === "object" ? Number(res.value) : Number(res);
         const cacheable =
@@ -311,23 +314,29 @@ export function createMobileConcurrencyGate({
       } catch {
         // Keep conservative current limit if health check fails.
       } finally {
-        inFlightRefresh = null;
-        wake();
+        if (inFlightRefresh === p) inFlightRefresh = null;
+        if (myEpoch === epoch) wake();
       }
       return limit;
     })();
-    return inFlightRefresh;
+    inFlightRefresh = p;
+    return p;
   };
 
   const acquire = async (signal = null) => {
     if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
     if (!resolvedAt || Date.now() - resolvedAt >= ttlMs) {
+      const startEpoch = epoch;
       if (inFlightRefresh) {
         await inFlightRefresh;
       } else {
         await refresh();
       }
       if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+      if (epoch !== startEpoch && (!resolvedAt || Date.now() - resolvedAt >= ttlMs)) {
+        await (inFlightRefresh || refresh());
+        if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+      }
     }
     if (active < limit && waiters.length === 0) {
       active += 1;
@@ -360,8 +369,10 @@ export function createMobileConcurrencyGate({
   };
 
   const reset = () => {
+    epoch += 1;
     limit = Math.max(1, defaultLimit);
     resolvedAt = 0;
+    inFlightRefresh = null;
   };
 
   const run = async (fn, signal = null) => {
@@ -445,7 +456,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       const health = localMode
         ? await getLocalCanvasHealth(3000)
         : await sandboxManager.getHealth().catch(() => null);
-      if (!health) return { value: 2, cacheable: true };
+      if (!health) return { value: 1, cacheable: false };
       const raw = Number(health?.maxActive);
       return {
         value: Number.isInteger(raw) && raw > 0 ? Math.max(1, Math.min(8, raw)) : 4,
@@ -630,10 +641,29 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     const isMobileLane = laneState !== webQueueState;
     laneState.active = (async () => {
       let releaseMobilePermit = false;
+      let deferred = false;
       try {
         if (isMobileLane) {
           await mobileConcurrencyGate.acquire(shutdownController.signal);
           releaseMobilePermit = true;
+          if (closed || shutdownController.signal.aborted) {
+            throw new Error("Canvas board closed.");
+          }
+          // Recheck live deferral after acquiring a permit: the user may have
+          // opened this device in live mode while this background capture was
+          // queued behind another lane.
+          if (isDeferredForLive(item)) {
+            deferred = true;
+            const existing = laneState.queue.find((q) => q.key === item.key);
+            if (existing) {
+              existing.promise.then(item.resolve, item.reject);
+            } else {
+              const firstBg = laneState.queue.findIndex((q) => q.background);
+              if (firstBg >= 0) laneState.queue.splice(firstBg, 0, item);
+              else laneState.queue.push(item);
+            }
+            return;
+          }
         }
         const snap = await runCanvasSync(paths, {
           devPort: opts.devPort,
@@ -655,7 +685,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         item.reject(err);
       } finally {
         if (releaseMobilePermit) mobileConcurrencyGate.release();
-        if (!closed && sandboxManager.getStatus().connected) holdSandboxLease();
+        if (!deferred && !closed && sandboxManager.getStatus().connected) holdSandboxLease();
         laneState.active = null;
         laneState.activeTargets = [];
         emitSseUpdate("sync", item.targets[0] ?? null);
