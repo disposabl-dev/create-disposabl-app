@@ -239,6 +239,46 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     "/device",
     "/connect",
   ]);
+  const routesDirFound = byRoute.size > 0;
+  const routesTs = join(appDir, "routes.ts");
+  const routesTsTxt = existsSync(routesTs) ? readFileSync(routesTs, "utf8") : "";
+  const webOnlyRoutesFromConfig = new Set();
+  const nativeRoutesFromConfig = new Set();
+  let extraRoutesAreWebOnly = false;
+  if (routesTsTxt) {
+    const normalizeCfgPath = (raw) =>
+      "/" +
+      String(raw || "")
+        .trim()
+        .replace(/^\/+|\/+$/g, "");
+    for (const m of routesTsTxt.matchAll(
+      /\{[^{}]*?\bpath\s*:\s*["']([^"']+)["'][^{}]*?\bfile\s*:\s*["']([^"']+)["'][^{}]*?\}|\{[^{}]*?\bfile\s*:\s*["']([^"']+)["'][^{}]*?\bpath\s*:\s*["']([^"']+)["'][^{}]*?\}/g,
+    )) {
+      const p = normalizeCfgPath(m[1] ?? m[4]);
+      const f = String(m[2] ?? m[3] ?? "");
+      if (!p || p.includes(":") || p.includes("[") || p.includes("*")) continue;
+      if (/\.web\.[jt]sx?$/i.test(f)) {
+        webOnlyRoutesFromConfig.add(p);
+      } else {
+        nativeRoutesFromConfig.add(p);
+      }
+    }
+    if (routesDirFound && nativeRoutesFromConfig.size === 0) {
+      // If `routes/` already supplies native routes and `routes.ts` references no non-layout,
+      // non-`.web.` static route files outside `routes/`, any route that only appears in
+      // `routes.d.ts` (e.g. `webRoutes(accountPaths, './web/account.web.tsx')`) is web-only.
+      const nonWebExtraFiles = [...routesTsTxt.matchAll(/["'](\.[^"']+\.[jt]sx?)["']/g)]
+        .map((m) => m[1])
+        .filter(
+          (f) =>
+            !/\.web\.[jt]sx?$/i.test(f) &&
+            !/(?:^|\/)_?layout\.[jt]sx?$/i.test(f) &&
+            !/^\.\/routes\//.test(f),
+        );
+      extraRoutesAreWebOnly = nonWebExtraFiles.length === 0;
+    }
+  }
+
   const routesDts = join(appDir, "routes.d.ts");
   if (existsSync(routesDts)) {
     const dts = readFileSync(routesDts, "utf8");
@@ -251,19 +291,28 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
         !p.startsWith("/_") &&
         !/\/\([^/]+\)/.test(p)
       ) {
-        add(p, routesDts, { web: true, native: !WEB_ONLY_ROUTE_RE.test(p), mergeFlags: false });
+        const isNative =
+          nativeRoutesFromConfig.has(p) ||
+          (!WEB_ONLY_ROUTE_RE.test(p) &&
+            !webOnlyRoutesFromConfig.has(p) &&
+            !extraRoutesAreWebOnly);
+        add(p, routesDts, { web: true, native: isNative, mergeFlags: false });
       }
     }
   }
 
   // Fallback for repos without generated routes.d.ts: scan routes.ts literal paths & kit route helpers
-  const routesTs = join(appDir, "routes.ts");
-  if (existsSync(routesTs)) {
-    const txt = readFileSync(routesTs, "utf8");
+  if (routesTsTxt) {
+    const txt = routesTsTxt;
     for (const m of txt.matchAll(/["'](\/[a-zA-Z0-9/_-]+)["']/g)) {
       const p = m[1];
       if (!p.startsWith("/api/") && !p.startsWith("/_")) {
-        add(p, routesTs, { web: true, native: !WEB_ONLY_ROUTE_RE.test(p), mergeFlags: false });
+        const isNative =
+          nativeRoutesFromConfig.has(p) ||
+          (!WEB_ONLY_ROUTE_RE.test(p) &&
+            !webOnlyRoutesFromConfig.has(p) &&
+            !extraRoutesAreWebOnly);
+        add(p, routesTs, { web: true, native: isNative, mergeFlags: false });
       }
     }
     const features = new Set(

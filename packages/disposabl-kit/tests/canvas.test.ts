@@ -180,6 +180,43 @@ describe("@disposabl/kit slim canvas", () => {
         expect(dtsRoutes).not.toContain("/(tabs)");
         expect(dtsRoutes).not.toContain("/(tabs)/apps");
         expect(dtsRoutes).not.toContain("/login");
+
+        // Explicit .web.tsx routes and web helper arrays in routes.ts must stay web-only on native
+        mkdirSync(join(mono, "apps", "app", "routes", "(tabs)"), { recursive: true });
+        writeFileSync(
+          join(mono, "apps", "app", "routes", "(tabs)", "apps.tsx"),
+          "export default () => null;",
+        );
+        writeFileSync(
+          join(mono, "apps", "app", "routes", "(tabs)", "guides.tsx"),
+          "export default () => null;",
+        );
+        writeFileSync(
+          join(mono, "apps", "app", "routes.ts"),
+          `export default [
+  { kind: 'layout', file: './layout.tsx', children: [
+    { kind: 'dir', prefix: '', directory: './routes' },
+    { kind: 'route', path: 'pricing', file: './web/pricing.web.tsx' },
+    { kind: 'route', path: 'showcase', file: './web/showcase.web.tsx' },
+    ...webRoutes(accountPaths, './web/account.web.tsx'),
+  ] },
+];\n`,
+        );
+        writeFileSync(
+          join(mono, "apps", "app", "routes.d.ts"),
+          `declare module 'one' {\n  export namespace OneRouter {\n    export interface __routes {\n      StaticRoutes:\n        | \`/\`\n        | \`/apps\`\n        | \`/guides\`\n        | \`/pricing\`\n        | \`/showcase\`\n        | \`/confirm-email-change\`\n      DynamicRoutes: never\n    }\n  }\n}\n`,
+        );
+        const filteredScreens = discoverScreens(mono, join(mono, "apps", "app"), {});
+        const nativeOnly = filteredScreens.filter((s) => s.native).map((s) => s.route);
+        expect(nativeOnly).toEqual(["/", "/apps", "/guides"]);
+        expect(filteredScreens.find((s) => s.route === "/pricing")).toMatchObject({
+          web: true,
+          native: false,
+        });
+        expect(filteredScreens.find((s) => s.route === "/confirm-email-change")).toMatchObject({
+          web: true,
+          native: false,
+        });
       } finally {
         rmSync(mono, { recursive: true, force: true });
       }
