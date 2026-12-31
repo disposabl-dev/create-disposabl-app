@@ -370,6 +370,9 @@ function CanvasApp() {
     orientation: string;
     kind: "iframe" | "mobile-remote";
     url: string | null;
+    streamUrl?: string | null;
+    streamActive?: boolean;
+    streamFailed?: boolean;
     width: number;
     height: number;
     devicePtW?: number;
@@ -378,10 +381,20 @@ function CanvasApp() {
     overrideRuntimeError?: string | null;
   } | null>(null);
   const liveSessionSeqRef = useRef(0);
+  const cardClickRef = useRef<{ screenKey: string; x: number; y: number; pointerId: number } | null>(
+    null,
+  );
   const [mobileInputText, setMobileInputText] = useState("");
   const [mobileBusy, setMobileBusy] = useState(false);
   const [tapRipple, setTapRipple] = useState<{ x: number; y: number; key: number } | null>(null);
   const mobilePointerRef = useRef<{ x: number; y: number; ptX: number; ptY: number } | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
+  const loadStateInFlightRef = useRef(false);
+  const loadStateQueuedRef = useRef(false);
+  const desktopHeaderRef = useRef<HTMLElement | null>(null);
+  const compactHeaderRef = useRef<HTMLElement | null>(null);
+  const headerHeightRef = useRef<number>(56);
+  const headerBottomRef = useRef<number>(72);
   const [composer, setComposer] = useState<{
     screen: ScreenInfo;
     target: string;
@@ -513,13 +526,52 @@ function CanvasApp() {
     });
   }, [data, target, orderedAllTargets, activeTargetInfo, getOrientation, sessionId, theme]);
 
+  useEffect(() => {
+    const measureHeader = () => {
+      const desktopEl = desktopHeaderRef.current;
+      const compactEl = compactHeaderRef.current;
+      const activeEl =
+        desktopEl && desktopEl.offsetHeight > 0
+          ? desktopEl
+          : compactEl && compactEl.offsetHeight > 0
+            ? compactEl
+            : null;
+      if (activeEl) {
+        const h = activeEl.offsetHeight;
+        headerHeightRef.current = h;
+        const bottom = Math.ceil(activeEl.getBoundingClientRect().bottom);
+        headerBottomRef.current = Math.max(h + 16, bottom + 12);
+      }
+    };
+    measureHeader();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measureHeader);
+      return () => window.removeEventListener("resize", measureHeader);
+    }
+    const ro = new ResizeObserver(measureHeader);
+    if (desktopHeaderRef.current) ro.observe(desktopHeaderRef.current);
+    if (compactHeaderRef.current) ro.observe(compactHeaderRef.current);
+    window.addEventListener("resize", measureHeader);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measureHeader);
+    };
+  }, [data?.snapshot?.targets?.length]);
+
+  const getHeaderTopInset = useCallback((vw: number) => {
+    if (headerHeightRef.current > 0) {
+      return Math.max(headerHeightRef.current + 16, headerBottomRef.current);
+    }
+    return vw < 1024 ? 62 : 76;
+  }, []);
+
   const resetView = useCallback(
     (targetOverride?: string) => {
       const el = mainRef.current;
       const vw = el ? el.clientWidth : window.innerWidth;
       const vh = el ? el.clientHeight : window.innerHeight;
-      const isCompact = vw < 768;
-      const topInset = isCompact ? 62 : 76;
+      const isCompact = vw < 1024;
+      const topInset = getHeaderTopInset(vw);
       const bottomInset = isCompact ? 76 : 92;
       const availW = Math.max(240, vw - (isCompact ? 24 : 96));
       const availH = Math.max(240, vh - topInset - bottomInset);
@@ -538,7 +590,7 @@ function CanvasApp() {
         : 40;
       setView({ zoom: fitZoom, x: padX, y: topInset });
     },
-    [target, orderedAllTargets, getOrientation],
+    [target, orderedAllTargets, getOrientation, getHeaderTopInset],
   );
 
   useEffect(() => {
@@ -576,7 +628,7 @@ function CanvasApp() {
         null;
       if (!el) return false;
       const viewportW = mainRef.current?.clientWidth || window.innerWidth;
-      const topInset = viewportW < 768 ? 64 : 88;
+      const topInset = getHeaderTopInset(viewportW);
       setView((v) => ({
         ...v,
         x: Math.round(viewportW / 2 - (el.offsetLeft + el.offsetWidth / 2) * v.zoom),
@@ -584,7 +636,76 @@ function CanvasApp() {
       }));
       return true;
     },
-    [data, target, orderedAllTargets],
+    [data, target, orderedAllTargets, getHeaderTopInset],
+  );
+
+  const preloadFrameFile = useCallback(async (frameFile?: string | null) => {
+    if (!frameFile) return;
+    const pre = new Image();
+    pre.src = `/api/objects/${encodeURIComponent(frameFile)}`;
+    try {
+      if (typeof pre.decode === "function") await pre.decode();
+    } catch {
+      /* ignore decode errors and fall back to normal render */
+    }
+  }, []);
+
+  const fallbackNavigateMobile = useCallback(
+    async (opts: {
+      sessionId: number;
+      route: string;
+      target: string;
+      theme: Theme;
+      orientation: string;
+    }) => {
+      if (liveSessionSeqRef.current !== opts.sessionId) return;
+      setMobileBusy(true);
+      try {
+        const navRes = await api<{
+          ok: boolean;
+          frameFile?: string;
+          viewportWidth?: number;
+          viewportHeight?: number;
+          devicePtW?: number;
+          devicePtH?: number;
+          runtimeError?: string | null;
+        }>("/api/interact", {
+          method: "POST",
+          body: JSON.stringify({
+            route: opts.route,
+            navigateRoute: true,
+            target: opts.target,
+            theme: opts.theme,
+            orientation: opts.orientation,
+            sessionId: "signed-out",
+            preserveSession: true,
+            steps: [],
+          }),
+        });
+        if (navRes.frameFile) await preloadFrameFile(navRes.frameFile);
+        setLiveCard((prev) =>
+          prev && prev.sessionId === opts.sessionId
+            ? {
+                ...prev,
+                overrideFrameFile: navRes.frameFile ?? prev.overrideFrameFile,
+                overrideRuntimeError: navRes.runtimeError ?? null,
+                width: navRes.viewportWidth || prev.width,
+                height: navRes.viewportHeight || prev.height,
+                devicePtW: navRes.devicePtW || prev.devicePtW,
+                devicePtH: navRes.devicePtH || prev.devicePtH,
+              }
+            : prev,
+        );
+      } catch (navErr) {
+        if (liveSessionSeqRef.current === opts.sessionId) {
+          showToast(navErr instanceof Error ? navErr.message : `Failed opening ${opts.route}`);
+          exitLiveCard();
+        }
+      } finally {
+        if (liveSessionSeqRef.current === opts.sessionId) setMobileBusy(false);
+      }
+    },
+    [preloadFrameFile, showToast, exitLiveCard],
   );
 
   const openLiveForScreen = useCallback(
@@ -598,6 +719,141 @@ function CanvasApp() {
       const orient = overrides?.orientation ?? getOrientation(tgt);
       const th = overrides?.theme ?? theme;
       const screenKey = `${tgt}:${screen.id}`;
+      const tgtInfo = data?.snapshot.targets.find((t) => t.id === tgt);
+      const isPeach = tgtInfo?.engine === "peach";
+      const fallback = defaultCardDimensions(tgt, orient);
+
+      // Optimistically enter live mode immediately for unlocked mobile simulators with
+      // the cached PNG visible underneath and the MJPEG stream layered on top — zero wait!
+      if (isPeach && data?.sandbox?.mobileUnlocked) {
+        const nextSessionId = ++liveSessionSeqRef.current;
+        const streamQs = new URLSearchParams({
+          target: tgt,
+          orientation: orient,
+          route: screen.route,
+          theme: th,
+          s: String(nextSessionId),
+        });
+        setHoverNode(null);
+        setMobileInputText("");
+        setMobileBusy(false);
+        mobilePointerRef.current = null;
+        setLiveCard({
+          sessionId: nextSessionId,
+          screenKey,
+          screenId: screen.id,
+          route: screen.route,
+          target: tgt,
+          theme: th,
+          orientation: orient,
+          kind: "mobile-remote",
+          url: null,
+          streamUrl: `/api/live/stream?${streamQs.toString()}`,
+          streamActive: false,
+          streamFailed: false,
+          width: frame?.viewportWidth || fallback.w,
+          height: frame?.viewportHeight || fallback.h,
+          devicePtW:
+            frame?.devicePtW ||
+            (tgt === "ios-duo" && orient !== "closed"
+              ? 951
+              : tgt === "ios-duo"
+                ? 466
+                : tgt === "android"
+                  ? 360
+                  : 402),
+          devicePtH:
+            frame?.devicePtH ||
+            (tgt === "ios-duo" && orient !== "closed"
+              ? 669
+              : tgt === "ios-duo"
+                ? 678
+                : tgt === "android"
+                  ? 808
+                  : 874),
+          overrideFrameFile: null,
+          overrideRuntimeError: null,
+        });
+        void api("/api/live", {
+          method: "POST",
+          body: JSON.stringify({ active: true, target: tgt, orientation: orient }),
+        }).catch(() => {});
+        // Run /api/dev-server/ensure in the background so clicks never block on it.
+        void api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
+          "/api/dev-server/ensure",
+          {
+            method: "POST",
+            body: JSON.stringify({ target: tgt, orientation: orient }),
+          },
+        )
+          .then((res) => {
+            if (liveSessionSeqRef.current !== nextSessionId) return;
+            if (res.liveKind === "peach" && res.interactive && res.liveUrl) {
+              setLiveCard((prev) =>
+                prev && prev.sessionId === nextSessionId
+                  ? {
+                      ...prev,
+                      kind: "iframe",
+                      url: res.liveUrl,
+                      streamUrl: null,
+                      streamActive: false,
+                    }
+                  : prev,
+              );
+            } else if (res.liveKind === "unavailable") {
+              showToast("Interactive mode unavailable for this platform.");
+              exitLiveCard();
+            }
+          })
+          .catch(() => {
+            /* keep optimistic stream / fallback active */
+          });
+        return true;
+      }
+
+      // Optimistically open web live iframe immediately if devUrl is already known
+      if (!isPeach && data?.devUrl) {
+        const nextSessionId = ++liveSessionSeqRef.current;
+        const optimisticUrl = `${data.devUrl.replace(/\/+$/, "")}${screen.route}`;
+        setHoverNode(null);
+        setLiveCard({
+          sessionId: nextSessionId,
+          screenKey,
+          screenId: screen.id,
+          route: screen.route,
+          target: tgt,
+          theme: th,
+          orientation: orient,
+          kind: "iframe",
+          url: optimisticUrl,
+          width: frame?.viewportWidth || fallback.w,
+          height: frame?.viewportHeight || fallback.h,
+        });
+        void api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
+          "/api/dev-server/ensure",
+          {
+            method: "POST",
+            body: JSON.stringify({ target: tgt, orientation: orient }),
+          },
+        )
+          .then((res) => {
+            if (liveSessionSeqRef.current !== nextSessionId) return;
+            if (res.interactive && res.liveUrl) {
+              const nextUrl =
+                res.liveKind === "web"
+                  ? `${res.liveUrl.replace(/\/+$/, "")}${screen.route}`
+                  : res.liveUrl;
+              setLiveCard((prev) =>
+                prev && prev.sessionId === nextSessionId && prev.url !== nextUrl
+                  ? { ...prev, url: nextUrl }
+                  : prev,
+              );
+            }
+          })
+          .catch(() => {});
+        return true;
+      }
+
       try {
         const res = await api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
           "/api/dev-server/ensure",
@@ -606,12 +862,18 @@ function CanvasApp() {
             body: JSON.stringify({ target: tgt, orientation: orient }),
           },
         );
-        const fallback = defaultCardDimensions(tgt, orient);
         if (res.liveKind === "remote-sandbox") {
           const nextSessionId = ++liveSessionSeqRef.current;
+          const streamQs = new URLSearchParams({
+            target: tgt,
+            orientation: orient,
+            route: screen.route,
+            theme: th,
+            s: String(nextSessionId),
+          });
           void api("/api/live", {
             method: "POST",
-            body: JSON.stringify({ active: true, target: tgt }),
+            body: JSON.stringify({ active: true, target: tgt, orientation: orient }),
           }).catch(() => {});
           setHoverNode(null);
           setMobileInputText("");
@@ -626,6 +888,9 @@ function CanvasApp() {
             orientation: orient,
             kind: "mobile-remote",
             url: null,
+            streamUrl: `/api/live/stream?${streamQs.toString()}`,
+            streamActive: false,
+            streamFailed: false,
             width: frame?.viewportWidth || fallback.w,
             height: frame?.viewportHeight || fallback.h,
             devicePtW:
@@ -649,54 +914,6 @@ function CanvasApp() {
             overrideFrameFile: null,
             overrideRuntimeError: null,
           });
-          // Ensure simulator opens this specific route before enabling taps
-          setMobileBusy(true);
-          try {
-            const navRes = await api<{
-              ok: boolean;
-              frameFile?: string;
-              viewportWidth?: number;
-              viewportHeight?: number;
-              devicePtW?: number;
-              devicePtH?: number;
-              runtimeError?: string | null;
-            }>("/api/interact", {
-              method: "POST",
-              body: JSON.stringify({
-                route: screen.route,
-                navigateRoute: true,
-                target: tgt,
-                theme: th,
-                orientation: orient,
-                sessionId: "signed-out",
-                preserveSession: true,
-                steps: [],
-              }),
-            });
-            setLiveCard((prev) =>
-              prev && prev.sessionId === nextSessionId
-                ? {
-                    ...prev,
-                    overrideFrameFile: navRes.frameFile ?? prev.overrideFrameFile,
-                    overrideRuntimeError: navRes.runtimeError ?? null,
-                    width: navRes.viewportWidth || prev.width,
-                    height: navRes.viewportHeight || prev.height,
-                    devicePtW: navRes.devicePtW || prev.devicePtW,
-                    devicePtH: navRes.devicePtH || prev.devicePtH,
-                  }
-                : prev,
-            );
-          } catch (navErr) {
-            if (liveSessionSeqRef.current === nextSessionId) {
-              showToast(
-                navErr instanceof Error ? navErr.message : `Failed opening ${screen.route}`,
-              );
-              exitLiveCard();
-              return false;
-            }
-          } finally {
-            if (liveSessionSeqRef.current === nextSessionId) setMobileBusy(false);
-          }
           return true;
         }
         if (!res.interactive || !res.liveUrl) {
@@ -728,7 +945,7 @@ function CanvasApp() {
         return false;
       }
     },
-    [target, orderedAllTargets, getOrientation, theme, showToast],
+    [target, orderedAllTargets, getOrientation, theme, data, showToast, exitLiveCard],
   );
 
   const loadState = useCallback(async () => {
@@ -849,12 +1066,50 @@ function CanvasApp() {
     setAppIconFailed(false);
   }, [theme]);
 
+  const scheduleLoadState = useCallback(() => {
+    if (loadStateInFlightRef.current) {
+      loadStateQueuedRef.current = true;
+      return;
+    }
+    loadStateInFlightRef.current = true;
+    void loadState().finally(() => {
+      loadStateInFlightRef.current = false;
+      if (loadStateQueuedRef.current) {
+        loadStateQueuedRef.current = false;
+        scheduleLoadState();
+      }
+    });
+  }, [loadState]);
+
   useEffect(() => {
     void loadState();
-    const intervalMs = data?.syncing ? 1200 : 2000;
-    const t = setInterval(() => void loadState(), intervalMs);
+    if (typeof EventSource === "undefined") return;
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource("/api/events");
+      es.onopen = () => setSseConnected(true);
+      es.addEventListener("update", () => {
+        scheduleLoadState();
+      });
+      es.onerror = () => {
+        setSseConnected(false);
+      };
+    } catch {
+      setSseConnected(false);
+    }
+    return () => {
+      setSseConnected(false);
+      es?.close();
+    };
+  }, [loadState, scheduleLoadState]);
+
+  useEffect(() => {
+    // When SSE is healthy, rely on push updates with only a gentle safety refresh;
+    // when SSE is unavailable/disconnected, poll seamlessly at the existing cadence.
+    const intervalMs = sseConnected ? 15_000 : data?.syncing ? 1200 : 2000;
+    const t = setInterval(() => void scheduleLoadState(), intervalMs);
     return () => clearInterval(t);
-  }, [loadState, data?.syncing]);
+  }, [scheduleLoadState, sseConnected, data?.syncing]);
 
   const refreshSandboxBalance = useCallback(
     async (force = true) => {
@@ -885,12 +1140,41 @@ function CanvasApp() {
 
   const sendMobileSteps = useCallback(
     async (steps: Record<string, unknown>[], extra?: { navigateRoute?: boolean }) => {
-      if (mobileBusy || !liveCard || liveCard.kind !== "mobile-remote") return;
+      if (!liveCard || liveCard.kind !== "mobile-remote") return;
       const reqSessionId = liveCard.sessionId;
       const reqTarget = liveCard.target;
       const reqTheme = liveCard.theme;
       const reqOrientation = liveCard.orientation;
       const reqRoute = liveCard.route;
+      const useLiveInputFastPath =
+        Boolean(liveCard.streamActive && !liveCard.streamFailed) &&
+        !extra?.navigateRoute &&
+        steps.length > 0;
+
+      // Fast <100ms hot path when MJPEG live stream is active:
+      // no UI "Updating…" lock, no theme resend, no loadState() / overrideFrameFile reset!
+      if (useLiveInputFastPath) {
+        try {
+          await api("/api/live/input", {
+            method: "POST",
+            body: JSON.stringify({
+              target: reqTarget,
+              orientation: reqOrientation,
+              steps,
+            }),
+          });
+          return;
+        } catch {
+          // Stream input unavailable — fall back cleanly to /api/interact PNG path below
+          setLiveCard((prev) =>
+            prev && prev.sessionId === reqSessionId
+              ? { ...prev, streamActive: false, streamFailed: true }
+              : prev,
+          );
+        }
+      }
+
+      if (mobileBusy) return;
       setMobileBusy(true);
       try {
         const res = await api<{
@@ -915,6 +1199,7 @@ function CanvasApp() {
             steps,
           }),
         });
+        if (res.frameFile) await preloadFrameFile(res.frameFile);
         setLiveCard((prev) =>
           prev &&
           prev.kind === "mobile-remote" &&
@@ -933,21 +1218,13 @@ function CanvasApp() {
               }
             : prev,
         );
-        const refreshed = await loadState();
-        if (refreshed) {
-          setLiveCard((prev) =>
-            prev && prev.kind === "mobile-remote" && prev.sessionId === reqSessionId
-              ? { ...prev, overrideFrameFile: null, overrideRuntimeError: null }
-              : prev,
-          );
-        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Mobile simulator interaction failed");
       } finally {
         setMobileBusy(false);
       }
     },
-    [mobileBusy, liveCard, loadState, showToast],
+    [mobileBusy, liveCard, preloadFrameFile, showToast],
   );
 
   // Exit live card whenever target filter, theme, or its orientation changes so coordinates/posture/theme never go stale
@@ -1624,8 +1901,11 @@ function CanvasApp() {
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-background text-foreground select-none">
-      {/* Compact Mobile Top Bar (< md) — single slim 44px row, never wraps over the canvas */}
-      <header className="fixed inset-x-2 top-2 z-40 flex h-11 items-center justify-between gap-1.5 rounded-xl border border-border bg-card/95 px-2 shadow-md backdrop-blur-md md:hidden">
+      {/* Compact Mobile Top Bar (< lg) — single slim 44px row, never wraps over the canvas */}
+      <header
+        ref={compactHeaderRef}
+        className="fixed inset-x-2 top-2 z-40 flex h-11 items-center justify-between gap-1.5 rounded-xl border border-border bg-card/95 px-2 shadow-md backdrop-blur-md lg:hidden"
+      >
         <div className="relative flex min-w-0 items-center gap-1.5">
           <Button
             size="sm"
@@ -1727,11 +2007,11 @@ function CanvasApp() {
       {mobileMenuOpen && (
         <>
           <div
-            className="fixed inset-0 z-40 bg-background/40 backdrop-blur-[1px] md:hidden"
+            className="fixed inset-0 z-40 bg-background/40 backdrop-blur-[1px] lg:hidden"
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
-          <div className="fixed inset-x-2 top-15 z-50 rounded-2xl border border-border bg-card p-2 shadow-2xl md:hidden">
+          <div className="fixed inset-x-2 top-15 z-50 rounded-2xl border border-border bg-card p-2 shadow-2xl lg:hidden">
             <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-border px-2 pb-2">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-xs font-semibold text-foreground">
@@ -1866,8 +2146,11 @@ function CanvasApp() {
         </>
       )}
 
-      {/* Desktop Top Floating Islands (>= md) */}
-      <header className="pointer-events-none fixed inset-x-4 top-3 z-40 hidden flex-wrap items-center justify-between gap-2 md:flex">
+      {/* Desktop Top Floating Islands (>= lg) */}
+      <header
+        ref={desktopHeaderRef}
+        className="pointer-events-none fixed inset-x-4 top-3 z-40 hidden flex-wrap items-center justify-between gap-2 lg:flex"
+      >
         {/* Left Island: App Brand + Branch + Sandbox Status */}
         <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-border bg-card/90 px-3 py-1.5 shadow-md backdrop-blur-md">
           <a
@@ -2360,6 +2643,9 @@ function CanvasApp() {
                       );
                       const isLive = liveCard?.screenKey === screenKey;
                       const isMobileRemoteLive = isLive && liveCard?.kind === "mobile-remote";
+                      const isStreamingLive = Boolean(
+                        isMobileRemoteLive && liveCard?.streamActive && !liveCard?.streamFailed,
+                      );
                       const defaults = defaultCardDimensions(secTarget.id, secOrient);
                       const w = isLive && liveCard ? liveCard.width : frame?.viewportWidth || defaults.w;
                       const viewportH = frame?.viewportHeight || defaults.h;
@@ -2432,7 +2718,7 @@ function CanvasApp() {
                                         size="sm"
                                         type="submit"
                                         variant="secondary"
-                                        disabled={mobileBusy || !mobileInputText.trim()}
+                                        disabled={(!isStreamingLive && mobileBusy) || !mobileInputText.trim()}
                                         className="h-6 px-2 text-[11px]"
                                       >
                                         Send
@@ -2441,7 +2727,7 @@ function CanvasApp() {
                                         size="sm"
                                         type="button"
                                         variant="ghost"
-                                        disabled={mobileBusy}
+                                        disabled={!isStreamingLive && mobileBusy}
                                         data-tip="Backspace key"
                                         className="h-6 px-1.5 text-[11px]"
                                         onClick={() =>
@@ -2557,12 +2843,57 @@ function CanvasApp() {
                               frame?.hasDeviceFrame
                                 ? "rounded-[36px] border-0 bg-transparent shadow-none"
                                 : "rounded-2xl",
+                              !isLive && tool === "browse" && !isSectionLocked && "cursor-pointer",
                               isLive && tool === "comment" && "ring-2 ring-primary/60",
                             )}
-                            onDoubleClick={() =>
-                              frame &&
-                              void handleDoubleClickCard(screen, frame, secTarget.id, secOrient)
-                            }
+                            onPointerDown={(e) => {
+                              if (
+                                tool !== "browse" ||
+                                isLive ||
+                                isSectionLocked ||
+                                e.button !== 0 ||
+                                (e.target as HTMLElement).closest("[data-card-interactive]")
+                              ) {
+                                cardClickRef.current = null;
+                                return;
+                              }
+                              cardClickRef.current = {
+                                screenKey,
+                                x: e.clientX,
+                                y: e.clientY,
+                                pointerId: e.pointerId,
+                              };
+                            }}
+                            onPointerUp={(e) => {
+                              const start = cardClickRef.current;
+                              cardClickRef.current = null;
+                              if (
+                                !start ||
+                                start.screenKey !== screenKey ||
+                                start.pointerId !== e.pointerId ||
+                                tool !== "browse" ||
+                                isLive ||
+                                isSectionLocked ||
+                                e.button !== 0 ||
+                                (e.target as HTMLElement).closest("[data-card-interactive]")
+                              ) {
+                                return;
+                              }
+                              if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) {
+                                void openLiveForScreen(screen, frame ?? null, {
+                                  target: secTarget.id,
+                                  orientation: secOrient,
+                                });
+                              }
+                            }}
+                            onPointerCancel={() => {
+                              cardClickRef.current = null;
+                            }}
+                            onDoubleClick={() => {
+                              if (!isLive && frame) {
+                                void handleDoubleClickCard(screen, frame, secTarget.id, secOrient);
+                              }
+                            }}
                             onMouseMove={(e) => {
                               if (tool !== "comment" || !frame || isLive) return;
                               const rect = e.currentTarget.getBoundingClientRect();
@@ -2606,7 +2937,11 @@ function CanvasApp() {
                                       tool === "comment" ? "cursor-crosshair" : "cursor-pointer",
                                     )}
                                     onPointerDown={(e) => {
-                                      if (tool === "comment" || mobileBusy || e.button !== 0)
+                                      if (
+                                        tool === "comment" ||
+                                        (!isStreamingLive && mobileBusy) ||
+                                        e.button !== 0
+                                      )
                                         return;
                                       e.stopPropagation();
                                       try {
@@ -2640,7 +2975,7 @@ function CanvasApp() {
                                       if (
                                         tool === "comment" ||
                                         !mobilePointerRef.current ||
-                                        mobileBusy ||
+                                        (!isStreamingLive && mobileBusy) ||
                                         e.button !== 0
                                       )
                                         return;
@@ -2703,6 +3038,42 @@ function CanvasApp() {
                                         <Spinner />
                                       </div>
                                     )}
+                                    {liveCard.streamUrl && !liveCard.streamFailed && (
+                                      <img
+                                        src={liveCard.streamUrl}
+                                        alt={`${screen.label} (live stream)`}
+                                        draggable={false}
+                                        onLoad={() => {
+                                          const sid = liveCard.sessionId;
+                                          setLiveCard((prev) =>
+                                            prev && prev.sessionId === sid && !prev.streamActive
+                                              ? { ...prev, streamActive: true }
+                                              : prev,
+                                          );
+                                        }}
+                                        onError={() => {
+                                          const sid = liveCard.sessionId;
+                                          const fallbackOpts = {
+                                            sessionId: sid,
+                                            route: liveCard.route,
+                                            target: liveCard.target,
+                                            theme: liveCard.theme,
+                                            orientation: liveCard.orientation,
+                                          };
+                                          setLiveCard((prev) => {
+                                            if (!prev || prev.sessionId !== sid || prev.streamFailed) {
+                                              return prev;
+                                            }
+                                            return { ...prev, streamActive: false, streamFailed: true };
+                                          });
+                                          void fallbackNavigateMobile(fallbackOpts);
+                                        }}
+                                        className={cn(
+                                          "pointer-events-none absolute inset-0 z-10 block h-full w-full object-contain transition-opacity duration-150",
+                                          liveCard.streamActive ? "opacity-100" : "opacity-0",
+                                        )}
+                                      />
+                                    )}
                                     {tapRipple && (
                                       <span
                                         key={tapRipple.key}
@@ -2710,7 +3081,7 @@ function CanvasApp() {
                                         className="mobile-tap-ripple pointer-events-none absolute z-20 h-9 w-9 rounded-full border-2 border-primary bg-primary/25"
                                       />
                                     )}
-                                    {mobileBusy && (
+                                    {!isStreamingLive && mobileBusy && (
                                       <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1.5 rounded-full border border-border bg-card/90 px-2.5 py-1 text-[10px] font-medium text-foreground shadow">
                                         <Spinner size="sm" />
                                         Updating…

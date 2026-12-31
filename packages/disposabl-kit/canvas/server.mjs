@@ -7,9 +7,13 @@ import { fileURLToPath } from "node:url";
 import {
   buildLiveSnapshot,
   createWarmCaptureRuntime,
+  dispatchLocalLiveInput,
   ensureAutoSignedInSession,
+  ensureLocalSlotReady,
+  getLocalCanvasHealth,
   loadWorktreeDevEnv,
   resolveInteractiveTargetUrl,
+  resolveMobileSlotId,
   resolveSourceKey,
   runCanvasInteract,
   runCanvasSync,
@@ -21,7 +25,7 @@ import {
   resolveConfiguredRouteDirs,
   TARGET_SPECS,
 } from "./planner.mjs";
-import { createSandboxManager } from "./sandbox.mjs";
+import { createSandboxManager, mapMobileSimStep } from "./sandbox.mjs";
 import {
   addComment,
   clearInstance,
@@ -252,7 +256,11 @@ function validateRequest(req, url, { isLoopbackBind, authToken, cookieName }) {
     const bearer = authHdr.toLowerCase().startsWith("bearer ") ? authHdr.slice(7).trim() : "";
     const allowCookie =
       method === "GET" &&
-      (p.startsWith("/api/objects/") || p === "/api/app-icon" || (!isLoopbackBind && p === "/"));
+      (p.startsWith("/api/objects/") ||
+        p === "/api/app-icon" ||
+        p === "/api/events" ||
+        p === "/api/live/stream" ||
+        (!isLoopbackBind && p === "/"));
     const cookieTok = allowCookie ? parseCookieValue(req.headers.cookie, cookieName) : "";
     const queryTok =
       !isLoopbackBind && p === "/" && method === "GET" ? url.searchParams.get("token") || "" : "";
@@ -272,6 +280,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   let sandboxLeaseRelease = null;
   let liveLeaseRelease = null;
   let liveMobileTarget = null;
+  let liveMobileSlotId = null;
   const releaseSandboxLease = () => {
     const rel = sandboxLeaseRelease;
     sandboxLeaseRelease = null;
@@ -281,15 +290,23 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     if (!sandboxLeaseRelease) sandboxLeaseRelease = warmRuntime.holdLease();
   };
   let resumeAfterLive = null;
-  const setLiveLease = (active, targetId = null) => {
+  const setLiveLease = (active, targetId = null, orientation = null) => {
     const prevLiveMobile = liveMobileTarget;
+    const prevLiveSlot = liveMobileSlotId;
     if (active) {
       if (!liveLeaseRelease) liveLeaseRelease = warmRuntime.holdLease();
       liveMobileTarget =
         typeof targetId === "string" && TARGET_SPECS[targetId]?.engine === "peach" ? targetId : null;
-      if (prevLiveMobile && prevLiveMobile !== liveMobileTarget) resumeAfterLive?.();
+      liveMobileSlotId = liveMobileTarget ? resolveMobileSlotId(liveMobileTarget, orientation) : null;
+      if (
+        (prevLiveMobile && prevLiveMobile !== liveMobileTarget) ||
+        (prevLiveSlot && prevLiveSlot !== liveMobileSlotId)
+      ) {
+        resumeAfterLive?.();
+      }
     } else {
       liveMobileTarget = null;
+      liveMobileSlotId = null;
       const rel = liveLeaseRelease;
       liveLeaseRelease = null;
       rel?.();
@@ -314,31 +331,54 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const shutdownController = new AbortController();
   const htmlTemplate = loadBoardHtmlTemplate(paths, appDir);
 
-  let syncing = false;
   let syncError = null;
-  let activeSyncPromise = null;
-  let activeSyncTargets = [];
-  const syncQueue = [];
   let lastSnapshot = null;
   let lastSyncedAt = null;
   let closed = false;
   let activeTheme = "dark";
   let activeSessionId = DEFAULT_SESSION_ID;
   const extraRoutes = new Set();
-  let mobileQueue = Promise.resolve();
-  const withMobileLock = (fn) => {
-    const run = mobileQueue.then(() => {
+
+  // Independent web queue + per-slot mobile locks/queues so web and distinct mobile
+  // simulators (`ios-17-pro`, `and-pixel-10`, `ios-duo-closed`, `ios-duo-book`) run concurrently.
+  const webQueueState = { queue: [], active: null, activeTargets: [] };
+  const mobileQueueStates = new Map();
+  const mobileLocks = new Map();
+  const getMobileQueueState = (slotId) => {
+    let st = mobileQueueStates.get(slotId);
+    if (!st) {
+      st = { queue: [], active: null, activeTargets: [] };
+      mobileQueueStates.set(slotId, st);
+    }
+    return st;
+  };
+  const withMobileLock = (fn, slotId = "__default__") => {
+    const key = String(slotId || "__default__");
+    const prev = mobileLocks.get(key) || Promise.resolve();
+    const run = prev.then(() => {
       if (closed || shutdownController.signal.aborted) {
         throw new Error("Canvas board closed.");
       }
       return fn();
     });
-    mobileQueue = run.then(
+    const tail = run.then(
       () => {},
       () => {},
     );
+    mobileLocks.set(key, tail);
+    tail.finally(() => {
+      if (mobileLocks.get(key) === tail) mobileLocks.delete(key);
+    });
     return run;
   };
+
+  // Real-time SSE broadcast & active MJPEG live stream tracking
+  const sseClients = new Set();
+  const activeStreamAborts = new Set();
+  let sseTimer = null;
+  const ssePendingReasons = new Set();
+  const ssePendingTargets = new Set();
+
   let viewTargetContext = "web-desktop";
   const viewLog = [];
   const viewState = {
@@ -370,27 +410,88 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     return snap;
   };
 
-  const isDeferredForLive = (item) =>
-    Boolean(item.background && liveMobileTarget && item.targets.includes(liveMobileTarget));
+  const isDeferredForLive = (item) => {
+    if (!item.background || !liveMobileTarget) return false;
+    if (item.slotId && liveMobileSlotId) {
+      return item.slotId === liveMobileSlotId;
+    }
+    return item.targets.includes(liveMobileTarget);
+  };
+
+  const isAnySyncing = () =>
+    Boolean(webQueueState.active) ||
+    [...mobileQueueStates.values()].some((st) => Boolean(st.active));
 
   const getSyncingTargets = () => {
-    const set = new Set(activeSyncTargets);
-    for (const q of syncQueue) {
-      if (isDeferredForLive(q)) continue;
+    const set = new Set(webQueueState.activeTargets);
+    for (const q of webQueueState.queue) {
       for (const t of q.targets) set.add(t);
+    }
+    for (const st of mobileQueueStates.values()) {
+      for (const t of st.activeTargets) set.add(t);
+      for (const q of st.queue) {
+        if (isDeferredForLive(q)) continue;
+        for (const t of q.targets) set.add(t);
+      }
     }
     return [...set];
   };
 
-  const drainSyncQueue = () => {
-    if (activeSyncPromise || closed || syncQueue.length === 0) return;
-    const nextIdx = syncQueue.findIndex((q) => !isDeferredForLive(q));
+  const flushSse = () => {
+    sseTimer = null;
+    if (closed || sseClients.size === 0) {
+      ssePendingReasons.clear();
+      ssePendingTargets.clear();
+      return;
+    }
+    const payload = JSON.stringify({
+      type: "update",
+      reasons: [...ssePendingReasons],
+      targets: [...ssePendingTargets],
+      syncing: isAnySyncing(),
+      syncingTargets: getSyncingTargets(),
+      at: Date.now(),
+    });
+    ssePendingReasons.clear();
+    ssePendingTargets.clear();
+    const chunk = `event: update\ndata: ${payload}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.res.write(chunk);
+      } catch {
+        clearInterval(client.keepalive);
+        sseClients.delete(client);
+      }
+    }
+  };
+
+  const emitSseUpdate = (reason = "state", targetId = null, { immediate = false } = {}) => {
+    if (closed || sseClients.size === 0) return;
+    ssePendingReasons.add(reason);
+    if (targetId) ssePendingTargets.add(targetId);
+    if (immediate) {
+      if (sseTimer) {
+        clearTimeout(sseTimer);
+        sseTimer = null;
+      }
+      flushSse();
+      return;
+    }
+    if (!sseTimer) {
+      sseTimer = setTimeout(flushSse, 60);
+      sseTimer.unref?.();
+    }
+  };
+
+  const drainLane = (laneState) => {
+    if (laneState.active || closed || laneState.queue.length === 0) return;
+    const nextIdx = laneState.queue.findIndex((q) => !isDeferredForLive(q));
     if (nextIdx < 0) return;
-    const [item] = syncQueue.splice(nextIdx, 1);
-    syncing = true;
+    const [item] = laneState.queue.splice(nextIdx, 1);
     syncError = null;
-    activeSyncTargets = item.targets;
-    activeSyncPromise = (async () => {
+    laneState.activeTargets = item.targets;
+    emitSseUpdate("sync", item.targets[0] ?? null);
+    laneState.active = (async () => {
       try {
         const snap = await runCanvasSync(paths, {
           devPort: opts.devPort,
@@ -401,6 +502,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           withMobileLock,
           extraRoutes: [...extraRoutes],
           signal: shutdownController.signal,
+          onFrameCaptured: ({ job }) => emitSseUpdate("frame", job?.target ?? null, { immediate: true }),
           ...item.syncOpts,
         });
         lastSnapshot = snap;
@@ -411,48 +513,37 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         item.reject(err);
       } finally {
         if (!closed && sandboxManager.getStatus().connected) holdSandboxLease();
-        activeSyncPromise = null;
-        activeSyncTargets = [];
-        if (syncQueue.length === 0 || closed || syncQueue.every((q) => isDeferredForLive(q))) {
-          syncing = false;
-        }
-        drainSyncQueue();
+        laneState.active = null;
+        laneState.activeTargets = [];
+        emitSseUpdate("sync", item.targets[0] ?? null);
+        drainLane(laneState);
       }
     })();
   };
-  resumeAfterLive = () => drainSyncQueue();
 
-  const triggerSync = (syncOpts = {}) => {
-    if (closed) return Promise.resolve(currentSnapshot());
-    const background = Boolean(syncOpts.background);
-    const { background: _bg, ...cleanOpts } = syncOpts;
-    const targets =
-      Array.isArray(cleanOpts.targets) && cleanOpts.targets.length
-        ? cleanOpts.targets
-        : currentSnapshot().targets.map((t) => t.id);
-    const key = JSON.stringify({
-      fresh: Boolean(cleanOpts.fresh),
-      routes: cleanOpts.routes ?? null,
-      targets: cleanOpts.targets ?? null,
-      themes: cleanOpts.themes ?? null,
-      orientations: cleanOpts.orientations ?? null,
-      sessionId: cleanOpts.sessionId ?? null,
-    });
-    const existingIdx = syncQueue.findIndex((q) => q.key === key);
+  const drainAllLanes = () => {
+    drainLane(webQueueState);
+    for (const st of mobileQueueStates.values()) {
+      drainLane(st);
+    }
+  };
+  resumeAfterLive = () => drainAllLanes();
+
+  const enqueueOnLane = (laneState, { key, syncOpts: cleanOpts, targets, slotId = null, background = false }) => {
+    const existingIdx = laneState.queue.findIndex((q) => q.key === key);
     if (existingIdx >= 0) {
-      const existing = syncQueue[existingIdx];
-      // Promote a background item ahead of other background items when requested directly
+      const existing = laneState.queue[existingIdx];
       if (!background && existing.background) {
         existing.background = false;
-        syncQueue.splice(existingIdx, 1);
-        const firstBg = syncQueue.findIndex((q) => q.background);
-        if (firstBg >= 0) syncQueue.splice(firstBg, 0, existing);
-        else syncQueue.push(existing);
-        drainSyncQueue();
+        laneState.queue.splice(existingIdx, 1);
+        const firstBg = laneState.queue.findIndex((q) => q.background);
+        if (firstBg >= 0) laneState.queue.splice(firstBg, 0, existing);
+        else laneState.queue.push(existing);
+        drainLane(laneState);
       }
       return existing.promise;
     }
-    const foregroundCount = syncQueue.filter((q) => !q.background).length;
+    const foregroundCount = laneState.queue.filter((q) => !q.background).length;
     if (!background && foregroundCount >= 8) {
       return Promise.reject(new HttpError(429, "Sync queue is full; try again shortly."));
     }
@@ -462,16 +553,112 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       resolveFn = resolve;
       rejectFn = reject;
     });
-    const entry = { key, syncOpts: cleanOpts, targets, background, promise, resolve: resolveFn, reject: rejectFn };
+    const entry = {
+      key,
+      syncOpts: cleanOpts,
+      targets,
+      slotId,
+      background,
+      promise,
+      resolve: resolveFn,
+      reject: rejectFn,
+    };
     if (background) {
-      syncQueue.push(entry);
+      laneState.queue.push(entry);
     } else {
-      const firstBg = syncQueue.findIndex((q) => q.background);
-      if (firstBg >= 0) syncQueue.splice(firstBg, 0, entry);
-      else syncQueue.push(entry);
+      const firstBg = laneState.queue.findIndex((q) => q.background);
+      if (firstBg >= 0) laneState.queue.splice(firstBg, 0, entry);
+      else laneState.queue.push(entry);
     }
-    drainSyncQueue();
+    drainLane(laneState);
     return promise;
+  };
+
+  const triggerSync = (syncOpts = {}) => {
+    if (closed) return Promise.resolve(currentSnapshot());
+    const background = Boolean(syncOpts.background);
+    const { background: _bg, ...cleanOpts } = syncOpts;
+    const allTargets = currentSnapshot().targets.map((t) => t.id);
+    const requestedTargets =
+      Array.isArray(cleanOpts.targets) && cleanOpts.targets.length
+        ? cleanOpts.targets
+        : allTargets;
+    const webTargets = requestedTargets.filter((id) => TARGET_SPECS[id]?.engine !== "peach");
+    const mobileTargets = requestedTargets.filter((id) => TARGET_SPECS[id]?.engine === "peach");
+    const promises = [];
+
+    if (webTargets.length > 0) {
+      const webOpts = { ...cleanOpts, targets: webTargets };
+      const key = JSON.stringify({
+        lane: "web",
+        fresh: Boolean(webOpts.fresh),
+        routes: webOpts.routes ?? null,
+        targets: webTargets,
+        themes: webOpts.themes ?? null,
+        orientations: webOpts.orientations ?? null,
+        sessionId: webOpts.sessionId ?? null,
+      });
+      promises.push(
+        enqueueOnLane(webQueueState, {
+          key,
+          syncOpts: webOpts,
+          targets: webTargets,
+          background,
+        }),
+      );
+    }
+
+    if (mobileTargets.length > 0) {
+      // Split mobile requests by slotId so distinct devices (`ios-17-pro`, `and-pixel-10`,
+      // `ios-duo-closed`, `ios-duo-book`) execute concurrently!
+      const bySlot = new Map();
+      for (const tid of mobileTargets) {
+        const spec = TARGET_SPECS[tid];
+        if (!spec) continue;
+        const orients =
+          Array.isArray(cleanOpts.orientations) && cleanOpts.orientations.length
+            ? cleanOpts.orientations.filter((o) => spec.orientations.includes(o))
+            : spec.orientations;
+        for (const o of orients.length ? orients : [spec.orientations[0]]) {
+          const sid = resolveMobileSlotId(tid, o) || tid;
+          if (!bySlot.has(sid)) bySlot.set(sid, { targets: new Set(), orientations: new Set() });
+          const bucket = bySlot.get(sid);
+          bucket.targets.add(tid);
+          bucket.orientations.add(o);
+        }
+      }
+      for (const [slotId, bucket] of bySlot.entries()) {
+        const slotTargets = [...bucket.targets];
+        const slotOrients = [...bucket.orientations];
+        const slotOpts = {
+          ...cleanOpts,
+          targets: slotTargets,
+          orientations: slotOrients,
+        };
+        const key = JSON.stringify({
+          lane: `mobile:${slotId}`,
+          fresh: Boolean(slotOpts.fresh),
+          routes: slotOpts.routes ?? null,
+          targets: slotTargets,
+          themes: slotOpts.themes ?? null,
+          orientations: slotOrients,
+          sessionId: slotOpts.sessionId ?? null,
+        });
+        promises.push(
+          enqueueOnLane(getMobileQueueState(slotId), {
+            key,
+            syncOpts: slotOpts,
+            targets: slotTargets,
+            slotId,
+            background,
+          }),
+        );
+      }
+    }
+
+    if (promises.length === 0) return Promise.resolve(currentSnapshot());
+    if (promises.length === 1) return promises[0];
+    return Promise.all(promises).then(() => currentSnapshot());
   };
 
   const prewarmAllMobile = (
@@ -486,48 +673,68 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       .map((t) => t.id);
     if (mobileTargets.length === 0) return;
 
-    // Order primary single-posture devices (and any preferred target) first so
-    // iPhone & Android appear immediately, then foldable primary & extra postures.
-    const preferred =
-      preferredTarget && mobileTargets.includes(preferredTarget) ? preferredTarget : null;
-    const primaryOrder = [
-      ...(preferred ? [preferred] : []),
-      ...mobileTargets.filter((id) => id !== preferred && id !== "ios-duo"),
-      ...mobileTargets.filter((id) => id !== preferred && id === "ios-duo"),
-    ];
-    for (const id of primaryOrder) {
+    // Launch active-theme primary slots (`ios`, `android`, and `ios-duo` `closed`) IN PARALLEL first.
+    const primaryJobs = [];
+    for (const id of ["ios", "android", "ios-duo"]) {
+      if (!mobileTargets.includes(id)) continue;
       const spec = TARGET_SPECS[id];
       if (!spec) continue;
-      const firstOrient =
-        id === preferred && preferredOrientation && spec.orientations.includes(preferredOrientation)
-          ? preferredOrientation
-          : spec.orientations[0];
-      void triggerSync({
+      const firstOrient = id === "ios-duo" ? "closed" : spec.orientations[0];
+      primaryJobs.push({ id, orient: firstOrient });
+    }
+    // Any custom peach targets not in the standard trio
+    for (const id of mobileTargets) {
+      if (id === "ios" || id === "android" || id === "ios-duo") continue;
+      const spec = TARGET_SPECS[id];
+      if (!spec) continue;
+      primaryJobs.push({ id, orient: spec.orientations[0] });
+    }
+    // If user explicitly clicked a secondary ios-duo posture (open/laptop), include it immediately
+    if (
+      preferredTarget === "ios-duo" &&
+      preferredOrientation &&
+      preferredOrientation !== "closed" &&
+      TARGET_SPECS["ios-duo"]?.orientations.includes(preferredOrientation)
+    ) {
+      primaryJobs.push({ id: "ios-duo", orient: preferredOrientation });
+    }
+    // Prioritize preferredTarget first when kicking off promises
+    primaryJobs.sort((a, b) => (a.id === preferredTarget ? -1 : b.id === preferredTarget ? 1 : 0));
+
+    const primaryPromises = primaryJobs.map(({ id, orient }) =>
+      triggerSync({
         background: true,
         fresh,
         targets: [id],
         themes: [theme],
-        orientations: [firstOrient],
+        orientations: [orient],
         sessionId: DEFAULT_SESSION_ID,
-      }).catch(() => {});
-    }
-    for (const id of primaryOrder) {
-      const spec = TARGET_SPECS[id];
-      if (!spec || spec.orientations.length <= 1) continue;
-      const firstOrient =
-        id === preferred && preferredOrientation && spec.orientations.includes(preferredOrientation)
-          ? preferredOrientation
-          : spec.orientations[0];
-      for (const orient of spec.orientations) {
-        if (orient === firstOrient) continue;
-        void triggerSync({
-          background: true,
-          fresh,
-          targets: [id],
-          themes: [theme],
-          orientations: [orient],
-          sessionId: DEFAULT_SESSION_ID,
-        }).catch(() => {});
+      }).catch(() => {}),
+    );
+
+    // Queue `ios-duo` secondary postures (`open` -> `laptop`) after primary active-theme
+    // screens are dispatched & settled so primary devices never contend for resources.
+    if (mobileTargets.includes("ios-duo")) {
+      const duoSpec = TARGET_SPECS["ios-duo"];
+      const secondaryOrients = ["open", "laptop"].filter(
+        (o) =>
+          duoSpec?.orientations.includes(o) &&
+          !(preferredTarget === "ios-duo" && preferredOrientation === o),
+      );
+      if (secondaryOrients.length > 0) {
+        void Promise.allSettled(primaryPromises).then(() => {
+          if (closed || !sandboxManager.getStatus().mobileUnlocked) return;
+          for (const orient of secondaryOrients) {
+            void triggerSync({
+              background: true,
+              fresh,
+              targets: ["ios-duo"],
+              themes: [theme],
+              orientations: [orient],
+              sessionId: DEFAULT_SESSION_ID,
+            }).catch(() => {});
+          }
+        });
       }
     }
   };
@@ -652,6 +859,42 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         return sendJson(res, 200, { ok: true, appId: paths.appId, pid: process.pid });
       }
 
+      if (p === "/api/events" && method === "GET") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+          ...SECURITY_HEADERS,
+        });
+        res.flushHeaders?.();
+        res.write(
+          `event: update\ndata: ${JSON.stringify({
+            type: "connected",
+            syncing: isAnySyncing(),
+            syncingTargets: getSyncingTargets(),
+            at: Date.now(),
+          })}\n\n`,
+        );
+        const keepalive = setInterval(() => {
+          try {
+            res.write(": keepalive\n\n");
+          } catch {
+            cleanup();
+          }
+        }, 20_000);
+        keepalive.unref?.();
+        const client = { res, keepalive };
+        const cleanup = () => {
+          clearInterval(keepalive);
+          sseClients.delete(client);
+        };
+        sseClients.add(client);
+        req.on("close", cleanup);
+        res.on("close", cleanup);
+        return;
+      }
+
       if (p === "/api/state" && method === "GET") {
         const snapshot = currentSnapshot();
         const sandbox = sandboxManager.getStatus();
@@ -666,7 +909,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           view: viewState,
           viewEvents: viewLog,
           devUrl: getDevUrl(),
-          syncing,
+          syncing: isAnySyncing(),
           syncingTargets: getSyncingTargets(),
           syncError,
         });
@@ -736,23 +979,20 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         }
         const snap = body.all
           ? await (async () => {
-              const webSnap = await triggerSync({
+              const targetTheme = requestedTheme || activeTheme;
+              const webPromise = triggerSync({
                 fresh: Boolean(body.fresh),
                 routes,
                 targets: ["web-desktop", "web-mobile"],
-                themes: Array.isArray(body.themes)
-                  ? body.themes
-                  : requestedTheme
-                    ? [requestedTheme]
-                    : [activeTheme],
+                themes: Array.isArray(body.themes) ? body.themes : [targetTheme],
                 sessionId: activeSessionId,
               });
               if (sandboxManager.getStatus().mobileUnlocked) {
-                prewarmAllMobile(requestedTheme || activeTheme, viewTargetContext, null, {
+                prewarmAllMobile(targetTheme, viewTargetContext, null, {
                   fresh: Boolean(body.fresh),
                 });
               }
-              return webSnap;
+              return await webPromise;
             })()
           : await triggerSync({
               fresh: Boolean(body.fresh),
@@ -849,7 +1089,204 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         viewState.live = nextLive;
         viewLog.push({ ...viewState });
         if (viewLog.length > 32) viewLog.shift();
+        emitSseUpdate("view", nextTarget ?? viewTargetContext);
         return sendJson(res, 200, { ok: true, view: viewState });
+      }
+
+      if (p === "/api/live/stream" && method === "GET") {
+        const targetId = url.searchParams.get("target") || "";
+        const spec = TARGET_SPECS[targetId];
+        if (!spec || spec.engine !== "peach") {
+          return sendJson(res, 400, { ok: false, error: `Invalid mobile target "${targetId}".` });
+        }
+        const orientParam = url.searchParams.get("orientation") || spec.orientations[0];
+        if (!spec.orientations.includes(orientParam)) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Invalid orientation "${orientParam}" for ${targetId}.`,
+          });
+        }
+        let routeParam = "/";
+        const rawRoute = url.searchParams.get("route");
+        if (rawRoute) {
+          try {
+            routeParam = normalizeRoutePath(rawRoute);
+          } catch (err) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : "Invalid route.",
+            });
+          }
+        }
+        const reqTheme = url.searchParams.get("theme") || activeTheme;
+        if (reqTheme !== "light" && reqTheme !== "dark") {
+          return sendJson(res, 400, { ok: false, error: `Invalid theme "${reqTheme}".` });
+        }
+        const slotId = resolveMobileSlotId(targetId, orientParam);
+        const posture = targetId === "ios-duo" ? orientParam : null;
+        const localMode = sandboxManager.isLocalSandbox();
+        if (!localMode && !sandboxManager.getStatus().connected) {
+          return sendJson(res, 404, { ok: false, error: "Mobile sandbox is not connected." });
+        }
+
+        const health = localMode
+          ? await getLocalCanvasHealth(4000)
+          : await sandboxManager.getHealth().catch(() => null);
+        if (!health?.capabilities?.stream) {
+          return sendJson(res, 404, { ok: false, error: "Daemon does not advertise stream capability." });
+        }
+
+        const streamAbort = new AbortController();
+        activeStreamAborts.add(streamAbort);
+        const onClientClose = () => streamAbort.abort();
+        const onShutdown = () => streamAbort.abort();
+        req.on("close", onClientClose);
+        res.on("close", onClientClose);
+        shutdownController.signal.addEventListener("abort", onShutdown, { once: true });
+
+        try {
+          setLiveLease(true, targetId, orientParam);
+          const snap = currentSnapshot();
+          const localDevPort = opts.devPort || warmRuntime.getDevPort() || (await ensureDevPort().catch(() => null));
+          await withMobileLock(async () => {
+            if (streamAbort.signal.aborted) return;
+            if (localMode) {
+              if (!localDevPort) throw new Error("Local dev server port unavailable.");
+              await ensureLocalSlotReady({
+                port: localDevPort,
+                slotId,
+                theme: reqTheme,
+                posture,
+                appName: snap.appName,
+                route: routeParam,
+                navigateRoute: true,
+                preserveSession: true,
+                health,
+              });
+            } else {
+              await sandboxManager.ensureRemoteSlotReady({
+                slotId,
+                theme: reqTheme,
+                posture,
+                appName: snap.appName,
+                route: routeParam,
+                navigateRoute: true,
+                preserveSession: true,
+                health,
+              });
+            }
+          }, slotId);
+          if (streamAbort.signal.aborted) {
+            if (!res.headersSent) res.end();
+            return;
+          }
+
+          const upRes = localMode
+            ? await fetch(`http://127.0.0.1:7670/api/stream?slot=${encodeURIComponent(slotId)}`, {
+                method: "GET",
+                signal: streamAbort.signal,
+              })
+            : await sandboxManager.openRemoteStream(slotId, streamAbort.signal);
+
+          if (!upRes || !upRes.ok || !upRes.body) {
+            return sendJson(res, upRes?.status === 404 ? 404 : 502, {
+              ok: false,
+              error: `Live stream upstream failed (HTTP ${upRes?.status ?? 0}).`,
+            });
+          }
+          res.writeHead(200, {
+            "Content-Type":
+              upRes.headers.get("content-type") || "multipart/x-mixed-replace; boundary=canvasframe",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+            ...SECURITY_HEADERS,
+          });
+          res.flushHeaders?.();
+          const reader = upRes.body.getReader();
+          while (!streamAbort.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              const canContinue = res.write(Buffer.from(value));
+              if (!canContinue && !streamAbort.signal.aborted) {
+                await new Promise((resolve) => {
+                  const doneDrain = () => resolve();
+                  res.once("drain", doneDrain);
+                  streamAbort.signal.addEventListener("abort", doneDrain, { once: true });
+                });
+              }
+            }
+          }
+          res.end();
+        } catch (err) {
+          if (!streamAbort.signal.aborted && !res.headersSent) {
+            return sendJson(res, 502, {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          try {
+            res.end();
+          } catch {
+            /* ignore */
+          }
+        } finally {
+          activeStreamAborts.delete(streamAbort);
+          req.removeListener("close", onClientClose);
+          res.removeListener("close", onClientClose);
+          shutdownController.signal.removeEventListener("abort", onShutdown);
+        }
+        return;
+      }
+
+      if (p === "/api/live/input" && method === "POST") {
+        const body = await readJsonBody(req);
+        const targetId = typeof body.target === "string" ? body.target : "";
+        const spec = TARGET_SPECS[targetId];
+        if (!spec || spec.engine !== "peach") {
+          return sendJson(res, 400, { ok: false, error: `Invalid mobile target "${targetId}".` });
+        }
+        const orientParam =
+          typeof body.orientation === "string" && body.orientation
+            ? body.orientation
+            : spec.orientations[0];
+        if (!spec.orientations.includes(orientParam)) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Invalid orientation "${orientParam}" for ${targetId}.`,
+          });
+        }
+        if (!Array.isArray(body.steps)) {
+          return sendJson(res, 400, { ok: false, error: "`steps` must be an array." });
+        }
+        if (body.steps.length > 30) {
+          return sendJson(res, 400, { ok: false, error: "Too many interaction steps (max 30)." });
+        }
+        try {
+          for (const s of body.steps) mapMobileSimStep(s);
+        } catch (err) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        const slotId = resolveMobileSlotId(targetId, orientParam);
+        const localMode = sandboxManager.isLocalSandbox();
+        if (!localMode && !sandboxManager.getStatus().connected) {
+          return sendJson(res, 404, { ok: false, error: "Mobile sandbox is not connected." });
+        }
+        try {
+          const result = localMode
+            ? await dispatchLocalLiveInput({ slotId, steps: body.steps })
+            : await sandboxManager.dispatchRemoteLiveInput({ slotId, steps: body.steps });
+          return sendJson(res, 200, { ...result, slotId });
+        } catch (err) {
+          return sendJson(res, 502, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
 
       if (p === "/api/interact" && method === "POST") {
@@ -870,6 +1307,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             warmRuntime,
             sandboxManager,
             withMobileLock,
+            onFrameCaptured: ({ job }) => emitSseUpdate("frame", job?.target ?? null, { immediate: true }),
             signal: shutdownController.signal,
           });
           return sendJson(res, 200, result);
@@ -927,9 +1365,11 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           if (sandbox.mobileUnlocked) {
             prewarmAllMobile(activeTheme, preferredTarget, preferredOrientation);
           }
+          emitSseUpdate("sandbox");
           return sendJson(res, 200, { ok: true, sandbox });
         } catch (err) {
           releaseSandboxLease();
+          emitSseUpdate("sandbox");
           return sendJson(res, 500, {
             ok: false,
             error: err instanceof Error ? err.message : String(err),
@@ -941,23 +1381,27 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       if (p === "/api/sandbox/disconnect" && method === "POST") {
         sandboxManager.disconnect();
         releaseSandboxLease();
+        emitSseUpdate("sandbox");
         return sendJson(res, 200, { ok: true, sandbox: sandboxManager.getStatus() });
       }
 
       if (p === "/api/dev-server/ensure" && method === "POST") {
         const body = await readJsonBody(req);
         const targetId = typeof body.target === "string" ? body.target : "web-desktop";
+        const orientParam = typeof body.orientation === "string" ? body.orientation : "portrait";
         const localDevPort = await ensureDevPort();
         const devUrl = getDevUrl() || `http://127.0.0.1:${localDevPort}`;
         const live = await resolveInteractiveTargetUrl({
           target: targetId,
-          orientation: typeof body.orientation === "string" ? body.orientation : "portrait",
+          orientation: orientParam,
           devUrl,
           devPort: localDevPort,
           sandboxStatus: sandboxManager.getStatus(),
           sandboxBrowserUrl: sandboxManager.getBrowserUrl(),
         });
-        if (live.interactive || live.kind === "remote-sandbox") setLiveLease(true, targetId);
+        if (live.interactive || live.kind === "remote-sandbox") {
+          setLiveLease(true, targetId, orientParam);
+        }
         return sendJson(res, 200, {
           ok: true,
           devUrl,
@@ -969,7 +1413,11 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/live" && method === "POST") {
         const body = await readJsonBody(req);
-        setLiveLease(Boolean(body.active), typeof body.target === "string" ? body.target : null);
+        setLiveLease(
+          Boolean(body.active),
+          typeof body.target === "string" ? body.target : null,
+          typeof body.orientation === "string" ? body.orientation : null,
+        );
         return sendJson(res, 200, { ok: true });
       }
 
@@ -1033,6 +1481,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       if (p === "/api/comments" && method === "POST") {
         const body = await readJsonBody(req);
         const comment = addComment(paths, body);
+        emitSseUpdate("comments");
         return sendJson(res, 201, { comment, comments: readComments(paths) });
       }
 
@@ -1040,10 +1489,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       if (cm && method === "PATCH") {
         const updated = updateComment(paths, cm[1], await readJsonBody(req));
         if (!updated) return sendJson(res, 404, { error: "Comment not found" });
+        emitSseUpdate("comments");
         return sendJson(res, 200, { comment: updated, comments: readComments(paths) });
       }
       if (cm && method === "DELETE") {
         if (!deleteComment(paths, cm[1])) return sendJson(res, 404, { error: "Comment not found" });
+        emitSseUpdate("comments");
         return sendJson(res, 200, { ok: true, comments: readComments(paths) });
       }
 
@@ -1090,15 +1541,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         if (st?.connected) holdSandboxLease();
       }
       if (closed) return;
+      if (sandboxManager.getStatus().mobileUnlocked) {
+        prewarmAllMobile(activeTheme);
+      }
       await triggerSync({
         background: true,
         targets: ["web-desktop", "web-mobile"],
         themes: [activeTheme],
       }).catch(() => {});
-      if (closed) return;
-      if (sandboxManager.getStatus().mobileUnlocked) {
-        prewarmAllMobile(activeTheme);
-      }
     })();
   }
 
@@ -1109,14 +1559,34 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     closePromise = (async () => {
       shutdownController.abort();
       if (watchTimer) clearTimeout(watchTimer);
+      if (sseTimer) clearTimeout(sseTimer);
+      for (const client of sseClients) {
+        clearInterval(client.keepalive);
+        try {
+          client.res.end();
+        } catch {
+          /* ignore */
+        }
+      }
+      sseClients.clear();
+      for (const ctrl of activeStreamAborts) {
+        ctrl.abort();
+      }
+      activeStreamAborts.clear();
       for (const w of watcherMap.values()) w.close();
       watcherMap.clear();
       sandboxManager.disconnect();
       releaseSandboxLease();
       setLiveLease(false);
-      while (syncQueue.length) syncQueue.shift().resolve(currentSnapshot());
-      await activeSyncPromise?.catch(() => {});
-      await mobileQueue.catch(() => {});
+      while (webQueueState.queue.length) webQueueState.queue.shift().resolve(currentSnapshot());
+      for (const st of mobileQueueStates.values()) {
+        while (st.queue.length) st.queue.shift().resolve(currentSnapshot());
+      }
+      await Promise.allSettled([
+        webQueueState.active,
+        ...[...mobileQueueStates.values()].map((st) => st.active),
+        ...[...mobileLocks.values()],
+      ]);
       await warmRuntime.close().catch(() => {});
       if (readInstance(paths)?.pid === process.pid) clearInstance(paths);
       server.closeAllConnections?.();

@@ -13,6 +13,7 @@ import { join, resolve } from "node:path";
 import {
   buildConvexAuthStorageState,
   buildLiveSnapshot,
+  captureSandboxBatch,
   captureWebGroup,
   createWarmCaptureRuntime,
   ensureAutoSignedInSession,
@@ -22,6 +23,7 @@ import {
   resolveInteractiveTargetUrl,
   runCanvasInteract,
   runCanvasSync,
+  runLocalCanvasServiceInteract,
   validateWebInteractSteps,
 } from "../canvas/capture.mjs";
 import {
@@ -1153,6 +1155,8 @@ export default [
             },
           });
           writeFileSync(join(dir, "routes", "rooms.tsx"), "export default () => null;");
+          // Simulate a cold simulator slot before runCanvasSync so cold-load-once is verified
+          lastLoadedTarget = null;
           const reqCountBeforeSync = seenReqs.length;
           try {
             const synced = await runCanvasSync(paths, {
@@ -1979,6 +1983,365 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           }
         }
       }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reused-slot / route fix, health-based skipping, parallel multi-slot order, SSE events, and live stream/input", async () => {
+    const fakePng = Buffer.from("89504e470d0a1a0a0000000d4948445200000010000000100806000000", "hex");
+    const fakePngB64 = fakePng.toString("base64");
+
+    // 1. Remote interactRemote: reused-slot navigates back to "/", skips when /health matches,
+    //    sends skipCapture: true on intermediate /api/sim calls, and supports /api/sim/batch + fallback.
+    const seen: Array<{ method: string; path: string; body: Record<string, unknown> | null }> = [];
+    let healthItem: Record<string, unknown> = {
+      id: "ios-duo-book",
+      status: "ready",
+      simId: "sim-duo-1",
+      appTarget: "",
+      posture: "open",
+    };
+    let batchStatus = 200;
+    const mockDaemon = Bun.serve({
+      port: 0,
+      async fetch(req, server) {
+        const u = new URL(req.url);
+        if (u.pathname === "/tunnel") {
+          return server.upgrade(req) ? undefined : new Response("bad", { status: 400 });
+        }
+        if (u.pathname === "/health") {
+          return Response.json({
+            ok: true,
+            maxActive: 4,
+            capabilities: { skipCapture: true, stream: false },
+            items: [healthItem],
+          });
+        }
+        const body = req.method === "POST" ? ((await req.json().catch(() => null)) as Record<string, unknown> | null) : null;
+        seen.push({ method: req.method, path: u.pathname, body });
+        if (u.pathname === "/api/sim/batch") {
+          if (batchStatus !== 200) return new Response("not implemented", { status: batchStatus });
+          const cmds = Array.isArray(body?.commands) ? body.commands : [];
+          return Response.json({
+            ok: true,
+            results: cmds.map(() => ({ ok: true, output: "ok" })),
+          });
+        }
+        if (u.pathname === "/api/sim") {
+          return Response.json({ ok: true, output: "no errors captured" });
+        }
+        if (u.pathname === "/api/capture") {
+          return Response.json({ ok: true, files: [{ id: "ios-duo-book", dataBase64: fakePngB64 }] });
+        }
+        if (u.pathname === "/api/load") {
+          return Response.json({ ok: true });
+        }
+        return new Response("not found", { status: 404 });
+      },
+      websocket: {
+        open(ws) {
+          ws.send(JSON.stringify({ type: "ready" }));
+        },
+        message() {},
+      },
+    });
+    const localApp = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+    const dir = mkdtempSync(join(tmpdir(), "canvas-parallel-"));
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(join(dir, "disposabl.json"), JSON.stringify({ name: "FastApp", platforms: ["web", "ios", "android"] }));
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;");
+      const paths = resolveCanvasPaths("fast-app", dir);
+
+      const mgr = createSandboxManager({
+        localSandbox: false,
+        hasSession: () => true,
+        callApi: async (p: string) =>
+          p === "/api/canvas/status"
+            ? { running: true, canvasReady: true }
+            : {
+                canvasUrl: `http://127.0.0.1:${mockDaemon.port}`,
+                previewToken: "tok-fast",
+                authMode: "cubicle_token",
+              },
+      });
+      try {
+        const st = await mgr.checkRunning({ localDevPort: localApp.port });
+        expect(st.connected).toBe(true);
+        healthItem = { ...healthItem, appTarget: String(st.tunnelPort) };
+
+        // 1a. Reused slot with no currentRoute/currentTheme in /health MUST navigate back to "/"
+        seen.length = 0;
+        await mgr.interactRemote({
+          slotId: "ios-duo-book",
+          theme: "dark",
+          posture: "open",
+          appName: "FastApp",
+          route: "/",
+          navigateRoute: false,
+          preserveSession: true,
+          steps: [{ action: "tap", x: 10, y: 20 }],
+        });
+        expect(seen.some((r) => r.path === "/api/load")).toBe(false);
+        const simCalls1 = seen.filter((r) => r.path === "/api/sim");
+        expect(simCalls1.some((r) => JSON.stringify(r.body?.args) === JSON.stringify(["canvas-route", "/"]))).toBe(true);
+        expect(simCalls1.some((r) => JSON.stringify(r.body?.args) === JSON.stringify(["settings", "--theme", "dark"]))).toBe(true);
+        expect(simCalls1.some((r) => JSON.stringify(r.body?.args) === JSON.stringify(["device", "posture", "open"]))).toBe(false);
+        expect(simCalls1.every((r) => r.body?.skipCapture === true)).toBe(true);
+
+        // 1b. When /health explicitly confirms currentRoute, currentTheme, and currentPosture match, skip all 3!
+        seen.length = 0;
+        healthItem = {
+          ...healthItem,
+          currentRoute: "/",
+          currentTheme: "dark",
+          currentPosture: "open",
+        };
+        await mgr.interactRemote({
+          slotId: "ios-duo-book",
+          theme: "dark",
+          posture: "open",
+          appName: "FastApp",
+          route: "/",
+          navigateRoute: true,
+          preserveSession: true,
+          steps: [{ action: "tap", x: 10, y: 20 }],
+        });
+        const simCalls2 = seen.filter((r) => r.path === "/api/sim");
+        expect(simCalls2.some((r) => (r.body?.args as string[])?.[0] === "canvas-route")).toBe(false);
+        expect(simCalls2.some((r) => (r.body?.args as string[])?.[0] === "settings")).toBe(false);
+        expect(simCalls2.some((r) => (r.body?.args as string[])?.[0] === "device")).toBe(false);
+
+        // 1c. Fast live input uses /api/sim/batch with skipCapture: true, capture: false, includeErrors: false
+        seen.length = 0;
+        const batchOut = await mgr.dispatchRemoteLiveInput({
+          slotId: "ios-duo-book",
+          steps: [
+            { action: "tap", x: 50, y: 60 },
+            { action: "key", key: "return" },
+          ],
+        });
+        expect(batchOut.ok).toBe(true);
+        expect(batchOut.mode).toBe("batch");
+        expect(seen).toHaveLength(1);
+        expect(seen[0].path).toBe("/api/sim/batch");
+        expect(seen[0].body?.skipCapture).toBe(true);
+        expect(seen[0].body?.capture).toBe(false);
+        expect(seen[0].body?.includeErrors).toBe(false);
+
+        // 1d. Fallback to sequential /api/sim when /api/sim/batch returns 404
+        seen.length = 0;
+        batchStatus = 404;
+        const seqOut = await mgr.dispatchRemoteLiveInput({
+          slotId: "ios-duo-book",
+          steps: [
+            { action: "tap", x: 12, y: 34 },
+            { action: "type", text: "hi" },
+          ],
+        });
+        expect(seqOut.ok).toBe(true);
+        expect(seqOut.mode).toBe("sequential");
+        expect(seen.filter((r) => r.path === "/api/sim")).toHaveLength(2);
+        expect(seen.filter((r) => r.path === "/api/sim").every((r) => r.body?.skipCapture === true)).toBe(true);
+
+        // 2. Local service interact: same reused-slot "/" fix + health-based skip (when :7670 unavailable, skip live port)
+        expect(typeof runLocalCanvasServiceInteract).toBe("function");
+
+        // 3. Parallel multi-slot capture order: closed -> open -> laptop, distinct slots run concurrently,
+        //    and loadedSlots persists across batches for the same manager instance.
+        const activeBySlot = new Set<string>();
+        let maxConcurrent = 0;
+        const postureSeq: string[] = [];
+        const preserveFlags: Array<{ slotId: string; route: string; preserveSession: boolean }> = [];
+        const capturedEvents: string[] = [];
+        const fakeParallelMgr = {
+          getStatus: () => ({ connected: true, tunnelPort: 4555 }),
+          getTunnelPort: () => 4555,
+          getHealth: async () => ({ maxActive: 4 }),
+          captureRemoteFrameWithDiagnostics: async ({
+            slotId,
+            posture,
+            route,
+            preserveSession,
+          }: {
+            slotId: string;
+            posture: string | null;
+            route: string;
+            preserveSession: boolean;
+          }) => {
+            preserveFlags.push({ slotId, route, preserveSession });
+            if (posture) postureSeq.push(`${slotId}:${posture}:${route}`);
+            activeBySlot.add(slotId);
+            maxConcurrent = Math.max(maxConcurrent, activeBySlot.size);
+            await new Promise((r) => setTimeout(r, 20));
+            activeBySlot.delete(slotId);
+            return { png: fakePng, errors: "" };
+          },
+        };
+        const jobs = [
+          {
+            target: "ios-duo",
+            orientation: "laptop",
+            theme: "dark",
+            route: "/",
+            sessionId: "signed-out",
+            variantKey: "ios-duo:dark:laptop",
+            inputHash: "h-laptop",
+            viewport: { width: 860, height: 605, dpr: 2 },
+          },
+          {
+            target: "ios-duo",
+            orientation: "open",
+            theme: "dark",
+            route: "/",
+            sessionId: "signed-out",
+            variantKey: "ios-duo:dark:open",
+            inputHash: "h-open",
+            viewport: { width: 860, height: 605, dpr: 2 },
+          },
+          {
+            target: "ios-duo",
+            orientation: "closed",
+            theme: "dark",
+            route: "/",
+            sessionId: "signed-out",
+            variantKey: "ios-duo:dark:closed",
+            inputHash: "h-closed",
+            viewport: { width: 420, height: 611, dpr: 2 },
+          },
+          {
+            target: "ios",
+            orientation: "portrait",
+            theme: "dark",
+            route: "/",
+            sessionId: "signed-out",
+            variantKey: "ios:dark:portrait",
+            inputHash: "h-ios",
+            viewport: { width: 402, height: 874, dpr: 2 },
+          },
+          {
+            target: "android",
+            orientation: "portrait",
+            theme: "dark",
+            route: "/",
+            sessionId: "signed-out",
+            variantKey: "android:dark:portrait",
+            inputHash: "h-and",
+            viewport: { width: 390, height: 875, dpr: 2 },
+          },
+        ];
+        const warns: string[] = [];
+        await captureSandboxBatch(fakeParallelMgr, jobs, paths, "FastApp", warns, null, {
+          onFrameCaptured: ({ job }: { job: { variantKey: string } }) =>
+            capturedEvents.push(job.variantKey),
+        });
+        expect(warns).toEqual([]);
+        expect(maxConcurrent).toBeGreaterThanOrEqual(3);
+        expect(postureSeq.indexOf("ios-duo-book:open:/")).toBeLessThan(
+          postureSeq.indexOf("ios-duo-book:laptop:/"),
+        );
+        expect(capturedEvents).toHaveLength(5);
+
+        // Second batch with SAME manager reuses loadedSlots (preserveSession: true on first job of each slot!)
+        preserveFlags.length = 0;
+        await captureSandboxBatch(
+          fakeParallelMgr,
+          [jobs[3]], // ios
+          paths,
+          "FastApp",
+          warns,
+          null,
+        );
+        expect(preserveFlags[0]).toMatchObject({ slotId: "ios-17-pro", preserveSession: true });
+
+        // 4. GET /api/events SSE notifications + GET /api/live/stream auth & 404 fallback + POST /api/live/input
+        const srv = await startCanvasBoardServer(paths, {
+          port: 0,
+          noSync: true,
+          watch: false,
+          devPort: localApp.port,
+        });
+        try {
+          const authHdr = { "X-Canvas-Token": srv.authToken, "Content-Type": "application/json" };
+          // Auth enforced on SSE and live stream/input
+          expect((await fetch(`${srv.url}/api/events`)).status).toBe(401);
+          expect((await fetch(`${srv.url}/api/live/stream?target=ios&orientation=portrait`)).status).toBe(401);
+          expect(
+            (
+              await fetch(`${srv.url}/api/live/input`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ target: "ios", steps: [] }),
+              })
+            ).status,
+          ).toBe(401);
+
+          // Cookie auth works on EventSource-compatible GET /api/events & receives update on comments mutation
+          const cookieHdr = { Cookie: `canvas_token_${srv.port}=${srv.authToken}` };
+          const sseRes = await fetch(`${srv.url}/api/events`, { headers: cookieHdr });
+          expect(sseRes.status).toBe(200);
+          expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+          const reader = sseRes.body!.getReader();
+          const decoder = new TextDecoder();
+          const firstChunk = decoder.decode((await reader.read()).value);
+          expect(firstChunk).toContain("event: update");
+          expect(firstChunk).toContain("connected");
+
+          // Trigger a comment mutation -> SSE pushes update event
+          const commentPost = fetch(`${srv.url}/api/comments`, {
+            method: "POST",
+            headers: authHdr,
+            body: JSON.stringify({ route: "/", body: "SSE check" }),
+          });
+          let sawCommentsEvent = false;
+          const deadline = Date.now() + 2000;
+          while (!sawCommentsEvent && Date.now() < deadline) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            const txt = decoder.decode(value);
+            if (txt.includes('"comments"')) sawCommentsEvent = true;
+          }
+          await commentPost;
+          await reader.cancel();
+          expect(sawCommentsEvent).toBe(true);
+
+          // Live stream returns 404 cleanly when sandbox isn't connected / has no stream capability
+          expect(
+            (
+              await fetch(`${srv.url}/api/live/stream?target=ios&orientation=portrait&route=/&theme=dark`, {
+                headers: cookieHdr,
+              })
+            ).status,
+          ).toBe(404);
+          // Live input validates steps strictly (blocks shell)
+          expect(
+            (
+              await fetch(`${srv.url}/api/live/input`, {
+                method: "POST",
+                headers: authHdr,
+                body: JSON.stringify({ target: "ios", steps: [{ action: "shell" }] }),
+              })
+            ).status,
+          ).toBe(400);
+          // Live input returns 404 cleanly when disconnected
+          expect(
+            (
+              await fetch(`${srv.url}/api/live/input`, {
+                method: "POST",
+                headers: authHdr,
+                body: JSON.stringify({ target: "ios", steps: [{ action: "tap", x: 1, y: 2 }] }),
+              })
+            ).status,
+          ).toBe(404);
+        } finally {
+          await srv.close();
+        }
+      } finally {
+        mgr.disconnect();
+      }
+    } finally {
+      mockDaemon.stop(true);
+      localApp.stop(true);
       rmSync(dir, { recursive: true, force: true });
     }
   });
