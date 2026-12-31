@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openHttpUrl } from "../cli/auth.mjs";
 import { buildLiveSnapshot, runCanvasInteract, runCanvasSync } from "./capture.mjs";
@@ -11,6 +12,8 @@ import {
   clearInstance,
   DEFAULT_SESSION_ID,
   deleteComment,
+  deterministicCanvasPort,
+  ensureCanvasDirs,
   formatCommentsPrompt,
   readComments,
   readInstance,
@@ -51,6 +54,7 @@ Options:
   --connect                Connect cloud mobile sandbox if stopped during \`sync\`/\`interact\`
   --fresh                  Bypass cache and recapture frames
   --no-open                Do not open browser tab automatically
+  -d, --detach             Start the Canvas board in the background and exit once healthy
   --open / --prompt        Filter open comments / output AI fix prompt
   --json                   Output machine-readable JSON`;
 
@@ -130,6 +134,7 @@ export function parseCanvasArgs(argv = []) {
     port: undefined,
     fresh: false,
     noOpen: false,
+    detach: false,
     json: false,
     openOnly: false,
     prompt: false,
@@ -170,6 +175,7 @@ export function parseCanvasArgs(argv = []) {
       opts.help = true;
     } else if (a === "--fresh") opts.fresh = true;
     else if (a === "--no-open") opts.noOpen = true;
+    else if (a === "--detach" || a === "-d") opts.detach = true;
     else if (a === "--json") opts.json = true;
     else if (a === "--open") opts.openOnly = true;
     else if (a === "--prompt") opts.prompt = true;
@@ -232,9 +238,39 @@ async function probeRunning(inst) {
   if (!inst?.url) return false;
   try {
     const res = await fetch(`${inst.url}/api/health`, { signal: AbortSignal.timeout(900) });
-    return res.ok;
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    if (!data || data.ok !== true) return false;
+    if (inst.pid && data.pid !== inst.pid) return false;
+    if (inst.appId && data.appId !== inst.appId) return false;
+    return true;
   } catch {
     return false;
+  }
+}
+
+async function stopExistingBoard(inst, isAborted = () => false) {
+  if (!inst?.pid || inst.pid === process.pid || isAborted()) return;
+  if (!(await probeRunning(inst))) return;
+  try {
+    process.kill(inst.pid, "SIGTERM");
+  } catch {
+    /* already gone */
+  }
+  const stopDeadline = Date.now() + 5_000;
+  while (Date.now() < stopDeadline && !isAborted() && (await probeRunning(inst))) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!isAborted() && (await probeRunning(inst))) {
+    try {
+      process.kill(inst.pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+    const killDeadline = Date.now() + 1_000;
+    while (Date.now() < killDeadline && !isAborted() && (await probeRunning(inst))) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
   }
 }
 
@@ -260,6 +296,14 @@ export function canReuseBoard(inst, opts) {
   if (!inst) return false;
   if (opts.devUrl) return false;
   if (opts.devPort && inst.devPort !== opts.devPort) return false;
+  return true;
+}
+
+export function canReuseOpenBoard(inst, opts) {
+  if (!inst) return false;
+  if (opts.devUrl && inst.devUrl !== opts.devUrl) return false;
+  if (opts.devPort && (inst.devUrl || inst.devPort !== opts.devPort)) return false;
+  if (opts.port && inst.port !== opts.port) return false;
   return true;
 }
 
@@ -336,7 +380,7 @@ export async function runCanvasCommand(
     const inst = readInstance(paths);
     if (!inst || !(await probeRunning(inst))) {
       throw new Error(
-        `No running Disposabl Canvas board for this worktree. Start it with \`${bin} canvas open --no-open\`.`,
+        `No running Disposabl Canvas board for this worktree. Start it with \`${bin} canvas open --no-open --detach\`.`,
       );
     }
     const payload = {
@@ -568,14 +612,142 @@ export async function runCanvasCommand(
 
   // Default: `open` — reuse existing healthy board for this worktree or start a new one
   const existing = readInstance(paths);
-  if (
-    existing &&
-    (await probeRunning(existing)) &&
-    (!opts.devPort || existing.devPort === opts.devPort)
-  ) {
-    console.log(`Disposabl Canvas running at ${existing.url}`);
+  const existingRunning = Boolean(existing && (await probeRunning(existing)));
+  if (existingRunning && canReuseOpenBoard(existing, opts)) {
+    console.log(
+      opts.json
+        ? JSON.stringify({
+            ok: true,
+            url: existing.url,
+            pid: existing.pid,
+            reused: true,
+            detached: opts.detach,
+          })
+        : `Disposabl Canvas running at ${existing.url}`,
+    );
     if (!opts.noOpen && !process.env.CI) openUrlInBrowser(existing.url);
     return 0;
+  }
+
+  // Stop an existing board BEFORE starting the replacement only when the replacement targets
+  // the exact same port (explicit `--port` or the worktree's deterministic default port) so the
+  // port is freed without URL drift. Otherwise start and verify the replacement first so a failed
+  // launch (e.g. EADDRINUSE on another port) leaves the working board intact.
+  const targetPort = opts.port ?? deterministicCanvasPort(paths.worktreeRoot, paths.appId);
+  const replaceSamePort = Boolean(existingRunning && targetPort === existing.port);
+
+  if (opts.detach) {
+    // Open the log file and assemble args BEFORE retiring any running board so a preparation error
+    // (e.g. EACCES on board.log) never tears down a healthy board.
+    ensureCanvasDirs(paths);
+    const logPath = join(paths.appRoot, "board.log");
+    const logFd = openSync(logPath, "a", 0o600);
+    const childArgs = [fileURLToPath(import.meta.url), "open", "--no-open"];
+    if (opts.appId) childArgs.push("--app", opts.appId);
+    if (opts.devPort) childArgs.push("--dev-port", String(opts.devPort));
+    if (opts.devUrl) childArgs.push("--dev-url", opts.devUrl);
+    if (opts.port) childArgs.push("--port", String(opts.port));
+
+    let child;
+    try {
+      if (replaceSamePort) {
+        await stopExistingBoard(existing);
+        if (readInstance(paths)?.pid === existing.pid) clearInstance(paths);
+      }
+      child = spawn(process.execPath, childArgs, {
+        cwd,
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+        windowsHide: true,
+      });
+    } finally {
+      closeSync(logFd);
+    }
+
+    let childExited = false;
+    let childExitCode = null;
+    let spawnErr = null;
+    child.once("error", (err) => {
+      spawnErr = err;
+      childExited = true;
+    });
+    child.once("exit", (code) => {
+      childExited = true;
+      childExitCode = code;
+    });
+    child.unref();
+
+    const readLogTail = () => {
+      try {
+        if (!existsSync(logPath)) return "";
+        return readFileSync(logPath, "utf8").trim().split("\n").slice(-8).join("\n");
+      } catch {
+        return "";
+      }
+    };
+
+    const deadline = Date.now() + 20_000;
+    let readyInst = null;
+    while (Date.now() < deadline) {
+      if (spawnErr) break;
+      const inst = readInstance(paths);
+      const matchesChild =
+        inst &&
+        (inst.pid === child.pid ||
+          (childExited && childExitCode === 0 && canReuseOpenBoard(inst, opts)));
+      if (matchesChild && (await probeRunning(inst))) {
+        readyInst = inst;
+        break;
+      }
+      if (childExited) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    child.removeAllListeners();
+
+    if (spawnErr) {
+      throw new Error(
+        `Failed to spawn detached Disposabl Canvas board: ${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}`,
+      );
+    }
+    if (!readyInst) {
+      if (!childExited && child.pid) {
+        try {
+          process.kill(child.pid, "SIGTERM");
+        } catch {
+          /* ignore */
+        }
+      }
+      const tail = readLogTail();
+      throw new Error(
+        `Detached Disposabl Canvas board did not become ready${childExited ? ` (exited ${childExitCode ?? "unknown"})` : " within 20s"}.${tail ? `\n${tail}` : ""}`,
+      );
+    }
+
+    // Replacement is live; ensure any superseded board finishes shutting down before returning
+    if (existingRunning && !replaceSamePort && existing.pid !== readyInst.pid) {
+      await stopExistingBoard(existing);
+    }
+
+    console.log(
+      opts.json
+        ? JSON.stringify({
+            ok: true,
+            url: readyInst.url,
+            pid: readyInst.pid,
+            reused: readyInst.pid !== child.pid,
+            detached: true,
+            logPath,
+          })
+        : `Disposabl Canvas running at ${readyInst.url} (pid ${readyInst.pid}, detached · logs: ${logPath})`,
+    );
+    if (!opts.noOpen && !process.env.CI) openUrlInBrowser(readyInst.url);
+    return 0;
+  }
+
+  if (replaceSamePort) {
+    await stopExistingBoard(existing);
+    if (readInstance(paths)?.pid === existing.pid) clearInstance(paths);
   }
 
   const board = await startCanvasBoardServer(paths, {
@@ -583,16 +755,33 @@ export async function runCanvasCommand(
     devPort: opts.devPort,
     devUrl: opts.devUrl,
   });
+  let shutdownRequested = false;
+  let resolveShutdown = null;
+  const shutdownDone = new Promise((r) => {
+    resolveShutdown = r;
+  });
+  const shutdown = () => {
+    shutdownRequested = true;
+    void board.close().finally(() => {
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
+      resolveShutdown?.();
+    });
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  if (existingRunning && !replaceSamePort && existing.pid !== process.pid && !shutdownRequested) {
+    await stopExistingBoard(existing, () => shutdownRequested);
+  }
+  if (shutdownRequested) {
+    await shutdownDone;
+    return 0;
+  }
   console.log(`Disposabl Canvas running at ${board.url}`);
   if (!opts.noOpen && !process.env.CI) openUrlInBrowser(board.url);
 
-  await new Promise((resolve) => {
-    const shutdown = () => {
-      void board.close().finally(resolve);
-    };
-    process.once("SIGINT", shutdown);
-    process.once("SIGTERM", shutdown);
-  });
+  await shutdownDone;
   return 0;
 }
 

@@ -24,7 +24,12 @@ import {
   runCanvasSync,
   validateWebInteractSteps,
 } from "../canvas/capture.mjs";
-import { canReuseBoard, parseCanvasArgs, runCanvasCommand } from "../canvas/index.mjs";
+import {
+  canReuseBoard,
+  canReuseOpenBoard,
+  parseCanvasArgs,
+  runCanvasCommand,
+} from "../canvas/index.mjs";
 import {
   buildSyncPlan,
   discoverScreens,
@@ -49,6 +54,7 @@ import {
   deleteComment,
   formatCommentsPrompt,
   inferDefaultAppId,
+  pickAvailablePort,
   readComments,
   readSessionSnapshot,
   resolveCanvasPaths,
@@ -648,6 +654,30 @@ export default [
       expect(canReuseBoard({ devPort: 4500 }, { devPort: 4500 })).toBe(true);
       expect(canReuseBoard({ devPort: null }, {})).toBe(true);
       expect(canReuseBoard({ devPort: 4500 }, { devUrl: "http://127.0.0.1:4500" })).toBe(false);
+      expect(canReuseOpenBoard({ port: 8400, devPort: 4500, devUrl: null }, { port: 8401 })).toBe(
+        false,
+      );
+      expect(canReuseOpenBoard({ port: 8400, devPort: 4500, devUrl: null }, { port: 8400 })).toBe(
+        true,
+      );
+      expect(
+        canReuseOpenBoard(
+          { port: 8400, devPort: null, devUrl: "http://127.0.0.1:4500" },
+          { devUrl: "http://127.0.0.1:4500" },
+        ),
+      ).toBe(true);
+      expect(
+        canReuseOpenBoard(
+          { port: 8400, devPort: null, devUrl: "http://127.0.0.1:4500" },
+          { devUrl: "http://127.0.0.1:4501" },
+        ),
+      ).toBe(false);
+      expect(
+        canReuseOpenBoard(
+          { port: 8400, devPort: null, devUrl: "http://127.0.0.1:4500" },
+          { devPort: 4500 },
+        ),
+      ).toBe(false);
 
       // Mobile step whitelist blocks shell execution & validates wire protocol
       expect(mapMobileSimStep({ action: "tap-text", text: "Settings" })).toEqual([
@@ -1752,6 +1782,204 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       }
     } finally {
       rmSync(parentDir, { recursive: true, force: true });
+    }
+  });
+
+  test("canvas open --no-open --detach starts a background board without blocking, reuses it, and stops cleanly", async () => {
+    expect(parseCanvasArgs(["open", "--no-open", "--detach"]).detach).toBe(true);
+    expect(parseCanvasArgs(["open", "--no-open", "-d"]).detach).toBe(true);
+
+    const dir = mkdtempSync(join(tmpdir(), "canvas-detach-"));
+    const indexPath = join(import.meta.dir, "..", "canvas", "index.mjs");
+    const pids = new Set<number>();
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ name: "DetachApp", platforms: ["web"] }),
+      );
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;");
+
+      const start = Bun.spawnSync(
+        [process.execPath, indexPath, "open", "--no-open", "--detach", "--json"],
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(start.exitCode).toBe(0);
+      const started = JSON.parse(start.stdout.toString("utf8").trim());
+      expect(started.ok).toBe(true);
+      expect(started.detached).toBe(true);
+      expect(started.reused).toBe(false);
+      expect(typeof started.pid).toBe("number");
+      pids.add(started.pid);
+
+      const health = await fetch(`${started.url}/api/health`);
+      expect(health.status).toBe(200);
+
+      // Re-invoking with --detach reuses the live background board immediately
+      const reuse = Bun.spawnSync(
+        [process.execPath, indexPath, "open", "--no-open", "-d", "--json"],
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(reuse.exitCode).toBe(0);
+      const reused = JSON.parse(reuse.stdout.toString("utf8").trim());
+      expect(reused.ok).toBe(true);
+      expect(reused.reused).toBe(true);
+      expect(reused.pid).toBe(started.pid);
+
+      // Replacing a default-port board with a new --dev-port preserves the deterministic board port (no URL drift)
+      const samePortSwap = Bun.spawnSync(
+        [process.execPath, indexPath, "open", "--no-open", "--detach", "--dev-port", "4556", "--json"],
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(samePortSwap.exitCode).toBe(0);
+      const swapped = JSON.parse(samePortSwap.stdout.toString("utf8").trim());
+      expect(swapped.ok).toBe(true);
+      expect(swapped.reused).toBe(false);
+      expect(swapped.pid).not.toBe(started.pid);
+      expect(swapped.url).toBe(started.url);
+      pids.add(swapped.pid);
+
+      // Replacing with an occupied --port fails cleanly without stopping the working board
+      const blocker = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () => new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+      });
+      try {
+        const failedReplace = Bun.spawnSync(
+          [
+            process.execPath,
+            indexPath,
+            "open",
+            "--no-open",
+            "--detach",
+            "--port",
+            String(blocker.port),
+            "--json",
+          ],
+          { cwd: dir, stdout: "pipe", stderr: "pipe" },
+        );
+        expect(failedReplace.exitCode).toBe(1);
+        const stillHealthy = await fetch(`${swapped.url}/api/health`);
+        expect(stillHealthy.status).toBe(200);
+      } finally {
+        blocker.stop(true);
+      }
+
+      // Replacing the board on a different --port stops the previous board cleanly (no orphan)
+      const startedPort = Number(new URL(swapped.url).port);
+      const altPort = await pickAvailablePort(startedPort === 9188 ? 9189 : 9188);
+      const replaced = Bun.spawnSync(
+        [
+          process.execPath,
+          indexPath,
+          "open",
+          "--no-open",
+          "--detach",
+          "--port",
+          String(altPort),
+          "--dev-url",
+          "http://127.0.0.1:4555",
+          "--json",
+        ],
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(replaced.exitCode).toBe(0);
+      const nextBoard = JSON.parse(replaced.stdout.toString("utf8").trim());
+      expect(nextBoard.ok).toBe(true);
+      expect(nextBoard.reused).toBe(false);
+      expect(nextBoard.pid).not.toBe(swapped.pid);
+      expect(new URL(nextBoard.url).port).toBe(String(altPort));
+      pids.add(nextBoard.pid);
+
+      // Verify old board is no longer reachable and new board is healthy
+      const oldReachable = await fetch(`${swapped.url}/api/health`)
+        .then((r) => r.ok)
+        .catch(() => false);
+      expect(oldReachable).toBe(false);
+      const nextHealth = await fetch(`${nextBoard.url}/api/health`);
+      expect(nextHealth.status).toBe(200);
+
+      // Repeating open --detach with the same --dev-url reuses the healthy board without restarting
+      const reuseDevUrl = Bun.spawnSync(
+        [
+          process.execPath,
+          indexPath,
+          "open",
+          "--no-open",
+          "--detach",
+          "--dev-url",
+          "http://127.0.0.1:4555",
+          "--json",
+        ],
+        { cwd: dir, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(reuseDevUrl.exitCode).toBe(0);
+      const reusedDevUrl = JSON.parse(reuseDevUrl.stdout.toString("utf8").trim());
+      expect(reusedDevUrl.reused).toBe(true);
+      expect(reusedDevUrl.pid).toBe(nextBoard.pid);
+
+      const stop = Bun.spawnSync([process.execPath, indexPath, "stop", "--json"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(stop.exitCode).toBe(0);
+      pids.clear();
+
+      // Stale instance.json pointing to a non-Canvas 200 /api/health server fails closed (never reused)
+      const spoof = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () =>
+          new Response(JSON.stringify({ status: "ok" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      });
+      try {
+        const spoofPaths = resolveCanvasPaths(undefined, dir);
+        mkdirSync(spoofPaths.appRoot, { recursive: true });
+        writeFileSync(
+          spoofPaths.instancePath,
+          JSON.stringify({
+            pid: 999999,
+            port: spoof.port,
+            url: `http://127.0.0.1:${spoof.port}`,
+            appId: spoofPaths.appId,
+          }),
+        );
+        const freshAfterSpoof = Bun.spawnSync(
+          [process.execPath, indexPath, "open", "--no-open", "--detach", "--json"],
+          { cwd: dir, stdout: "pipe", stderr: "pipe" },
+        );
+        expect(freshAfterSpoof.exitCode).toBe(0);
+        const freshBoard = JSON.parse(freshAfterSpoof.stdout.toString("utf8").trim());
+        expect(freshBoard.reused).toBe(false);
+        expect(freshBoard.pid).not.toBe(999999);
+        pids.add(freshBoard.pid);
+        Bun.spawnSync([process.execPath, indexPath, "stop", "--json"], {
+          cwd: dir,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        pids.clear();
+      } finally {
+        spoof.stop(true);
+      }
+    } finally {
+      for (const p of pids) {
+        try {
+          process.kill(-p, "SIGTERM");
+        } catch {
+          try {
+            process.kill(p, "SIGTERM");
+          } catch {
+            /* already stopped */
+          }
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
