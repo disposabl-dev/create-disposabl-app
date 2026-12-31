@@ -239,11 +239,37 @@ async function probeRunning(inst) {
     const res = await fetch(`${inst.url}/api/health`, { signal: AbortSignal.timeout(900) });
     if (!res.ok) return false;
     const data = await res.json().catch(() => null);
-    if (inst.pid && data?.pid && data.pid !== inst.pid) return false;
-    if (inst.appId && data?.appId && data.appId !== inst.appId) return false;
+    if (!data || data.ok !== true) return false;
+    if (inst.pid && data.pid !== inst.pid) return false;
+    if (inst.appId && data.appId !== inst.appId) return false;
     return true;
   } catch {
     return false;
+  }
+}
+
+async function stopExistingBoard(inst) {
+  if (!inst?.pid || inst.pid === process.pid) return;
+  if (!(await probeRunning(inst))) return;
+  try {
+    process.kill(inst.pid, "SIGTERM");
+  } catch {
+    /* already gone */
+  }
+  const stopDeadline = Date.now() + 5_000;
+  while (Date.now() < stopDeadline && (await probeRunning(inst))) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (await probeRunning(inst)) {
+    try {
+      process.kill(inst.pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+    const killDeadline = Date.now() + 1_000;
+    while (Date.now() < killDeadline && (await probeRunning(inst))) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
   }
 }
 
@@ -269,6 +295,13 @@ export function canReuseBoard(inst, opts) {
   if (!inst) return false;
   if (opts.devUrl) return false;
   if (opts.devPort && inst.devPort !== opts.devPort) return false;
+  return true;
+}
+
+export function canReuseOpenBoard(inst, opts) {
+  if (!inst) return false;
+  if (opts.devUrl && inst.devUrl !== opts.devUrl) return false;
+  if (opts.devPort && (inst.devUrl || inst.devPort !== opts.devPort)) return false;
   if (opts.port && inst.port !== opts.port) return false;
   return true;
 }
@@ -579,7 +612,7 @@ export async function runCanvasCommand(
   // Default: `open` — reuse existing healthy board for this worktree or start a new one
   const existing = readInstance(paths);
   const existingRunning = Boolean(existing && (await probeRunning(existing)));
-  if (existingRunning && canReuseBoard(existing, opts)) {
+  if (existingRunning && canReuseOpenBoard(existing, opts)) {
     console.log(
       opts.json
         ? JSON.stringify({
@@ -595,28 +628,12 @@ export async function runCanvasCommand(
     return 0;
   }
 
-  // Stop any mismatched running board before launching a replacement so `canvas stop` never leaves an orphan
-  if (existingRunning && existing.pid && existing.pid !== process.pid) {
-    try {
-      process.kill(existing.pid, "SIGTERM");
-    } catch {
-      /* already gone */
-    }
-    const stopDeadline = Date.now() + 5_000;
-    while (Date.now() < stopDeadline && (await probeRunning(existing))) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    if (await probeRunning(existing)) {
-      try {
-        process.kill(existing.pid, "SIGKILL");
-      } catch {
-        /* already gone */
-      }
-      const killDeadline = Date.now() + 1_000;
-      while (Date.now() < killDeadline && (await probeRunning(existing))) {
-        await new Promise((r) => setTimeout(r, 100));
-      }
-    }
+  // Only stop an existing board BEFORE starting the replacement when the replacement explicitly
+  // requests the exact same port (so the port is freed). Otherwise start and verify the replacement
+  // first so a failed launch (e.g. EADDRINUSE on another port) leaves the working board intact.
+  const replaceSamePort = Boolean(existingRunning && opts.port && opts.port === existing.port);
+  if (replaceSamePort) {
+    await stopExistingBoard(existing);
     if (readInstance(paths)?.pid === existing.pid) clearInstance(paths);
   }
 
@@ -672,7 +689,7 @@ export async function runCanvasCommand(
       const matchesChild =
         inst &&
         (inst.pid === child.pid ||
-          (childExited && childExitCode === 0 && canReuseBoard(inst, opts)));
+          (childExited && childExitCode === 0 && canReuseOpenBoard(inst, opts)));
       if (matchesChild && (await probeRunning(inst))) {
         readyInst = inst;
         break;
@@ -702,6 +719,11 @@ export async function runCanvasCommand(
       );
     }
 
+    // Replacement is live; ensure any superseded board finishes shutting down before returning
+    if (existingRunning && !replaceSamePort && existing.pid !== readyInst.pid) {
+      await stopExistingBoard(existing);
+    }
+
     console.log(
       opts.json
         ? JSON.stringify({
@@ -723,15 +745,22 @@ export async function runCanvasCommand(
     devPort: opts.devPort,
     devUrl: opts.devUrl,
   });
+  if (existingRunning && !replaceSamePort && existing.pid !== process.pid) {
+    await stopExistingBoard(existing);
+  }
   console.log(`Disposabl Canvas running at ${board.url}`);
   if (!opts.noOpen && !process.env.CI) openUrlInBrowser(board.url);
 
   await new Promise((resolve) => {
     const shutdown = () => {
-      void board.close().finally(resolve);
+      void board.close().finally(() => {
+        process.off("SIGINT", shutdown);
+        process.off("SIGTERM", shutdown);
+        resolve();
+      });
     };
-    process.once("SIGINT", shutdown);
-    process.once("SIGTERM", shutdown);
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
   });
   return 0;
 }

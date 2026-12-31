@@ -1075,6 +1075,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     url: serverUrl,
     appId: paths.appId,
     devPort: opts.devPort ?? null,
+    devUrl: opts.devUrl ?? null,
     ...(authToken ? { authToken } : {}),
   });
 
