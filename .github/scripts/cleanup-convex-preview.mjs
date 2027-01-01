@@ -375,10 +375,9 @@ export async function cancelAndWaitForPrRuns({
     allSecrets,
   );
   if (!listRes.ok) {
-    notice(
-      `Could not list active Pipeline runs for PR #${prNum} (HTTP ${listRes.status}: ${listRes.error.message}); continuing preview cleanup.`,
-    );
-    return { skipped: false, cancelled: [], completed: [], timedOut: [] };
+    const listError = `HTTP ${listRes.status}: ${listRes.error.message}`;
+    notice(`Could not list active Pipeline runs for PR #${prNum} (${listError}).`);
+    return { skipped: false, listError, cancelled: [], completed: [], timedOut: [] };
   }
   const headSha = str(rawHeadSha).toLowerCase();
   const currentRunId = positiveInt(Number(rawCurrentRunId));
@@ -431,7 +430,7 @@ export async function cancelAndWaitForPrRuns({
   const timedOut = [...pending];
   if (timedOut.length)
     notice(
-      `Timed out waiting for cancelled Pipeline run(s) [${timedOut.join(", ")}] on PR #${prNum} to complete; continuing preview cleanup.`,
+      `Timed out waiting for cancelled Pipeline run(s) [${timedOut.join(", ")}] on PR #${prNum} to complete.`,
     );
   else if (completed.length)
     log(
@@ -560,7 +559,7 @@ export async function cleanupPreviewDeployment({
     githubRepository &&
     positiveInt(Number(prNumber)) !== null
   ) {
-    await cancelAndWaitForPrRuns({
+    const cancelResult = await cancelAndWaitForPrRuns({
       githubToken,
       githubRepository,
       prNumber,
@@ -576,6 +575,16 @@ export async function cleanupPreviewDeployment({
       notice,
       secrets,
     });
+    if (cancelResult.listError) {
+      throw new Error(
+        `Refusing to clean up Convex preview for PR #${prNumber} because active Pipeline runs could not be verified (${cancelResult.listError}); re-run this job to retry.`,
+      );
+    }
+    if (cancelResult.timedOut.length > 0) {
+      throw new Error(
+        `Refusing to clean up Convex preview for PR #${prNumber} while Pipeline run(s) [${cancelResult.timedOut.join(", ")}] are still active; re-run this job once Pipeline finishes.`,
+      );
+    }
   }
 
   if (teamToken) {

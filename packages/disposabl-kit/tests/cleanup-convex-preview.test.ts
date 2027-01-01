@@ -1036,6 +1036,72 @@ describe("cleanupPreviewDeployment flows", () => {
       timedOut: [6002],
     });
     expect(notices.some((n) => n.includes("6002"))).toBe(true);
+
+    // cleanupPreviewDeployment must fail closed (and never touch Convex) if Pipeline runs time out or listing fails
+    let convexCalled = false;
+    const failClosedTimeoutFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith(CONVEX_API_ORIGIN)) {
+        convexCalled = true;
+        throw new Error(`Should never call Convex while Pipeline is still active: ${url}`);
+      }
+      return timeoutFetch(input, init);
+    }) as typeof fetch;
+
+    for (const creds of [
+      {
+        teamToken: "team:disposabl-dev|tok",
+        previewDeployKey: "preview:disposabl-dev:starter-app|key",
+      },
+      { previewDeployKey: "preview:disposabl-dev:starter-app|key" },
+    ]) {
+      let t = 0;
+      await expect(
+        cleanupPreviewDeployment({
+          ...creds,
+          branch: "feat/stuck",
+          prHeadBranch: "feat/stuck",
+          prNumber: 172,
+          githubToken: "ghs_tok",
+          githubRepository: "disposabl-dev/create-disposabl-app",
+          fetchImpl: failClosedTimeoutFetch,
+          sleepFn: async (ms) => {
+            t += ms;
+          },
+          nowFn: () => t,
+          cancelWaitTimeoutMs: 500,
+          cancelPollIntervalMs: 250,
+          log: () => {},
+          notice: () => {},
+        }),
+      ).rejects.toThrow(/still active/);
+    }
+    expect(convexCalled).toBe(false);
+
+    const listErrorFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith(CONVEX_API_ORIGIN)) {
+        convexCalled = true;
+        throw new Error(`Should never call Convex when listing Pipeline runs fails: ${url}`);
+      }
+      return Response.json({ message: "Service Unavailable" }, { status: 503 });
+    }) as typeof fetch;
+
+    await expect(
+      cleanupPreviewDeployment({
+        teamToken: "team:disposabl-dev|tok",
+        previewDeployKey: "preview:disposabl-dev:starter-app|key",
+        branch: "feat/list-error",
+        prHeadBranch: "feat/list-error",
+        prNumber: 173,
+        githubToken: "ghs_tok",
+        githubRepository: "disposabl-dev/create-disposabl-app",
+        fetchImpl: listErrorFetch,
+        log: () => {},
+        notice: () => {},
+      }),
+    ).rejects.toThrow(/could not be verified/);
+    expect(convexCalled).toBe(false);
   });
 
   test("Path B cancels and awaits active Pipeline runs before authorize_preview and pause_deployment", async () => {
