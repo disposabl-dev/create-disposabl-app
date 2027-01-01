@@ -277,9 +277,29 @@ function validateRequest(req, url, { isLoopbackBind, authToken, cookieName }) {
   }
 }
 
+export function detectSystemTheme({
+  platform = process.platform,
+  execFileSyncImpl = execFileSync,
+} = {}) {
+  if (platform !== "darwin") return "dark";
+  try {
+    const out = String(
+      execFileSyncImpl("defaults", ["read", "-g", "AppleInterfaceStyle"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 500,
+      }),
+    ).trim();
+    return out.toLowerCase() === "dark" ? "dark" : "light";
+  } catch {
+    // macOS omits `AppleInterfaceStyle` when System Appearance is Light.
+    return "light";
+  }
+}
+
 export function createMobileConcurrencyGate({
   getMaxActive,
-  defaultLimit = 2,
+  defaultLimit = 4,
   ttlMs = 10_000,
 } = {}) {
   let active = 0;
@@ -835,16 +855,19 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   };
 
   let mobileConcurrencyGate = null;
+  let notifySandboxSse = null;
   const sandboxManager =
     opts.sandboxManager ??
     createSandboxManager({
+      onStateChange: () => notifySandboxSse?.(),
       onDisconnect: () => {
         mobileConcurrencyGate?.reset();
         releaseSandboxLease();
+        notifySandboxSse?.();
       },
     });
   mobileConcurrencyGate = createMobileConcurrencyGate({
-    defaultLimit: 2,
+    defaultLimit: 4,
     ttlMs: 10_000,
     getMaxActive: async () => {
       const localMode = sandboxManager.isLocalSandbox();
@@ -880,7 +903,11 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   let lastSnapshot = null;
   let lastSyncedAt = null;
   let closed = false;
-  let activeTheme = "dark";
+  let sandboxUserDisconnectSeq = 0;
+  let activeTheme =
+    opts.initialTheme === "light" || opts.initialTheme === "dark"
+      ? opts.initialTheme
+      : detectSystemTheme({ platform: opts.platform ?? process.platform });
   let activeSessionId = DEFAULT_SESSION_ID;
   let macosTargetEnabled = false;
   let watchTimer = null;
@@ -1054,6 +1081,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       sseTimer.unref?.();
     }
   };
+  notifySandboxSse = () => emitSseUpdate("sandbox", null, { immediate: true });
 
   const drainLane = (laneState) => {
     if (laneState.active || closed || laneState.queue.length === 0) return;
@@ -1404,6 +1432,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     if (opts.devPort) return opts.devPort;
     const existing = warmRuntime.getDevPort();
     if (existing) return existing;
+    const inFlight = await warmRuntime.waitForDevPort?.();
+    if (inFlight) return inFlight;
     const acquired = await warmRuntime.acquire(appDir, paths.worktreeRoot, {
       devPort: opts.devPort,
       devUrl: opts.devUrl,
@@ -2199,12 +2229,15 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         const reqTheme = url.searchParams.get("theme");
         if (reqTheme === "light" || reqTheme === "dark") activeTheme = reqTheme;
         if (wantCheck && !sandboxManager.getStatus().connected) {
-          const localDevPort =
-            opts.devPort || warmRuntime.getDevPort() || (await ensureDevPort().catch(() => null));
-          const st = await sandboxManager.checkRunning({ localDevPort });
+          const localDevPort = opts.devPort || warmRuntime.getDevPort() || null;
+          const st = await sandboxManager.checkRunning({
+            localDevPort,
+            getDevPort: ensureDevPort,
+          });
           if (wantRefresh) await sandboxManager.checkBalance({ force: true });
           if (st.connected) holdSandboxLease();
           if (st.mobileUnlocked) {
+            emitSseUpdate("sandbox", null, { immediate: true });
             prewarmAllMobile(activeTheme, preferredTarget, preferredOrientation);
           }
           return sendJson(res, 200, { sandbox: sandboxManager.getStatus() });
@@ -2225,6 +2258,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         const preferredOrientation = typeof body.orientation === "string" ? body.orientation : null;
         try {
           const localDevPort = await ensureDevPort();
+          emitSseUpdate("sandbox", null, { immediate: true });
           const sandbox = await sandboxManager.connect({
             localDevPort,
             allowLogin: body.allowLogin !== false,
@@ -2233,11 +2267,11 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           if (sandbox.mobileUnlocked) {
             prewarmAllMobile(activeTheme, preferredTarget, preferredOrientation);
           }
-          emitSseUpdate("sandbox");
+          emitSseUpdate("sandbox", null, { immediate: true });
           return sendJson(res, 200, { ok: true, sandbox });
         } catch (err) {
           releaseSandboxLease();
-          emitSseUpdate("sandbox");
+          emitSseUpdate("sandbox", null, { immediate: true });
           return sendJson(res, 500, {
             ok: false,
             error: err instanceof Error ? err.message : String(err),
@@ -2247,13 +2281,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }
 
       if (p === "/api/sandbox/disconnect" && method === "POST") {
+        sandboxUserDisconnectSeq += 1;
         for (const ctrl of activeStreamAborts) {
           ctrl.abort();
         }
         activeStreamAborts.clear();
         sandboxManager.disconnect();
         releaseSandboxLease();
-        emitSseUpdate("sandbox");
+        emitSseUpdate("sandbox", null, { immediate: true });
         return sendJson(res, 200, { ok: true, sandbox: sandboxManager.getStatus() });
       }
 
@@ -2536,8 +2571,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     ...(authToken ? { authToken } : {}),
   });
 
-  // Startup: launch local Web and macOS background sync immediately (never blocked on cloud probes),
-  // and passively check if a Disposabl mobile sandbox is ALREADY running (free, never boots).
+  // Startup DAG (t = 0 ms): launch Web capture, macOS lane, free local-Peach / already-running
+  // cloud-sandbox attach, and signed-in token refresh (only if a saved session exists) IN PARALLEL.
+  // STRICT RULE: Auto-booting a *stopped* cloud mobile sandbox is OFF by default — it runs ONLY
+  // when explicitly opted in via `--auto-mobile` / `--connect` / `DISPOSABL_CANVAS_AUTO_MOBILE=1`
+  // (with `credits > 0` guard) or an explicit UI Connect click.
+  const autoMobile = Boolean(opts.autoMobile || process.env.DISPOSABL_CANVAS_AUTO_MOBILE === "1");
   if (!opts.noSync) {
     prewarmMacos(macosPrewarmThemes(activeTheme));
     void triggerSync({
@@ -2545,18 +2584,80 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       targets: ["web-desktop", "web-mobile"],
       themes: [activeTheme],
     }).catch(() => {});
+    const startupConvexUrl =
+      String(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "")
+        .trim()
+        .replace(/\/+$/, "") || null;
+    if (readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl: startupConvexUrl }).hasSession) {
+      void ensureFreshCanvasTokens(paths, startupConvexUrl, {
+        appDir,
+        env: devEnv,
+        devUrl: getDevUrl() || "http://127.0.0.1:3000",
+      }).catch(() => {});
+    }
     void (async () => {
-      const localDevPort = opts.devPort || null;
+      const startupDisconnectSeq = sandboxUserDisconnectSeq;
+      const localDevPort = opts.devPort || warmRuntime.getDevPort() || null;
       await sandboxManager.probeLocal?.().catch(() => false);
-      if (closed) return;
-      if (!sandboxManager.isLocalSandbox()) {
-        const st = await sandboxManager.checkRunning({ localDevPort }).catch(() => null);
-        if (closed) return;
-        if (st?.connected) holdSandboxLease();
-      }
-      if (closed) return;
-      if (sandboxManager.getStatus().mobileUnlocked) {
+      if (closed || sandboxUserDisconnectSeq !== startupDisconnectSeq) return;
+      if (sandboxManager.isLocalSandbox()) {
+        emitSseUpdate("sandbox", null, { immediate: true });
         prewarmAllMobile(activeTheme);
+        return;
+      }
+      const st = await sandboxManager
+        .checkRunning({ localDevPort, getDevPort: ensureDevPort })
+        .catch(() => null);
+      if (closed || sandboxUserDisconnectSeq !== startupDisconnectSeq) return;
+      if (st?.connected) {
+        holdSandboxLease();
+        emitSseUpdate("sandbox", null, { immediate: true });
+        prewarmAllMobile(activeTheme);
+        return;
+      }
+      if (sandboxManager.getStatus().mobileUnlocked) {
+        emitSseUpdate("sandbox", null, { immediate: true });
+        prewarmAllMobile(activeTheme);
+        return;
+      }
+      // Explicit opt-in auto-boot of a stopped cloud sandbox (strictly OFF by default!)
+      if (autoMobile && !closed && sandboxUserDisconnectSeq === startupDisconnectSeq) {
+        const latestStatus = {
+          ...sandboxManager.getStatus(),
+          ...(st && typeof st === "object" ? st : {}),
+        };
+        const hasPositiveCredits =
+          typeof latestStatus?.credits === "number" && latestStatus.credits > 0;
+        if (
+          latestStatus?.signedIn &&
+          hasPositiveCredits &&
+          !latestStatus.connected &&
+          !latestStatus.connecting
+        ) {
+          const resolvedPort = await ensureDevPort().catch(() => null);
+          const curStatus = sandboxManager.getStatus();
+          if (
+            resolvedPort &&
+            !closed &&
+            sandboxUserDisconnectSeq === startupDisconnectSeq &&
+            !curStatus.connected &&
+            !curStatus.connecting
+          ) {
+            emitSseUpdate("sandbox", null, { immediate: true });
+            const connectedSt = await sandboxManager
+              .connect({ localDevPort: resolvedPort, allowLogin: false })
+              .catch(() => null);
+            if (closed || sandboxUserDisconnectSeq !== startupDisconnectSeq) {
+              if (connectedSt?.connected) sandboxManager.disconnect();
+              return;
+            }
+            if (connectedSt?.connected) holdSandboxLease();
+            emitSseUpdate("sandbox", null, { immediate: true });
+            if (sandboxManager.getStatus().mobileUnlocked) {
+              prewarmAllMobile(activeTheme);
+            }
+          }
+        }
       }
     })();
   }

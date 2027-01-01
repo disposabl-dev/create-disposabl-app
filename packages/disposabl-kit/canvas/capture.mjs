@@ -11,10 +11,10 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { findChromiumBinary, launchCdpBrowser } from "./cdp.mjs";
 import { createCanvasControlServer, createMacosDriver } from "./macos-driver.mjs";
 import {
   buildSyncPlan,
@@ -76,7 +76,7 @@ export function computeWorkerCount(
   }
   const byMem = Math.max(1, Math.floor((totalMem / 1024 ** 3 - 2.5) / 1.1));
   const byCpu = Math.max(1, Math.floor(cpus * 0.75));
-  return Math.max(1, Math.min(4, byMem, byCpu));
+  return Math.max(1, Math.min(6, byMem, byCpu));
 }
 
 function parseEnvFile(filePath) {
@@ -329,32 +329,7 @@ function resolveExecutable(name, searchDirs = []) {
 }
 
 export function findChromeExecutable(platform = process.platform, env = process.env) {
-  const list =
-    platform === "darwin"
-      ? [
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-          "/Applications/Chromium.app/Contents/MacOS/Chromium",
-          "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-          "/Applications/Arc.app/Contents/MacOS/Arc",
-        ]
-      : platform === "win32"
-        ? [
-            env.PROGRAMFILES && join(env.PROGRAMFILES, "Google/Chrome/Application/chrome.exe"),
-            env["PROGRAMFILES(X86)"] &&
-              join(env["PROGRAMFILES(X86)"], "Google/Chrome/Application/chrome.exe"),
-            env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Google/Chrome/Application/chrome.exe"),
-            env.PROGRAMFILES && join(env.PROGRAMFILES, "Microsoft/Edge/Application/msedge.exe"),
-            env["PROGRAMFILES(X86)"] &&
-              join(env["PROGRAMFILES(X86)"], "Microsoft/Edge/Application/msedge.exe"),
-          ].filter(Boolean)
-        : [
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/google-chrome",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/usr/bin/brave-browser",
-          ];
-  return list.find((p) => existsSync(p)) ?? null;
+  return findChromiumBinary({ headless: false, platform, env })?.executablePath ?? null;
 }
 
 export function buildBrowserArgs(platform = process.platform, spki = null) {
@@ -380,63 +355,16 @@ export function buildBrowserArgs(platform = process.platform, spki = null) {
   return [...base, ...gpu, ...(spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : [])];
 }
 
-function loadPlaywright(searchDirs = []) {
-  const reqSelf = createRequire(import.meta.url);
-  for (const dir of searchDirs) {
-    const anchor = dir ? join(dir, "package.json") : null;
-    if (!anchor || !existsSync(anchor)) continue;
-    try {
-      const req = createRequire(anchor);
-      for (const mod of ["playwright-core", "playwright"]) {
-        try {
-          return req(mod);
-        } catch {
-          /* next */
-        }
-      }
-    } catch {
-      /* next */
-    }
-  }
-  for (const mod of ["playwright-core", "playwright"]) {
-    try {
-      return reqSelf(mod);
-    } catch {
-      /* next */
-    }
-  }
-  const pwBase = join(PEACH_HOME, "playwright-core");
-  if (existsSync(pwBase)) {
-    const ver = readdirSync(pwBase)
-      .filter((d) => existsSync(join(pwBase, d, "node_modules", "playwright-core", "package.json")))
-      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-      .at(-1);
-    if (ver) return reqSelf(join(pwBase, ver, "node_modules", "playwright-core"));
-  }
-  throw new Error(
-    "Could not find `playwright-core`. Install it in your project (`bun add -d playwright-core`) or install Peach.",
-  );
-}
-
-async function launchChromium(searchDirs, spki = null, { headless = true } = {}) {
-  const pw = loadPlaywright(searchDirs);
-  const args = headless
+async function launchChromium(_searchDirs, spki = null, { headless = true, signal = null } = {}) {
+  const extraArgs = headless
     ? buildBrowserArgs(process.platform, spki)
     : ["--no-sandbox", ...(spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : [])];
   try {
-    return await pw.chromium.launch({ headless, args });
-  } catch (firstErr) {
-    const chrome = findChromeExecutable();
-    if (chrome) {
-      try {
-        return await pw.chromium.launch({ headless, executablePath: chrome, args });
-      } catch (secondErr) {
-        firstErr = secondErr;
-      }
-    }
-    const detail = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    return await launchCdpBrowser({ headless, spki, extraArgs, signal });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
     throw new Error(
-      `Failed launching Chromium (${detail}). Install Google Chrome or run \`bunx playwright-core install chromium\`.`,
+      `Failed launching Chromium via CDP (${detail}). Install Google Chrome or set DISPOSABL_CHROME_BIN.`,
     );
   }
 }
@@ -1184,43 +1112,55 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
     appPath,
     scheme: plan.scheme,
     canvasDev,
+    desktopWindowSize: plan.desktopWindowSize,
     oneBin,
     env,
     runCommand: opts.runCommand,
     driver: opts.macosDriver,
+    spawnApp: opts.spawnMacosApp,
+    openUrl: opts.openMacosUrl,
+    sendSocketCommand: opts.sendMacosSocketCommand,
     spawnCommandWithCapture,
     parseOneTestJsonOutput,
     extractMacosJobRuntimeErrors,
   });
 
   const results = [];
+  const persistedJobs = new Set();
+  const persistItem = (item) => {
+    if (!item || opts.signal?.aborted) return;
+    const { job, png, nodes, runtimeError } = item;
+    if (persistedJobs.has(job)) return;
+    persistedJobs.add(job);
+    const dims = computeMacosCardDimensions(png, job.viewport, plan.desktopWindowSize);
+    const frameBlob = writeObjectBlob(paths, png, "png");
+    const nodesBlob = Array.isArray(nodes)
+      ? writeObjectBlob(paths, Buffer.from(JSON.stringify(nodes), "utf8"), "json")
+      : null;
+    const entry = {
+      frameHash: frameBlob.hash,
+      frameFile: frameBlob.fileName,
+      nodesFile: nodesBlob ? nodesBlob.fileName : null,
+      ...dims,
+      scrollable: false,
+      hasDeviceFrame: false,
+      runtimeError: runtimeError ?? null,
+    };
+    writeCacheEntry(paths, job.inputHash, entry);
+    opts.onFrameCaptured?.({ job, entry });
+    results.push({ job, entry });
+  };
   try {
     const captured = await driver.runBatch({
       runnable: filteredRunnable,
       tokens: resolvedTokens,
       warnings,
       signal: opts.signal ?? null,
+      onItemCaptured: persistItem,
     });
     for (const item of captured) {
       if (opts.signal?.aborted) break;
-      const { job, png, nodes, runtimeError } = item;
-      const dims = computeMacosCardDimensions(png, job.viewport, plan.desktopWindowSize);
-      const frameBlob = writeObjectBlob(paths, png, "png");
-      const nodesBlob = Array.isArray(nodes)
-        ? writeObjectBlob(paths, Buffer.from(JSON.stringify(nodes), "utf8"), "json")
-        : null;
-      const entry = {
-        frameHash: frameBlob.hash,
-        frameFile: frameBlob.fileName,
-        nodesFile: nodesBlob ? nodesBlob.fileName : null,
-        ...dims,
-        scrollable: false,
-        hasDeviceFrame: false,
-        runtimeError: runtimeError ?? null,
-      };
-      writeCacheEntry(paths, job.inputHash, entry);
-      opts.onFrameCaptured?.({ job, entry });
-      results.push({ job, entry });
+      persistItem(item);
     }
   } finally {
     await driver.close().catch(() => {});
@@ -1459,6 +1399,7 @@ async function resolveOrStartDevServer(appDir, worktreeRoot, opts = {}) {
 
 export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts = 8 } = {}) {
   let dev = null;
+  let devStartPromise = null;
   let browser = null;
   let browserSpki = null;
   let idleTimer = null;
@@ -1546,6 +1487,7 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
         dev = null;
         d.stop();
       }
+      devStartPromise = null;
     });
     pending = finish.then(
       () => {},
@@ -1584,27 +1526,61 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
       if (closed || opts.signal?.aborted) throw new Error("Capture runtime closed.");
       clearTimer();
       try {
-        if (!dev || !dev.alive()) {
-          const started = await resolveOrStartDevServer(appDir, worktreeRoot, opts);
-          if (closed || opts.signal?.aborted) {
-            started.stop();
-            throw new Error("Capture runtime closed.");
-          }
-          dev = started;
+        const needDevStart = !dev || !dev.alive();
+        const wantSpki = opts.spki ?? null;
+        const needBrowserLaunch =
+          opts.needBrowser !== false &&
+          (!browser || !browser.isConnected?.() || (wantSpki && browserSpki !== wantSpki));
+
+        let devTask = Promise.resolve(dev);
+        if (needDevStart) {
+          const p = resolveOrStartDevServer(appDir, worktreeRoot, opts).then((started) => {
+            if (closed || opts.signal?.aborted) {
+              started.stop();
+              throw new Error("Capture runtime closed.");
+            }
+            dev = started;
+            return started;
+          });
+          devStartPromise = p;
+          const clearDevStart = () => {
+            if (devStartPromise === p) devStartPromise = null;
+          };
+          p.then(clearDevStart, clearDevStart);
+          devTask = p;
         }
-        if (opts.needBrowser !== false) {
-          const wantSpki = opts.spki ?? null;
-          if (!browser || !browser.isConnected?.() || (wantSpki && browserSpki !== wantSpki)) {
+
+        let browserTask = Promise.resolve(browser);
+        if (needBrowserLaunch) {
+          browserTask = (async () => {
             await closeAllPooledContexts();
-            if (browser) await browser.close().catch(() => {});
-            const launched = await launchChromium([appDir, worktreeRoot, process.cwd()], wantSpki);
+            if (browser) {
+              const old = browser;
+              browser = null;
+              browserSpki = null;
+              await old.close().catch(() => {});
+            }
+            const launched = await launchChromium(
+              [appDir, worktreeRoot, process.cwd()],
+              wantSpki,
+              { signal: opts.signal ?? null },
+            );
             if (closed || opts.signal?.aborted) {
               await launched.close().catch(() => {});
               throw new Error("Capture runtime closed.");
             }
             browser = launched;
             browserSpki = wantSpki;
-          }
+            return launched;
+          })();
+        }
+
+        // Launch dev server & headless Chromium IN PARALLEL at t = 0 ms!
+        const [devOutcome, browserOutcome] = await Promise.allSettled([devTask, browserTask]);
+        if (devOutcome.status === "rejected" || browserOutcome.status === "rejected") {
+          const firstErr =
+            devOutcome.status === "rejected" ? devOutcome.reason : browserOutcome.reason;
+          throw firstErr;
         }
         return { dev, browser, release: holdLease() };
       } catch (err) {
@@ -1629,6 +1605,11 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
     releaseLease,
     getActiveLeases: () => activeLeases,
     getDevPort: () => dev?.port ?? null,
+    waitForDevPort: () => {
+      if (dev?.alive()) return Promise.resolve(dev.port);
+      if (devStartPromise) return devStartPromise.then((d) => d?.port ?? null, () => null);
+      return Promise.resolve(null);
+    },
     close: () => {
       closed = true;
       activeLeases = 0;
@@ -2128,6 +2109,13 @@ export async function captureWebGroup(
   };
   signal?.addEventListener("abort", onAbort, { once: true });
 
+  // Prioritize `/` hero route first so the primary card paints via SSE before secondary routes.
+  const orderedJobs = [...jobs].sort((a, b) => {
+    const aRoot = a.route === "/" ? 0 : 1;
+    const bRoot = b.route === "/" ? 0 : 1;
+    return aRoot - bRoot;
+  });
+
   const results = [];
   let cursor = 0;
   let invalidated = false;
@@ -2135,14 +2123,14 @@ export async function captureWebGroup(
   const maxCssH = Math.floor(14_000 / Math.max(1, dpr));
   try {
     await Promise.all(
-      Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
+      Array.from({ length: Math.min(concurrency, orderedJobs.length) }, async () => {
         if (semaphore) await semaphore.acquire();
         let page = null;
         try {
-          if (cursor >= jobs.length || signal?.aborted || invalidated) return;
+          if (cursor >= orderedJobs.length || signal?.aborted || invalidated) return;
           page = await ctx.newPage();
-          while (cursor < jobs.length && !signal?.aborted && !invalidated) {
-            const job = jobs[cursor++];
+          while (cursor < orderedJobs.length && !signal?.aborted && !invalidated) {
+            const job = orderedJobs[cursor++];
             const url = `${devUrl.replace(/\/+$/, "")}${job.route}`;
             const wsTracker =
               job.sessionId !== DEFAULT_SESSION_ID ? attachConvexWsAuthTracker(page) : null;
@@ -2492,7 +2480,37 @@ export async function captureSandboxBatch(
   return results;
 }
 
-async function captureLocalPeachBatch(
+export async function runLocalPeachGroups(
+  nativeJobs,
+  { runSlotGroup, withMobileLock = null, maxConcurrency = 4, signal = null },
+) {
+  const bySlot = new Map();
+  for (const job of nativeJobs) {
+    const slotId = resolveMobileSlotId(job.target, job.orientation) || `${job.target}|${job.orientation}`;
+    if (!bySlot.has(slotId)) bySlot.set(slotId, []);
+    bySlot.get(slotId).push(job);
+  }
+  const sem = createSemaphore(maxConcurrency);
+  await Promise.all(
+    [...bySlot.entries()].map(async ([slotId, slotJobs]) => {
+      if (signal?.aborted) return;
+      await sem.acquire();
+      try {
+        if (signal?.aborted) return;
+        const execSlot = () => runSlotGroup(slotId, slotJobs);
+        if (typeof withMobileLock === "function") {
+          await withMobileLock(execSlot, slotId);
+        } else {
+          await execSlot();
+        }
+      } finally {
+        sem.release();
+      }
+    }),
+  );
+}
+
+export async function captureLocalPeachBatch(
   browser,
   peachBin,
   meta,
@@ -3422,36 +3440,39 @@ export async function runCanvasSync(paths, opts = {}) {
   ];
   let sandboxManager = opts.sandboxManager ?? null;
   let ephemeralSandbox = false;
-  let localSandbox;
-  if (sandboxManager) {
-    localSandbox = sandboxManager.isLocalSandbox();
-  } else {
-    const probed = await probeLocalPeachRuntime().catch(() => null);
-    localSandbox = Boolean(probed?.available);
-  }
+  const sessionId =
+    opts.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
+  const warnings = [];
+
+  // Run local Peach runtime probe and signed-in token broker IN PARALLEL at t = 0 ms
+  const devHint =
+    opts.devUrl || (opts.devPort ? `http://127.0.0.1:${opts.devPort}` : "http://127.0.0.1:3000");
+  const [probedLocal, freshTokenRes] = await Promise.all([
+    sandboxManager
+      ? Promise.resolve({ available: sandboxManager.isLocalSandbox() })
+      : probeLocalPeachRuntime().catch(() => null),
+    sessionId !== DEFAULT_SESSION_ID
+      ? ensureFreshCanvasTokens(paths, convexUrl, {
+          appDir,
+          env: devEnv,
+          devUrl: devHint,
+        })
+      : Promise.resolve(null),
+  ]);
+  const localSandbox = Boolean(probedLocal?.available);
   let remoteConnected = Boolean(
     sandboxManager && !localSandbox && sandboxManager.getStatus().connected,
   );
   let mobileUnlocked = localSandbox || remoteConnected;
-  const sessionId =
-    opts.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
   let sessionSnap = readSessionSnapshot(paths, sessionId, { convexUrl });
   let sessionTokens = sessionId === SIGNED_IN_SESSION_ID ? sessionSnap.tokens : null;
-  const warnings = [];
 
   if (sessionId !== DEFAULT_SESSION_ID) {
-    const devHint =
-      opts.devUrl || (opts.devPort ? `http://127.0.0.1:${opts.devPort}` : "http://127.0.0.1:3000");
-    const fresh = await ensureFreshCanvasTokens(paths, convexUrl, {
-      appDir,
-      env: devEnv,
-      devUrl: devHint,
-    });
-    if (fresh.ok) {
-      sessionSnap = fresh.session;
-      sessionTokens = fresh.tokens ?? fresh.session?.tokens ?? null;
+    if (freshTokenRes?.ok) {
+      sessionSnap = freshTokenRes.session;
+      sessionTokens = freshTokenRes.tokens ?? freshTokenRes.session?.tokens ?? null;
     } else {
-      warnings.push(fresh.reason);
+      warnings.push(freshTokenRes?.reason || "Could not obtain fresh Canvas dev tokens.");
       return buildLiveSnapshot(paths, {
         sourceKey,
         mobileUnlocked,
@@ -3570,12 +3591,22 @@ export async function runCanvasSync(paths, opts = {}) {
               signal: opts.signal,
             }));
           } else {
-            dev = await resolveOrStartDevServer(plan.appDir, paths.worktreeRoot, opts);
-            if (needBrowser)
-              browser = await launchChromium(
-                [plan.appDir, paths.worktreeRoot, process.cwd()],
-                meta?.spki ?? null,
-              );
+            // Launch dev server & headless Chromium IN PARALLEL at t = 0 ms!
+            const [devRes, browserRes] = await Promise.allSettled([
+              resolveOrStartDevServer(plan.appDir, paths.worktreeRoot, opts),
+              needBrowser
+                ? launchChromium(
+                    [plan.appDir, paths.worktreeRoot, process.cwd()],
+                    meta?.spki ?? null,
+                    { signal: opts.signal ?? null },
+                  )
+                : Promise.resolve(null),
+            ]);
+            if (devRes.status === "fulfilled") dev = devRes.value;
+            if (browserRes.status === "fulfilled") browser = browserRes.value;
+            if (devRes.status === "rejected" || browserRes.status === "rejected") {
+              throw devRes.status === "rejected" ? devRes.reason : browserRes.reason;
+            }
           }
 
           const webGroups = new Map();
@@ -3656,33 +3687,33 @@ export async function runCanvasSync(paths, opts = {}) {
                   },
                 );
               } else if (localPeachReady && peachBin) {
-                const groups = new Map();
-                for (const j of nativeJobs) {
-                  const k = `${j.target}|${j.orientation}`;
-                  if (!groups.has(k)) groups.set(k, []);
-                  groups.get(k).push(j);
-                }
-                const runLocal = async () => {
-                  for (const group of groups.values()) {
-                    if (opts.signal?.aborted) break;
-                    await captureLocalPeachBatch(
-                      browser,
-                      peachBin,
-                      meta,
-                      dev,
-                      group,
-                      paths,
-                      warnings,
-                      opts.signal,
-                      { onFrameCaptured: onWebOrMobileFrame, sessionTokens, convexUrl },
-                    );
-                  }
-                };
-                if (typeof opts.withMobileLock === "function") {
-                  await opts.withMobileLock(runLocal);
-                } else {
-                  await runLocal();
-                }
+                await runLocalPeachGroups(nativeJobs, {
+                  withMobileLock: opts.withMobileLock,
+                  maxConcurrency: 4,
+                  signal: opts.signal,
+                  runSlotGroup: async (_slotId, slotJobs) => {
+                    const byTargetOrient = new Map();
+                    for (const j of slotJobs) {
+                      const k = `${j.target}|${j.orientation}`;
+                      if (!byTargetOrient.has(k)) byTargetOrient.set(k, []);
+                      byTargetOrient.get(k).push(j);
+                    }
+                    for (const group of byTargetOrient.values()) {
+                      if (opts.signal?.aborted) break;
+                      await captureLocalPeachBatch(
+                        browser,
+                        peachBin,
+                        meta,
+                        dev,
+                        group,
+                        paths,
+                        warnings,
+                        opts.signal,
+                        { onFrameCaptured: onWebOrMobileFrame, sessionTokens, convexUrl },
+                      );
+                    }
+                  },
+                });
               } else if (localSandbox) {
                 warnings.push(
                   peachBin
@@ -4538,8 +4569,17 @@ export async function runCanvasInteract(paths, opts = {}) {
         signal: opts.signal,
       }));
     } else {
-      dev = await resolveOrStartDevServer(appDir, paths.worktreeRoot, opts);
-      browser = await launchChromium([appDir, paths.worktreeRoot, process.cwd()]);
+      const [devRes, browserRes] = await Promise.allSettled([
+        resolveOrStartDevServer(appDir, paths.worktreeRoot, opts),
+        launchChromium([appDir, paths.worktreeRoot, process.cwd()], null, {
+          signal: opts.signal ?? null,
+        }),
+      ]);
+      if (devRes.status === "fulfilled") dev = devRes.value;
+      if (browserRes.status === "fulfilled") browser = browserRes.value;
+      if (devRes.status === "rejected" || browserRes.status === "rejected") {
+        throw devRes.status === "rejected" ? devRes.reason : browserRes.reason;
+      }
     }
 
     if (sessionId !== DEFAULT_SESSION_ID && !isLoopbackHttpUrl(dev.url)) {

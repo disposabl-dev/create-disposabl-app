@@ -51,7 +51,8 @@ Options:
   --live / --no-live       Enter or exit live interactive mode for \`view\`
   --x <0..1> --y <0..1>    Comment pin coordinates for \`comments add\`
   --state <label>          Interaction state label for \`comments add\` (e.g. "Dropdown open")
-  --connect                Connect cloud mobile sandbox if stopped during \`sync\`/\`interact\`
+  --connect                Connect cloud mobile sandbox if stopped during \`open\`/\`sync\`/\`interact\`
+  --auto-mobile            Opt in to auto-booting a stopped cloud mobile sandbox on \`open\` (off by default)
   --fresh                  Bypass frame cache and recapture frames
   --rebuild                Force a fresh native macOS .app build
   --no-open                Do not open browser tab automatically
@@ -141,6 +142,7 @@ export function parseCanvasArgs(argv = []) {
     openOnly: false,
     prompt: false,
     connect: false,
+    autoMobile: false,
     route: "/",
     routes: [],
     hasRoute: false,
@@ -183,6 +185,7 @@ export function parseCanvasArgs(argv = []) {
     else if (a === "--open") opts.openOnly = true;
     else if (a === "--prompt") opts.prompt = true;
     else if (a === "--connect") opts.connect = true;
+    else if (a === "--auto-mobile") opts.autoMobile = true;
     else if (a === "--live") opts.live = true;
     else if (a === "--no-live") opts.live = false;
     else if (a === "--app") opts.appId = args[++i];
@@ -439,7 +442,7 @@ export async function runCanvasCommand(
           orientation,
           sessionId,
           steps,
-          connectSandbox: opts.connect,
+          connectSandbox: Boolean(opts.connect || opts.autoMobile),
         },
         180_000,
       );
@@ -451,7 +454,7 @@ export async function runCanvasCommand(
         orientation,
         sessionId,
         steps,
-        connectSandbox: opts.connect,
+        connectSandbox: Boolean(opts.connect || opts.autoMobile),
         devPort: opts.devPort,
         devUrl: opts.devUrl,
       });
@@ -556,7 +559,7 @@ export async function runCanvasCommand(
     const inst = readInstance(paths);
     let snap;
     if (canReuseBoard(inst, opts) && (await probeRunning(inst))) {
-      if (opts.connect) {
+      if (opts.connect || opts.autoMobile) {
         await boardApiRequest(
           inst,
           "POST",
@@ -593,7 +596,7 @@ export async function runCanvasCommand(
         orientations,
         sessionId,
         attachSandbox: true,
-        connectSandbox: opts.connect,
+        connectSandbox: Boolean(opts.connect || opts.autoMobile),
       });
     }
     const includesPeach = !targets || targets.some((t) => TARGET_SPECS[t]?.engine === "peach");
@@ -615,10 +618,23 @@ export async function runCanvasCommand(
     return 0;
   }
 
+  const autoMobile = Boolean(
+    opts.connect || opts.autoMobile || process.env.DISPOSABL_CANVAS_AUTO_MOBILE === "1",
+  );
+
   // Default: `open` — reuse existing healthy board for this worktree or start a new one
   const existing = readInstance(paths);
   const existingRunning = Boolean(existing && (await probeRunning(existing)));
   if (existingRunning && canReuseOpenBoard(existing, opts)) {
+    if (autoMobile) {
+      await boardApiRequest(
+        existing,
+        "POST",
+        "/api/sandbox/connect",
+        { allowLogin: false },
+        240_000,
+      ).catch(() => {});
+    }
     await boardApiRequest(
       existing,
       "POST",
@@ -659,6 +675,7 @@ export async function runCanvasCommand(
     if (opts.devPort) childArgs.push("--dev-port", String(opts.devPort));
     if (opts.devUrl) childArgs.push("--dev-url", opts.devUrl);
     if (opts.port) childArgs.push("--port", String(opts.port));
+    if (autoMobile) childArgs.push("--auto-mobile");
 
     let child;
     try {
@@ -766,6 +783,7 @@ export async function runCanvasCommand(
     port: opts.port,
     devPort: opts.devPort,
     devUrl: opts.devUrl,
+    autoMobile,
   });
   let shutdownRequested = false;
   let resolveShutdown = null;
