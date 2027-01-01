@@ -17,8 +17,6 @@ const standaloneWeb = [
   ...webRoutes(blogPaths, './web/blog.web.tsx'),
 ]
 
-const wrapStandaloneWeb = features.notificationsEnabled || features.analyticsEnabled
-
 export default [
   {
     kind: 'layout',
@@ -28,12 +26,8 @@ export default [
       {
         kind: 'layout',
         file: './routes/_layout.web.tsx',
-        children: [
-          ...webRoutes(accountPaths, './web/account.web.tsx'),
-          ...(wrapStandaloneWeb ? standaloneWeb : []),
-        ],
+        children: [...webRoutes(accountPaths, './web/account.web.tsx'), ...standaloneWeb],
       },
-      ...(wrapStandaloneWeb ? [] : standaloneWeb),
     ],
   },
 ] satisfies RouteConfig
