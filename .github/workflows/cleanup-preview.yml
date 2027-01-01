@@ -16,7 +16,7 @@ on:
         type: string
         required: false
       max_age_days:
-        description: 'Delete preview deployments older than this many days on scheduled or prune runs (set 0 to disable age expiry)'
+        description: 'Delete preview deployments older than this many days on scheduled or sweep runs (set 0 to disable age expiry; ignored when preview_name is set and prune_closed_prs is false)'
         type: string
         default: '7'
         required: false
@@ -64,5 +64,5 @@ jobs:
           SCHEDULED_CLEANUP: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
           PRUNE_CLOSED_PRS: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prune_closed_prs == true)) && 'true' || 'false' }}
           PREVIEW_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.preview_name || '' }}
-          MAX_PREVIEW_AGE_DAYS: ${{ github.event_name == 'schedule' && '7' || (github.event_name == 'workflow_dispatch' && inputs.prune_closed_prs == true && inputs.max_age_days || '') }}
+          MAX_PREVIEW_AGE_DAYS: ${{ github.event_name == 'schedule' && '7' || (github.event_name == 'workflow_dispatch' && (inputs.prune_closed_prs == true || inputs.preview_name == '') && inputs.max_age_days || '') }}
         run: node .github/scripts/cleanup-convex-preview.mjs
