@@ -144,6 +144,23 @@ type ApiState = {
 };
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const isLoopbackUrl = (raw?: string | null): boolean => {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    return (
+      (u.protocol === "http:" || u.protocol === "https:") &&
+      LOOPBACK_HOSTS.has(u.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+};
+const appendCanvasLiveHash = (baseUrl: string, route: string): string => {
+  const full = `${baseUrl.replace(/\/+$/, "")}${route}`;
+  if (!isLoopbackUrl(full)) return full;
+  return full.includes("#") ? `${full}&__canvas_live` : `${full}#__canvas_live`;
+};
 const tryReloadOnStaleToken = (): boolean => {
   if (typeof window === "undefined" || !LOOPBACK_HOSTS.has(window.location.hostname)) return false;
   try {
@@ -444,6 +461,8 @@ function CanvasApp() {
     overrideRuntimeError?: string | null;
   } | null>(null);
   const liveSessionSeqRef = useRef(0);
+  const liveIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const liveBridgeRef = useRef<{ sessionId: number; origin: string } | null>(null);
   const cardClickRef = useRef<{ screenKey: string; x: number; y: number; pointerId: number } | null>(
     null,
   );
@@ -588,7 +607,7 @@ function CanvasApp() {
           : [];
     return targets.map((t) => {
       const orient = getOrientation(t.id, t.orientations);
-      const sid = t.engine !== "web" ? "signed-out" : sessionId;
+      const sid = sessionId;
       const vk = variantKey(t.id, theme, orient, sid);
       return {
         targetInfo: t,
@@ -680,6 +699,7 @@ function CanvasApp() {
 
   const exitLiveCard = useCallback(() => {
     liveSessionSeqRef.current += 1;
+    liveBridgeRef.current = null;
     mobilePointerRef.current = null;
     setMobileBusy(false);
     setLiveCard((prev) => {
@@ -690,6 +710,39 @@ function CanvasApp() {
       return null;
     });
   }, []);
+
+  const pushIframeSession = useCallback(
+    async (iframeWin: Window, targetOrigin: string, nextSessionId: string) => {
+      if (!isLoopbackUrl(targetOrigin)) return false;
+      if (nextSessionId === "signed-in") {
+        const res = await api<{
+          ok?: boolean;
+          hasSession?: boolean;
+          tokens?: { accessToken: string; refreshToken: string } | null;
+        }>("/api/session/tokens?auto=1");
+        if (!res.hasSession || !res.tokens) return false;
+        iframeWin.postMessage(
+          {
+            type: "disposabl-canvas:set-session",
+            sessionId: "signed-in",
+            tokens: res.tokens,
+          },
+          targetOrigin,
+        );
+        return true;
+      }
+      iframeWin.postMessage(
+        {
+          type: "disposabl-canvas:set-session",
+          sessionId: "signed-out",
+          tokens: null,
+        },
+        targetOrigin,
+      );
+      return true;
+    },
+    [],
+  );
 
   const focusScreen = useCallback(
     (routeOrId: string, screensOverride?: ScreenInfo[], targetOverride?: string) => {
@@ -728,6 +781,7 @@ function CanvasApp() {
   const fallbackNavigateMobile = useCallback(
     async (opts: {
       sessionId: number;
+      authSessionId?: string;
       route: string;
       target: string;
       theme: Theme;
@@ -752,7 +806,7 @@ function CanvasApp() {
             target: opts.target,
             theme: opts.theme,
             orientation: opts.orientation,
-            sessionId: "signed-out",
+            sessionId: opts.authSessionId || "signed-out",
             preserveSession: true,
             steps: [],
           }),
@@ -800,11 +854,12 @@ function CanvasApp() {
         return false;
       }
       const isPeach = tgtInfo?.engine === "peach";
-      const effectiveAuthSession = isPeach ? "signed-out" : (overrides?.sessionId ?? sessionId);
+      const effectiveAuthSession = overrides?.sessionId ?? sessionId;
       const fallback = defaultCardDimensions(tgt, orient);
       // Reserve sequence upfront before any async /api/dev-server/ensure await so a slow
       // earlier request can never supersede a newer Live selection or Exit Live action.
       const nextSessionId = ++liveSessionSeqRef.current;
+      liveBridgeRef.current = null;
 
       // Optimistically enter live mode immediately for unlocked mobile simulators backed by
       // cloud sandbox or local :7670 stream service (skip when using direct local Peach bridge
@@ -819,6 +874,7 @@ function CanvasApp() {
           orientation: orient,
           route: screen.route,
           theme: th,
+          sessionId: effectiveAuthSession,
           s: String(nextSessionId),
         });
         setHoverNode(null);
@@ -827,7 +883,7 @@ function CanvasApp() {
         mobilePointerRef.current = null;
         setLiveCard({
           sessionId: nextSessionId,
-          authSessionId: "signed-out",
+          authSessionId: effectiveAuthSession,
           screenKey,
           screenId: screen.id,
           route: screen.route,
@@ -871,7 +927,11 @@ function CanvasApp() {
           "/api/dev-server/ensure",
           {
             method: "POST",
-            body: JSON.stringify({ target: tgt, orientation: orient }),
+            body: JSON.stringify({
+              target: tgt,
+              orientation: orient,
+              sessionId: effectiveAuthSession,
+            }),
           },
         )
           .then((res) => {
@@ -899,53 +959,47 @@ function CanvasApp() {
         return true;
       }
 
-      // Optimistically open signed-out web live iframe immediately if devUrl is already known;
-      // signed-in web live iframes always go through /api/dev-server/ensure for auth bootstrap.
-      if (!isPeach && effectiveAuthSession !== "signed-in" && data?.devUrl) {
-        const optimisticUrl = `${data.devUrl.replace(/\/+$/, "")}${screen.route}`;
-        setHoverNode(null);
-        setLiveCard({
-          sessionId: nextSessionId,
-          authSessionId: "signed-out",
-          screenKey,
-          screenId: screen.id,
-          route: screen.route,
-          target: tgt,
-          theme: th,
-          orientation: orient,
-          kind: "iframe",
-          url: optimisticUrl,
-          width: frame?.viewportWidth || fallback.w,
-          height: frame?.viewportHeight || fallback.h,
-        });
-        void api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
-          "/api/dev-server/ensure",
-          {
+      // Open loopback web live iframe directly with `#__canvas_live` so `WebCanvasAuthBridge`
+      // uses isolated `InMemoryStorage` and syncs Signed-in/Signed-out live over `postMessage`
+      // without touching `localhost:3000` localStorage. Fall back to `/api/dev-server/ensure`
+      // bootstrap proxy when cookie-only manual sessions (no Convex tokens) are active.
+      if (!isPeach && data?.devUrl && isLoopbackUrl(data.devUrl)) {
+        let canUseLiveBridge = effectiveAuthSession !== "signed-in";
+        if (effectiveAuthSession === "signed-in") {
+          try {
+            const tokRes = await api<{
+              hasSession?: boolean;
+              tokens?: { accessToken: string; refreshToken: string } | null;
+            }>("/api/session/tokens?auto=1");
+            if (liveSessionSeqRef.current !== nextSessionId) return false;
+            canUseLiveBridge = Boolean(tokRes.hasSession && tokRes.tokens);
+          } catch {
+            canUseLiveBridge = false;
+          }
+        }
+        if (canUseLiveBridge) {
+          const optimisticUrl = appendCanvasLiveHash(data.devUrl, screen.route);
+          setHoverNode(null);
+          setLiveCard({
+            sessionId: nextSessionId,
+            authSessionId: effectiveAuthSession,
+            screenKey,
+            screenId: screen.id,
+            route: screen.route,
+            target: tgt,
+            theme: th,
+            orientation: orient,
+            kind: "iframe",
+            url: optimisticUrl,
+            width: frame?.viewportWidth || fallback.w,
+            height: frame?.viewportHeight || fallback.h,
+          });
+          void api("/api/live", {
             method: "POST",
-            body: JSON.stringify({
-              target: tgt,
-              orientation: orient,
-              sessionId: "signed-out",
-              route: screen.route,
-            }),
-          },
-        )
-          .then((res) => {
-            if (liveSessionSeqRef.current !== nextSessionId) return;
-            if (res.interactive && res.liveUrl) {
-              const nextUrl =
-                res.liveKind === "web"
-                  ? `${res.liveUrl.replace(/\/+$/, "")}${screen.route}`
-                  : res.liveUrl;
-              setLiveCard((prev) =>
-                prev && prev.sessionId === nextSessionId && prev.url !== nextUrl
-                  ? { ...prev, url: nextUrl }
-                  : prev,
-              );
-            }
-          })
-          .catch(() => {});
-        return true;
+            body: JSON.stringify({ active: true, target: tgt, orientation: orient }),
+          }).catch(() => {});
+          return true;
+        }
       }
 
       try {
@@ -968,6 +1022,7 @@ function CanvasApp() {
             orientation: orient,
             route: screen.route,
             theme: th,
+            sessionId: effectiveAuthSession,
             s: String(nextSessionId),
           });
           void api("/api/live", {
@@ -980,7 +1035,7 @@ function CanvasApp() {
           mobilePointerRef.current = null;
           setLiveCard({
             sessionId: nextSessionId,
-            authSessionId: "signed-out",
+            authSessionId: effectiveAuthSession,
             screenKey,
             screenId: screen.id,
             route: screen.route,
@@ -1022,9 +1077,7 @@ function CanvasApp() {
           return false;
         }
         const liveUrl =
-          res.liveKind === "web"
-            ? `${res.liveUrl.replace(/\/+$/, "")}${screen.route}`
-            : res.liveUrl;
+          res.liveKind === "web" ? appendCanvasLiveHash(res.liveUrl, screen.route) : res.liveUrl;
         setHoverNode(null);
         setLiveCard({
           sessionId: nextSessionId,
@@ -1149,7 +1202,7 @@ function CanvasApp() {
         (s) => s.route === pending.route || s.id === pending.route,
       );
       if (match) {
-        const effectiveSess = focusSpec?.engine !== "web" ? "signed-out" : pending.sessionId;
+        const effectiveSess = pending.sessionId;
         const key = variantKey(focusTarget, pending.theme, liveOrient, effectiveSess);
         void openLiveForScreen(match, match.variants[key] ?? null, {
           target: focusTarget,
@@ -1311,7 +1364,7 @@ function CanvasApp() {
             target: reqTarget,
             theme: reqTheme,
             orientation: reqOrientation,
-            sessionId: "signed-out",
+            sessionId: liveCard.authSessionId || sessionId || "signed-out",
             preserveSession: true,
             steps,
           }),
@@ -1348,25 +1401,72 @@ function CanvasApp() {
     [mobileBusy, liveCard, preloadFrameFile, showToast],
   );
 
-  // Exit live card whenever target filter, theme, orientation, or web auth session changes (or signed-in session is cleared)
+  // Live web iframe postMessage auth bridge listener
+  useEffect(() => {
+    if (!liveCard || liveCard.kind !== "iframe") return;
+    const activeLiveId = liveCard.sessionId;
+    const activeAuthSession = liveCard.authSessionId || sessionId;
+    const onMessage = (event: MessageEvent) => {
+      const iframeWin = liveIframeRef.current?.contentWindow;
+      if (!iframeWin || event.source !== iframeWin) return;
+      if (!isLoopbackUrl(event.origin)) return;
+      if (event.data && typeof event.data === "object" && event.data.type === "disposabl-canvas:ready") {
+        liveBridgeRef.current = { sessionId: activeLiveId, origin: event.origin };
+        void pushIframeSession(iframeWin, event.origin, activeAuthSession).catch(() => {});
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [liveCard?.sessionId, liveCard?.kind, liveCard?.authSessionId, sessionId, pushIframeSession]);
+
+  // Sync live web iframe session in-place via postMessage when supported, or exit live card on view changes
   useEffect(() => {
     if (!liveCard) return;
     const curOrient = getOrientation(liveCard.target);
-    const liveTargetInfo = data?.snapshot.targets.find((t) => t.id === liveCard.target);
-    const expectedAuthSession = liveTargetInfo?.engine !== "web" ? "signed-out" : sessionId;
+    const expectedAuthSession = sessionId;
     const signedInCleared =
       liveCard.authSessionId === "signed-in" &&
       data?.snapshot.sessions.find((s) => s.id === "signed-in")?.hasSession === false;
-    if (
+    const structuralChange =
       (target !== "all" && liveCard.target !== target) ||
       liveCard.theme !== theme ||
       liveCard.orientation !== curOrient ||
-      signedInCleared ||
-      (liveCard.authSessionId && liveCard.authSessionId !== expectedAuthSession)
-    ) {
+      signedInCleared;
+    if (structuralChange) {
+      exitLiveCard();
+      return;
+    }
+    if (liveCard.authSessionId && liveCard.authSessionId !== expectedAuthSession) {
+      const bridge = liveBridgeRef.current;
+      const iframeWin = liveIframeRef.current?.contentWindow;
+      if (
+        liveCard.kind === "iframe" &&
+        bridge &&
+        bridge.sessionId === liveCard.sessionId &&
+        iframeWin
+      ) {
+        const liveSid = liveCard.sessionId;
+        void pushIframeSession(iframeWin, bridge.origin, expectedAuthSession)
+          .then((ok) => {
+            if (liveSessionSeqRef.current !== liveSid) return;
+            if (ok) {
+              setLiveCard((prev) =>
+                prev && prev.sessionId === liveSid
+                  ? { ...prev, authSessionId: expectedAuthSession }
+                  : prev,
+              );
+            } else {
+              exitLiveCard();
+            }
+          })
+          .catch(() => {
+            if (liveSessionSeqRef.current === liveSid) exitLiveCard();
+          });
+        return;
+      }
       exitLiveCard();
     }
-  }, [liveCard, data, target, theme, sessionId, getOrientation, exitLiveCard]);
+  }, [liveCard, data, target, theme, sessionId, getOrientation, exitLiveCard, pushIframeSession]);
 
   // Process deferred focus requests after platform/theme/orientation switches mount the target card
   useEffect(() => {
@@ -1382,7 +1482,7 @@ function CanvasApp() {
     return () => cancelAnimationFrame(raf);
   }, [data, target, theme, orientationsByTarget, sessionId, getOrientation, focusScreen]);
 
-  const effectiveSessionId = activeTargetInfo?.engine !== "web" ? "signed-out" : sessionId;
+  const effectiveSessionId = sessionId;
 
   useEffect(() => {
     const onUnload = () => {
@@ -1429,9 +1529,7 @@ function CanvasApp() {
           });
         } else {
           const or = opts.orientOverride ?? getOrientation(tgt);
-          const tgtInfo = data?.snapshot.targets.find((t) => t.id === tgt);
-          const sid =
-            tgtInfo?.engine !== "web" ? "signed-out" : (opts.sessionOverride ?? sessionId);
+          const sid = opts.sessionOverride ?? sessionId;
           await api("/api/sync", {
             method: "POST",
             body: JSON.stringify({
@@ -1874,12 +1972,10 @@ function CanvasApp() {
       if (validOrientation) {
         setTargetOrientation(nextTarget, validOrientation);
       }
-      if (!tgtInfo || tgtInfo.engine === "web") {
-        const wantSess = c.sessionId === "signed-in" ? "signed-in" : "signed-out";
-        setSessionId(wantSess);
-        if (wantSess === "signed-in" && !signedInSessionInfo?.hasSession && !signingIn) {
-          void handleAutoSignIn();
-        }
+      const wantSess = c.sessionId === "signed-in" ? "signed-in" : "signed-out";
+      setSessionId(wantSess);
+      if (wantSess === "signed-in" && !signedInSessionInfo?.hasSession && !signingIn) {
+        void handleAutoSignIn();
       }
       pendingFocusRef.current = {
         route: c.route,
@@ -1912,10 +2008,7 @@ function CanvasApp() {
     const resolvedTarget =
       target === "all" ? orderedAllTargets[0]?.id || "web-desktop" : target;
     const resolvedOrient = getOrientation(resolvedTarget);
-    const resolvedSession =
-      data?.snapshot.targets.find((t) => t.id === resolvedTarget)?.engine !== "web"
-        ? "signed-out"
-        : sessionId;
+    const resolvedSession = sessionId;
     (window as unknown as Record<string, unknown>).__disposablCanvas = {
       getState: () => loadState(),
       getComments: (openOnly = false) => api(`/api/comments${openOnly ? "?open=1" : ""}`),
@@ -2145,7 +2238,6 @@ function CanvasApp() {
     () => data?.snapshot.sessions.find((s) => s.id === "signed-in") ?? null,
     [data],
   );
-  const hasAnyWebSection = boardSections.some((sec) => sec.targetInfo.engine === "web");
 
   const findHitNode = (
     screen: ScreenInfo,
@@ -2385,47 +2477,43 @@ function CanvasApp() {
               })}
             </div>
 
-            {(hasAnyWebSection || scrollableScreenKeys.length > 0) && (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
-                {hasAnyWebSection && (
-                  <Button
-                    size="sm"
-                    disabled={signingIn}
-                    variant={sessionId === "signed-in" ? "secondary" : "ghost"}
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      if (sessionId === "signed-in") {
-                        setSessionId("signed-out");
-                        return;
-                      }
-                      if (signedInSessionInfo?.hasSession) {
-                        setSessionId("signed-in");
-                        return;
-                      }
-                      void handleAutoSignIn();
-                    }}
-                    className="h-8 gap-1.5 px-2.5 text-xs"
-                  >
-                    {signingIn ? <Spinner size="sm" /> : null}
-                    {sessionId === "signed-in" ? "Signed in" : "Signed out"}
-                  </Button>
-                )}
-                {scrollableScreenKeys.length > 0 && (
-                  <Button
-                    size="sm"
-                    variant={anyExpanded ? "secondary" : "ghost"}
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      toggleExpandAll();
-                    }}
-                    className="h-8 gap-1.5 px-2.5 text-xs"
-                  >
-                    <ExpandCollapseIcon expanded={anyExpanded} size={13} />
-                    <span>{anyExpanded ? "Collapse pages" : "Expand pages"}</span>
-                  </Button>
-                )}
-              </div>
-            )}
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
+              <Button
+                size="sm"
+                disabled={signingIn}
+                variant={sessionId === "signed-in" ? "secondary" : "ghost"}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  if (sessionId === "signed-in") {
+                    setSessionId("signed-out");
+                    return;
+                  }
+                  if (signedInSessionInfo?.hasSession) {
+                    setSessionId("signed-in");
+                    return;
+                  }
+                  void handleAutoSignIn();
+                }}
+                className="h-8 gap-1.5 px-2.5 text-xs"
+              >
+                {signingIn ? <Spinner size="sm" /> : null}
+                {sessionId === "signed-in" ? "Signed in" : "Signed out"}
+              </Button>
+              {scrollableScreenKeys.length > 0 && (
+                <Button
+                  size="sm"
+                  variant={anyExpanded ? "secondary" : "ghost"}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    toggleExpandAll();
+                  }}
+                  className="h-8 gap-1.5 px-2.5 text-xs"
+                >
+                  <ExpandCollapseIcon expanded={anyExpanded} size={13} />
+                  <span>{anyExpanded ? "Collapse pages" : "Expand pages"}</span>
+                </Button>
+              )}
+            </div>
           </div>
         </>
       )}
@@ -2607,38 +2695,34 @@ function CanvasApp() {
             <span>{theme === "dark" ? "Dark" : "Light"}</span>
           </Button>
 
-          {hasAnyWebSection && (
-            <>
-              <div className="h-4 w-px bg-border" />
-              <Button
-                size="sm"
-                disabled={signingIn}
-                variant={sessionId === "signed-in" ? "secondary" : "ghost"}
-                data-tip={
-                  sessionId === "signed-in"
-                    ? signedInSessionInfo?.email
-                      ? `Viewing Signed in (${signedInSessionInfo.email}) — click for Signed out`
-                      : "Viewing Signed in — click for Signed out"
-                    : "Switch to Signed in (auto-creates dev Canvas user)"
-                }
-                onClick={() => {
-                  if (sessionId === "signed-in") {
-                    setSessionId("signed-out");
-                    return;
-                  }
-                  if (signedInSessionInfo?.hasSession) {
-                    setSessionId("signed-in");
-                    return;
-                  }
-                  void handleAutoSignIn();
-                }}
-                className="h-8 gap-1.5 px-2.5 text-xs"
-              >
-                {signingIn ? <Spinner size="sm" /> : null}
-                {sessionId === "signed-in" ? "Signed in" : "Signed out"}
-              </Button>
-            </>
-          )}
+          <div className="h-4 w-px bg-border" />
+          <Button
+            size="sm"
+            disabled={signingIn}
+            variant={sessionId === "signed-in" ? "secondary" : "ghost"}
+            data-tip={
+              sessionId === "signed-in"
+                ? signedInSessionInfo?.email
+                  ? `Viewing Signed in (${signedInSessionInfo.email}) — click for Signed out`
+                  : "Viewing Signed in — click for Signed out"
+                : "Switch to Signed in (auto-creates dev Canvas user)"
+            }
+            onClick={() => {
+              if (sessionId === "signed-in") {
+                setSessionId("signed-out");
+                return;
+              }
+              if (signedInSessionInfo?.hasSession) {
+                setSessionId("signed-in");
+                return;
+              }
+              void handleAutoSignIn();
+            }}
+            className="h-8 gap-1.5 px-2.5 text-xs"
+          >
+            {signingIn ? <Spinner size="sm" /> : null}
+            {sessionId === "signed-in" ? "Signed in" : "Signed out"}
+          </Button>
 
           {scrollableScreenKeys.length > 0 && (
             <>
@@ -3376,6 +3460,7 @@ function CanvasApp() {
                                           const sid = liveCard.sessionId;
                                           const fallbackOpts = {
                                             sessionId: sid,
+                                            authSessionId: liveCard.authSessionId,
                                             route: liveCard.route,
                                             target: liveCard.target,
                                             theme: liveCard.theme,
@@ -3411,6 +3496,7 @@ function CanvasApp() {
                                   </div>
                                 ) : liveCard.url ? (
                                   <iframe
+                                    ref={liveIframeRef}
                                     src={liveCard.url}
                                     style={{ width: liveCard.width, height: liveCard.height }}
                                     className={cn(

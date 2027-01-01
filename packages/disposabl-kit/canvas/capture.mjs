@@ -8,12 +8,14 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { createMacosDriver } from "./macos-driver.mjs";
 import {
   buildSyncPlan,
   findAppDir,
@@ -31,16 +33,20 @@ import {
 } from "./sandbox.mjs";
 import {
   clearSignedInSession,
+  decodeJwtExpMs,
   DEFAULT_SESSION_ID,
   ensureCanvasDirs,
+  extractConvexTokensFromSession,
   hasAuthState,
   lookupCacheEntry,
   makeVariantKey,
   pickAvailablePort,
   readSessionSnapshot,
+  resolveSharedSessionPath,
   saveSignedInSession,
   sha256String,
   SIGNED_IN_SESSION_ID,
+  withAsyncFileLock,
   writeCacheEntry,
   writeObjectBlob,
 } from "./store.mjs";
@@ -763,85 +769,216 @@ function resolveBuiltMacosAppPath(macosBuildDir) {
   return null;
 }
 
-export async function buildMacosApp(appDir, worktreeRoot, paths, opts = {}) {
-  const macosBuildDir = join(paths.appRoot, "macos-build");
-  const metaPath = join(macosBuildDir, ".canvas-build-meta.json");
-  const buildFingerprint = sha256String(
-    [opts.appFingerprint || "", opts.convexUrl || ""].join("|"),
-  ).slice(0, 24);
+const KEEP_MACOS_BUILDS = 2;
 
-  if (!opts.forceRebuild && existsSync(metaPath)) {
+export function isSafeForCanvasDevBuild(devEnv) {
+  if (!devEnv || typeof devEnv !== "object") return true;
+  for (const blockedVar of [
+    "CONVEX_DEPLOYMENT_TOKEN",
+    "CONVEX_DEPLOY_CONFIG",
+    "CONVEX_SELF_HOSTED_URL",
+    "CONVEX_SELF_HOSTED_ADMIN_KEY",
+  ]) {
+    if (String(devEnv[blockedVar] || "").trim()) return false;
+  }
+  const deployKey = String(devEnv.CONVEX_DEPLOY_KEY || "").trim();
+  if (deployKey) {
+    const keyTarget = deployKey.split("|")[0].trim();
+    if (!isDevConvexDeployment(keyTarget)) return false;
+  }
+  const deployment = String(devEnv.CONVEX_DEPLOYMENT || "").trim();
+  if (deployment) {
+    return isDevConvexDeployment(deployment);
+  }
+  const convexUrl = normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "");
+  if (convexUrl) {
+    return isLoopbackHttpUrl(convexUrl);
+  }
+  return true;
+}
+
+function evictOldMacosBuilds(buildsRoot, keepHash, keepCount = KEEP_MACOS_BUILDS) {
+  if (!existsSync(buildsRoot)) return;
+  try {
+    const entries = [];
+    for (const ent of readdirSync(buildsRoot, { withFileTypes: true })) {
+      if (!ent.isDirectory() || ent.name.startsWith(".")) continue;
+      const full = join(buildsRoot, ent.name);
+      let usedAt = 0;
+      const metaFile = join(full, ".canvas-build-meta.json");
+      if (existsSync(metaFile)) {
+        try {
+          const meta = JSON.parse(readFileSync(metaFile, "utf8"));
+          const parsedTs = Date.parse(meta?.lastUsedAt || meta?.builtAt || "");
+          if (Number.isFinite(parsedTs)) usedAt = parsedTs;
+        } catch {
+          /* fall back to mtime */
+        }
+      }
+      if (!usedAt) {
+        try {
+          usedAt = statSync(full).mtimeMs;
+        } catch {
+          usedAt = 0;
+        }
+      }
+      entries.push({ name: ent.name, full, usedAt });
+    }
+    entries.sort((a, b) => b.usedAt - a.usedAt);
+    const keepSet = new Set([keepHash]);
+    for (const item of entries) {
+      if (keepSet.size >= Math.max(1, keepCount)) break;
+      keepSet.add(item.name);
+    }
+    for (const item of entries) {
+      if (!keepSet.has(item.name)) {
+        rmSync(item.full, { recursive: true, force: true });
+      }
+    }
+  } catch {
+    /* ignore cache eviction errors */
+  }
+}
+
+export async function buildMacosApp(appDir, worktreeRoot, paths, opts = {}) {
+  const devEnv = opts.env ? loadWorktreeDevEnv(worktreeRoot, appDir, opts.env) : loadWorktreeDevEnv(worktreeRoot, appDir);
+  const canvasDev = isSafeForCanvasDevBuild(devEnv);
+  const macosBuildHash = sha256String(
+    [
+      opts.macosFingerprint || opts.appFingerprint || "",
+      opts.convexUrl || "",
+      canvasDev ? "canvas-dev-1" : "canvas-dev-0",
+    ].join("|"),
+  ).slice(0, 24);
+  const macosBuildsRoot = paths.macosBuildsDir || join(paths.appRoot, "macos-builds");
+  const macosBuildDir = join(macosBuildsRoot, macosBuildHash);
+  const metaPath = join(macosBuildDir, ".canvas-build-meta.json");
+
+  const readCachedMeta = () => {
+    if (!existsSync(metaPath)) return null;
     try {
       const meta = JSON.parse(readFileSync(metaPath, "utf8"));
       if (
-        meta?.buildFingerprint === buildFingerprint &&
+        meta?.buildFingerprint === macosBuildHash &&
         typeof meta?.appPath === "string" &&
         existsSync(meta.appPath)
       ) {
-        return { appPath: meta.appPath, cached: true };
+        return meta;
       }
     } catch {
-      /* rebuild below */
+      /* ignore corrupt meta */
+    }
+    return null;
+  };
+
+  if (!opts.forceRebuild) {
+    const cachedMeta = readCachedMeta();
+    if (cachedMeta) {
+      try {
+        const tmpTouch = `${metaPath}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
+        writeFileSync(
+          tmpTouch,
+          JSON.stringify({ ...cachedMeta, lastUsedAt: new Date().toISOString() }, null, 2) + "\n",
+        );
+        renameSync(tmpTouch, metaPath);
+      } catch {
+        /* non-fatal touch error */
+      }
+      return { appPath: cachedMeta.appPath, cached: true, buildHash: macosBuildHash, canvasDev };
     }
   }
 
-  const oneBin = opts.oneBin || resolveExecutable("one", [appDir, worktreeRoot]);
-  if (!oneBin && typeof opts.runCommand !== "function") {
-    throw new Error("Could not find `one` CLI to build the macOS app.");
-  }
-  mkdirSync(macosBuildDir, { recursive: true });
-  rmSync(metaPath, { force: true });
-  const env = {
-    ...loadWorktreeDevEnv(worktreeRoot, appDir),
-    DISPOSABL_MACOS_BUILD: "1",
-    ONE_PLATFORM: "macos",
-    CI: "1",
-  };
-  const args = ["build", "--root", appDir, "--target", "macos", "--outdir", macosBuildDir];
-  const res =
-    typeof opts.runCommand === "function"
-      ? await opts.runCommand({
-          kind: "build",
-          bin: oneBin || "one",
-          args,
-          cwd: appDir,
-          env,
-          signal: opts.signal ?? null,
-        })
-      : await spawnCommandWithCapture(oneBin, args, {
-          cwd: appDir,
-          env,
-          timeoutMs: 180_000,
-          signal: opts.signal ?? null,
-        });
-  if (res?.aborted || opts.signal?.aborted) {
-    throw new Error("macOS build aborted.");
-  }
-  if (res?.timedOut) {
-    throw new Error("Timed out building macOS app (180s).");
-  }
-  if (res?.code !== 0) {
-    const detail = `${res?.stderr || ""}\n${res?.stdout || ""}`
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .slice(-4)
-      .join(" | ")
-      .slice(0, 320);
-    throw new Error(`Failed building macOS app${detail ? `: ${detail}` : "."}`);
-  }
-  const appPath = res?.appPath || resolveBuiltMacosAppPath(macosBuildDir);
-  if (!appPath || !existsSync(appPath)) {
-    throw new Error(`macOS build completed but no .app bundle was found in ${macosBuildDir}.`);
-  }
-  const tmpMeta = `${metaPath}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
-  writeFileSync(
-    tmpMeta,
-    JSON.stringify({ buildFingerprint, appPath, builtAt: new Date().toISOString() }, null, 2) +
-      "\n",
+  mkdirSync(macosBuildsRoot, { recursive: true });
+  return withAsyncFileLock(
+    join(macosBuildsRoot, `.build-${macosBuildHash}.lock`),
+    async () => {
+      if (!opts.forceRebuild) {
+        const postLockMeta = readCachedMeta();
+        if (postLockMeta) {
+          return {
+            appPath: postLockMeta.appPath,
+            cached: true,
+            buildHash: macosBuildHash,
+            canvasDev,
+          };
+        }
+      }
+
+      const oneBin = opts.oneBin || resolveExecutable("one", [appDir, worktreeRoot]);
+      if (!oneBin && typeof opts.runCommand !== "function") {
+        throw new Error("Could not find `one` CLI to build the macOS app.");
+      }
+      mkdirSync(macosBuildDir, { recursive: true });
+      rmSync(metaPath, { force: true });
+      const env = {
+        ...devEnv,
+        DISPOSABL_MACOS_BUILD: "1",
+        ONE_PLATFORM: "macos",
+        ...(canvasDev ? { ONE_PUBLIC_DISPOSABL_CANVAS_DEV: "1" } : {}),
+        CI: "1",
+      };
+      const args = ["build", "--root", appDir, "--target", "macos", "--outdir", macosBuildDir];
+      const res =
+        typeof opts.runCommand === "function"
+          ? await opts.runCommand({
+              kind: "build",
+              bin: oneBin || "one",
+              args,
+              cwd: appDir,
+              env,
+              buildDir: macosBuildDir,
+              buildHash: macosBuildHash,
+              canvasDev,
+              signal: opts.signal ?? null,
+            })
+          : await spawnCommandWithCapture(oneBin, args, {
+              cwd: appDir,
+              env,
+              timeoutMs: 180_000,
+              signal: opts.signal ?? null,
+            });
+      if (res?.aborted || opts.signal?.aborted) {
+        throw new Error("macOS build aborted.");
+      }
+      if (res?.timedOut) {
+        throw new Error("Timed out building macOS app (180s).");
+      }
+      if (res?.code !== 0) {
+        const detail = `${res?.stderr || ""}\n${res?.stdout || ""}`
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-4)
+          .join(" | ")
+          .slice(0, 320);
+        throw new Error(`Failed building macOS app${detail ? `: ${detail}` : "."}`);
+      }
+      const appPath = res?.appPath || resolveBuiltMacosAppPath(macosBuildDir);
+      if (!appPath || !existsSync(appPath)) {
+        throw new Error(`macOS build completed but no .app bundle was found in ${macosBuildDir}.`);
+      }
+      const nowIso = new Date().toISOString();
+      const tmpMeta = `${metaPath}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
+      writeFileSync(
+        tmpMeta,
+        JSON.stringify(
+          {
+            buildFingerprint: macosBuildHash,
+            appPath,
+            canvasDev,
+            builtAt: nowIso,
+            lastUsedAt: nowIso,
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+      renameSync(tmpMeta, metaPath);
+      evictOldMacosBuilds(macosBuildsRoot, macosBuildHash, opts.keepBuilds ?? KEEP_MACOS_BUILDS);
+      return { appPath, cached: false, buildHash: macosBuildHash, canvasDev };
+    },
+    { timeoutMs: 210_000, staleMs: 240_000 },
   );
-  renameSync(tmpMeta, metaPath);
-  return { appPath, cached: false };
 }
 
 export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) {
@@ -855,14 +992,35 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
     return [];
   }
 
+  const needsSignedIn = jobs.some((j) => j.sessionId === SIGNED_IN_SESSION_ID);
+  let resolvedTokens = opts.sessionTokens ?? null;
+  if (needsSignedIn && !resolvedTokens) {
+    const tokenRes = await ensureFreshCanvasTokens(paths, opts.convexUrl ?? null, {
+      appDir: plan.appDir,
+      env: opts.env,
+    });
+    if (tokenRes.ok && tokenRes.tokens) {
+      resolvedTokens = tokenRes.tokens;
+    } else {
+      warnings.push(
+        tokenRes.reason ||
+          "Skipped signed-in macOS capture: could not obtain fresh Canvas dev tokens.",
+      );
+    }
+  }
+
   const runnable = [];
   for (const job of jobs) {
-    if (job.sessionId !== DEFAULT_SESSION_ID) {
-      warnings.push(`Skipped ${job.variantKey}: macOS captures Signed-out view only.`);
-      continue;
-    }
     const cleanRoute = job.route ? normalizeRoutePath(job.route) : "/";
-    if (cleanRoute !== "/" && !plan.scheme) {
+    if (job.sessionId === SIGNED_IN_SESSION_ID) {
+      if (!resolvedTokens) continue;
+      if (!plan.scheme) {
+        warnings.push(
+          `Skipped macOS signed-in capture for ${cleanRoute}: set "scheme" in disposabl.json to enable Canvas control handoff.`,
+        );
+        continue;
+      }
+    } else if (cleanRoute !== "/" && !plan.scheme) {
       warnings.push(
         `Skipped macOS route ${cleanRoute}: set "scheme" in disposabl.json to deep-link non-root macOS routes.`,
       );
@@ -872,6 +1030,19 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
   }
   if (!runnable.length) return [];
 
+  // Sort by (sessionId, theme, route) so a single warm launch performs at most 1 session switch
+  // and minimal theme switches across the batch.
+  runnable.sort((a, b) => {
+    const sa = a.job.sessionId === SIGNED_IN_SESSION_ID ? 1 : 0;
+    const sb = b.job.sessionId === SIGNED_IN_SESSION_ID ? 1 : 0;
+    if (sa !== sb) return sa - sb;
+    const th = String(a.job.theme || "").localeCompare(String(b.job.theme || ""));
+    if (th !== 0) return th;
+    if (a.cleanRoute === "/" && b.cleanRoute !== "/") return -1;
+    if (b.cleanRoute === "/" && a.cleanRoute !== "/") return 1;
+    return a.cleanRoute.localeCompare(b.cleanRoute);
+  });
+
   const oneBin = opts.oneBin || resolveExecutable("one", [plan.appDir, paths.worktreeRoot]);
   if (!oneBin && typeof opts.runCommand !== "function") {
     warnings.push("Skipped macOS capture: could not find `one` CLI.");
@@ -879,13 +1050,16 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
   }
 
   let appPath;
+  let canvasDev = false;
   try {
-    ({ appPath } = await buildMacosApp(plan.appDir, paths.worktreeRoot, paths, {
+    ({ appPath, canvasDev } = await buildMacosApp(plan.appDir, paths.worktreeRoot, paths, {
       appFingerprint: plan.appFingerprint,
+      macosFingerprint: plan.macosFingerprint ?? plan.appFingerprint,
       convexUrl: opts.convexUrl ?? null,
       forceRebuild: Boolean(opts.forceRebuild),
       oneBin,
       runCommand: opts.runCommand,
+      env: opts.env,
       signal: opts.signal ?? null,
     }));
   } catch (err) {
@@ -899,164 +1073,68 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
 
   if (opts.signal?.aborted) return [];
 
-  const runId = randomBytes(4).toString("hex");
-  const testPrefix = `canvas-macos-${runId}`;
-  const stderrMarkerPrefix = `__CANVAS_MACOS_JOB_${runId}_`;
-  const tmpTestFile = join(paths.appRoot, `.${testPrefix}-${process.pid}.one.test.ts`);
-  const capturesDir = join(plan.appDir, ".one", "captures", "macos");
-  const testLines = [
-    'import { open, test } from "one/test";',
-    "",
-    ...runnable.map(({ job, cleanRoute }, idx) => {
-      const testName = `job-${idx}`;
-      const shotName = `${testPrefix}-${idx}`;
-      return [
-        `test(${JSON.stringify(testName)}, async () => {`,
-        `  process.stderr.write(${JSON.stringify(`\n${stderrMarkerPrefix}${idx}__\n`)});`,
-        `  const app = await open({ path: ${JSON.stringify(cleanRoute)}, appearance: ${JSON.stringify(job.theme)} });`,
-        `  await app.clock.settle({ timeoutMs: 5000 }).catch(() => app.clock.advance(400));`,
-        `  await app.screenshot(${JSON.stringify(shotName)});`,
-        `});`,
-      ].join("\n");
-    }),
-    "",
-  ];
-  writeFileSync(tmpTestFile, testLines.join("\n"), "utf8");
+  const filteredRunnable = runnable.filter(({ job, cleanRoute }) => {
+    if (job.sessionId === SIGNED_IN_SESSION_ID && !canvasDev) {
+      warnings.push(
+        `Skipped macOS signed-in capture for ${cleanRoute}: Canvas dev bridge is disabled on non-dev Convex deployments.`,
+      );
+      return false;
+    }
+    return true;
+  });
+  if (!filteredRunnable.length) return [];
 
-  const createdCaptureFiles = new Set();
+  const env = {
+    ...loadWorktreeDevEnv(paths.worktreeRoot, plan.appDir, opts.env),
+    CI: "1",
+  };
+  const driver = await createMacosDriver({
+    appDir: plan.appDir,
+    worktreeRoot: paths.worktreeRoot,
+    paths,
+    appPath,
+    scheme: plan.scheme,
+    canvasDev,
+    oneBin,
+    env,
+    runCommand: opts.runCommand,
+    driver: opts.macosDriver,
+    spawnCommandWithCapture,
+    parseOneTestJsonOutput,
+    extractMacosJobRuntimeErrors,
+  });
+
   const results = [];
   try {
-    const args = [
-      "test",
-      tmpTestFile,
-      "--root",
-      plan.appDir,
-      "--target",
-      "macos",
-      "--app",
-      appPath,
-      ...(plan.scheme ? ["--scheme", plan.scheme] : []),
-      "--json",
-    ];
-    const env = {
-      ...loadWorktreeDevEnv(paths.worktreeRoot, plan.appDir),
-      CI: "1",
-    };
-    const timeoutMs = Math.max(45_000, runnable.length * 15_000);
-    const res =
-      typeof opts.runCommand === "function"
-        ? await opts.runCommand({
-            kind: "test",
-            bin: oneBin || "one",
-            args,
-            cwd: plan.appDir,
-            env,
-            appPath,
-            testFile: tmpTestFile,
-            jobs: runnable,
-            testPrefix,
-            stderrMarkerPrefix,
-            capturesDir,
-            signal: opts.signal ?? null,
-          })
-        : await spawnCommandWithCapture(oneBin, args, {
-            cwd: plan.appDir,
-            env,
-            timeoutMs,
-            signal: opts.signal ?? null,
-          });
-
-    if (res?.aborted || opts.signal?.aborted) return results;
-    if (res?.timedOut) {
-      warnings.push("Timed out capturing macOS screenshots.");
-      return results;
-    }
-
-    const parsed = parseOneTestJsonOutput(res?.stdout || "");
-    if (!parsed) {
-      const detail = `${res?.stderr || ""}\n${res?.stdout || ""}`
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .slice(-4)
-        .join(" | ")
-        .slice(0, 320);
-      warnings.push(`macOS screenshot capture failed${detail ? `: ${detail}` : "."}`);
-      return results;
-    }
-
-    const jobRuntimeErrors = extractMacosJobRuntimeErrors(
-      res?.stderr || "",
-      runnable.length,
-      stderrMarkerPrefix,
-    );
-    const byName = new Map();
-    for (const t of parsed.tests) {
-      if (t && typeof t.name === "string") byName.set(t.name, t);
-    }
-
-    for (let idx = 0; idx < runnable.length; idx++) {
+    const captured = await driver.runBatch({
+      runnable: filteredRunnable,
+      tokens: resolvedTokens,
+      warnings,
+      signal: opts.signal ?? null,
+    });
+    for (const item of captured) {
       if (opts.signal?.aborted) break;
-      const { job, cleanRoute } = runnable[idx];
-      const tRes = byName.get(`job-${idx}`);
-      const expectedFile = join(capturesDir, `${testPrefix}-${idx}.png`);
-      const reportedPath =
-        Array.isArray(tRes?.captures) && typeof tRes.captures[0] === "string"
-          ? tRes.captures[0]
-          : null;
-      const capturePath =
-        reportedPath && existsSync(reportedPath)
-          ? reportedPath
-          : existsSync(expectedFile)
-            ? expectedFile
-            : null;
-      if (capturePath) createdCaptureFiles.add(capturePath);
-      if (!capturePath) {
-        const errLine =
-          typeof tRes?.error === "string"
-            ? tRes.error.split(/\r?\n/)[0].trim().slice(0, 220)
-            : "No screenshot captured";
-        warnings.push(`macOS capture failed for ${cleanRoute} (${job.variantKey}): ${errLine}`);
-        continue;
-      }
-      const png = readFileSync(capturePath);
-      if (png.byteLength < 100) {
-        warnings.push(`macOS capture returned an empty PNG for ${cleanRoute} (${job.variantKey}).`);
-        continue;
-      }
+      const { job, png, nodes, runtimeError } = item;
       const dims = computeMacosCardDimensions(png, job.viewport, plan.desktopWindowSize);
       const frameBlob = writeObjectBlob(paths, png, "png");
+      const nodesBlob = Array.isArray(nodes)
+        ? writeObjectBlob(paths, Buffer.from(JSON.stringify(nodes), "utf8"), "json")
+        : null;
       const entry = {
         frameHash: frameBlob.hash,
         frameFile: frameBlob.fileName,
-        nodesFile: null,
+        nodesFile: nodesBlob ? nodesBlob.fileName : null,
         ...dims,
         scrollable: false,
         hasDeviceFrame: false,
-        runtimeError: jobRuntimeErrors[idx] ?? null,
+        runtimeError: runtimeError ?? null,
       };
       writeCacheEntry(paths, job.inputHash, entry);
       opts.onFrameCaptured?.({ job, entry });
       results.push({ job, entry });
     }
   } finally {
-    rmSync(tmpTestFile, { force: true });
-    for (const file of createdCaptureFiles) {
-      if (basename(file).startsWith(`${testPrefix}-`)) {
-        rmSync(file, { force: true });
-      }
-    }
-    if (existsSync(capturesDir)) {
-      try {
-        for (const name of readdirSync(capturesDir)) {
-          if (name.startsWith(`${testPrefix}-`) && name.endsWith(".png")) {
-            rmSync(join(capturesDir, name), { force: true });
-          }
-        }
-      } catch {
-        /* ignore cleanup errors */
-      }
-    }
+    await driver.close().catch(() => {});
   }
   return results;
 }
@@ -1289,7 +1367,7 @@ async function resolveOrStartDevServer(appDir, worktreeRoot, opts = {}) {
   };
 }
 
-export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000 } = {}) {
+export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts = 8 } = {}) {
   let dev = null;
   let browser = null;
   let browserSpki = null;
@@ -1297,6 +1375,7 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000 } = {}) {
   let activeLeases = 0;
   let closed = false;
   let pending = Promise.resolve();
+  const contextPool = new Map();
 
   const clearTimer = () => {
     if (idleTimer) {
@@ -1305,10 +1384,67 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000 } = {}) {
     }
   };
 
+  const closeAllPooledContexts = async (predicate = null) => {
+    const toClose = [];
+    for (const [key, entry] of contextPool.entries()) {
+      if (predicate && !predicate(key, entry)) continue;
+      contextPool.delete(key);
+      toClose.push(entry.ctx);
+    }
+    await Promise.allSettled(toClose.map((ctx) => ctx.close().catch(() => {})));
+  };
+
+  const evictIdleContexts = async () => {
+    if (contextPool.size < maxContexts) return;
+    const idle = [...contextPool.entries()]
+      .filter(([, entry]) => entry.inUseCount === 0)
+      .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+    while (contextPool.size >= maxContexts && idle.length > 0) {
+      const [oldestKey, oldest] = idle.shift();
+      contextPool.delete(oldestKey);
+      await oldest.ctx.close().catch(() => {});
+    }
+  };
+
+  const acquireContext = async (key, createFn) => {
+    const existing = contextPool.get(key);
+    if (existing) {
+      const ownerBrowser = existing.browser;
+      if (!ownerBrowser || ownerBrowser.isConnected?.() !== false) {
+        existing.inUseCount += 1;
+        existing.lastUsedAt = Date.now();
+        return { ctx: existing.ctx, pooled: true };
+      }
+      contextPool.delete(key);
+      await existing.ctx.close().catch(() => {});
+    }
+    await evictIdleContexts();
+    const ctx = await createFn();
+    if (closed) {
+      await ctx.close().catch(() => {});
+      throw new Error("Capture runtime closed.");
+    }
+    const entry = { ctx, browser, key, inUseCount: 1, lastUsedAt: Date.now() };
+    contextPool.set(key, entry);
+    return { ctx, pooled: true };
+  };
+
+  const releaseContext = async (key, { broken = false } = {}) => {
+    const entry = contextPool.get(key);
+    if (!entry) return;
+    entry.inUseCount = Math.max(0, entry.inUseCount - 1);
+    entry.lastUsedAt = Date.now();
+    if (broken || closed) {
+      contextPool.delete(key);
+      await entry.ctx.close().catch(() => {});
+    }
+  };
+
   const releaseResources = () => {
     clearTimer();
     const finish = pending.then(async () => {
       if (!closed && activeLeases > 0) return;
+      await closeAllPooledContexts();
       if (browser) {
         const b = browser;
         browser = null;
@@ -1369,6 +1505,7 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000 } = {}) {
         if (opts.needBrowser !== false) {
           const wantSpki = opts.spki ?? null;
           if (!browser || !browser.isConnected?.() || (wantSpki && browserSpki !== wantSpki)) {
+            await closeAllPooledContexts();
             if (browser) await browser.close().catch(() => {});
             const launched = await launchChromium([appDir, worktreeRoot, process.cwd()], wantSpki);
             if (closed || opts.signal?.aborted) {
@@ -1394,6 +1531,10 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000 } = {}) {
 
   return {
     acquire,
+    acquireContext,
+    releaseContext,
+    clearContexts: closeAllPooledContexts,
+    getPooledContextCount: () => contextPool.size,
     holdLease,
     releaseLease,
     getActiveLeases: () => activeLeases,
@@ -1847,6 +1988,7 @@ export async function captureWebGroup(
   const {
     onFrameCaptured = null,
     semaphore = null,
+    warmRuntime = null,
     signedInSettleMs = 2800,
     signedInQuietMs = 300,
   } = extra || {};
@@ -1866,20 +2008,40 @@ export async function captureWebGroup(
     return [];
   }
   const storageState = remapLoopbackStorageState(snap.storageState, devUrl);
-  const ctx = await browser.newContext({
-    viewport: { width: vp.width, height: vp.height },
-    deviceScaleFactor: dpr,
-    colorScheme: first.theme,
-    isMobile: first.target === "web-mobile",
-    hasTouch: first.target === "web-mobile",
-    ...(storageState ? { storageState } : {}),
-  });
-  const onAbort = () => void ctx.close().catch(() => {});
+  const devOrigin = (() => {
+    try {
+      return new URL(devUrl).origin;
+    } catch {
+      return String(devUrl);
+    }
+  })();
+  const ctxKey = `${first.target}|${first.theme}|${first.orientation}|${first.sessionFingerprint}|${devOrigin}`;
+  const createCtx = () =>
+    browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      deviceScaleFactor: dpr,
+      colorScheme: first.theme,
+      isMobile: first.target === "web-mobile",
+      hasTouch: first.target === "web-mobile",
+      ...(storageState ? { storageState } : {}),
+    });
+  let ctx;
+  let pooled = false;
+  if (typeof warmRuntime?.acquireContext === "function") {
+    ({ ctx, pooled } = await warmRuntime.acquireContext(ctxKey, createCtx));
+  } else {
+    ctx = await createCtx();
+  }
+  const onAbort = () => {
+    if (pooled) void warmRuntime.releaseContext?.(ctxKey, { broken: true }).catch(() => {});
+    else void ctx.close().catch(() => {});
+  };
   signal?.addEventListener("abort", onAbort, { once: true });
 
   const results = [];
   let cursor = 0;
   let invalidated = false;
+  let contextBroken = false;
   const maxCssH = Math.floor(14_000 / Math.max(1, dpr));
   try {
     await Promise.all(
@@ -1934,8 +2096,12 @@ export async function captureWebGroup(
                 const landed = new URL(page.url()).pathname.replace(/\/+$/, "") || "/";
                 if (!AUTH_REDIRECT_RE.test(job.route) && AUTH_REDIRECT_RE.test(landed)) {
                   invalidated = true;
+                  contextBroken = true;
                   const cleared = snap.hasSession
-                    ? clearSignedInSession(paths, { expectedFingerprint: snap.fingerprint })
+                    ? clearSignedInSession(paths, {
+                        expectedFingerprint: snap.fingerprint,
+                        convexUrl,
+                      })
                     : false;
                   warnings.push(
                     cleared
@@ -1999,6 +2165,13 @@ export async function captureWebGroup(
               wsTracker?.detach();
             }
           }
+        } catch (err) {
+          contextBroken = true;
+          if (!signal?.aborted) {
+            warnings.push(
+              `Browser context failed for ${first.variantKey}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         } finally {
           try {
             await page?.close().catch(() => {});
@@ -2010,7 +2183,13 @@ export async function captureWebGroup(
     );
   } finally {
     signal?.removeEventListener("abort", onAbort);
-    await ctx.close().catch(() => {});
+    if (pooled) {
+      await warmRuntime
+        .releaseContext?.(ctxKey, { broken: contextBroken || invalidated || Boolean(signal?.aborted) })
+        .catch(() => {});
+    } else {
+      await ctx.close().catch(() => {});
+    }
   }
   return results;
 }
@@ -2024,12 +2203,27 @@ export async function captureSandboxBatch(
   signal = null,
   extra = {},
 ) {
-  const { onFrameCaptured = null, withMobileLock = null, slotScope = null } = extra || {};
+  const {
+    onFrameCaptured = null,
+    withMobileLock = null,
+    slotScope = null,
+    sessionTokens = null,
+    convexUrl = null,
+  } = extra || {};
   const results = [];
+  const needsSignedIn = jobs.some((j) => j.sessionId === SIGNED_IN_SESSION_ID);
+  let resolvedTokens = sessionTokens;
+  if (needsSignedIn && !resolvedTokens) {
+    const snap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
+    resolvedTokens = snap.hasSession ? snap.tokens || extractConvexTokensFromSession(snap, convexUrl) : null;
+  }
+
   const slotGroups = new Map();
   for (const job of jobs) {
-    if (job.sessionId !== DEFAULT_SESSION_ID) {
-      warnings.push(`Skipped ${job.variantKey}: mobile simulators capture Signed-out view only.`);
+    if (job.sessionId === SIGNED_IN_SESSION_ID && !resolvedTokens) {
+      warnings.push(
+        `Skipped ${job.variantKey}: missing Convex tokens for Signed-in mobile simulator capture.`,
+      );
       continue;
     }
     const spec = TARGET_SPECS[job.target];
@@ -2046,15 +2240,19 @@ export async function captureSandboxBatch(
     slotGroups.get(slotId).push(job);
   }
 
+  // Sort each slot group by (posture, sessionId, theme, route) for at most 1 session/theme switch per batch.
   for (const group of slotGroups.values()) {
     group.sort((a, b) => {
       const pr = postureRank(a.orientation) - postureRank(b.orientation);
       if (pr !== 0) return pr;
+      const sa = a.sessionId === SIGNED_IN_SESSION_ID ? 1 : 0;
+      const sb = b.sessionId === SIGNED_IN_SESSION_ID ? 1 : 0;
+      if (sa !== sb) return sa - sb;
+      const th = String(a.theme || "").localeCompare(String(b.theme || ""));
+      if (th !== 0) return th;
       if (a.route === "/" && b.route !== "/") return -1;
       if (b.route === "/" && a.route !== "/") return 1;
-      const rr = a.route.localeCompare(b.route);
-      if (rr !== 0) return rr;
-      return String(a.theme || "").localeCompare(String(b.theme || ""));
+      return a.route.localeCompare(b.route);
     });
   }
 
@@ -2118,6 +2316,12 @@ export async function captureSandboxBatch(
             cachedSlot.targetUrl === currentTargetUrl &&
             Date.now() - cachedSlot.at < LOADED_SLOT_TTL_MS,
         );
+        const jobSessionId = job.sessionId || DEFAULT_SESSION_ID;
+        const jobTokens = jobSessionId === SIGNED_IN_SESSION_ID ? resolvedTokens : null;
+        const jobSessionTag =
+          jobSessionId === SIGNED_IN_SESSION_ID
+            ? job.sessionFingerprint || SIGNED_IN_SESSION_ID
+            : DEFAULT_SESSION_ID;
         try {
           const captured =
             typeof sandboxManager.captureRemoteFrameWithDiagnostics === "function"
@@ -2127,6 +2331,9 @@ export async function captureSandboxBatch(
                   posture,
                   appName,
                   route: job.route,
+                  sessionId: jobSessionId,
+                  sessionTag: jobSessionTag,
+                  tokens: jobTokens,
                   preserveSession: reuseSlot,
                   navigateRoute: reuseSlot || job.route !== "/",
                 })
@@ -2137,6 +2344,9 @@ export async function captureSandboxBatch(
                     posture,
                     appName,
                     route: job.route,
+                    sessionId: jobSessionId,
+                    sessionTag: jobSessionTag,
+                    tokens: jobTokens,
                     preserveSession: reuseSlot,
                     navigateRoute: reuseSlot || job.route !== "/",
                   }),
@@ -2203,13 +2413,27 @@ async function captureLocalPeachBatch(
   signal = null,
   extra = {},
 ) {
-  const { onFrameCaptured = null } = extra || {};
+  const { onFrameCaptured = null, sessionTokens = null, convexUrl = null } = extra || {};
   const first = jobs[0];
   if (signal?.aborted || !peachBin || !isLoopbackHttpUrl(dev.url)) return [];
-  if (first.sessionId !== DEFAULT_SESSION_ID) {
-    warnings.push(`Skipped ${first.variantKey}: mobile simulators capture Signed-out view only.`);
-    return [];
+  let resolvedTokens = sessionTokens;
+  if (jobs.some((j) => j.sessionId === SIGNED_IN_SESSION_ID) && !resolvedTokens) {
+    const snap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
+    resolvedTokens = snap.hasSession ? snap.tokens || extractConvexTokensFromSession(snap, convexUrl) : null;
   }
+  const orderedJobs = [...jobs].sort((a, b) => {
+    const pr = postureRank(a.orientation) - postureRank(b.orientation);
+    if (pr !== 0) return pr;
+    const sa = a.sessionId === SIGNED_IN_SESSION_ID ? 1 : 0;
+    const sb = b.sessionId === SIGNED_IN_SESSION_ID ? 1 : 0;
+    if (sa !== sb) return sa - sb;
+    const th = String(a.theme || "").localeCompare(String(b.theme || ""));
+    if (th !== 0) return th;
+    if (a.route === "/" && b.route !== "/") return -1;
+    if (b.route === "/" && a.route !== "/") return 1;
+    return a.route.localeCompare(b.route);
+  });
+
   const vp = first.viewport;
   const isFoldable = first.target === "ios-duo";
   const posture = isFoldable ? first.orientation : null;
@@ -2268,6 +2492,41 @@ async function captureLocalPeachBatch(
     await runPeach([...suffix, "wait", "ready", "--max-ms", "15000"], 18_000);
     if (posture) await runPeach(["device", "posture", posture, ...suffix], 5000);
     let cachedRouterModuleId = null;
+    const readJs = async (expr) => {
+      const out = await runPeach(["debug", "js", expr, "--tenant", ...suffix], 8000);
+      if (!out?.stdout) throw new Error("Native JS eval unavailable.");
+      const parsed = JSON.parse(out.stdout);
+      if (!parsed?.ok) throw new Error(parsed?.error || "Native JS eval failed.");
+      return parsed.value;
+    };
+    const applyLocalPeachSession = async (targetSessionId) => {
+      const hasBridge = await readJs("Boolean(globalThis.__disposablCanvasBridge)").catch(() => false);
+      if (!hasBridge) {
+        throw new Error(
+          "Native app does not expose __disposablCanvasBridge (upgrade @disposabl/kit and ensure dev mode).",
+        );
+      }
+      if (targetSessionId === SIGNED_IN_SESSION_ID) {
+        if (!resolvedTokens) throw new Error("Missing Convex tokens for Signed-in mobile capture.");
+        const expr = `globalThis.__disposablCanvasBridge.setSession(${JSON.stringify({
+          accessToken: resolvedTokens.accessToken,
+          refreshToken: resolvedTokens.refreshToken,
+        })}).then(() => true)`;
+        await readJs(expr);
+        for (let attempt = 0; attempt < 15 && !signal?.aborted; attempt++) {
+          const st = await readJs("globalThis.__disposablCanvasBridge.getState()").catch(() => null);
+          if (st && st.isAuthenticated === true && !st.isLoading) return;
+          await page.waitForTimeout(250);
+        }
+      } else {
+        await readJs("globalThis.__disposablCanvasBridge.clearSession().then(() => true)");
+        for (let attempt = 0; attempt < 10 && !signal?.aborted; attempt++) {
+          const st = await readJs("globalThis.__disposablCanvasBridge.getState()").catch(() => null);
+          if (st && st.isAuthenticated === false && !st.isLoading) return;
+          await page.waitForTimeout(200);
+        }
+      }
+    };
     const navigateLocalPeachRoute = async (route) => {
       if (!cachedRouterModuleId) {
         const platform = first.target === "android" ? "android" : "ios";
@@ -2282,13 +2541,6 @@ async function captureLocalPeachBatch(
         if (!cachedRouterModuleId) throw new Error("Bundle does not expose a One native router.");
       }
       const router = `globalThis.__oneNative.require(${JSON.stringify(cachedRouterModuleId)})`;
-      const readJs = async (expr) => {
-        const out = await runPeach(["debug", "js", expr, "--tenant", ...suffix], 6000);
-        if (!out?.stdout) throw new Error("Native router unavailable.");
-        const parsed = JSON.parse(out.stdout);
-        if (!parsed?.ok) throw new Error("Native route could not be opened.");
-        return parsed.value;
-      };
       const matchesRoute = (cur) =>
         cur === route || (route === "/" && (cur === "/" || cur === "/index"));
       const href = `${router}.routerStore.routeInfo.unstable_globalHref`;
@@ -2305,9 +2557,22 @@ async function captureLocalPeachBatch(
       }
     };
     let navigatedAway = false;
-    for (const job of jobs) {
+    let appliedSession = DEFAULT_SESSION_ID;
+    for (const job of orderedJobs) {
       if (signal?.aborted) break;
       const cleanRoute = job.route ? normalizeRoutePath(job.route) : "/";
+      const wantSession = job.sessionId || DEFAULT_SESSION_ID;
+      if (wantSession !== appliedSession) {
+        try {
+          await applyLocalPeachSession(wantSession);
+          appliedSession = wantSession;
+        } catch (err) {
+          warnings.push(
+            `Mobile capture failed for ${cleanRoute} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+          continue;
+        }
+      }
       if (cleanRoute !== "/" || navigatedAway) {
         try {
           await navigateLocalPeachRoute(cleanRoute);
@@ -2465,10 +2730,459 @@ function parseJsonFromCliOutput(stdout) {
 }
 
 const inFlightAutoSessions = new Map();
+const ACCESS_TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+const REFRESH_TOKEN_MIN_VALID_MS = 60 * 1000;
 
 function normalizeConvexUrl(raw) {
   const trimmed = String(raw || "").trim();
   return trimmed ? trimmed.replace(/\/+$/, "") : "";
+}
+
+function isTokenCacheFresh(snap, convexUrl, now = Date.now()) {
+  if (!snap?.hasSession) return null;
+  const tokens = snap.tokens || extractConvexTokensFromSession(snap, convexUrl);
+  if (!tokens?.accessToken || !tokens?.refreshToken) return null;
+  const accessExp =
+    typeof snap.meta?.accessTokenExpiresAt === "number" &&
+    Number.isFinite(snap.meta.accessTokenExpiresAt)
+      ? snap.meta.accessTokenExpiresAt
+      : decodeJwtExpMs(tokens.accessToken);
+  if (typeof accessExp === "number") {
+    return accessExp > now + ACCESS_TOKEN_REFRESH_BUFFER_MS ? tokens : null;
+  }
+  // Opaque/non-JWT tokens (manual browser sessions or unit-test stubs) with valid hasSession
+  return tokens;
+}
+
+function validateDevConvexEnvLayers(envLayers) {
+  for (const layer of envLayers) {
+    if (!layer || typeof layer !== "object") continue;
+    for (const blockedVar of [
+      "CONVEX_DEPLOYMENT_TOKEN",
+      "CONVEX_DEPLOY_CONFIG",
+      "CONVEX_SELF_HOSTED_URL",
+      "CONVEX_SELF_HOSTED_ADMIN_KEY",
+    ]) {
+      if (String(layer[blockedVar] || "").trim()) {
+        return {
+          ok: false,
+          code: "non-dev",
+          reason: `Refusing to auto-create a Canvas user while ${blockedVar} is configured. Clear it and use a local/dev CONVEX_DEPLOYMENT.`,
+        };
+      }
+    }
+    const layerDeployKey = String(layer.CONVEX_DEPLOY_KEY || "").trim();
+    if (layerDeployKey) {
+      const keyTarget = layerDeployKey.split("|")[0].trim();
+      if (!isDevConvexDeployment(keyTarget)) {
+        return {
+          ok: false,
+          code: "non-dev",
+          reason: `Refusing to auto-create a Canvas user with non-dev CONVEX_DEPLOY_KEY ("${keyTarget.split(":")[0] || "unknown"}"). Only dev:/local: deployments are permitted.`,
+        };
+      }
+    }
+    const layerDeployment = String(layer.CONVEX_DEPLOYMENT || "").trim();
+    if (layerDeployment && !isDevConvexDeployment(layerDeployment)) {
+      return {
+        ok: false,
+        code: "non-dev",
+        reason: `Refusing to auto-create a Canvas user against non-dev Convex deployment "${layerDeployment.split(/\s+/)[0]}". Only dev:/local: deployments are permitted.`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+async function tryHttpRefreshCanvasSession({
+  convexUrl,
+  refreshToken,
+  fetchImpl = fetch,
+  timeoutMs = 10_000,
+}) {
+  if (!convexUrl || !refreshToken) return null;
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(convexUrl);
+  } catch {
+    return null;
+  }
+  if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") return null;
+  try {
+    const res = await fetchImpl(`${convexUrl}/api/mutation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        path: "auth:refreshSession",
+        args: { refreshToken },
+        format: "json",
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || data.status !== "success") return null;
+    const val = data.value;
+    if (!val || val.kind !== "rotated") return null;
+    const tok = val.tokens || val.session;
+    if (
+      !tok ||
+      typeof tok.accessToken !== "string" ||
+      !tok.accessToken ||
+      typeof tok.refreshToken !== "string" ||
+      !tok.refreshToken
+    ) {
+      return null;
+    }
+    return {
+      accessToken: tok.accessToken,
+      refreshToken: tok.refreshToken,
+      refreshTokenExpiresAt:
+        typeof tok.refreshTokenExpiresAt === "number"
+          ? tok.refreshTokenExpiresAt
+          : decodeJwtExpMs(tok.refreshToken),
+      accessTokenExpiresAt: decodeJwtExpMs(tok.accessToken),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Zero-race, cross-worktree Canvas dev token broker:
+ * 1. Fast path (0ms, zero lock, zero CLI/network): if cached `accessTokenExpiresAt > now + 5m`, return immediately.
+ * 2. Near-expiry (`<= 5m`) with valid refresh token: under cross-process file lock, rotate once via
+ *    fast HTTP `POST ${convexUrl}/api/mutation` (`auth:refreshSession`) and persist atomically.
+ * 3. Only spawns `convex run auth:mintCanvasSession` when no valid session exists or refresh fails.
+ */
+export async function ensureFreshCanvasTokens(paths, convexUrlArg = null, opts = {}) {
+  const appDir = opts.appDir || findAppDir(paths.worktreeRoot, paths.invocationDir);
+  const baseEnv = opts.env ?? process.env;
+  const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir, baseEnv);
+  const convexUrl = normalizeConvexUrl(
+    convexUrlArg || devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "",
+  );
+  const devUrl = opts.devUrl || "http://127.0.0.1:3000";
+  const now = typeof opts.now === "number" ? opts.now : Date.now();
+
+  if (!opts.force) {
+    const initial = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, {
+      convexUrl: convexUrl || null,
+      now,
+    });
+    const freshTokens = isTokenCacheFresh(initial, convexUrl || null, now);
+    if (freshTokens) {
+      return {
+        ok: true,
+        source: "cache",
+        provisioned: false,
+        refreshed: false,
+        session: initial,
+        tokens: freshTokens,
+        fingerprint: initial.fingerprint,
+      };
+    }
+    // Manual browser-captured non-Convex session (cookies / custom localStorage without Convex tokens)
+    if (initial.hasSession && initial.meta?.source !== "convex-mint" && !initial.tokens) {
+      return {
+        ok: true,
+        source: "cache",
+        provisioned: false,
+        refreshed: false,
+        session: initial,
+        tokens: null,
+        fingerprint: initial.fingerprint,
+      };
+    }
+  }
+
+  const brokerFile = resolveSharedSessionPath(paths, convexUrl || null);
+  const lockPath = `${brokerFile}.broker.lock`;
+
+  const runBroker = () =>
+    withAsyncFileLock(
+      lockPath,
+      async () => {
+        const nowLocked = typeof opts.now === "number" ? opts.now : Date.now();
+        const latest = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, {
+          convexUrl: convexUrl || null,
+          now: nowLocked,
+        });
+
+        // Post-lock re-check: another concurrent lane/worktree may have already refreshed or minted!
+        if (!opts.force) {
+          const recheckedTokens = isTokenCacheFresh(latest, convexUrl || null, nowLocked);
+          if (recheckedTokens) {
+            return {
+              ok: true,
+              source: "cache",
+              provisioned: false,
+              refreshed: false,
+              session: latest,
+              tokens: recheckedTokens,
+              fingerprint: latest.fingerprint,
+            };
+          }
+          if (latest.hasSession && latest.meta?.source !== "convex-mint" && !latest.tokens) {
+            return {
+              ok: true,
+              source: "cache",
+              provisioned: false,
+              refreshed: false,
+              session: latest,
+              tokens: null,
+              fingerprint: latest.fingerprint,
+            };
+          }
+        }
+
+        const backendDir = existsSync(join(paths.worktreeRoot, "packages", "backend", "convex"))
+          ? join(paths.worktreeRoot, "packages", "backend")
+          : existsSync(join(appDir, "convex"))
+            ? appDir
+            : paths.worktreeRoot;
+        const backendDotEnv = parseEnvFile(join(backendDir, ".env"));
+        const backendDotEnvLocal = parseEnvFile(join(backendDir, ".env.local"));
+        const envLayers = [backendDotEnv, backendDotEnvLocal, devEnv, baseEnv];
+        const envCheck = validateDevConvexEnvLayers(envLayers);
+        if (!envCheck.ok) return envCheck;
+
+        // Near-expiry fast HTTP rotation under lock (avoids spawning `convex run` and prevents
+        // concurrent target refresh-token revocation races).
+        const existingTokens =
+          latest.tokens || extractConvexTokensFromSession(latest, convexUrl || null);
+        const refreshExp =
+          typeof latest.meta?.refreshTokenExpiresAt === "number" &&
+          Number.isFinite(latest.meta.refreshTokenExpiresAt)
+            ? latest.meta.refreshTokenExpiresAt
+            : decodeJwtExpMs(existingTokens?.refreshToken ?? null);
+        const canRefresh =
+          !opts.force &&
+          Boolean(convexUrl) &&
+          Boolean(existingTokens?.refreshToken) &&
+          (!refreshExp || refreshExp > nowLocked + REFRESH_TOKEN_MIN_VALID_MS);
+        if (canRefresh) {
+          const rotated = await tryHttpRefreshCanvasSession({
+            convexUrl,
+            refreshToken: existingTokens.refreshToken,
+            fetchImpl: opts.fetchImpl ?? fetch,
+          });
+          if (rotated) {
+            const safeOriginUrl =
+              latest.storageState?.origins?.[0]?.origin &&
+              isLoopbackHttpUrl(latest.storageState.origins[0].origin)
+                ? latest.storageState.origins[0].origin
+                : isLoopbackHttpUrl(devUrl)
+                  ? devUrl
+                  : "http://127.0.0.1:3000";
+            const storageState = buildConvexAuthStorageState(safeOriginUrl, convexUrl, rotated);
+            const saved = saveSignedInSession(paths, storageState, {
+              ...(latest.meta || {}),
+              source: "convex-mint",
+              convexUrl,
+              accessTokenExpiresAt: rotated.accessTokenExpiresAt,
+              refreshTokenExpiresAt: rotated.refreshTokenExpiresAt,
+            });
+            return {
+              ok: true,
+              source: "refresh",
+              provisioned: false,
+              refreshed: true,
+              session: saved,
+              tokens: saved.tokens || {
+                accessToken: rotated.accessToken,
+                refreshToken: rotated.refreshToken,
+              },
+              fingerprint: saved.fingerprint,
+            };
+          }
+        }
+
+        const deployment = String(devEnv.CONVEX_DEPLOYMENT || "").trim();
+        const deployKey = String(devEnv.CONVEX_DEPLOY_KEY || "").trim();
+        if (!deployment && !deployKey) {
+          return {
+            ok: false,
+            code: "missing-env",
+            reason:
+              "No local Convex dev deployment found (missing CONVEX_DEPLOYMENT in packages/backend/.env.local). Run `bun run dev` or `bunx convex dev` in packages/backend first.",
+          };
+        }
+        if (!convexUrl) {
+          return {
+            ok: false,
+            code: "missing-env",
+            reason: "Missing CONVEX_URL / VITE_CONVEX_URL for this worktree.",
+          };
+        }
+
+        const convexBin =
+          opts.convexBin || resolveExecutable("convex", [backendDir, paths.worktreeRoot, appDir]);
+        if (!convexBin && typeof opts.runCommand !== "function") {
+          return {
+            ok: false,
+            code: "missing-cli",
+            reason: "Could not find `convex` CLI binary to auto-create a dev Canvas user.",
+          };
+        }
+
+        const worktreeTag = sha256String(
+          `${paths.gitCommonDir || paths.worktreeRoot}:${paths.appId}:${SIGNED_IN_SESSION_ID}`,
+        ).slice(0, 8);
+        const sessionKey = `signed-in-${worktreeTag}`;
+        const reusableUserId =
+          latest.meta?.source === "convex-mint" &&
+          normalizeConvexUrl(latest.meta?.convexUrl) === convexUrl &&
+          latest.meta?.userId
+            ? latest.meta.userId
+            : null;
+        const fnArgs = {
+          sessionKey,
+          role: "Default user",
+          ...(reusableUserId ? { existingUserId: reusableUserId } : {}),
+        };
+
+        const childEnv = {
+          ...devEnv,
+          CONVEX_DEPLOY_KEY: deployKey || "",
+          CONVEX_DEPLOYMENT_TOKEN: "",
+          CONVEX_DEPLOY_CONFIG: "",
+          VERCEL_OIDC_TOKEN: "",
+        };
+        delete childEnv.CONVEX_SELF_HOSTED_URL;
+        delete childEnv.CONVEX_SELF_HOSTED_ADMIN_KEY;
+
+        const runConvexCli = async (cliArgs) => {
+          if (typeof opts.runCommand === "function") {
+            const res = await opts.runCommand({
+              bin: convexBin || "convex",
+              args: cliArgs,
+              cwd: backendDir,
+              env: childEnv,
+            });
+            return { stdout: res?.stdout || "", stderr: res?.stderr || "" };
+          }
+          const inv = prepareCommandInvocation(convexBin, cliArgs);
+          return execFileAsync(inv.command, inv.args, {
+            cwd: backendDir,
+            env: childEnv,
+            timeout: 25_000,
+            maxBuffer: 4 * 1024 * 1024,
+            ...inv.extraOpts,
+          });
+        };
+
+        const mintArgs = ["run", "auth:mintCanvasSession", JSON.stringify(fnArgs)];
+        const runMintWithBootstrap = async () => {
+          try {
+            return await runConvexCli(mintArgs);
+          } catch (err) {
+            const msg =
+              (err?.stderr && String(err.stderr).trim()) ||
+              (err?.stdout && String(err.stdout).trim()) ||
+              (err instanceof Error ? err.message : String(err));
+            if (/DISPOSABL_ENV is unset/i.test(msg)) {
+              await runConvexCli(["env", "set", "DISPOSABL_ENV", "development"]);
+              return await runConvexCli(mintArgs);
+            }
+            throw err;
+          }
+        };
+        try {
+          let stdout = "";
+          let stderr = "";
+          try {
+            ({ stdout, stderr } = await runMintWithBootstrap());
+          } catch (firstErr) {
+            const firstMsg =
+              (firstErr?.stderr && String(firstErr.stderr).trim()) ||
+              (firstErr?.stdout && String(firstErr.stdout).trim()) ||
+              (firstErr instanceof Error ? firstErr.message : String(firstErr));
+            if (
+              /Could not find function for ['"]?auth:mintCanvasSession['"]?/i.test(firstMsg) &&
+              existsSync(join(backendDir, "convex", "auth.ts")) &&
+              /\bmintCanvasSession\b/.test(
+                readFileSync(join(backendDir, "convex", "auth.ts"), "utf8"),
+              )
+            ) {
+              const delayMs = Number.isFinite(Number(opts.retryDelayMs))
+                ? Number(opts.retryDelayMs)
+                : 2000;
+              if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+              ({ stdout, stderr } = await runMintWithBootstrap());
+            } else {
+              throw firstErr;
+            }
+          }
+          const minted = parseJsonFromCliOutput(stdout);
+          if (!minted?.accessToken || !minted?.refreshToken || !minted?.userId) {
+            const detail = (stderr || stdout || "").trim().slice(0, 180);
+            return {
+              ok: false,
+              code: "runtime-error",
+              reason: `Convex auth:mintCanvasSession returned an unexpected payload.${detail ? ` ${detail}` : ""}`,
+            };
+          }
+
+          const safeOriginUrl = isLoopbackHttpUrl(devUrl) ? devUrl : "http://127.0.0.1:3000";
+          const storageState = buildConvexAuthStorageState(safeOriginUrl, convexUrl, minted);
+          const saved = saveSignedInSession(paths, storageState, {
+            source: "convex-mint",
+            userId: String(minted.userId),
+            email: typeof minted.email === "string" ? minted.email : null,
+            convexUrl,
+            accessTokenExpiresAt: decodeJwtExpMs(String(minted.accessToken)),
+            refreshTokenExpiresAt:
+              typeof minted.refreshTokenExpiresAt === "number"
+                ? minted.refreshTokenExpiresAt
+                : decodeJwtExpMs(String(minted.refreshToken)),
+          });
+          return {
+            ok: true,
+            source: "mint",
+            provisioned: true,
+            refreshed: false,
+            session: saved,
+            tokens: saved.tokens || {
+              accessToken: String(minted.accessToken),
+              refreshToken: String(minted.refreshToken),
+            },
+            fingerprint: saved.fingerprint,
+          };
+        } catch (err) {
+          const rawMsg =
+            (err?.stderr && String(err.stderr).trim()) ||
+            (err?.stdout && String(err.stdout).trim()) ||
+            (err instanceof Error ? err.message : String(err));
+          if (/Could not find function for ['"]?auth:mintCanvasSession['"]?/i.test(rawMsg)) {
+            return {
+              ok: false,
+              code: "missing-function",
+              reason:
+                "Convex function `auth:mintCanvasSession` is not deployed on this dev backend yet. Re-export `mintCanvasSession` from `packages/backend/convex/auth.ts` and let `convex dev` sync.",
+            };
+          }
+          const tail = rawMsg.split("\n").filter(Boolean).at(-1)?.slice(0, 200) || "unknown error";
+          return {
+            ok: false,
+            code: "runtime-error",
+            reason: `Failed auto-creating dev Canvas user via Convex (${tail}).`,
+          };
+        }
+      },
+      { timeoutMs: 35_000, staleMs: 45_000 },
+    );
+
+  if (typeof opts.runCommand === "function" || typeof opts.fetchImpl === "function" || opts.force) {
+    return runBroker();
+  }
+  const key = brokerFile;
+  if (inFlightAutoSessions.has(key)) return inFlightAutoSessions.get(key);
+  const p = runBroker().finally(() => {
+    if (inFlightAutoSessions.get(key) === p) inFlightAutoSessions.delete(key);
+  });
+  inFlightAutoSessions.set(key, p);
+  return p;
 }
 
 /**
@@ -2481,238 +3195,7 @@ export async function ensureAutoSignedInSession(
   devUrl = "http://127.0.0.1:3000",
   opts = {},
 ) {
-  const run = async () => {
-    const appDir = opts.appDir || findAppDir(paths.worktreeRoot, paths.invocationDir);
-    const baseEnv = opts.env ?? process.env;
-    const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir, baseEnv);
-    const backendDir = existsSync(join(paths.worktreeRoot, "packages", "backend", "convex"))
-      ? join(paths.worktreeRoot, "packages", "backend")
-      : existsSync(join(appDir, "convex"))
-        ? appDir
-        : paths.worktreeRoot;
-    const backendDotEnv = parseEnvFile(join(backendDir, ".env"));
-    const backendDotEnvLocal = parseEnvFile(join(backendDir, ".env.local"));
-    const envLayers = [backendDotEnv, backendDotEnvLocal, devEnv, baseEnv];
-
-    const deployment = String(devEnv.CONVEX_DEPLOYMENT || "").trim();
-    const convexUrl = normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "");
-
-    const existing = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, {
-      convexUrl: convexUrl || null,
-    });
-    if (existing.hasSession && !opts.force) {
-      return { ok: true, provisioned: false, session: existing, fingerprint: existing.fingerprint };
-    }
-
-    // Inspect EVERY raw env source that `convex` CLI's `loadProjectEnvironmentVariables`
-    // or `readOrMintDeployKey` can read so an empty shell override never masks a non-dev key on disk.
-    for (const layer of envLayers) {
-      if (!layer || typeof layer !== "object") continue;
-      for (const blockedVar of [
-        "CONVEX_DEPLOYMENT_TOKEN",
-        "CONVEX_DEPLOY_CONFIG",
-        "CONVEX_SELF_HOSTED_URL",
-        "CONVEX_SELF_HOSTED_ADMIN_KEY",
-      ]) {
-        if (String(layer[blockedVar] || "").trim()) {
-          return {
-            ok: false,
-            code: "non-dev",
-            reason: `Refusing to auto-create a Canvas user while ${blockedVar} is configured. Clear it and use a local/dev CONVEX_DEPLOYMENT.`,
-          };
-        }
-      }
-      const layerDeployKey = String(layer.CONVEX_DEPLOY_KEY || "").trim();
-      if (layerDeployKey) {
-        const keyTarget = layerDeployKey.split("|")[0].trim();
-        if (!isDevConvexDeployment(keyTarget)) {
-          return {
-            ok: false,
-            code: "non-dev",
-            reason: `Refusing to auto-create a Canvas user with non-dev CONVEX_DEPLOY_KEY ("${keyTarget.split(":")[0] || "unknown"}"). Only dev:/local: deployments are permitted.`,
-          };
-        }
-      }
-      const layerDeployment = String(layer.CONVEX_DEPLOYMENT || "").trim();
-      if (layerDeployment && !isDevConvexDeployment(layerDeployment)) {
-        return {
-          ok: false,
-          code: "non-dev",
-          reason: `Refusing to auto-create a Canvas user against non-dev Convex deployment "${layerDeployment.split(/\s+/)[0]}". Only dev:/local: deployments are permitted.`,
-        };
-      }
-    }
-
-    const deployKey = String(devEnv.CONVEX_DEPLOY_KEY || "").trim();
-    if (!deployment && !deployKey) {
-      return {
-        ok: false,
-        code: "missing-env",
-        reason:
-          "No local Convex dev deployment found (missing CONVEX_DEPLOYMENT in packages/backend/.env.local). Run `bun run dev` or `bunx convex dev` in packages/backend first.",
-      };
-    }
-    if (!convexUrl) {
-      return {
-        ok: false,
-        code: "missing-env",
-        reason: "Missing CONVEX_URL / VITE_CONVEX_URL for this worktree.",
-      };
-    }
-
-    const convexBin =
-      opts.convexBin || resolveExecutable("convex", [backendDir, paths.worktreeRoot, appDir]);
-    if (!convexBin && typeof opts.runCommand !== "function") {
-      return {
-        ok: false,
-        code: "missing-cli",
-        reason: "Could not find `convex` CLI binary to auto-create a dev Canvas user.",
-      };
-    }
-
-    const worktreeTag = sha256String(
-      `${paths.worktreeRoot}:${paths.appId}:${SIGNED_IN_SESSION_ID}`,
-    ).slice(0, 8);
-    const sessionKey = `signed-in-${worktreeTag}`;
-    const reusableUserId =
-      existing.meta?.source === "convex-mint" &&
-      normalizeConvexUrl(existing.meta?.convexUrl) === convexUrl &&
-      existing.meta?.userId
-        ? existing.meta.userId
-        : null;
-    const fnArgs = {
-      sessionKey,
-      role: "Default user",
-      ...(reusableUserId ? { existingUserId: reusableUserId } : {}),
-    };
-
-    // Pin blocked deploy-key/OIDC vars to empty string (not `undefined`) so convex's
-    // `loadProjectEnvironmentVariables` cannot reload them from backend `.env`/`.env.local`.
-    // `CONVEX_SELF_HOSTED_*` were already verified absent across all layers and must stay unset.
-    const childEnv = {
-      ...devEnv,
-      CONVEX_DEPLOY_KEY: deployKey || "",
-      CONVEX_DEPLOYMENT_TOKEN: "",
-      CONVEX_DEPLOY_CONFIG: "",
-      VERCEL_OIDC_TOKEN: "",
-    };
-    delete childEnv.CONVEX_SELF_HOSTED_URL;
-    delete childEnv.CONVEX_SELF_HOSTED_ADMIN_KEY;
-
-    const runConvexCli = async (cliArgs) => {
-      if (typeof opts.runCommand === "function") {
-        const res = await opts.runCommand({
-          bin: convexBin || "convex",
-          args: cliArgs,
-          cwd: backendDir,
-          env: childEnv,
-        });
-        return { stdout: res?.stdout || "", stderr: res?.stderr || "" };
-      }
-      const inv = prepareCommandInvocation(convexBin, cliArgs);
-      return execFileAsync(inv.command, inv.args, {
-        cwd: backendDir,
-        env: childEnv,
-        timeout: 25_000,
-        maxBuffer: 4 * 1024 * 1024,
-        ...inv.extraOpts,
-      });
-    };
-
-    const mintArgs = ["run", "auth:mintCanvasSession", JSON.stringify(fnArgs)];
-    const runMintWithBootstrap = async () => {
-      try {
-        return await runConvexCli(mintArgs);
-      } catch (err) {
-        const msg =
-          (err?.stderr && String(err.stderr).trim()) ||
-          (err?.stdout && String(err.stdout).trim()) ||
-          (err instanceof Error ? err.message : String(err));
-        // Only auto-set DISPOSABL_ENV=development when genuinely unset — never overwrite
-        // an explicitly configured mode such as `staging` or `production`.
-        if (/DISPOSABL_ENV is unset/i.test(msg)) {
-          await runConvexCli(["env", "set", "DISPOSABL_ENV", "development"]);
-          return await runConvexCli(mintArgs);
-        }
-        throw err;
-      }
-    };
-    try {
-      let stdout = "";
-      let stderr = "";
-      try {
-        ({ stdout, stderr } = await runMintWithBootstrap());
-      } catch (firstErr) {
-        const firstMsg =
-          (firstErr?.stderr && String(firstErr.stderr).trim()) ||
-          (firstErr?.stdout && String(firstErr.stdout).trim()) ||
-          (firstErr instanceof Error ? firstErr.message : String(firstErr));
-        if (
-          /Could not find function for ['"]?auth:mintCanvasSession['"]?/i.test(firstMsg) &&
-          existsSync(join(backendDir, "convex", "auth.ts")) &&
-          /\bmintCanvasSession\b/.test(readFileSync(join(backendDir, "convex", "auth.ts"), "utf8"))
-        ) {
-          // Dev backend may still be finishing its initial `convex dev` push — retry once.
-          const delayMs = Number.isFinite(Number(opts.retryDelayMs))
-            ? Number(opts.retryDelayMs)
-            : 2000;
-          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
-          ({ stdout, stderr } = await runMintWithBootstrap());
-        } else {
-          throw firstErr;
-        }
-      }
-      const minted = parseJsonFromCliOutput(stdout);
-      if (!minted?.accessToken || !minted?.refreshToken || !minted?.userId) {
-        const detail = (stderr || stdout || "").trim().slice(0, 180);
-        return {
-          ok: false,
-          code: "runtime-error",
-          reason: `Convex auth:mintCanvasSession returned an unexpected payload.${detail ? ` ${detail}` : ""}`,
-        };
-      }
-
-      const safeOriginUrl = isLoopbackHttpUrl(devUrl) ? devUrl : "http://127.0.0.1:3000";
-      const storageState = buildConvexAuthStorageState(safeOriginUrl, convexUrl, minted);
-      const saved = saveSignedInSession(paths, storageState, {
-        source: "convex-mint",
-        userId: String(minted.userId),
-        email: typeof minted.email === "string" ? minted.email : null,
-        convexUrl,
-        refreshTokenExpiresAt:
-          typeof minted.refreshTokenExpiresAt === "number" ? minted.refreshTokenExpiresAt : null,
-      });
-      return { ok: true, provisioned: true, session: saved, fingerprint: saved.fingerprint };
-    } catch (err) {
-      const rawMsg =
-        (err?.stderr && String(err.stderr).trim()) ||
-        (err?.stdout && String(err.stdout).trim()) ||
-        (err instanceof Error ? err.message : String(err));
-      if (/Could not find function for ['"]?auth:mintCanvasSession['"]?/i.test(rawMsg)) {
-        return {
-          ok: false,
-          code: "missing-function",
-          reason:
-            "Convex function `auth:mintCanvasSession` is not deployed on this dev backend yet. Re-export `mintCanvasSession` from `packages/backend/convex/auth.ts` and let `convex dev` sync.",
-        };
-      }
-      const tail = rawMsg.split("\n").filter(Boolean).at(-1)?.slice(0, 200) || "unknown error";
-      return {
-        ok: false,
-        code: "runtime-error",
-        reason: `Failed auto-creating dev Canvas user via Convex (${tail}).`,
-      };
-    }
-  };
-
-  if (typeof opts.runCommand === "function" || opts.force) return run();
-  const key = paths.sessionPath;
-  if (inFlightAutoSessions.has(key)) return inFlightAutoSessions.get(key);
-  const p = run().finally(() => {
-    if (inFlightAutoSessions.get(key) === p) inFlightAutoSessions.delete(key);
-  });
-  inFlightAutoSessions.set(key, p);
-  return p;
+  return ensureFreshCanvasTokens(paths, opts.convexUrl ?? null, { ...opts, devUrl });
 }
 
 export function buildLiveSnapshot(paths, extra = {}) {
@@ -2800,6 +3283,9 @@ export function buildLiveSnapshot(paths, extra = {}) {
     appId: paths.appId,
     appName: basePlan.appName,
     appFingerprint: basePlan.appFingerprint,
+    webFingerprint: basePlan.webFingerprint,
+    mobileFingerprint: basePlan.mobileFingerprint,
+    macosFingerprint: basePlan.macosFingerprint,
     branch: paths.branch,
     headSha: paths.headSha,
     objectsDir: paths.objectsDir,
@@ -2848,21 +3334,22 @@ export async function runCanvasSync(paths, opts = {}) {
   const sessionId =
     opts.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
   let sessionSnap = readSessionSnapshot(paths, sessionId, { convexUrl });
+  let sessionTokens = sessionId === SIGNED_IN_SESSION_ID ? sessionSnap.tokens : null;
   const warnings = [];
 
-  const macosOnlyRequest =
-    Array.isArray(opts.targets) &&
-    opts.targets.length > 0 &&
-    opts.targets.every((t) => TARGET_SPECS[t]?.engine === "macos");
-
-  if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession && !macosOnlyRequest) {
+  if (sessionId !== DEFAULT_SESSION_ID) {
     const devHint =
       opts.devUrl || (opts.devPort ? `http://127.0.0.1:${opts.devPort}` : "http://127.0.0.1:3000");
-    const auto = await ensureAutoSignedInSession(paths, devHint, { appDir, env: devEnv });
-    if (auto.ok) {
-      sessionSnap = auto.session;
+    const fresh = await ensureFreshCanvasTokens(paths, convexUrl, {
+      appDir,
+      env: devEnv,
+      devUrl: devHint,
+    });
+    if (fresh.ok) {
+      sessionSnap = fresh.session;
+      sessionTokens = fresh.tokens ?? fresh.session?.tokens ?? null;
     } else {
-      warnings.push(auto.reason);
+      warnings.push(fresh.reason);
       return buildLiveSnapshot(paths, {
         sourceKey,
         mobileUnlocked,
@@ -2926,6 +3413,7 @@ export async function runCanvasSync(paths, opts = {}) {
   const pending = plan.jobs.filter((job) => {
     if (job.engine === "peach" && !mobileUnlocked && !wantRemoteMobileAttach) return false;
     if (job.engine === "macos" && !macosSupported) return false;
+    if (job.engine === "macos" && Boolean(opts.rebuild || opts.forceRebuild)) return true;
     return opts.fresh || !lookupCacheEntry(paths, job.inputHash);
   });
 
@@ -3010,7 +3498,11 @@ export async function runCanvasSync(paths, opts = {}) {
                       warnings,
                       opts.signal,
                       convexUrl,
-                      { onFrameCaptured: onWebOrMobileFrame, semaphore: webSemaphore },
+                      {
+                        onFrameCaptured: onWebOrMobileFrame,
+                        semaphore: webSemaphore,
+                        warmRuntime: opts.warmRuntime ?? null,
+                      },
                     ),
               ),
             ),
@@ -3057,6 +3549,8 @@ export async function runCanvasSync(paths, opts = {}) {
                     onFrameCaptured: onWebOrMobileFrame,
                     withMobileLock: opts.withMobileLock,
                     slotScope: remoteConnected ? sandboxManager : LOCAL_SERVICE_SCOPE,
+                    sessionTokens,
+                    convexUrl,
                   },
                 );
               } else if (localPeachReady && peachBin) {
@@ -3078,7 +3572,7 @@ export async function runCanvasSync(paths, opts = {}) {
                       paths,
                       warnings,
                       opts.signal,
-                      { onFrameCaptured: onWebOrMobileFrame },
+                      { onFrameCaptured: onWebOrMobileFrame, sessionTokens, convexUrl },
                     );
                   }
                 };
@@ -3110,10 +3604,12 @@ export async function runCanvasSync(paths, opts = {}) {
         const runMacos = () =>
           captureMacosBatch(plan, macosJobs, paths, warnings, {
             convexUrl,
-            forceRebuild: Boolean(opts.fresh),
+            sessionTokens,
+            forceRebuild: Boolean(opts.rebuild || opts.forceRebuild),
             onFrameCaptured: onMacosFrame,
             oneBin: opts.oneBin,
             runCommand: opts.runMacosCommand,
+            macosDriver: opts.macosDriver,
             platform: hostPlatform,
             arch: hostArch,
             signal: opts.signal ?? null,
@@ -3273,6 +3769,79 @@ async function postLocalCanvas(
   return data;
 }
 
+const localSlotSessionMap = new Map();
+
+async function applyLocalCanvasAuth({
+  slotId,
+  sessionId = DEFAULT_SESSION_ID,
+  sessionTag = null,
+  tokens = null,
+  alreadyLoaded = false,
+  slotSessionId = null,
+  slotSessionTag = null,
+  signal = null,
+}) {
+  const wantSignedIn = sessionId === SIGNED_IN_SESSION_ID;
+  const effectiveTag = wantSignedIn ? sessionTag || SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
+  const prevTag = localSlotSessionMap.get(slotId) ?? null;
+  if (wantSignedIn) {
+    const alreadyMatching =
+      alreadyLoaded &&
+      slotSessionId === SIGNED_IN_SESSION_ID &&
+      (!sessionTag || slotSessionTag === sessionTag) &&
+      prevTag === effectiveTag;
+    if (alreadyMatching) return;
+    try {
+      await postLocalCanvas(
+        "/api/canvas-auth",
+        {
+          id: slotId,
+          sessionId: SIGNED_IN_SESSION_ID,
+          sessionTag: effectiveTag,
+          tokens: tokens ?? null,
+        },
+        20_000,
+        { signal },
+      );
+      localSlotSessionMap.set(slotId, effectiveTag);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
+        throw new Error(
+          "Local Disposabl Canvas simulator service (:7670) does not expose /api/canvas-auth for Signed-in sessions yet.",
+        );
+      }
+      throw err;
+    }
+    return;
+  }
+
+  const needsClear =
+    slotSessionId === SIGNED_IN_SESSION_ID ||
+    (prevTag !== null && prevTag !== DEFAULT_SESSION_ID);
+  if (!needsClear) {
+    localSlotSessionMap.set(slotId, DEFAULT_SESSION_ID);
+    return;
+  }
+  try {
+    await postLocalCanvas(
+      "/api/canvas-auth",
+      {
+        id: slotId,
+        sessionId: DEFAULT_SESSION_ID,
+        sessionTag: DEFAULT_SESSION_ID,
+        tokens: null,
+      },
+      15_000,
+      { allowSoftFailure: true, signal },
+    );
+  } catch (err) {
+    if (err?.status !== 404 && err?.status !== 405 && err?.status !== 501) {
+      throw err;
+    }
+  }
+  localSlotSessionMap.set(slotId, DEFAULT_SESSION_ID);
+}
+
 export async function ensureLocalSlotReady({
   port,
   slotId,
@@ -3280,6 +3849,9 @@ export async function ensureLocalSlotReady({
   posture,
   appName,
   route = "/",
+  sessionId = DEFAULT_SESSION_ID,
+  sessionTag = null,
+  tokens = null,
   navigateRoute = false,
   preserveSession = false,
   health: providedHealth = null,
@@ -3290,6 +3862,8 @@ export async function ensureLocalSlotReady({
   let slotPosture = null;
   let slotTheme = null;
   let slotRoute = null;
+  let slotSessionId = null;
+  let slotSessionTag = null;
   let health = providedHealth;
   if (preserveSession) {
     if (!health) {
@@ -3307,12 +3881,15 @@ export async function ensureLocalSlotReady({
       slotPosture = item.currentPosture ?? item.posture ?? null;
       slotTheme = item.currentTheme ?? null;
       slotRoute = normalizeReportedRoute(item.currentRoute);
+      slotSessionId = typeof item.currentSessionId === "string" ? item.currentSessionId : null;
+      slotSessionTag = typeof item.currentSessionTag === "string" ? item.currentSessionTag : null;
     }
   }
   if (!alreadyLoaded) {
     await postLocalCanvas("/api/load", { target: String(port), slots: [slotId], appName }, 60_000, {
       signal,
     });
+    localSlotSessionMap.delete(slotId);
   }
   throwIfAborted(signal);
   if (posture && (!alreadyLoaded || slotPosture !== posture)) {
@@ -3332,6 +3909,17 @@ export async function ensureLocalSlotReady({
       { signal },
     );
   }
+  throwIfAborted(signal);
+  await applyLocalCanvasAuth({
+    slotId,
+    sessionId,
+    sessionTag,
+    tokens,
+    alreadyLoaded,
+    slotSessionId,
+    slotSessionTag,
+    signal,
+  });
   throwIfAborted(signal);
   const cleanRoute = route ? normalizeRoutePath(route) : "/";
   const shouldNavigate = navigateRoute
@@ -3458,6 +4046,9 @@ export async function runLocalCanvasServiceInteract({
   posture,
   appName,
   route = "/",
+  sessionId = DEFAULT_SESSION_ID,
+  sessionTag = null,
+  tokens = null,
   navigateRoute = false,
   steps,
   preserveSession = false,
@@ -3470,6 +4061,9 @@ export async function runLocalCanvasServiceInteract({
     posture,
     appName,
     route,
+    sessionId,
+    sessionTag,
+    tokens,
     navigateRoute,
     preserveSession,
   });
@@ -3569,11 +4163,6 @@ export async function runCanvasInteract(paths, opts = {}) {
         `Unsupported target "macos" on ${hostPlatform}/${hostArch}: native macOS screenshots require an Apple Silicon macOS host.`,
       );
     }
-    if (sessionId !== DEFAULT_SESSION_ID) {
-      throw new Error(
-        `Unsupported session "${sessionId}" for macOS target: macOS captures Signed-out view only.`,
-      );
-    }
     if (steps.length > 0) {
       throw new Error(
         "Unsupported interactive steps for macOS target: macOS supports native screenshot capture and comments (use `canvas sync --target macos` or omit `--steps`).",
@@ -3583,6 +4172,17 @@ export async function runCanvasInteract(paths, opts = {}) {
     const interactConvexUrl =
       normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "") || null;
     const sourceKey = resolveSourceKey(opts, devEnv);
+    let macSessionFingerprint = DEFAULT_SESSION_ID;
+    let macSessionTokens = null;
+    if (sessionId === SIGNED_IN_SESSION_ID) {
+      const fresh = await ensureFreshCanvasTokens(paths, interactConvexUrl, {
+        appDir,
+        env: devEnv,
+      });
+      if (!fresh.ok) throw new Error(fresh.reason);
+      macSessionFingerprint = fresh.fingerprint;
+      macSessionTokens = fresh.tokens ?? fresh.session?.tokens ?? null;
+    }
     const macPlan = buildSyncPlan(paths.worktreeRoot, {
       invocationDir: paths.invocationDir,
       routes: [route],
@@ -3590,8 +4190,8 @@ export async function runCanvasInteract(paths, opts = {}) {
       themes: [theme],
       orientations: [orientation],
       sourceKey,
-      sessionId: DEFAULT_SESSION_ID,
-      sessionFingerprint: DEFAULT_SESSION_ID,
+      sessionId,
+      sessionFingerprint: macSessionFingerprint,
       platform: hostPlatform,
       arch: hostArch,
     });
@@ -3599,10 +4199,12 @@ export async function runCanvasInteract(paths, opts = {}) {
     const executeMacos = () =>
       captureMacosBatch(macPlan, macPlan.jobs, paths, macWarnings, {
         convexUrl: interactConvexUrl,
+        sessionTokens: macSessionTokens,
         forceRebuild: false,
         onFrameCaptured: opts.onFrameCaptured,
         oneBin: opts.oneBin,
         runCommand: opts.runMacosCommand,
+        macosDriver: opts.macosDriver,
         platform: hostPlatform,
         arch: hostArch,
         signal: opts.signal ?? null,
@@ -3621,6 +4223,7 @@ export async function runCanvasInteract(paths, opts = {}) {
       target,
       theme,
       orientation,
+      sessionId,
       frameFile: hit.entry.frameFile,
       framePath: join(paths.objectsDir, hit.entry.frameFile),
       viewportWidth: hit.entry.viewportWidth,
@@ -3681,6 +4284,22 @@ export async function runCanvasInteract(paths, opts = {}) {
           dev = await resolveOrStartDevServer(appDir, paths.worktreeRoot, opts);
         }
 
+        const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+        const interactConvexUrl =
+          normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "") || null;
+        let mobileSessionFingerprint = DEFAULT_SESSION_ID;
+        let mobileSessionTokens = null;
+        if (sessionId === SIGNED_IN_SESSION_ID) {
+          const fresh = await ensureFreshCanvasTokens(paths, interactConvexUrl, {
+            appDir,
+            env: devEnv,
+            devUrl: dev?.url || "http://127.0.0.1:3000",
+          });
+          if (!fresh.ok) throw new Error(fresh.reason);
+          mobileSessionFingerprint = fresh.fingerprint;
+          mobileSessionTokens = fresh.tokens ?? fresh.session?.tokens ?? null;
+        }
+
         if (!useLocalCanvasSvc && explicitLocalOnly) {
           throw new Error(
             "Local Disposabl Canvas simulator service (:7670) is not running. Start it or use `disposabl-canvas` directly.",
@@ -3716,6 +4335,9 @@ export async function runCanvasInteract(paths, opts = {}) {
             posture,
             appName: plan.appName,
             route,
+            sessionId,
+            sessionTag: mobileSessionFingerprint,
+            tokens: mobileSessionTokens,
             navigateRoute: Boolean(opts.navigateRoute),
             steps,
             preserveSession: Boolean(opts.preserveSession),
@@ -3727,6 +4349,9 @@ export async function runCanvasInteract(paths, opts = {}) {
             posture,
             appName: plan.appName,
             route,
+            sessionId,
+            sessionTag: mobileSessionFingerprint,
+            tokens: mobileSessionTokens,
             navigateRoute: Boolean(opts.navigateRoute),
             steps,
             preserveSession: Boolean(opts.preserveSession),
@@ -3737,7 +4362,6 @@ export async function runCanvasInteract(paths, opts = {}) {
         const vp = spec.viewports[orientation] || Object.values(spec.viewports)[0];
         const dims = computeMobileCardDimensions(out.png, vp);
         const runtimeError = normalizeRuntimeError(out.errors);
-        const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
         const sourceKey = resolveSourceKey(opts, devEnv);
         const cachePlan = buildSyncPlan(paths.worktreeRoot, {
           invocationDir: paths.invocationDir,
@@ -3746,8 +4370,8 @@ export async function runCanvasInteract(paths, opts = {}) {
           themes: [theme],
           orientations: [orientation],
           sourceKey,
-          sessionId: DEFAULT_SESSION_ID,
-          sessionFingerprint: DEFAULT_SESSION_ID,
+          sessionId,
+          sessionFingerprint: mobileSessionFingerprint,
         });
         const cacheJob = cachePlan.jobs.find((j) => j.route === route) ?? cachePlan.jobs[0];
         if (cacheJob) {
@@ -3771,6 +4395,7 @@ export async function runCanvasInteract(paths, opts = {}) {
           slotId,
           theme,
           orientation,
+          sessionId,
           frameFile: frameBlob.fileName,
           framePath: join(paths.objectsDir, frameBlob.fileName),
           ...dims,

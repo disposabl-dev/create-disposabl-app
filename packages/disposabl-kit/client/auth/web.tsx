@@ -92,6 +92,114 @@ export function useWebAuth<T extends BaseAuthApi = AuthApi>(): WebAuthConnection
   return useContext(Connection) as WebAuthConnection<T> | null;
 }
 
+const CANVAS_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export function isLoopbackOrigin(origin: string): boolean {
+  if (!origin || origin === "null") return false;
+  try {
+    const parsed = new URL(origin);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      CANVAS_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isCanvasDevIframe(
+  win: Pick<Window, "top" | "self" | "location"> | undefined = typeof window !== "undefined"
+    ? window
+    : undefined,
+): boolean {
+  if (process.env.NODE_ENV !== "development") return false;
+  if (!win || win.top === win.self) return false;
+  try {
+    const origin = win.location?.origin;
+    if (!origin || origin === "null") return false;
+    const host = (win.location?.hostname || "").toLowerCase();
+    if (!CANVAS_LOOPBACK_HOSTS.has(host)) return false;
+    const hash = win.location?.hash || "";
+    return /(?:^|[#&])__canvas_live(?:=|&|$)/.test(hash);
+  } catch {
+    return false;
+  }
+}
+
+function WebCanvasAuthBridge() {
+  const { setSession } = useAuthActions();
+
+  useEffect(() => {
+    if (process.env.NODE_ENV !== "development" || typeof window === "undefined") return;
+    const parent = window.parent;
+    if (!parent || parent === window.self) return;
+
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== parent) return;
+      if (!isLoopbackOrigin(event.origin)) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== "object" || msg.type !== "disposabl-canvas:set-session") return;
+      const requestId = typeof msg.requestId === "string" ? msg.requestId : undefined;
+      const tokens = msg.tokens;
+      const hasValidTokens =
+        Boolean(tokens) &&
+        typeof tokens === "object" &&
+        typeof tokens.accessToken === "string" &&
+        tokens.accessToken.length > 0 &&
+        typeof tokens.refreshToken === "string" &&
+        tokens.refreshToken.length > 0;
+      const nextSession = hasValidTokens
+        ? { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken }
+        : null;
+      void Promise.resolve(setSession(nextSession as never)).then(
+        () => {
+          try {
+            parent.postMessage(
+              {
+                type: "disposabl-canvas:session-applied",
+                sessionId: nextSession ? "signed-in" : "signed-out",
+                requestId,
+                ok: true,
+              },
+              event.origin,
+            );
+          } catch {
+            /* ignore closed parent */
+          }
+        },
+        (err) => {
+          try {
+            parent.postMessage(
+              {
+                type: "disposabl-canvas:session-applied",
+                sessionId: nextSession ? "signed-in" : "signed-out",
+                requestId,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              },
+              event.origin,
+            );
+          } catch {
+            /* ignore closed parent */
+          }
+        },
+      );
+    };
+
+    window.addEventListener("message", onMessage);
+    try {
+      parent.postMessage({ type: "disposabl-canvas:ready" }, "*");
+    } catch {
+      /* ignore closed parent */
+    }
+    return () => {
+      window.removeEventListener("message", onMessage);
+    };
+  }, [setSession]);
+
+  return null;
+}
+
 export function WebAuthProvider({
   api,
   deleteAccount,
@@ -112,8 +220,15 @@ export function WebAuthProvider({
       return typeof req === "string" && req ? req : null;
     }, [pathname, params]),
   );
-  const storage = useMemo(() => (device ? desktopStorage() : undefined), [device]),
-    value = useMemo(() => ({ api, storage }), [api, storage]);
+  const canvasIframe = process.env.NODE_ENV === "development" && isCanvasDevIframe();
+  const storage = useMemo(
+      () => (device ? desktopStorage() : canvasIframe ? new InMemoryStorage() : undefined),
+      [device, canvasIframe],
+    ),
+    value = useMemo(
+      () => ({ api, storage: device ? (storage as ReturnType<typeof desktopStorage>) : undefined }),
+      [api, device, storage],
+    );
   const wrapped = (
     <AuthClientConfigContext.Provider value={features}>
       <AccountDeletionContext.Provider value={deleteAccount ?? null}>
@@ -121,7 +236,8 @@ export function WebAuthProvider({
       </AccountDeletionContext.Provider>
     </AuthClientConfigContext.Provider>
   );
-  if (!client || (typeof window !== "undefined" && window.top !== window.self)) return wrapped;
+  if (!client || (typeof window !== "undefined" && window.top !== window.self && !canvasIframe))
+    return wrapped;
   const connected = (
     <ConvexAvailableContext.Provider value={true}>{wrapped}</ConvexAvailableContext.Provider>
   );
@@ -129,12 +245,15 @@ export function WebAuthProvider({
     return <ConvexProvider client={client}>{connected}</ConvexProvider>;
   return (
     <ConvexAuthProvider
-      key={device ?? "web"}
+      key={device ?? (canvasIframe ? "canvas-live" : "web")}
       api={api}
       client={client}
       storage={storage}
-      storageNamespace={device ? client.url + device : undefined}
+      storageNamespace={
+        device ? client.url + device : canvasIframe ? `${client.url}:canvas-live` : undefined
+      }
     >
+      {process.env.NODE_ENV === "development" && canvasIframe ? <WebCanvasAuthBridge /> : null}
       <Connection.Provider value={value}>{connected}</Connection.Provider>
     </ConvexAuthProvider>
   );

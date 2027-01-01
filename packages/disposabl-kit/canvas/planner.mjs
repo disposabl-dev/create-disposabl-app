@@ -5,6 +5,7 @@ import {
   makeVariantKey,
   normalizeRoutePath,
   routeToScreenId,
+  sha256Buffer,
   sha256String,
 } from "./store.mjs";
 
@@ -1005,8 +1006,64 @@ export function extractAppThemeCss(worktreeRoot, appDir) {
   return chunks.join("\n");
 }
 
-function fingerprintTree(dirs) {
-  const entries = [];
+const FILE_HASH_CACHE = new Map();
+const MAX_FILE_HASH_CACHE = 16_384;
+
+export function clearFingerprintCache() {
+  FILE_HASH_CACHE.clear();
+}
+
+function hashFileContentMemoized(absPath, st) {
+  const mtime = Math.trunc(st.mtimeMs);
+  const cached = FILE_HASH_CACHE.get(absPath);
+  if (cached && cached.size === st.size && cached.mtimeMs === mtime) {
+    return cached.hash;
+  }
+  const hash = sha256Buffer(readFileSync(absPath)).slice(0, 16);
+  if (FILE_HASH_CACHE.size >= MAX_FILE_HASH_CACHE) FILE_HASH_CACHE.clear();
+  FILE_HASH_CACHE.set(absPath, { size: st.size, mtimeMs: mtime, hash });
+  return hash;
+}
+
+export function classifySurfaceForPath(relPath) {
+  const norm = String(relPath || "")
+    .replaceAll("\\", "/")
+    .replace(/^\/+/, "")
+    .toLowerCase();
+  const base = basename(norm);
+  if (/\.(?:linux|windows)\.[cm]?[jt]sx?$/.test(base)) {
+    return { web: false, mobile: false, macos: false };
+  }
+  if (/\.web\.[cm]?[jt]sx?$/.test(base) || /(?:^|\/)web\//.test(norm)) {
+    return { web: true, mobile: false, macos: false };
+  }
+  if (
+    /\.(?:macos|desktop)\.[cm]?[jt]sx?$/.test(base) ||
+    /^_(?:desktop|commands)\.[cm]?[jt]sx?$/.test(base) ||
+    /(?:^|\/)macos\//.test(norm)
+  ) {
+    return { web: false, mobile: false, macos: true };
+  }
+  if (/\.(?:ios|android)\.[cm]?[jt]sx?$/.test(base)) {
+    return { web: false, mobile: true, macos: false };
+  }
+  if (/\.native\.[cm]?[jt]sx?$/.test(base)) {
+    return { web: false, mobile: true, macos: true };
+  }
+  return { web: true, mobile: true, macos: true };
+}
+
+export function fingerprintTree(dirs, worktreeRoot = null, filterFn = null) {
+  const seen = new Map();
+  const root = worktreeRoot ? resolve(worktreeRoot) : null;
+  const recordFile = (full, st) => {
+    const rel = root
+      ? relative(root, full).replaceAll("\\", "/")
+      : resolve(full).replaceAll("\\", "/");
+    if (seen.has(rel)) return;
+    if (filterFn && !filterFn(rel)) return;
+    seen.set(rel, hashFileContentMemoized(full, st));
+  };
   const walk = (dir, depth = 0) => {
     if (depth > 6 || !existsSync(dir)) return;
     for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
@@ -1028,8 +1085,7 @@ function fingerprintTree(dirs) {
         walk(full, depth + 1);
       } else {
         try {
-          const st = statSync(full);
-          entries.push(`${full}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+          recordFile(full, statSync(full));
         } catch {
           /* ignore */
         }
@@ -1041,12 +1097,82 @@ function fingerprintTree(dirs) {
     try {
       const st = statSync(d);
       if (st.isDirectory()) walk(d);
-      else entries.push(`${d}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+      else recordFile(d, st);
     } catch {
       /* ignore */
     }
   }
+  const entries = [...seen.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([rel, hash]) => `${rel}:${hash}`);
   return sha256String(entries.join("\n")).slice(0, 16);
+}
+
+function fingerprintTreeBySurface(dirs, worktreeRoot) {
+  const seen = new Map();
+  const root = resolve(worktreeRoot);
+  const recordFile = (full, st) => {
+    const rel = relative(root, full).replaceAll("\\", "/");
+    if (seen.has(rel)) return;
+    seen.set(rel, hashFileContentMemoized(full, st));
+  };
+  const walk = (dir, depth = 0) => {
+    if (depth > 6 || !existsSync(dir)) return;
+    for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
+      if (
+        ent.name.startsWith(".") ||
+        ent.name === "node_modules" ||
+        ent.name === "_generated" ||
+        ent.name === "dist" ||
+        ent.name === "routes.d.ts" ||
+        ent.name.endsWith(".d.swift.ts") ||
+        ent.name.endsWith(".d.kt.ts")
+      ) {
+        continue;
+      }
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full, depth + 1);
+      } else {
+        try {
+          recordFile(full, statSync(full));
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+  for (const d of dirs) {
+    if (!existsSync(d)) continue;
+    try {
+      const st = statSync(d);
+      if (st.isDirectory()) walk(d);
+      else recordFile(d, st);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const allEntries = [];
+  const webEntries = [];
+  const mobileEntries = [];
+  const macosEntries = [];
+  for (const [rel, hash] of [...seen.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const entry = `${rel}:${hash}`;
+    const surfaces = classifySurfaceForPath(rel);
+    if (surfaces.web || surfaces.mobile || surfaces.macos) allEntries.push(entry);
+    if (surfaces.web) webEntries.push(entry);
+    if (surfaces.mobile) mobileEntries.push(entry);
+    if (surfaces.macos) macosEntries.push(entry);
+  }
+  return {
+    appFingerprint: sha256String(allEntries.join("\n")).slice(0, 16),
+    webFingerprint: sha256String(webEntries.join("\n")).slice(0, 16),
+    mobileFingerprint: sha256String(mobileEntries.join("\n")).slice(0, 16),
+    macosFingerprint: sha256String(macosEntries.join("\n")).slice(0, 16),
+  };
 }
 
 export function buildSyncPlan(worktreeRoot, opts = {}) {
@@ -1124,29 +1250,34 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
   }
 
   const extraDirs = resolveConfiguredRouteDirs(worktreeRoot, appDir).map((d) => d.dir);
-  const appFingerprint = fingerprintTree([
-    join(appDir, "routes"),
-    ...extraDirs,
-    join(appDir, "routes.ts"),
-    join(appDir, "_desktop.ts"),
-    join(appDir, "_desktop.tsx"),
-    join(appDir, "_desktop.js"),
-    join(appDir, "_desktop.mjs"),
-    join(appDir, "_commands.ts"),
-    join(appDir, "_commands.tsx"),
-    join(appDir, "layout.tsx"),
-    join(appDir, "one.config.ts"),
-    join(appDir, "package.json"),
-    join(appDir, "app"),
-    join(appDir, "src"),
-    join(appDir, "components"),
-    join(appDir, "web"),
-    join(appDir, "lib"),
-    join(appDir, "styles"),
-    join(appDir, "disposabl.json"),
-    join(worktreeRoot, "disposabl.json"),
-    join(worktreeRoot, "packages", "backend", "convex"),
-  ]);
+  const { appFingerprint, webFingerprint, mobileFingerprint, macosFingerprint } =
+    fingerprintTreeBySurface(
+      [
+        join(appDir, "routes"),
+        ...extraDirs,
+        join(appDir, "routes.ts"),
+        join(appDir, "_desktop.ts"),
+        join(appDir, "_desktop.tsx"),
+        join(appDir, "_desktop.js"),
+        join(appDir, "_desktop.mjs"),
+        join(appDir, "_commands.ts"),
+        join(appDir, "_commands.tsx"),
+        join(appDir, "layout.tsx"),
+        join(appDir, "one.config.ts"),
+        join(appDir, "package.json"),
+        join(appDir, "app"),
+        join(appDir, "src"),
+        join(appDir, "components"),
+        join(appDir, "web"),
+        join(appDir, "macos"),
+        join(appDir, "lib"),
+        join(appDir, "styles"),
+        join(appDir, "disposabl.json"),
+        join(worktreeRoot, "disposabl.json"),
+        join(worktreeRoot, "packages", "backend", "convex"),
+      ],
+      worktreeRoot,
+    );
 
   const sessionId = opts.sessionId || DEFAULT_SESSION_ID;
   const sessionFingerprint = opts.sessionFingerprint || DEFAULT_SESSION_ID;
@@ -1167,6 +1298,12 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
           ? screens.filter((s) => s.native !== false)
           : screens.filter((s) => s.web !== false);
     const screenList = filteredScreens.length > 0 ? filteredScreens : screens.slice(0, 1);
+    const surfaceFingerprint =
+      spec.engine === "macos"
+        ? macosFingerprint
+        : spec.engine === "peach"
+          ? mobileFingerprint
+          : webFingerprint;
     for (const screen of screenList) {
       for (const theme of themes) {
         for (const orientation of orientations) {
@@ -1177,7 +1314,7 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
               : baseViewport;
           const variantKey = makeVariantKey(target, theme, orientation, sessionId);
           const inputHash = sha256String(
-            [screen.route, appFingerprint, variantKey, sessionFingerprint, sourceKey].join("|"),
+            [screen.route, surfaceFingerprint, variantKey, sessionFingerprint, sourceKey].join("|"),
           ).slice(0, 24);
           jobs.push({
             screenId: screen.id,
@@ -1205,6 +1342,9 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
     scheme,
     desktopWindowSize,
     appFingerprint,
+    webFingerprint,
+    mobileFingerprint,
+    macosFingerprint,
     targets: enabledTargets,
     screens,
     themeCss: extractAppThemeCss(worktreeRoot, appDir),

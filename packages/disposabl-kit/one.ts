@@ -66,6 +66,7 @@ export function resolveApp(
   const apple = targets.includes("ios") || targets.includes("macos"),
     android = targets.includes("android");
   const desktop = process.env.DISPOSABL_MACOS_BUILD === "1" || process.env.ONE_PLATFORM === "macos";
+  const canvasDev = process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV === "1";
   const mobile = android || targets.includes("ios");
   const notifications = features?.includes("notifications") && mobile && !desktop;
   const googleServicesFile = process.env.DISPOSABL_GOOGLE_SERVICES_FILE,
@@ -79,6 +80,10 @@ export function resolveApp(
   if (ota && !ota.url.startsWith("https://"))
     throw new Error("Mobile updates require an HTTPS Convex site.");
 
+  const resolvedScheme =
+    canvasDev && desktop ? `${scheme.toLowerCase()}-canvas` : scheme.toLowerCase();
+  const resolvedMacosId = canvasDev && desktop ? `${macosId}.canvas-dev` : macosId;
+
   return {
     targets,
     options: {
@@ -86,7 +91,7 @@ export function resolveApp(
       app: {
         name,
         ...(version && { version }),
-        scheme: scheme.toLowerCase(),
+        scheme: resolvedScheme,
         icon: {
           source: icon,
           backgroundColor: iconBackgroundColor,
@@ -99,6 +104,9 @@ export function resolveApp(
           }),
         },
       },
+      ...(canvasDev
+        ? { router: { linking: { exclude: ["/__canvas", "/__canvas/control"] as string[] } } }
+        : {}),
       web: { defaultRenderMode: "ssg", linkPrefetch: "intent", skewProtection: true },
       build: { securityScan: { level: "error" } },
       native:
@@ -117,7 +125,7 @@ export function resolveApp(
                   },
                 }),
                 ...(ota && { updates: ota }),
-                ...(apple && { ios: { bundleId: desktop ? macosId : id } }),
+                ...(apple && { ios: { bundleId: desktop ? resolvedMacosId : id } }),
                 ...(android && {
                   android: {
                     applicationId: androidId,
