@@ -597,6 +597,11 @@ function CanvasApp() {
     );
   }, [data, target]);
 
+  const signedInSessionInfo = useMemo(
+    () => data?.snapshot.sessions.find((s) => s.id === "signed-in") ?? null,
+    [data],
+  );
+
   const boardSections = useMemo(() => {
     if (!data) return [];
     const targets =
@@ -2353,10 +2358,6 @@ function CanvasApp() {
       setExpandedScreens(next);
     }
   }, [anyExpanded, scrollableScreenKeys]);
-  const signedInSessionInfo = useMemo(
-    () => data?.snapshot.sessions.find((s) => s.id === "signed-in") ?? null,
-    [data],
-  );
 
   const findHitNode = (
     screen: ScreenInfo,
