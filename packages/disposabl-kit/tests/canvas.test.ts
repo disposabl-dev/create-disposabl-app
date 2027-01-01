@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -2792,6 +2793,9 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       // Generated routes/routes.d.ts written during `one build` / `one dev` must not invalidate appFingerprint
       const fpBefore = macPlan.appFingerprint;
       writeFileSync(join(dir, "routes", "routes.d.ts"), "export type StaticRoutes = '/';\n");
+      mkdirSync(join(dir, "lib"), { recursive: true });
+      writeFileSync(join(dir, "lib", "Helper.d.swift.ts"), "export declare const Helper: {};\n");
+      writeFileSync(join(dir, "lib", "Helper.d.kt.ts"), "export declare const Helper: {};\n");
       const fpAfter = buildSyncPlan(dir, {
         platform: "darwin",
         arch: "arm64",
@@ -3226,9 +3230,61 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         }
         expect(homeVariants["macos:dark:landscape"]).toBeTruthy();
         expect(homeVariants["macos:light:landscape"]).toBeTruthy();
+
+        const runsBeforeEmptyBg = seenThemes.length;
+        const emptyBgRes = await fetch(`${srv.url}/api/sync`, {
+          method: "POST",
+          headers: { ...hdrs, "Content-Type": "application/json" },
+          body: JSON.stringify({ targets: [], themes: [], fresh: true, background: true }),
+        });
+        expect(emptyBgRes.status).toBe(202);
+        for (let i = 0; i < 40 && seenThemes.length < runsBeforeEmptyBg + 2; i++) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(seenThemes.slice(runsBeforeEmptyBg)).toEqual(["dark", "light"]);
       } finally {
         releaseSandboxProbe();
         await srv.close();
+      }
+
+      // Atomic-rename saves to disposabl.json must survive across multiple edits without inode orphan
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ name: "LiveMac", scheme: "livemac", platforms: ["web"] }),
+      );
+      let watchMacRuns = 0;
+      const watchSrv = await startCanvasBoardServer(paths, {
+        noSync: true,
+        watch: true,
+        devUrl: "http://127.0.0.1:1",
+        platform: "darwin",
+        arch: "arm64",
+        sandboxManager: slowSandbox,
+        runMacosCommand: async (req: Record<string, any>) => {
+          if (req.kind === "test") watchMacRuns += 1;
+          return mockRunner(req);
+        },
+      });
+      try {
+        const atomicWriteConfig = (cfg: Record<string, unknown>) => {
+          const tmp = join(dir, `.disposabl.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`);
+          writeFileSync(tmp, JSON.stringify(cfg));
+          renameSync(tmp, join(dir, "disposabl.json"));
+        };
+        atomicWriteConfig({ name: "LiveMac", scheme: "livemac", platforms: ["web", "macos"] });
+        for (let i = 0; i < 40 && watchMacRuns < 1; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        expect(watchMacRuns).toBeGreaterThanOrEqual(1);
+
+        const prevRuns = watchMacRuns;
+        atomicWriteConfig({ name: "LiveMac Renamed", scheme: "livemac", platforms: ["web", "macos"] });
+        for (let i = 0; i < 40 && watchMacRuns <= prevRuns; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        expect(watchMacRuns).toBeGreaterThan(prevRuns);
+      } finally {
+        await watchSrv.close();
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

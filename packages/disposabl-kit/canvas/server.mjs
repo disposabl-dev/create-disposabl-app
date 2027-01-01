@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync, watch } from "node:fs";
 import http from "node:http";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildLiveSnapshot,
@@ -1022,23 +1022,15 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
   // Watch app & backend source directories for automatic live recapture
   const watcherMap = new Map();
+  const watchedFileNamesByDir = new Map();
   if (opts.watch !== false) {
     const routesTsPath = join(appDir, "routes.ts");
     const resolveWatchTargets = () => {
       const extraDirs = resolveConfiguredRouteDirs(paths.worktreeRoot, appDir).map((d) => d.dir);
-      return [
+      const dirs = [
         ...new Set([
           join(appDir, "routes"),
           ...extraDirs,
-          routesTsPath,
-          join(appDir, "_desktop.ts"),
-          join(appDir, "_desktop.tsx"),
-          join(appDir, "_commands.ts"),
-          join(appDir, "_commands.tsx"),
-          join(appDir, "layout.tsx"),
-          join(appDir, "one.config.ts"),
-          join(appDir, "disposabl.json"),
-          join(paths.worktreeRoot, "disposabl.json"),
           join(appDir, "components"),
           join(appDir, "web"),
           join(appDir, "lib"),
@@ -1047,7 +1039,35 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           join(appDir, "src", "app"),
           join(paths.worktreeRoot, "packages", "backend", "convex"),
         ]),
-      ].filter((d) => existsSync(d));
+      ].filter((d) => {
+        try {
+          return existsSync(d) && statSync(d).isDirectory();
+        } catch {
+          return false;
+        }
+      });
+      const filesByDir = new Map();
+      for (const filePath of [
+        routesTsPath,
+        join(appDir, "_desktop.ts"),
+        join(appDir, "_desktop.tsx"),
+        join(appDir, "_commands.ts"),
+        join(appDir, "_commands.tsx"),
+        join(appDir, "layout.tsx"),
+        join(appDir, "one.config.ts"),
+        join(appDir, "disposabl.json"),
+        join(paths.worktreeRoot, "disposabl.json"),
+      ]) {
+        const parent = dirname(filePath);
+        if (!existsSync(parent)) continue;
+        let names = filesByDir.get(parent);
+        if (!names) {
+          names = new Set();
+          filesByDir.set(parent, names);
+        }
+        names.add(basename(filePath));
+      }
+      return { dirs, filesByDir };
     };
     const scheduleWatchSync = () => {
       if (closed) return;
@@ -1079,25 +1099,29 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     };
     const syncWatchers = () => {
       if (closed) return;
-      const desired = new Set(resolveWatchTargets());
-      for (const [d, w] of watcherMap.entries()) {
-        if (!desired.has(d)) {
+      const { dirs, filesByDir } = resolveWatchTargets();
+      const desiredKeys = new Set([
+        ...dirs.map((d) => `dir:${d}`),
+        ...[...filesByDir.keys()].map((parent) => `files:${parent}`),
+      ]);
+      for (const [k, w] of watcherMap.entries()) {
+        if (!desiredKeys.has(k)) {
           try {
             w.close();
           } catch {
             /* ignore */
           }
-          watcherMap.delete(d);
+          watcherMap.delete(k);
         }
       }
-      for (const d of desired) {
-        if (watcherMap.has(d)) continue;
+      for (const d of dirs) {
+        const key = `dir:${d}`;
+        if (watcherMap.has(key)) continue;
         try {
-          const isDir = statSync(d).isDirectory();
-          const w = watch(d, isDir ? { recursive: true } : undefined, (_ev, file) => {
+          const w = watch(d, { recursive: true }, (_ev, file) => {
             if (
               file &&
-              /(node_modules|_generated|\.disposabl|routes\.d\.ts|\.d\.swift\.ts$)/.test(
+              /(node_modules|_generated|\.disposabl|routes\.d\.ts|\.d\.(?:swift|kt)\.ts$)/.test(
                 String(file),
               )
             )
@@ -1105,11 +1129,31 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             scheduleWatchSync();
           });
           w.on("error", () => {
-            watcherMap.delete(d);
+            watcherMap.delete(key);
           });
-          watcherMap.set(d, w);
+          watcherMap.set(key, w);
         } catch {
           /* ignore unsupported recursive watch */
+        }
+      }
+      for (const [parent, names] of filesByDir.entries()) {
+        watchedFileNamesByDir.set(parent, names);
+        const key = `files:${parent}`;
+        if (watcherMap.has(key)) continue;
+        try {
+          // Watch parent directory non-recursively so atomic-rename saves never orphan on deleted inodes
+          const w = watch(parent, { recursive: false }, (_ev, file) => {
+            const allowed = watchedFileNamesByDir.get(parent);
+            if (!allowed) return;
+            if (file && !allowed.has(basename(String(file)))) return;
+            scheduleWatchSync();
+          });
+          w.on("error", () => {
+            watcherMap.delete(key);
+          });
+          watcherMap.set(key, w);
+        } catch {
+          /* ignore unsupported watch */
         }
       }
     };
@@ -1265,7 +1309,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           body.sessionId === SIGNED_IN_SESSION_ID || body.sessionId === DEFAULT_SESSION_ID
             ? body.sessionId
             : undefined;
-        const bodyTargets = Array.isArray(body.targets) ? body.targets : undefined;
+        const bodyTargets =
+          Array.isArray(body.targets) && body.targets.length > 0 ? body.targets : undefined;
+        const validBodyThemes = Array.isArray(body.themes)
+          ? [...new Set(body.themes.filter((t) => t === "light" || t === "dark"))]
+          : [];
+        const bodyThemes = validBodyThemes.length > 0 ? validBodyThemes : undefined;
         const isMacosOnlyBody =
           Boolean(bodyTargets?.length) &&
           bodyTargets.every((t) => TARGET_SPECS[t]?.engine === "macos");
@@ -1280,7 +1329,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
               fresh: Boolean(body.fresh),
               routes,
               targets: ["web-desktop", "web-mobile"],
-              themes: Array.isArray(body.themes) ? body.themes : [targetTheme],
+              themes: bodyThemes ?? [targetTheme],
               sessionId: explicitSessionId ?? activeSessionId,
             }).catch(() => {});
             if (sandboxManager.getStatus().mobileUnlocked) {
@@ -1288,21 +1337,17 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                 fresh: Boolean(body.fresh),
               });
             }
-            prewarmMacos(
-              Array.isArray(body.themes) ? body.themes : macosPrewarmThemes(targetTheme),
-              { fresh: Boolean(body.fresh), routes },
-            );
+            prewarmMacos(bodyThemes ?? macosPrewarmThemes(targetTheme), {
+              fresh: Boolean(body.fresh),
+              routes,
+            });
           } else {
             void triggerSync({
               background: true,
               fresh: Boolean(body.fresh),
               routes,
               targets: bodyTargets,
-              themes: Array.isArray(body.themes)
-                ? body.themes
-                : requestedTheme
-                  ? [requestedTheme]
-                  : undefined,
+              themes: bodyThemes ?? (requestedTheme ? [requestedTheme] : undefined),
               orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
               sessionId: explicitSessionId,
             }).catch(() => {});
@@ -1316,7 +1361,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                 fresh: Boolean(body.fresh),
                 routes,
                 targets: ["web-desktop", "web-mobile"],
-                themes: Array.isArray(body.themes) ? body.themes : [targetTheme],
+                themes: bodyThemes ?? [targetTheme],
                 sessionId: explicitSessionId ?? activeSessionId,
               });
               if (sandboxManager.getStatus().mobileUnlocked) {
@@ -1324,21 +1369,17 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                   fresh: Boolean(body.fresh),
                 });
               }
-              prewarmMacos(
-                Array.isArray(body.themes) ? body.themes : macosPrewarmThemes(targetTheme),
-                { fresh: Boolean(body.fresh), routes },
-              );
+              prewarmMacos(bodyThemes ?? macosPrewarmThemes(targetTheme), {
+                fresh: Boolean(body.fresh),
+                routes,
+              });
               return await webPromise;
             })()
           : await triggerSync({
               fresh: Boolean(body.fresh),
               routes,
               targets: bodyTargets,
-              themes: Array.isArray(body.themes)
-                ? body.themes
-                : requestedTheme
-                  ? [requestedTheme]
-                  : undefined,
+              themes: bodyThemes ?? (requestedTheme ? [requestedTheme] : undefined),
               orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
               sessionId: explicitSessionId,
             });
