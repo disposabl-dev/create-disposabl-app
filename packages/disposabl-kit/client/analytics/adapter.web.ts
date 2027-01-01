@@ -124,7 +124,7 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
         maskAllInputs: true,
         maskTextSelector: "[data-ph-mask]",
         blockSelector:
-          "[data-ph-block], [data-ph-mask] img, [data-ph-mask] video, [data-ph-mask] canvas",
+          "[data-ph-block], img[data-ph-mask], video[data-ph-mask], canvas[data-ph-mask], [data-ph-mask] img, [data-ph-mask] video, [data-ph-mask] canvas",
         recordCrossOriginIframes: false,
       },
       disable_surveys: false,
