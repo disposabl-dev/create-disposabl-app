@@ -142,13 +142,13 @@ function ConvexAnalyticsIdentitySync({
       }
     | null
     | undefined;
-  const lastIdRef = useRef<string | null>(null);
+  const lastIdentifiedRef = useRef<{ client: AnalyticsClient; id: string } | null>(null);
 
   useEffect(() => {
     if (!client.enabled || isLoading) return;
     if (!isAuthenticated) {
-      if (lastIdRef.current) {
-        lastIdRef.current = null;
+      if (lastIdentifiedRef.current) {
+        lastIdentifiedRef.current = null;
         client.reset();
       }
       return;
@@ -156,8 +156,11 @@ function ConvexAnalyticsIdentitySync({
     if (optedOut) return;
     // Never fall back to non-unique display labels (e.g. "Apple account") that merge unrelated users.
     const id = account?.userId || account?.id || account?._id;
-    if (id && id !== lastIdRef.current) {
-      lastIdRef.current = id;
+    if (
+      id &&
+      (lastIdentifiedRef.current?.client !== client || lastIdentifiedRef.current?.id !== id)
+    ) {
+      lastIdentifiedRef.current = { client, id };
       client.identify(id, {
         ...(account?.email ? { email: account.email } : {}),
         ...(account?.username ? { username: account.username } : {}),
@@ -315,19 +318,22 @@ export function AnalyticsProvider({
     else if (!optedOut && client.optedOut) client.optIn();
   }, [client, optedOut]);
 
-  const prevExplicitIdRef = useRef<string | null>(null);
+  const prevExplicitRef = useRef<{ client: AnalyticsClient; id: string } | null>(null);
   useEffect(() => {
     if (!client.enabled || distinctId === undefined) return;
     if (!distinctId) {
-      if (prevExplicitIdRef.current) {
-        prevExplicitIdRef.current = null;
+      if (prevExplicitRef.current) {
+        prevExplicitRef.current = null;
         client.reset();
       }
       return;
     }
     if (optedOut) return;
-    if (distinctId !== prevExplicitIdRef.current) {
-      prevExplicitIdRef.current = distinctId;
+    if (
+      prevExplicitRef.current?.client !== client ||
+      prevExplicitRef.current?.id !== distinctId
+    ) {
+      prevExplicitRef.current = { client, id: distinctId };
       client.identify(distinctId, userProperties);
     }
   }, [client, optedOut, distinctId, userProperties]);
