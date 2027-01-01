@@ -93,10 +93,26 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(formatAppleItunesAppContent("6805446871", "https://www.disposabl.dev/apps/a,b")).toBe(
       "app-id=6805446871, app-argument=https://www.disposabl.dev/apps/a%2Cb",
     );
+    expect(
+      formatAppleItunesAppContent("6805446871", "https://www.disposabl.dev/items/my item?q=1 2"),
+    ).toBe("app-id=6805446871, app-argument=https://www.disposabl.dev/items/my%20item?q=1%202");
+    expect(formatAppleItunesAppContent("6805446871", "https://www.disposabl.dev/items/\tfoo")).toBe(
+      "app-id=6805446871",
+    );
     expect(formatAppleItunesAppContent("6805446871", "javascript:alert(1)")).toBe(
       "app-id=6805446871",
     );
     expect(formatAppleItunesAppContent("YOUR_APP_ID")).toBeUndefined();
+
+    // Numeric appleAppId in disposabl.json typechecks and normalizes cleanly
+    const numericFeatures = resolveFeatures({
+      name: "Orbit",
+      id: "dev.example.orbit",
+      scheme: "orbit",
+      appleAppId: 6805446871,
+    });
+    expect(numericFeatures.appleAppId).toBe("6805446871");
+    expect(numericFeatures.seo.appleAppId).toBe("6805446871");
 
     expect(
       resolveAppleAppId(
@@ -642,19 +658,29 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
           join(distDir, "docs.html"),
           `<!doctype html><html><head><title>Docs</title><meta name="apple-itunes-app" content="app-id=6805446871, app-argument=https://orbit.example.com/docs"/></head><body></body></html>`,
         );
-        // Route with placeholder tag
+        // Route with placeholder tag and apostrophe in app-argument
         writeFileSync(
           join(distDir, "placeholder.html"),
-          `<!doctype html><html><head><title>Placeholder</title><meta name="apple-itunes-app" content="app-id=YOUR_APP_ID"/></head><body></body></html>`,
+          `<!doctype html><html><head><title>Placeholder</title><meta name="apple-itunes-app" content="app-id=YOUR_APP_ID, app-argument=https://orbit.example.com/o'brien"/></head><body></body></html>`,
+        );
+        // Route where RootShell emitted a generic banner and a child <Head> emitted a route-specific banner
+        writeFileSync(
+          join(distDir, "dedup.html"),
+          `<!doctype html><html><head><title>Item</title><meta name="apple-itunes-app" content="app-id=6805446871"/><meta name="apple-itunes-app" content="app-id=6805446871, app-argument=https://orbit.example.com/o'brien/42"/></head><body></body></html>`,
         );
       };
 
-      // 1. Unset -> does not emit broken apple-itunes-app tag
+      // 1. Unset -> does not emit broken apple-itunes-app tag, still deduplicates explicit duplicate tags
       seedHtml();
       const emptyRes = await writeStaticSeo(tmp, distDir);
       expect(emptyRes!.appleAppId).toBeUndefined();
       expect(readFileSync(join(distDir, "index.html"), "utf8")).not.toContain("apple-itunes-app");
       expect(readFileSync(join(distDir, "pricing.html"), "utf8")).not.toContain("apple-itunes-app");
+      const emptyDedupHtml = readFileSync(join(distDir, "dedup.html"), "utf8");
+      expect(emptyDedupHtml.match(/name="apple-itunes-app"/g)?.length).toBe(1);
+      expect(emptyDedupHtml).toContain(
+        `content="app-id=6805446871, app-argument=https://orbit.example.com/o'brien/42"`,
+      );
 
       // 2. Synced via APPLE_APP_ID env (default CI path from `disposabl publish connect --store apple`)
       seedHtml();
@@ -673,10 +699,20 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
         'content="app-id=6805446871, app-argument=https://orbit.example.com/docs"',
       );
       const placeholderHtml = readFileSync(join(distDir, "placeholder.html"), "utf8");
-      expect(placeholderHtml.match(/name="apple-itunes-app"/g)?.length).toBe(1);
-      expect(placeholderHtml).toContain('content="app-id=6805446871"');
+      const placeholderTags = placeholderHtml.match(/<meta\b[^>]*name="apple-itunes-app"[^>]*>/gi);
+      expect(placeholderTags).toHaveLength(1);
+      expect(placeholderTags![0]!.match(/\bcontent=/gi)).toHaveLength(1);
+      expect(placeholderTags![0]).toBe(
+        `<meta name="apple-itunes-app" content="app-id=6805446871, app-argument=https://orbit.example.com/o'brien"/>`,
+      );
+      const dedupHtml = readFileSync(join(distDir, "dedup.html"), "utf8");
+      expect(dedupHtml.match(/name="apple-itunes-app"/g)?.length).toBe(1);
+      expect(dedupHtml).toContain(
+        `content="app-id=6805446871, app-argument=https://orbit.example.com/o'brien/42"`,
+      );
 
-      // 3. Explicit DISPOSABL_APPLE_APP_ID overrides existing app-id while preserving app-argument
+      // 3. Explicit DISPOSABL_APPLE_APP_ID overrides existing app-id while preserving app-argument (including apostrophes) and deduplicating
+      seedHtml();
       process.env.DISPOSABL_APPLE_APP_ID = "999888777";
       const overrideRes = await writeStaticSeo(tmp, distDir);
       expect(overrideRes!.appleAppId).toBe("999888777");
@@ -684,6 +720,13 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
       expect(overrideDocs.match(/name="apple-itunes-app"/g)?.length).toBe(1);
       expect(overrideDocs).toContain(
         'content="app-id=999888777, app-argument=https://orbit.example.com/docs"',
+      );
+      const overrideDedup = readFileSync(join(distDir, "dedup.html"), "utf8");
+      const overrideDedupTags = overrideDedup.match(/<meta\b[^>]*name="apple-itunes-app"[^>]*>/gi);
+      expect(overrideDedupTags).toHaveLength(1);
+      expect(overrideDedupTags![0]!.match(/\bcontent=/gi)).toHaveLength(1);
+      expect(overrideDedupTags![0]).toBe(
+        `<meta name="apple-itunes-app" content="app-id=999888777, app-argument=https://orbit.example.com/o'brien/42"/>`,
       );
     } finally {
       if (prevAppleId === undefined) delete process.env.APPLE_APP_ID;

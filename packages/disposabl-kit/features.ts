@@ -13,7 +13,7 @@ export type DisposablSeoConfig = {
   llmsSummary?: string;
   ogImage?: string;
   ogTheme?: string;
-  appleAppId?: string;
+  appleAppId?: string | number;
 };
 
 export type DisposablApp = {
@@ -21,7 +21,7 @@ export type DisposablApp = {
   id: string;
   androidId?: string;
   macosId?: string;
-  appleAppId?: string;
+  appleAppId?: string | number;
   version?: string;
   scheme: string;
   url?: string;
@@ -124,11 +124,14 @@ export function formatAppleItunesAppContent(
   const id = normalizeAppleAppId(appleAppId);
   if (!id) return undefined;
   const rawArg = optStr(appArgument);
-  if (rawArg && !/[\r\n]/.test(rawArg)) {
+  if (rawArg && !/[\x00-\x1f\x7f]/.test(rawArg)) {
     try {
       const parsed = new URL(rawArg);
       if (!UNSAFE_URL_SCHEME_RE.test(parsed.protocol)) {
-        return `app-id=${id}, app-argument=${rawArg.replaceAll(",", "%2C")}`;
+        const safeHref = parsed.href
+          .replaceAll(",", "%2C")
+          .replace(/\s/g, (ch) => encodeURIComponent(ch));
+        return `app-id=${id}, app-argument=${safeHref}`;
       }
     } catch {
       /* ignore invalid app-argument */

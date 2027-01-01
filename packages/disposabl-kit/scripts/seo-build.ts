@@ -206,7 +206,7 @@ function setTagAttr(
   }
   if (!last) return html;
   const v = escAttr(value);
-  const attrRe = new RegExp(`(\\b${valAttr}\\s*=\\s*)(["'])[^"']*\\2`, "i");
+  const attrRe = new RegExp(`(\\s${valAttr}\\s*=\\s*)(?:"[^"]*"|'[^']*')`, "i");
   const updated = attrRe.test(last[0])
     ? last[0].replace(attrRe, (_, pre) => `${pre}"${v}"`)
     : last[0].replace(/\/?>$/, (end) => ` ${valAttr}="${v}"${end}`);
@@ -530,31 +530,61 @@ function rewriteHtml(
       (m) => `<link rel="icon" href="${escAttr(opts.iconHref!)}"${type}/>${m}`,
     );
   }
-  if (opts.appleAppId) {
-    const headHtml = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(out)?.[1] ?? "";
-    const hasAppleMetaTag = (headHtml.match(/<meta\b[^>]*>/gi) ?? []).some(
-      (tag) => attr(tag, "name")?.toLowerCase() === "apple-itunes-app",
-    );
-    if (!hasAppleMetaTag) {
-      out = out.replace(
-        /<\/head>/i,
-        (m) => `<meta name="apple-itunes-app" content="app-id=${escAttr(opts.appleAppId!)}"/>${m}`,
-      );
+  const headEnd = out.search(/<\/head>/i);
+  const headStartMatch = /<head\b[^>]*>/i.exec(out);
+  if (headEnd !== -1 && headStartMatch && headStartMatch.index < headEnd) {
+    const headStart = headStartMatch.index + headStartMatch[0].length;
+    const headSection = out.slice(headStart, headEnd);
+    const appleTags: Array<{ start: number; end: number; tag: string }> = [];
+    const metaRe = /<meta\b[^>]*>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = metaRe.exec(headSection)) !== null) {
+      if (attr(m[0], "name")?.toLowerCase() === "apple-itunes-app") {
+        appleTags.push({ start: m.index, end: m.index + m[0].length, tag: m[0] });
+      }
+    }
+    if (appleTags.length === 0) {
+      if (opts.appleAppId) {
+        out =
+          out.slice(0, headEnd) +
+          `<meta name="apple-itunes-app" content="app-id=${escAttr(opts.appleAppId)}"/>` +
+          out.slice(headEnd);
+      }
     } else {
-      const existingAppleMeta = readMeta(headHtml, "name", "apple-itunes-app") ?? "";
-      const existingMatch = /(?:^|,)\s*app-id\s*=\s*([^,]*)/i.exec(existingAppleMeta);
+      let fallbackValidId = opts.appleAppId;
+      if (!fallbackValidId) {
+        for (let i = appleTags.length - 1; i >= 0; i--) {
+          const content = attr(appleTags[i]!.tag, "content") ?? "";
+          const candidate = /(?:^|,)\s*app-id\s*=\s*([^,]*)/i.exec(content)?.[1]?.trim();
+          if (candidate && /^[1-9]\d*$/.test(candidate)) {
+            fallbackValidId = candidate;
+            break;
+          }
+        }
+      }
+      if (appleTags.length > 1) {
+        let nextHead = headSection;
+        for (let i = appleTags.length - 2; i >= 0; i--) {
+          const t = appleTags[i]!;
+          nextHead = nextHead.slice(0, t.start) + nextHead.slice(t.end);
+        }
+        out = out.slice(0, headStart) + nextHead + out.slice(headEnd);
+      }
+      const keptContent = attr(appleTags[appleTags.length - 1]!.tag, "content") ?? "";
+      const existingMatch = /(?:^|,)\s*app-id\s*=\s*([^,]*)/i.exec(keptContent);
       const existingId = existingMatch?.[1]?.trim();
       const existingValid = Boolean(existingId && /^[1-9]\d*$/.test(existingId));
-      if (!existingValid || opts.appleAppIdOverride) {
+      const targetId = opts.appleAppIdOverride ? opts.appleAppId : fallbackValidId;
+      if (targetId && (!existingValid || opts.appleAppIdOverride)) {
         const nextContent =
           existingMatch !== null
-            ? existingAppleMeta.replace(
+            ? keptContent.replace(
                 /((?:^|,)\s*app-id\s*=\s*)[^,]*/i,
-                (_, pre: string) => `${pre}${opts.appleAppId}`,
+                (_, pre: string) => `${pre}${targetId}`,
               )
-            : existingAppleMeta.trim()
-              ? `app-id=${opts.appleAppId}, ${existingAppleMeta.trim()}`
-              : `app-id=${opts.appleAppId}`;
+            : keptContent.trim()
+              ? `app-id=${targetId}, ${keptContent.trim()}`
+              : `app-id=${targetId}`;
         out = setTagAttr(out, "meta", "name", "apple-itunes-app", "content", nextContent);
       }
     }
