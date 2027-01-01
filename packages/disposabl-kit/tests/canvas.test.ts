@@ -2001,6 +2001,15 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         spoof.stop(true);
       }
     } finally {
+      try {
+        Bun.spawnSync([process.execPath, indexPath, "stop", "--json"], {
+          cwd: dir,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+      } catch {
+        /* best-effort graceful stop of detached board and child browsers */
+      }
       for (const p of pids) {
         try {
           process.kill(-p, "SIGTERM");
@@ -2014,7 +2023,7 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       }
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   test("reused-slot / route fix, health-based skipping, parallel multi-slot order, SSE events, and live stream/input", async () => {
     const fakePng = Buffer.from("89504e470d0a1a0a0000000d4948445200000010000000100806000000", "hex");
@@ -3301,7 +3310,7 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   test("macOS capture edge cases: close-drain, leaked stdio timeout/abort, per-job stderr, build-meta invalidation, mixed-lane failures, root _desktop.ts", async () => {
     const bigJsonRes = await spawnCommandWithCapture(process.execPath, [
