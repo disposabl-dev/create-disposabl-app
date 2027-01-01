@@ -52,7 +52,8 @@ Options:
   --x <0..1> --y <0..1>    Comment pin coordinates for \`comments add\`
   --state <label>          Interaction state label for \`comments add\` (e.g. "Dropdown open")
   --connect                Connect cloud mobile sandbox if stopped during \`sync\`/\`interact\`
-  --fresh                  Bypass cache and recapture frames
+  --fresh                  Bypass frame cache and recapture frames
+  --rebuild                Force a fresh native macOS .app build
   --no-open                Do not open browser tab automatically
   -d, --detach             Start the Canvas board in the background and exit once healthy
   --open / --prompt        Filter open comments / output AI fix prompt
@@ -133,6 +134,7 @@ export function parseCanvasArgs(argv = []) {
     devUrl: null,
     port: undefined,
     fresh: false,
+    rebuild: false,
     noOpen: false,
     detach: false,
     json: false,
@@ -174,6 +176,7 @@ export function parseCanvasArgs(argv = []) {
     if (a === "-h" || a === "--help") {
       opts.help = true;
     } else if (a === "--fresh") opts.fresh = true;
+    else if (a === "--rebuild") opts.rebuild = true;
     else if (a === "--no-open") opts.noOpen = true;
     else if (a === "--detach" || a === "-d") opts.detach = true;
     else if (a === "--json") opts.json = true;
@@ -568,6 +571,7 @@ export async function runCanvasCommand(
         "/api/sync",
         {
           fresh: opts.fresh,
+          ...(opts.rebuild ? { rebuild: true } : {}),
           ...(routes ? { routes } : {}),
           ...(targets ? { targets } : {}),
           ...(themes ? { themes } : {}),
@@ -582,6 +586,7 @@ export async function runCanvasCommand(
         devPort: opts.devPort,
         devUrl: opts.devUrl,
         fresh: opts.fresh,
+        rebuild: opts.rebuild,
         routes,
         targets,
         themes,

@@ -561,6 +561,7 @@ export function createSandboxManager(callbacks = {}) {
   let inFlightBalance = null;
   let loginController = null;
   let balanceCache = null;
+  const lastSlotSession = new Map();
 
   const probeLocal = async () => {
     if (explicitLocalSandbox) return state.localSandbox;
@@ -609,6 +610,7 @@ export function createSandboxManager(callbacks = {}) {
   };
 
   const closeTunnel = () => {
+    lastSlotSession.clear();
     const t = tunnel;
     tunnel = null;
     t?.close();
@@ -1066,7 +1068,7 @@ export function createSandboxManager(callbacks = {}) {
     }
   };
 
-  const openRemoteStream = async (slotId, signal) => {
+  const openRemoteStream = async (slotId, signal, opts = {}) => {
     if (!state.connected || !state.hostOrigin) {
       const err = new Error("Mobile sandbox is not connected.");
       err.status = 404;
@@ -1074,7 +1076,11 @@ export function createSandboxManager(callbacks = {}) {
     }
     const baseQuery = state.authMode === "boat_cookie" && state.query ? state.query : "";
     const sep = baseQuery ? "&" : "?";
-    const url = `${state.hostOrigin}/api/stream${baseQuery}${sep}slot=${encodeURIComponent(slotId)}`;
+    const extraParams = new URLSearchParams();
+    extraParams.set("slot", slotId);
+    if (opts?.sessionId) extraParams.set("sessionId", String(opts.sessionId));
+    if (opts?.sessionTag) extraParams.set("sessionTag", String(opts.sessionTag));
+    const url = `${state.hostOrigin}/api/stream${baseQuery}${sep}${extraParams.toString()}`;
     const res = await fetch(url, {
       method: "GET",
       headers: buildRemoteAuthHeaders(),
@@ -1083,12 +1089,84 @@ export function createSandboxManager(callbacks = {}) {
     return res;
   };
 
+  const applyRemoteCanvasAuth = async ({
+    slotId,
+    sessionId = "signed-out",
+    sessionTag = null,
+    tokens = null,
+    alreadyLoaded = false,
+    slotSessionId = null,
+    slotSessionTag = null,
+    signal = null,
+  }) => {
+    const wantSignedIn = sessionId === "signed-in";
+    const effectiveTag = wantSignedIn ? sessionTag || "signed-in" : "signed-out";
+    const prevTag = lastSlotSession.get(slotId) ?? null;
+    if (wantSignedIn) {
+      const alreadyMatching =
+        alreadyLoaded &&
+        slotSessionId === "signed-in" &&
+        (!sessionTag || slotSessionTag === sessionTag) &&
+        prevTag === effectiveTag;
+      if (alreadyMatching) return;
+      try {
+        await remotePost(
+          "/api/canvas-auth",
+          {
+            id: slotId,
+            sessionId: "signed-in",
+            sessionTag: effectiveTag,
+            tokens: tokens ?? null,
+          },
+          20_000,
+          { signal },
+        );
+        lastSlotSession.set(slotId, effectiveTag);
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
+          throw new Error(
+            "Mobile sandbox daemon does not expose /api/canvas-auth for Signed-in sessions yet.",
+          );
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const needsClear =
+      slotSessionId === "signed-in" || (prevTag !== null && prevTag !== "signed-out");
+    if (!needsClear) {
+      lastSlotSession.set(slotId, "signed-out");
+      return;
+    }
+    const clearRes = await remotePost(
+      "/api/canvas-auth",
+      {
+        id: slotId,
+        sessionId: "signed-out",
+        sessionTag: "signed-out",
+        tokens: null,
+      },
+      15_000,
+      { signal },
+    );
+    if (clearRes?.ok === false) {
+      throw new Error(
+        clearRes?.error || clearRes?.output || `Failed clearing Signed-in session on ${slotId}.`,
+      );
+    }
+    lastSlotSession.set(slotId, "signed-out");
+  };
+
   const ensureRemoteSlotReady = async ({
     slotId,
     theme,
     posture,
     appName,
     route = "/",
+    sessionId = "signed-out",
+    sessionTag = null,
+    tokens = null,
     preserveSession = false,
     navigateRoute = false,
     health: providedHealth = null,
@@ -1099,6 +1177,8 @@ export function createSandboxManager(callbacks = {}) {
     let slotPosture = null;
     let slotTheme = null;
     let slotRoute = null;
+    let slotSessionId = null;
+    let slotSessionTag = null;
     let health = providedHealth;
     if (preserveSession) {
       if (!health) {
@@ -1118,6 +1198,9 @@ export function createSandboxManager(callbacks = {}) {
         slotPosture = item.currentPosture ?? item.posture ?? null;
         slotTheme = item.currentTheme ?? null;
         slotRoute = normalizeReportedRoute(item.currentRoute);
+        slotSessionId = typeof item.currentSessionId === "string" ? item.currentSessionId : null;
+        slotSessionTag =
+          typeof item.currentSessionTag === "string" ? item.currentSessionTag : null;
       }
     }
     if (!alreadyLoaded) {
@@ -1127,6 +1210,7 @@ export function createSandboxManager(callbacks = {}) {
         60_000,
         { signal },
       );
+      lastSlotSession.delete(slotId);
     }
     throwIfAborted(signal);
     if (posture && (!alreadyLoaded || slotPosture !== posture)) {
@@ -1146,6 +1230,17 @@ export function createSandboxManager(callbacks = {}) {
         { signal },
       );
     }
+    throwIfAborted(signal);
+    await applyRemoteCanvasAuth({
+      slotId,
+      sessionId,
+      sessionTag,
+      tokens,
+      alreadyLoaded,
+      slotSessionId,
+      slotSessionTag,
+      signal,
+    });
     throwIfAborted(signal);
     const cleanRoute = route ? normalizeRoutePath(route) : "/";
     const shouldNavigate = navigateRoute
@@ -1175,6 +1270,9 @@ export function createSandboxManager(callbacks = {}) {
     posture,
     appName,
     route = "/",
+    sessionId = "signed-out",
+    sessionTag = null,
+    tokens = null,
     preserveSession = false,
     navigateRoute = false,
   }) => {
@@ -1184,6 +1282,9 @@ export function createSandboxManager(callbacks = {}) {
       posture,
       appName,
       route,
+      sessionId,
+      sessionTag,
+      tokens,
       preserveSession,
       navigateRoute,
     });
@@ -1311,6 +1412,9 @@ export function createSandboxManager(callbacks = {}) {
     posture,
     appName,
     route = "/",
+    sessionId = "signed-out",
+    sessionTag = null,
+    tokens = null,
     navigateRoute = false,
     steps = [],
     preserveSession = false,
@@ -1322,6 +1426,9 @@ export function createSandboxManager(callbacks = {}) {
       posture,
       appName,
       route,
+      sessionId,
+      sessionTag,
+      tokens,
       preserveSession,
       navigateRoute,
     });

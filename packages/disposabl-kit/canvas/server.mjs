@@ -10,6 +10,7 @@ import {
   createWarmCaptureRuntime,
   dispatchLocalLiveInput,
   ensureAutoSignedInSession,
+  ensureFreshCanvasTokens,
   ensureLocalSlotReady,
   getLocalCanvasHealth,
   isLoopbackHttpUrl,
@@ -21,6 +22,7 @@ import {
   runCanvasSync,
 } from "./capture.mjs";
 import {
+  classifySurfaceForPath,
   findAppDir,
   isMacosHostSupported,
   normalizeRoutePath,
@@ -1212,11 +1214,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     }
 
     if (macosTargets.length > 0) {
-      const macosSessionId = cleanOpts.sessionId ?? DEFAULT_SESSION_ID;
+      const macosSessionId = cleanOpts.sessionId ?? activeSessionId;
       const macosOpts = { ...cleanOpts, targets: macosTargets, sessionId: macosSessionId };
       const key = JSON.stringify({
         lane: "macos",
         fresh: Boolean(macosOpts.fresh),
+        rebuild: Boolean(macosOpts.rebuild),
         routes: macosOpts.routes ?? null,
         targets: macosTargets,
         themes: macosOpts.themes ?? null,
@@ -1301,7 +1304,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
   const prewarmMacos = (
     themesInput = macosPrewarmThemes(activeTheme),
-    { fresh = false, routes = undefined } = {},
+    { fresh = false, rebuild = false, routes = undefined, sessionId = activeSessionId } = {},
   ) => {
     if (closed) return;
     if (!currentSnapshot().targets.some((t) => t.id === "macos")) return;
@@ -1311,10 +1314,11 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     void triggerSync({
       background: true,
       fresh,
+      ...(rebuild ? { rebuild: true } : {}),
       ...(routes ? { routes } : {}),
       targets: ["macos"],
       themes,
-      sessionId: DEFAULT_SESSION_ID,
+      sessionId,
     }).catch(() => {});
   };
 
@@ -1322,7 +1326,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     theme = activeTheme,
     preferredTarget = null,
     preferredOrientation = null,
-    { fresh = false } = {},
+    { fresh = false, sessionId = activeSessionId } = {},
   ) => {
     if (closed || !sandboxManager.getStatus().mobileUnlocked) return;
     const mobileTargets = currentSnapshot()
@@ -1365,7 +1369,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         targets: [id],
         themes: [theme],
         orientations: [orient],
-        sessionId: DEFAULT_SESSION_ID,
+        sessionId,
       }).catch(() => {}),
     );
 
@@ -1388,7 +1392,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
               targets: ["ios-duo"],
               themes: [theme],
               orientations: [orient],
-              sessionId: DEFAULT_SESSION_ID,
+              sessionId,
             }).catch(() => {});
           }
         });
@@ -1413,9 +1417,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     }
   };
 
-  // Watch app & backend source directories for automatic live recapture
+  // Watch app & backend source directories for automatic surface-scoped live recapture
   const watcherMap = new Map();
   const watchedFileNamesByDir = new Map();
+  const dirtyWatchSurfaces = { web: false, mobile: false, macos: false };
   if (opts.watch !== false) {
     const routesTsPath = join(appDir, "routes.ts");
     const resolveWatchTargets = () => {
@@ -1426,6 +1431,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           ...extraDirs,
           join(appDir, "components"),
           join(appDir, "web"),
+          join(appDir, "macos"),
           join(appDir, "lib"),
           join(appDir, "styles"),
           join(appDir, "app"),
@@ -1462,29 +1468,50 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }
       return { dirs, filesByDir };
     };
-    const scheduleWatchSync = () => {
+    const scheduleWatchSync = (changedAbsPath = null) => {
       if (closed) return;
-      if (watchTimer) clearTimeout(watchTimer);
-      watchTimer = setTimeout(() => {
-        watchTimer = null;
-        if (closed) return;
-        syncWatchers();
-        emitSseUpdate("state");
-        const targets = ["web-desktop", "web-mobile"];
-        void triggerSync({ targets, themes: [activeTheme], sessionId: activeSessionId }).catch(
-          () => {},
-        );
-        if (sandboxManager.getStatus().mobileUnlocked) {
-          prewarmAllMobile(activeTheme, viewTargetContext);
-        }
-      }, 450);
-      watchTimer.unref();
-      if (isMacosHostSupported(opts.platform, opts.arch)) {
+      const surfaces = changedAbsPath
+        ? classifySurfaceForPath(relative(paths.worktreeRoot, changedAbsPath))
+        : { web: true, mobile: true, macos: true };
+      if (!surfaces.web && !surfaces.mobile && !surfaces.macos) return;
+      if (surfaces.web) dirtyWatchSurfaces.web = true;
+      if (surfaces.mobile) dirtyWatchSurfaces.mobile = true;
+      if (surfaces.macos) dirtyWatchSurfaces.macos = true;
+
+      if (dirtyWatchSurfaces.web || dirtyWatchSurfaces.mobile) {
+        if (watchTimer) clearTimeout(watchTimer);
+        watchTimer = setTimeout(() => {
+          watchTimer = null;
+          if (closed) return;
+          const runWeb = dirtyWatchSurfaces.web;
+          const runMobile = dirtyWatchSurfaces.mobile;
+          dirtyWatchSurfaces.web = false;
+          dirtyWatchSurfaces.mobile = false;
+          syncWatchers();
+          emitSseUpdate("state");
+          if (runWeb) {
+            void triggerSync({
+              targets: ["web-desktop", "web-mobile"],
+              themes: [activeTheme],
+              sessionId: activeSessionId,
+            }).catch(() => {});
+          }
+          if (runMobile && sandboxManager.getStatus().mobileUnlocked) {
+            prewarmAllMobile(activeTheme, viewTargetContext, null, {
+              sessionId: activeSessionId,
+            });
+          }
+        }, 450);
+        watchTimer.unref();
+      }
+      if (dirtyWatchSurfaces.macos && isMacosHostSupported(opts.platform, opts.arch)) {
         if (macosWatchTimer) clearTimeout(macosWatchTimer);
         macosWatchTimer = setTimeout(() => {
           macosWatchTimer = null;
           if (closed) return;
-          prewarmMacos(macosPrewarmThemes(activeTheme));
+          dirtyWatchSurfaces.macos = false;
+          syncWatchers();
+          prewarmMacos(macosPrewarmThemes(activeTheme), { sessionId: activeSessionId });
           emitSseUpdate("sync", "macos");
         }, 1200);
         macosWatchTimer.unref();
@@ -1519,7 +1546,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
               )
             )
               return;
-            scheduleWatchSync();
+            scheduleWatchSync(file ? join(d, String(file)) : d);
           });
           w.on("error", () => {
             watcherMap.delete(key);
@@ -1539,7 +1566,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             const allowed = watchedFileNamesByDir.get(parent);
             if (!allowed) return;
             if (file && !allowed.has(basename(String(file)))) return;
-            scheduleWatchSync();
+            scheduleWatchSync(file ? join(parent, String(file)) : null);
           });
           w.on("error", () => {
             watcherMap.delete(key);
@@ -1708,36 +1735,40 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           ? [...new Set(body.themes.filter((t) => t === "light" || t === "dark"))]
           : [];
         const bodyThemes = validBodyThemes.length > 0 ? validBodyThemes : undefined;
-        const isMacosOnlyBody =
-          Boolean(bodyTargets?.length) &&
-          bodyTargets.every((t) => TARGET_SPECS[t]?.engine === "macos");
-        if (explicitSessionId && !isMacosOnlyBody) {
+        const bodyRebuild = Boolean(body.rebuild);
+        if (explicitSessionId) {
           activeSessionId = explicitSessionId;
         }
+        const effectiveSyncSession = explicitSessionId ?? activeSessionId;
         if (body.background === true) {
           const targetTheme = requestedTheme || activeTheme;
           if (body.all || !bodyTargets) {
             void triggerSync({
               background: true,
               fresh: Boolean(body.fresh),
+              ...(bodyRebuild ? { rebuild: true } : {}),
               routes,
               targets: ["web-desktop", "web-mobile"],
               themes: bodyThemes ?? [targetTheme],
-              sessionId: explicitSessionId ?? activeSessionId,
+              sessionId: effectiveSyncSession,
             }).catch(() => {});
             if (sandboxManager.getStatus().mobileUnlocked) {
               prewarmAllMobile(targetTheme, viewTargetContext, null, {
                 fresh: Boolean(body.fresh),
+                sessionId: effectiveSyncSession,
               });
             }
             prewarmMacos(bodyThemes ?? macosPrewarmThemes(targetTheme), {
               fresh: Boolean(body.fresh),
+              rebuild: bodyRebuild,
               routes,
+              sessionId: effectiveSyncSession,
             });
           } else {
             void triggerSync({
               background: true,
               fresh: Boolean(body.fresh),
+              ...(bodyRebuild ? { rebuild: true } : {}),
               routes,
               targets: bodyTargets,
               themes: bodyThemes ?? (requestedTheme ? [requestedTheme] : undefined),
@@ -1752,24 +1783,29 @@ export async function startCanvasBoardServer(paths, opts = {}) {
               const targetTheme = requestedTheme || activeTheme;
               const webPromise = triggerSync({
                 fresh: Boolean(body.fresh),
+                ...(bodyRebuild ? { rebuild: true } : {}),
                 routes,
                 targets: ["web-desktop", "web-mobile"],
                 themes: bodyThemes ?? [targetTheme],
-                sessionId: explicitSessionId ?? activeSessionId,
+                sessionId: effectiveSyncSession,
               });
               if (sandboxManager.getStatus().mobileUnlocked) {
                 prewarmAllMobile(targetTheme, viewTargetContext, null, {
                   fresh: Boolean(body.fresh),
+                  sessionId: effectiveSyncSession,
                 });
               }
               prewarmMacos(bodyThemes ?? macosPrewarmThemes(targetTheme), {
                 fresh: Boolean(body.fresh),
+                rebuild: bodyRebuild,
                 routes,
+                sessionId: effectiveSyncSession,
               });
               return await webPromise;
             })()
           : await triggerSync({
               fresh: Boolean(body.fresh),
+              ...(bodyRebuild ? { rebuild: true } : {}),
               routes,
               targets: bodyTargets,
               themes: bodyThemes ?? (requestedTheme ? [requestedTheme] : undefined),
@@ -1897,6 +1933,34 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         if (reqTheme !== "light" && reqTheme !== "dark") {
           return sendJson(res, 400, { ok: false, error: `Invalid theme "${reqTheme}".` });
         }
+        const rawStreamSession = url.searchParams.get("sessionId") || activeSessionId;
+        if (rawStreamSession !== DEFAULT_SESSION_ID && rawStreamSession !== SIGNED_IN_SESSION_ID) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Invalid sessionId "${rawStreamSession}".`,
+          });
+        }
+        const streamSessionId = rawStreamSession;
+        let streamSessionTag = DEFAULT_SESSION_ID;
+        let streamTokens = null;
+        if (streamSessionId === SIGNED_IN_SESSION_ID) {
+          const latestEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+          const convexUrl =
+            String(latestEnv.VITE_CONVEX_URL || latestEnv.CONVEX_URL || "")
+              .trim()
+              .replace(/\/+$/, "") || null;
+          const fresh = await ensureFreshCanvasTokens(paths, convexUrl, {
+            appDir,
+            env: latestEnv,
+            devUrl: getDevUrl() || "http://127.0.0.1:3000",
+          });
+          if (!fresh.ok) {
+            const status = fresh.code === "non-dev" || fresh.code === "missing-env" ? 400 : 422;
+            return sendJson(res, status, { ok: false, error: fresh.reason, code: fresh.code });
+          }
+          streamSessionTag = fresh.fingerprint;
+          streamTokens = fresh.tokens ?? fresh.session?.tokens ?? null;
+        }
         const slotId = resolveMobileSlotId(targetId, orientParam);
         const posture = targetId === "ios-duo" ? orientParam : null;
         const localMode = sandboxManager.isLocalSandbox();
@@ -1935,6 +1999,9 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                 posture,
                 appName: snap.appName,
                 route: routeParam,
+                sessionId: streamSessionId,
+                sessionTag: streamSessionTag,
+                tokens: streamTokens,
                 navigateRoute: true,
                 preserveSession: true,
                 signal: streamAbort.signal,
@@ -1946,6 +2013,9 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                 posture,
                 appName: snap.appName,
                 route: routeParam,
+                sessionId: streamSessionId,
+                sessionTag: streamSessionTag,
+                tokens: streamTokens,
                 navigateRoute: true,
                 preserveSession: true,
                 signal: streamAbort.signal,
@@ -1957,12 +2027,20 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             return;
           }
 
+          const localStreamParams = new URLSearchParams({
+            slot: slotId,
+            sessionId: streamSessionId,
+            sessionTag: streamSessionTag,
+          });
           const upRes = localMode
-            ? await fetch(`http://127.0.0.1:7670/api/stream?slot=${encodeURIComponent(slotId)}`, {
+            ? await fetch(`http://127.0.0.1:7670/api/stream?${localStreamParams.toString()}`, {
                 method: "GET",
                 signal: streamAbort.signal,
               })
-            : await sandboxManager.openRemoteStream(slotId, streamAbort.signal);
+            : await sandboxManager.openRemoteStream(slotId, streamAbort.signal, {
+                sessionId: streamSessionId,
+                sessionTag: streamSessionTag,
+              });
 
           if (!upRes || !upRes.ok || !upRes.body) {
             return sendJson(res, upRes?.status === 404 ? 404 : 502, {
@@ -2227,22 +2305,20 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             String(latestEnv.VITE_CONVEX_URL || latestEnv.CONVEX_URL || "")
               .trim()
               .replace(/\/+$/, "") || null;
-          let snap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
-          if (!snap.hasSession) {
-            const auto = await ensureAutoSignedInSession(paths, devUrl, {
-              appDir,
-              env: latestEnv,
+          const fresh = await ensureFreshCanvasTokens(paths, convexUrl, {
+            appDir,
+            env: latestEnv,
+            devUrl,
+          });
+          if (!fresh.ok) {
+            const status = fresh.code === "non-dev" || fresh.code === "missing-env" ? 400 : 422;
+            return sendJson(res, status, {
+              ok: false,
+              error: fresh.reason,
+              code: fresh.code,
             });
-            if (!auto.ok) {
-              const status = auto.code === "non-dev" || auto.code === "missing-env" ? 400 : 422;
-              return sendJson(res, status, {
-                ok: false,
-                error: auto.reason,
-                code: auto.code,
-              });
-            }
-            snap = auto.session;
           }
+          const snap = fresh.session;
           const bootstrapUrl = await liveWebAuthProxy.createBootstrapUrl({
             devUrl,
             route: reqRoute,
@@ -2281,6 +2357,55 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         return sendJson(res, 200, { ok: true });
       }
 
+      if (p === "/api/session/tokens" && method === "GET") {
+        if (!isLoopbackBind) {
+          return sendJson(res, 403, {
+            ok: false,
+            error: "Session token handoff is restricted to loopback Canvas boards.",
+          });
+        }
+        const latestEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+        const convexUrl =
+          String(latestEnv.VITE_CONVEX_URL || latestEnv.CONVEX_URL || "")
+            .trim()
+            .replace(/\/+$/, "") || null;
+        const allowAuto = url.searchParams.get("auto") === "1";
+        const current = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
+        if (!current.hasSession && !allowAuto) {
+          return sendJson(res, 200, {
+            ok: true,
+            hasSession: false,
+            sessionId: DEFAULT_SESSION_ID,
+            tokens: null,
+          });
+        }
+        const fresh = await ensureFreshCanvasTokens(paths, convexUrl, {
+          appDir,
+          env: latestEnv,
+          devUrl: getDevUrl() || "http://127.0.0.1:3000",
+        });
+        if (!fresh.ok) {
+          const status = fresh.code === "non-dev" || fresh.code === "missing-env" ? 400 : 422;
+          return sendJson(res, status, { ok: false, error: fresh.reason, code: fresh.code });
+        }
+        if (
+          !current.hasSession ||
+          fresh.provisioned ||
+          fresh.refreshed ||
+          (fresh.fingerprint && fresh.fingerprint !== current.fingerprint)
+        ) {
+          emitSseUpdate("session");
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          hasSession: Boolean(fresh.session?.hasSession),
+          sessionId: SIGNED_IN_SESSION_ID,
+          fingerprint: fresh.fingerprint,
+          email: fresh.session?.meta?.email ?? null,
+          tokens: fresh.tokens ?? null,
+        });
+      }
+
       if (p === "/api/session/login" && method === "POST") {
         const body = await readJsonBody(req);
         if (
@@ -2304,8 +2429,9 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             code: auto.code,
           });
         }
-        if (body.force || auto.provisioned) {
+        if (body.force || auto.provisioned || auto.refreshed) {
           await liveWebAuthProxy.reset().catch(() => {});
+          await warmRuntime.clearContexts().catch(() => {});
         }
         return sendJson(res, 200, {
           ok: true,
@@ -2321,8 +2447,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }
 
       if (p === "/api/session" && method === "DELETE") {
-        clearSignedInSession(paths);
+        const latestEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+        const convexUrl =
+          String(latestEnv.VITE_CONVEX_URL || latestEnv.CONVEX_URL || "")
+            .trim()
+            .replace(/\/+$/, "") || null;
+        clearSignedInSession(paths, { convexUrl });
         await liveWebAuthProxy.reset().catch(() => {});
+        await warmRuntime.clearContexts().catch(() => {});
         emitSseUpdate("session");
         return sendJson(res, 200, { ok: true });
       }

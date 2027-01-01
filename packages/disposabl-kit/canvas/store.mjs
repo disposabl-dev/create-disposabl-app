@@ -166,11 +166,16 @@ export function resolveCanvasPaths(appId, cwd = process.cwd()) {
     appId: resolvedAppId,
     invocationDir,
     worktreeRoot,
+    gitCommonDir,
+    sharedRoot,
     branch,
     headSha,
     appRoot,
     objectsDir: join(sharedRoot, "objects"),
     indexDir: join(sharedRoot, "index"),
+    sessionsDir: join(sharedRoot, "sessions"),
+    buildsDir: join(sharedRoot, "builds"),
+    macosBuildsDir: join(sharedRoot, "builds", "macos"),
     commentsPath: join(appRoot, "comments.json"),
     sessionPath: join(appRoot, "session.json"),
     instancePath: join(appRoot, "instance.json"),
@@ -203,6 +208,8 @@ export function ensureCanvasDirs(paths) {
   mkdirSync(paths.appRoot, { recursive: true, mode: 0o700 });
   mkdirSync(paths.objectsDir, { recursive: true });
   mkdirSync(paths.indexDir, { recursive: true });
+  if (paths.sessionsDir) mkdirSync(paths.sessionsDir, { recursive: true, mode: 0o700 });
+  if (paths.macosBuildsDir) mkdirSync(paths.macosBuildsDir, { recursive: true });
   const gi = join(paths.worktreeRoot, ".disposabl", ".gitignore");
   if (!existsSync(gi)) {
     mkdirSync(join(paths.worktreeRoot, ".disposabl"), { recursive: true });
@@ -289,6 +296,94 @@ export function writeCacheEntry(paths, inputHash, entry) {
 
 const SESSION_EXPIRY_BUFFER_MS = 10 * 60 * 1000;
 
+function normalizeSessionConvexUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  return trimmed ? trimmed.replace(/\/+$/, "") : "";
+}
+
+export function decodeJwtExpMs(token) {
+  if (typeof token !== "string" || !token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const b64 = parts[1].replaceAll("-", "+").replaceAll("_", "/");
+    const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+    const payload = JSON.parse(Buffer.from(b64 + pad, "base64").toString("utf8"));
+    return typeof payload?.exp === "number" && Number.isFinite(payload.exp)
+      ? Math.trunc(payload.exp * 1000)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveSharedSessionPath(paths, convexUrl = null) {
+  const normalized = normalizeSessionConvexUrl(convexUrl);
+  if (normalized && paths?.gitCommonDir && paths?.sessionsDir) {
+    return join(paths.sessionsDir, `${sha256String(normalized).slice(0, 16)}.json`);
+  }
+  return paths.sessionPath;
+}
+
+export function extractConvexTokensFromSession(sessionOrStorageState, convexUrl = null) {
+  const st =
+    sessionOrStorageState && typeof sessionOrStorageState === "object"
+      ? sessionOrStorageState.storageState && typeof sessionOrStorageState.storageState === "object"
+        ? sessionOrStorageState.storageState
+        : sessionOrStorageState
+      : null;
+  if (!st || !Array.isArray(st.origins)) return null;
+  const metaConvexUrl =
+    sessionOrStorageState &&
+    typeof sessionOrStorageState === "object" &&
+    typeof sessionOrStorageState.meta?.convexUrl === "string"
+      ? sessionOrStorageState.meta.convexUrl
+      : null;
+  const effectiveUrl = normalizeSessionConvexUrl(convexUrl || metaConvexUrl || "");
+  const preferredSuffix = effectiveUrl ? effectiveUrl.replace(/[^a-zA-Z0-9]/g, "") : null;
+
+  const bySuffix = new Map();
+  for (const originEntry of st.origins) {
+    if (!Array.isArray(originEntry?.localStorage)) continue;
+    for (const item of originEntry.localStorage) {
+      if (!item || typeof item.name !== "string" || typeof item.value !== "string" || !item.value) {
+        continue;
+      }
+      if (item.name.startsWith("__convexAuthJWT_")) {
+        const suffix = item.name.slice("__convexAuthJWT_".length);
+        const rec = bySuffix.get(suffix) || { suffix, accessToken: null, refreshToken: null };
+        rec.accessToken = item.value;
+        bySuffix.set(suffix, rec);
+      } else if (item.name.startsWith("__convexAuthRefreshToken_")) {
+        const suffix = item.name.slice("__convexAuthRefreshToken_".length);
+        const rec = bySuffix.get(suffix) || { suffix, accessToken: null, refreshToken: null };
+        rec.refreshToken = item.value;
+        bySuffix.set(suffix, rec);
+      }
+    }
+  }
+  if (preferredSuffix) {
+    const exact = bySuffix.get(preferredSuffix);
+    if (exact?.accessToken && exact?.refreshToken) {
+      return {
+        accessToken: exact.accessToken,
+        refreshToken: exact.refreshToken,
+        suffix: exact.suffix,
+      };
+    }
+  }
+  for (const rec of bySuffix.values()) {
+    if (rec.accessToken && rec.refreshToken) {
+      return {
+        accessToken: rec.accessToken,
+        refreshToken: rec.refreshToken,
+        suffix: rec.suffix,
+      };
+    }
+  }
+  return null;
+}
+
 export function hasAuthState(st) {
   if (!st || typeof st !== "object") return false;
   if (Array.isArray(st.cookies) && st.cookies.length > 0) return true;
@@ -300,7 +395,9 @@ export function hasAuthState(st) {
 
 function isConvexMintStale(meta, convexUrl = null, now = Date.now()) {
   if (!meta || meta.source !== "convex-mint") return false;
-  if (convexUrl && meta.convexUrl && meta.convexUrl !== convexUrl) return true;
+  const want = normalizeSessionConvexUrl(convexUrl);
+  const have = normalizeSessionConvexUrl(meta.convexUrl);
+  if (want && have && have !== want) return true;
   if (
     typeof meta.refreshTokenExpiresAt === "number" &&
     Number.isFinite(meta.refreshTokenExpiresAt) &&
@@ -311,6 +408,62 @@ function isConvexMintStale(meta, convexUrl = null, now = Date.now()) {
   return false;
 }
 
+function parseSessionFile(filePath, opts = {}) {
+  if (!filePath || !existsSync(filePath)) return null;
+  const raw = readFileSync(filePath);
+  const parsed = JSON.parse(raw.toString("utf8"));
+  const st = {
+    cookies: Array.isArray(parsed?.cookies) ? parsed.cookies : [],
+    origins: Array.isArray(parsed?.origins) ? parsed.origins : [],
+  };
+  const tokens = extractConvexTokensFromSession(st, opts.convexUrl ?? parsed?.meta?.convexUrl ?? null);
+  const rawMeta = parsed?.meta && typeof parsed.meta === "object" ? parsed.meta : null;
+  const accessExp =
+    typeof rawMeta?.accessTokenExpiresAt === "number" && Number.isFinite(rawMeta.accessTokenExpiresAt)
+      ? rawMeta.accessTokenExpiresAt
+      : decodeJwtExpMs(tokens?.accessToken ?? null);
+  const refreshExp =
+    typeof rawMeta?.refreshTokenExpiresAt === "number" &&
+    Number.isFinite(rawMeta.refreshTokenExpiresAt)
+      ? rawMeta.refreshTokenExpiresAt
+      : decodeJwtExpMs(tokens?.refreshToken ?? null);
+  const meta = rawMeta
+    ? {
+        source: typeof rawMeta.source === "string" ? rawMeta.source : null,
+        userId: typeof rawMeta.userId === "string" ? rawMeta.userId : null,
+        email: typeof rawMeta.email === "string" ? rawMeta.email : null,
+        convexUrl: typeof rawMeta.convexUrl === "string" ? rawMeta.convexUrl : null,
+        accessTokenExpiresAt: accessExp,
+        refreshTokenExpiresAt: refreshExp,
+      }
+    : accessExp !== null || refreshExp !== null
+      ? {
+          source: null,
+          userId: null,
+          email: null,
+          convexUrl: null,
+          accessTokenExpiresAt: accessExp,
+          refreshTokenExpiresAt: refreshExp,
+        }
+      : null;
+  const stale = isConvexMintStale(meta, opts.convexUrl ?? null, opts.now ?? Date.now());
+  const valid = hasAuthState(st) && !stale;
+  return {
+    sessionId: SIGNED_IN_SESSION_ID,
+    hasSession: valid,
+    fingerprint: valid ? sha256Buffer(raw).slice(0, 16) : "unauth:signed-in",
+    storageState: valid ? st : null,
+    tokens: valid ? tokens : null,
+    sessionFile: filePath,
+    meta,
+  };
+}
+
+function resolveSessionCandidatePaths(paths, convexUrl = null) {
+  const shared = resolveSharedSessionPath(paths, convexUrl);
+  return shared !== paths.sessionPath ? [shared, paths.sessionPath] : [paths.sessionPath];
+}
+
 export function readSessionSnapshot(paths, sessionId = DEFAULT_SESSION_ID, opts = {}) {
   if (!sessionId || sessionId === DEFAULT_SESSION_ID) {
     return {
@@ -318,56 +471,34 @@ export function readSessionSnapshot(paths, sessionId = DEFAULT_SESSION_ID, opts 
       hasSession: true,
       fingerprint: DEFAULT_SESSION_ID,
       storageState: null,
+      tokens: null,
+      sessionFile: null,
       meta: null,
     };
   }
-  const raw = existsSync(paths.sessionPath) ? readFileSync(paths.sessionPath) : null;
-  if (!raw) {
-    return {
+  const candidates = resolveSessionCandidatePaths(paths, opts.convexUrl ?? null);
+  let fallbackInvalid = null;
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const parsed = parseSessionFile(filePath, opts);
+      if (parsed?.hasSession) return parsed;
+      if (parsed && !fallbackInvalid) fallbackInvalid = parsed;
+    } catch {
+      /* try next candidate */
+    }
+  }
+  return (
+    fallbackInvalid ?? {
       sessionId: SIGNED_IN_SESSION_ID,
       hasSession: false,
       fingerprint: "unauth:signed-in",
       storageState: null,
+      tokens: null,
+      sessionFile: candidates[0] ?? paths.sessionPath,
       meta: null,
-    };
-  }
-  try {
-    const parsed = JSON.parse(raw.toString("utf8"));
-    const st = {
-      cookies: Array.isArray(parsed?.cookies) ? parsed.cookies : [],
-      origins: Array.isArray(parsed?.origins) ? parsed.origins : [],
-    };
-    const meta =
-      parsed?.meta && typeof parsed.meta === "object"
-        ? {
-            source: typeof parsed.meta.source === "string" ? parsed.meta.source : null,
-            userId: typeof parsed.meta.userId === "string" ? parsed.meta.userId : null,
-            email: typeof parsed.meta.email === "string" ? parsed.meta.email : null,
-            convexUrl: typeof parsed.meta.convexUrl === "string" ? parsed.meta.convexUrl : null,
-            refreshTokenExpiresAt:
-              typeof parsed.meta.refreshTokenExpiresAt === "number"
-                ? parsed.meta.refreshTokenExpiresAt
-                : null,
-          }
-        : null;
-    const stale = isConvexMintStale(meta, opts.convexUrl ?? null, opts.now ?? Date.now());
-    const valid = hasAuthState(st) && !stale;
-    return {
-      sessionId: SIGNED_IN_SESSION_ID,
-      hasSession: valid,
-      fingerprint: valid ? sha256Buffer(raw).slice(0, 16) : "unauth:signed-in",
-      storageState: valid ? st : null,
-      meta,
-    };
-  } catch {
-    return {
-      sessionId: SIGNED_IN_SESSION_ID,
-      hasSession: false,
-      fingerprint: "unauth:signed-in",
-      storageState: null,
-      meta: null,
-    };
-  }
+    }
+  );
 }
 
 export function saveSignedInSession(paths, storageState, meta = null) {
@@ -375,44 +506,79 @@ export function saveSignedInSession(paths, storageState, meta = null) {
     throw new Error("No signed-in browser session detected. Complete sign-in and try again.");
   }
   ensureCanvasDirs(paths);
-  return withFileLock(`${paths.sessionPath}.lock`, () => {
+  const normalizedConvexUrl = normalizeSessionConvexUrl(meta?.convexUrl ?? null);
+  const tokens = extractConvexTokensFromSession(storageState, normalizedConvexUrl || null);
+  const accessTokenExpiresAt =
+    typeof meta?.accessTokenExpiresAt === "number" && Number.isFinite(meta.accessTokenExpiresAt)
+      ? meta.accessTokenExpiresAt
+      : decodeJwtExpMs(tokens?.accessToken ?? null);
+  const refreshTokenExpiresAt =
+    typeof meta?.refreshTokenExpiresAt === "number" && Number.isFinite(meta.refreshTokenExpiresAt)
+      ? meta.refreshTokenExpiresAt
+      : decodeJwtExpMs(tokens?.refreshToken ?? null);
+  const enrichedMeta =
+    meta && typeof meta === "object"
+      ? {
+          ...meta,
+          ...(normalizedConvexUrl ? { convexUrl: normalizedConvexUrl } : {}),
+          ...(accessTokenExpiresAt !== null ? { accessTokenExpiresAt } : {}),
+          ...(refreshTokenExpiresAt !== null ? { refreshTokenExpiresAt } : {}),
+        }
+      : accessTokenExpiresAt !== null || refreshTokenExpiresAt !== null
+        ? {
+            ...(accessTokenExpiresAt !== null ? { accessTokenExpiresAt } : {}),
+            ...(refreshTokenExpiresAt !== null ? { refreshTokenExpiresAt } : {}),
+          }
+        : null;
+  const targetPath =
+    meta?.source === "convex-mint" && normalizedConvexUrl
+      ? resolveSharedSessionPath(paths, normalizedConvexUrl)
+      : paths.sessionPath;
+
+  return withFileLock(`${targetPath}.lock`, () => {
     writeJsonAtomic(
-      paths.sessionPath,
+      targetPath,
       {
         cookies: Array.isArray(storageState.cookies) ? storageState.cookies : [],
         origins: Array.isArray(storageState.origins) ? storageState.origins : [],
-        ...(meta && typeof meta === "object" ? { meta } : {}),
+        ...(enrichedMeta ? { meta: enrichedMeta } : {}),
         updatedAt: new Date().toISOString(),
       },
       0o600,
     );
     return readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, {
-      convexUrl: meta?.convexUrl ?? null,
+      convexUrl: normalizedConvexUrl || null,
     });
   });
 }
 
 export function clearSignedInSession(paths, opts = {}) {
-  if (!existsSync(resolve(paths.sessionPath, ".."))) return false;
   const expectedFingerprint =
     typeof opts?.expectedFingerprint === "string" && opts.expectedFingerprint
       ? opts.expectedFingerprint
       : null;
-  return withFileLock(`${paths.sessionPath}.lock`, () => {
-    if (!existsSync(paths.sessionPath)) return false;
-    if (expectedFingerprint) {
-      const raw = readFileSync(paths.sessionPath);
-      const currentFingerprint = sha256Buffer(raw).slice(0, 16);
-      if (currentFingerprint !== expectedFingerprint) return false;
-    }
-    rmSync(paths.sessionPath, { force: true });
-    return true;
-  });
+  const candidates = resolveSessionCandidatePaths(paths, opts?.convexUrl ?? null);
+  let removedAny = false;
+  for (const filePath of candidates) {
+    if (!existsSync(resolve(filePath, ".."))) continue;
+    const removed = withFileLock(`${filePath}.lock`, () => {
+      if (!existsSync(filePath)) return false;
+      if (expectedFingerprint) {
+        const raw = readFileSync(filePath);
+        const currentFingerprint = sha256Buffer(raw).slice(0, 16);
+        if (currentFingerprint !== expectedFingerprint) return false;
+      }
+      rmSync(filePath, { force: true });
+      return true;
+    });
+    if (removed) removedAny = true;
+  }
+  return removedAny;
 }
 
 // ── Per-worktree Comments (full User + Agent CRUD, locked against concurrent CLI/server writes) ──
 
-function withFileLock(lockPath, fn) {
+export function withFileLock(lockPath, fn) {
   mkdirSync(resolve(lockPath, ".."), { recursive: true });
   const deadline = Date.now() + 3000;
   let fd = null;
@@ -432,6 +598,40 @@ function withFileLock(lockPath, fn) {
   }
   try {
     return fn();
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      /* ignore */
+    }
+    rmSync(lockPath, { force: true });
+  }
+}
+
+export async function withAsyncFileLock(
+  lockPath,
+  fn,
+  { timeoutMs = 20_000, staleMs = 30_000, pollMs = 20 } = {},
+) {
+  mkdirSync(resolve(lockPath, ".."), { recursive: true });
+  const deadline = Date.now() + timeoutMs;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, "wx", 0o600);
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs > staleMs) rmSync(lockPath, { force: true });
+      } catch {
+        /* ignore */
+      }
+      if (Date.now() >= deadline) throw new Error(`Timed out waiting for lock ${lockPath}`);
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+  }
+  try {
+    return await fn();
   } finally {
     try {
       closeSync(fd);
