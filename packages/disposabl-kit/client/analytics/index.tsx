@@ -407,14 +407,12 @@ export function AnalyticsProvider({
       {convexAvailable && accountQuery && distinctId === undefined && (
         <ConvexAnalyticsIdentitySync client={client} optedOut={optedOut} accountQuery={accountQuery} />
       )}
-      {distinctId !== undefined && (
-        <ExplicitAnalyticsIdentitySync
-          client={client}
-          optedOut={optedOut}
-          distinctId={distinctId}
-          userProperties={userProperties}
-        />
-      )}
+      <ExplicitAnalyticsIdentitySync
+        client={client}
+        optedOut={optedOut}
+        distinctId={distinctId}
+        userProperties={userProperties}
+      />
       {isClient && client.enabled && (
         <AnalyticsRouteTracker client={client} optedOut={optedOut} />
       )}

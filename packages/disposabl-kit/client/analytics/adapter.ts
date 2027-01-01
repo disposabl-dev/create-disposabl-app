@@ -519,10 +519,16 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
         if (typeof dev.systemName === "string" && dev.systemName) {
           baseProps.$os = dev.systemName;
           platformAttrs["os.name"] = dev.systemName;
+          if (tracesConfig.resourceAttributes) {
+            tracesConfig.resourceAttributes["os.name"] = dev.systemName;
+          }
         }
         if (typeof dev.systemVersion === "string" && dev.systemVersion) {
           baseProps.$os_version = dev.systemVersion;
           platformAttrs["os.version"] = dev.systemVersion;
+          if (tracesConfig.resourceAttributes) {
+            tracesConfig.resourceAttributes["os.version"] = dev.systemVersion;
+          }
         }
         if (typeof dev.model === "string" && dev.model) {
           baseProps.$device_name = dev.model;
