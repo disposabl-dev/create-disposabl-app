@@ -939,7 +939,9 @@ function fingerprintTree(dirs) {
         ent.name === "node_modules" ||
         ent.name === "_generated" ||
         ent.name === "dist" ||
-        ent.name === "routes.d.ts"
+        ent.name === "routes.d.ts" ||
+        ent.name.endsWith(".d.swift.ts") ||
+        ent.name.endsWith(".d.kt.ts")
       ) {
         continue;
       }

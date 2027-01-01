@@ -614,6 +614,13 @@ export async function runCanvasCommand(
   const existing = readInstance(paths);
   const existingRunning = Boolean(existing && (await probeRunning(existing)));
   if (existingRunning && canReuseOpenBoard(existing, opts)) {
+    await boardApiRequest(
+      existing,
+      "POST",
+      "/api/sync",
+      { all: true, background: true },
+      1500,
+    ).catch(() => {});
     console.log(
       opts.json
         ? JSON.stringify({

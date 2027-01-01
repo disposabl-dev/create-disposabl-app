@@ -193,7 +193,12 @@ const platformProjectId = (p: ProjectConfig, platform: NativePlatform) =>
 export function getFilePlatformScope(file: string): "ios" | "android" | "macos" | "web" | "shared" {
   const m = PLATFORM_FILE_RE.exec(file);
   if (m) return m[1]!.toLowerCase() as "ios" | "android" | "macos" | "web";
-  if (file === "apps/app/routes/_desktop.ts" || file === "apps/app/routes/_commands.ts")
+  if (
+    file === "apps/app/_desktop.ts" ||
+    file === "apps/app/_commands.ts" ||
+    file === "apps/app/routes/_desktop.ts" ||
+    file === "apps/app/routes/_commands.ts"
+  )
     return "macos";
   return WEB_PUBLIC_RE.test(file) ? "web" : "shared";
 }

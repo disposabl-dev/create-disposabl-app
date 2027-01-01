@@ -239,7 +239,10 @@ export function compileProofContract(options: {
         ?.toLowerCase() as ProofPlatform | undefined;
       const plat =
         extPlat ??
-        (file === "apps/app/routes/_desktop.ts" || file === "apps/app/routes/_commands.ts"
+        (file === "apps/app/_desktop.ts" ||
+        file === "apps/app/_commands.ts" ||
+        file === "apps/app/routes/_desktop.ts" ||
+        file === "apps/app/routes/_commands.ts"
           ? "macos"
           : undefined);
       if (plat === "web") {
