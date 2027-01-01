@@ -20,6 +20,7 @@ const usage = `Usage: create-disposabl-app [directory] [--name "My App"] [--id c
 Web is always included. Add Markdown files to docs/ or blog/ to enable /docs and /blog automatically. Use --features none to disable all optional features.`
 
 const PACKAGE_ID_RE = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*){1,7}$/
+const RESERVED_APP_SLUGS = new Set(['disposabl', 'disposabl-app'])
 const quoteShell = (v) =>
   /^[a-zA-Z0-9._/@:+][a-zA-Z0-9._/@:+-]*$/.test(v) ? v : `'${v.replaceAll("'", "'\\''")}'`
 const toDisplayName = (dirName) => {
@@ -170,6 +171,7 @@ try {
       icon: { type: 'string' },
       platforms: { type: 'string' },
       features: { type: 'string' },
+      'allow-reserved-name': { type: 'boolean' },
     },
   })
   if (values.help) {
@@ -181,6 +183,12 @@ try {
   const target = resolve(directory)
   if (existsSync(target) && readdirSync(target).length)
     throw new Error(`Directory is not empty: ${target}`)
+  const appName = values.name?.trim() || toDisplayName(basename(target)),
+    slug = toSlug(appName)
+  if (!values['allow-reserved-name'] && RESERVED_APP_SLUGS.has(slug))
+    throw new Error(
+      `Refusing to name this app "${appName}": Disposabl is the platform, not your app's name. Choose a real product name with --name "Your App" (or pass --allow-reserved-name for intentional testing).`,
+    )
   const explicitId = values.id?.trim().toLowerCase()
   if (explicitId && !PACKAGE_ID_RE.test(explicitId))
     throw new Error(
@@ -255,8 +263,6 @@ try {
 
   const manifestFile = resolve(target, 'disposabl.json'),
     config = JSON.parse(readFileSync(manifestFile, 'utf8'))
-  const appName = values.name?.trim() || toDisplayName(basename(target)),
-    slug = toSlug(appName)
   config.name = appName
   config.id = explicitId || defaultPackageId(slug)
   config.scheme = /^[a-z]/.test(slug) ? slug : `a${slug}`
@@ -352,29 +358,35 @@ try {
     }
   }
   writeFileSync(manifestFile, JSON.stringify(config, null, 2) + '\n')
+  const hasBun = hasCmd('bun')
   const installStep =
     target === process.cwd()
       ? 'bun install'
       : `cd ${directory.startsWith('-') ? '-- ' : ''}${quoteShell(directory)} && bun install`
+  const cliRunner = hasBun ? 'bunx disposabl' : 'npx -y @disposabl/cli'
   const createCmd = [
-    'bunx disposabl apps create',
+    `${cliRunner} apps create`,
     `--name ${quoteShell(config.name)}`,
     ...(Array.isArray(config.platforms) && config.platforms.length
       ? [`--platforms ${config.platforms.join(',')}`]
       : []),
     '--no-update',
   ].join(' ')
+  const fallbackNote = hasBun
+    ? '  (If `bun` is unavailable, run `npx disposabl ...` after install or `npx -y @disposabl/cli ...` anywhere.)'
+    : '  Note: `bun` was not found in PATH. Install Bun (`curl -fsSL https://bun.sh/install | bash`) before `bun install` / `bun run dev`; the `npx -y @disposabl/cli` commands above work on Node.js right away (or `npx disposabl` after install).'
   console.log(
     [
       `Created ${target} (${config.name} · ${config.id}).`,
       '',
       'Next steps:',
-      `  1. ${installStep}`,
-      '  2. Check Disposabl auth: `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it)',
-      '     If signed out, run `bunx disposabl login` and share the approval link so the user can approve from any device.',
+      `  1. ${installStep}${hasBun ? '' : '  # requires Bun: curl -fsSL https://bun.sh/install | bash'}`,
+      `  2. Check Disposabl auth: \`${cliRunner} whoami --no-update\` (or \`${cliRunner} login status\` on CLI builds that support it)`,
+      `     If signed out, run \`${cliRunner} login\` and share the approval link so the user can approve from any device.`,
       '  3. Read AGENTS.md and node_modules/@disposabl/kit/docs/get-started.md, then lock final identity/platforms in disposabl.json.',
       '  4. Provision the app before writing backend or UI code (update --name/--platforms below if you edited disposabl.json):',
       `     ${createCmd}`,
+      fallbackNote,
     ].join('\n'),
   )
 } catch (error) {

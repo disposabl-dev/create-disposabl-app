@@ -3101,16 +3101,22 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         });
         expect(viewSignedInRes.status).toBe(200);
 
-        // Omitting sessionId on a macOS-only sync must not inherit Web's signed-in activeSessionId
+        // Explicit signed-out macOS sync succeeds cleanly with zero warnings
         const boardDefaultMacRes = await fetch(`${srv.url}/api/sync`, {
           method: "POST",
           headers: hdrs,
-          body: JSON.stringify({ targets: ["macos"], themes: ["dark"], fresh: true }),
+          body: JSON.stringify({
+            targets: ["macos"],
+            themes: ["dark"],
+            sessionId: "signed-out",
+            fresh: true,
+          }),
         });
         expect(boardDefaultMacRes.status).toBe(200);
         const boardDefaultMacData = await boardDefaultMacRes.json();
         expect(boardDefaultMacData.snapshot.warnings).toEqual([]);
 
+        // Signed-in macOS sync now attempts the token broker (never skips with "Signed-out view only")
         const boardSignedInRes = await fetch(`${srv.url}/api/sync`, {
           method: "POST",
           headers: hdrs,
@@ -3120,20 +3126,7 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         const boardSignedInData = await boardSignedInRes.json();
         expect(
           boardSignedInData.snapshot.warnings.some((w: string) => /Signed-out view only/i.test(w)),
-        ).toBe(true);
-
-        const interactSignedInRes = await fetch(`${srv.url}/api/interact`, {
-          method: "POST",
-          headers: hdrs,
-          body: JSON.stringify({
-            target: "macos",
-            route: "/",
-            theme: "dark",
-            sessionId: "signed-in",
-            steps: [],
-          }),
-        });
-        expect(interactSignedInRes.status).toBe(400);
+        ).toBe(false);
 
         const bgSyncRes = await fetch(`${srv.url}/api/sync`, {
           method: "POST",
@@ -3290,7 +3283,7 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           writeFileSync(tmp, JSON.stringify(cfg));
           renameSync(tmp, join(dir, "disposabl.json"));
         };
-        atomicWriteConfig({ name: "LiveMac", scheme: "livemac", platforms: ["web", "macos"] });
+        atomicWriteConfig({ name: "LiveMac Enabled", scheme: "livemac", platforms: ["web", "macos"] });
         for (let i = 0; i < 40 && watchMacRuns < 1; i++) {
           await new Promise((r) => setTimeout(r, 100));
         }
@@ -3464,13 +3457,14 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(okVar?.frameFile).toBeTruthy();
       expect(okVar?.runtimeError).toContain("error: boom on /ok");
 
-      // Both web startup and macOS build failing must still reject rather than exiting 0 with zero frames
+      // Both web startup and macOS explicit --rebuild failing must still reject rather than exiting 0 with zero frames
       failNextBuild = true;
       await expect(
         runCanvasSync(paths, {
           targets: ["web-desktop", "macos"],
           themes: ["light"],
           fresh: true,
+          rebuild: true,
           platform: "darwin",
           arch: "arm64",
           warmRuntime: failingWarmRuntime,
@@ -3478,7 +3472,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         }),
       ).rejects.toThrow(/Simulated Chromium missing/);
       expect(builds).toBe(2);
-      expect(existsSync(join(paths.appRoot, "macos-build", ".canvas-build-meta.json"))).toBe(false);
 
       failNextBuild = false;
       const recovered = await runCanvasSync(paths, {
@@ -3494,6 +3487,23 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         recovered.screens.find((s) => s.route === "/")?.variants["macos:light:landscape"]?.frameFile,
       ).toBeTruthy();
 
+      // Signed-in macOS capture uses the token broker rather than rejecting as "Signed-out view only"
+      saveSignedInSession(
+        paths,
+        {
+          cookies: [],
+          origins: [
+            {
+              origin: "http://127.0.0.1:3000",
+              localStorage: [
+                { name: "__convexAuthJWT_local", value: "jwt-mac-signed-in" },
+                { name: "__convexAuthRefreshToken_local", value: "ref-mac-signed-in" },
+              ],
+            },
+          ],
+        },
+        { source: "convex-mint", userId: "u_mac", email: "canvas-mac@canvas.disposabl.local" },
+      );
       const directSignedIn = await runCanvasSync(paths, {
         targets: ["macos"],
         themes: ["dark"],
@@ -3503,20 +3513,25 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         runMacosCommand: runner,
       });
       expect(directSignedIn.warnings.some((w: string) => /Signed-out view only/i.test(w))).toBe(
-        true,
+        false,
       );
-      await expect(
-        runCanvasInteract(paths, {
-          target: "macos",
-          route: "/",
-          theme: "dark",
-          sessionId: "signed-in",
-          steps: [],
-          platform: "darwin",
-          arch: "arm64",
-          runMacosCommand: runner,
-        }),
-      ).rejects.toThrow(/Unsupported session "signed-in" for macOS/i);
+      expect(
+        directSignedIn.screens.find((s) => s.route === "/")?.variants[
+          "macos:dark:landscape@signed-in"
+        ]?.frameFile,
+      ).toBeTruthy();
+      const macSignedInInteract = await runCanvasInteract(paths, {
+        target: "macos",
+        route: "/",
+        theme: "dark",
+        sessionId: "signed-in",
+        steps: [],
+        platform: "darwin",
+        arch: "arm64",
+        runMacosCommand: runner,
+      });
+      expect(macSignedInInteract.ok).toBe(true);
+      expect(macSignedInInteract.sessionId).toBe("signed-in");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

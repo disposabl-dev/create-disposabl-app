@@ -246,7 +246,7 @@ function createMintCanvasSession(components: SharedComponents, env: AuthEnv, ena
         },
         componentPath: "canvas",
         userId,
-        accessTokenTtlSeconds: 1800,
+        accessTokenTtlSeconds: 14400,
         refreshInactivityTimeoutSeconds: CANVAS_SESSION_TTL_SECONDS,
         sessionMaxLifetimeSeconds: CANVAS_SESSION_TTL_SECONDS,
       });
