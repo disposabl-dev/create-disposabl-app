@@ -388,14 +388,11 @@ class CliPostHogClient extends PostHogCore {
       /* ignore */
     }
     try {
-      if (this._flushTimer) {
-        clearTimeout(this._flushTimer);
-        this._flushTimer = undefined;
-      }
+      this.clearFlushTimer?.();
+      this.cancelOtlpSends?.();
     } catch {
       /* ignore */
     }
-    void this._shutdown?.(0)?.catch?.(() => {});
   }
 
   getCommonEventProperties() {

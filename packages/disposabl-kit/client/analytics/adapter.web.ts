@@ -94,8 +94,10 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       person_profiles: "always",
       autocapture: true,
       rageclick: true,
-      capture_pageview: "history_change",
-      capture_pageleave: "if_capture_pageview",
+      // Emit $pageview from AnalyticsRouteTracker so posthog-js never globally monkey-patches
+      // window.history.pushState (which breaks remounts under React StrictMode and config swaps).
+      capture_pageview: false,
+      capture_pageleave: true,
       capture_performance: { web_vitals: true, network_timing: true },
       capture_heatmaps: true,
       enable_heatmaps: true,
@@ -332,7 +334,12 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
     },
     screen(name, properties) {
       if (destroyed || isOptedOut) return;
-      instance.capture("$pageview", { $screen_name: name, ...properties });
+      const currentUrl = typeof window !== "undefined" ? window.location.href : undefined;
+      instance.capture("$pageview", {
+        ...(currentUrl ? { $current_url: currentUrl } : {}),
+        $screen_name: name,
+        ...properties,
+      });
     },
     identify(distinctId, properties) {
       if (destroyed || isOptedOut || !distinctId.trim()) return;
