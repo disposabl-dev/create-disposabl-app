@@ -1,9 +1,18 @@
 <!-- BEGIN:disposabl-agent-rules -->
 
+## New App Setup (Required Before Coding)
+
+After scaffolding with `create-disposabl-app@latest` and running `bun install` (which installs `@disposabl/cli` locally):
+
+1. Check auth with `bunx disposabl login status` (or `bunx disposabl whoami --no-update` on older CLI builds). If signed out, run `bunx disposabl login` and share the approval link with the user so they can click **Approve** from any device.
+2. Lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json`, then immediately provision the app with `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update` before writing backend or UI code (skip only if already provisioned or the user explicitly asks to stay offline/local-only).
+3. Complete `node_modules/@disposabl/kit/docs/get-started.md` before writing UI.
+
 ## Disposabl Docs
 
 Read `node_modules/@disposabl/kit/docs/what-to-use-when.md` first (index: `node_modules/@disposabl/kit/docs/index.md`). All Disposabl design, native/game, verification, workflow, and code review guidance lives there as the single source of truth.
 
+- **New app checklist:** `node_modules/@disposabl/kit/docs/get-started.md`
 - **Design & motion craft:** `node_modules/@disposabl/kit/docs/design-craft.md`
 - **Verify, E2E & Disposabl Canvas:** `node_modules/@disposabl/kit/docs/verify-and-ship.md`
 - **Workflow & PR delivery:** `node_modules/@disposabl/kit/docs/workflow.md` (isolated `disposabl/<slug>` worktrees, Disposabl Canvas subagent verification & comment-resolution loop, parallel CI + fresh-subagent PR review, auto-merge cleanup).

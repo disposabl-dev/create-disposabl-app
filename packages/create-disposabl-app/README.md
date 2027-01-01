@@ -4,6 +4,13 @@ Run `bun create disposabl-app my-app` or `npm create disposabl-app@latest my-app
 
 Choose platforms and features at the prompts or pass them directly. For example, `bun create disposabl-app my-app --platforms ios,android --features payments` includes web, both mobile apps, authentication, and payment controls. Configure the catalog and provider credentials before taking payments. Web is always included. Use `--features none` to start without accounts or billing. Unattended installs default to all supported platforms with authentication.
 
+## Next steps
+
+1. `cd my-app && bun install` (installs `@disposabl/cli` and `@disposabl/kit` locally).
+2. Check auth with `bunx disposabl login status` (or `bunx disposabl whoami --no-update` on older CLI builds). If signed out, run `bunx disposabl login` and open or share the approval link from any device.
+3. Lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json`, then provision before writing backend or UI code: `bunx disposabl apps create --name "My App" --platforms web,android,ios,macos --no-update`.
+4. Read `AGENTS.md` and `node_modules/@disposabl/kit/docs/get-started.md`.
+
 ## Maintaining the starter
 
 Edit the starter directly in the repository. During `npm pack`, `pack.mjs` archives the committed files at `HEAD` and excludes the CLI and its publishing workflow. Run `npm pack` in this directory to build the archive.
