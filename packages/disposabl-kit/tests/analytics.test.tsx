@@ -68,6 +68,8 @@ const {
   runTelemetryCommand,
   setCliTelemetryOptOut,
 } = await import("../cli/analytics.mjs");
+const { extractGlobalFlags, resolveTelemetryCommandName } = await import("../cli/commands.mjs");
+const { ConvexAvailableContext } = await import("../client/auth/client");
 
 type KeyValueStorage = import("../client/analytics/storage").KeyValueStorage;
 
@@ -620,8 +622,231 @@ describe("CLI analytics opt-out & safe initialization", () => {
         for (const s of sockets) s.destroy();
         await new Promise<void>((resolve) => blackhole.close(() => resolve()));
       }
+
+      // Signed-out sessions reset persisted identity without churning anonymous IDs or leaking previous user IDs
+      const { gunzipSync } = await import("node:zlib");
+      const resetStatePath = join(tmpHome, "myapp", "analytics.json");
+      const capturedEvents: Array<{ event?: string; distinct_id?: string }> = [];
+      const ingestServer = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const c of req) chunks.push(Buffer.from(c));
+        const rawBuf = Buffer.concat(chunks);
+        const body =
+          req.headers["content-encoding"] === "gzip"
+            ? gunzipSync(rawBuf).toString("utf8")
+            : rawBuf.toString("utf8");
+        if (req.url?.startsWith("/batch")) {
+          try {
+            const parsed = JSON.parse(body) as {
+              batch?: Array<{ event?: string; distinct_id?: string }>;
+            };
+            if (Array.isArray(parsed.batch)) capturedEvents.push(...parsed.batch);
+          } catch {}
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: 1 }));
+      });
+      await new Promise<void>((resolve) => ingestServer.listen(0, "127.0.0.1", resolve));
+      const ingestPort = (ingestServer.address() as import("node:net").AddressInfo).port;
+      const ingestHost = `http://127.0.0.1:${ingestPort}`;
+      const idCloudOrigin = "https://kit-identity-reset.convex.cloud";
+      try {
+        const signedIn = createCliAnalytics({
+          scheme: "myapp",
+          bin: "myapp",
+          version: "1.2.3",
+          projectToken: "phc_kit_id_reset",
+          host: ingestHost,
+          cloudOrigin: idCloudOrigin,
+          skipRemoteDiscovery: true,
+          env,
+        });
+        signedIn.identify("user_987");
+        signedIn.capture("cli_command_succeeded", { cli_command: "whoami" });
+        await signedIn.shutdown(400);
+
+        const signedOut1 = createCliAnalytics({
+          scheme: "myapp",
+          bin: "myapp",
+          version: "1.2.3",
+          projectToken: "phc_kit_id_reset",
+          host: ingestHost,
+          cloudOrigin: idCloudOrigin,
+          skipRemoteDiscovery: true,
+          env,
+        });
+        signedOut1.resetIdentity();
+        signedOut1.capture("cli_command_succeeded", { cli_command: "status" });
+        await signedOut1.shutdown(400);
+
+        const signedOut2 = createCliAnalytics({
+          scheme: "myapp",
+          bin: "myapp",
+          version: "1.2.3",
+          projectToken: "phc_kit_id_reset",
+          host: ingestHost,
+          cloudOrigin: idCloudOrigin,
+          skipRemoteDiscovery: true,
+          env,
+        });
+        signedOut2.resetIdentity();
+        signedOut2.capture("cli_command_succeeded", { cli_command: "status" });
+        await signedOut2.shutdown(400);
+
+        const cmdEvents = capturedEvents.filter((e) => e.event === "cli_command_succeeded");
+        expect(cmdEvents).toHaveLength(3);
+        expect(cmdEvents[0]?.distinct_id).toBe("user_987");
+        expect(cmdEvents[1]?.distinct_id).toBeTruthy();
+        expect(cmdEvents[1]?.distinct_id).not.toBe("user_987");
+        expect(cmdEvents[2]?.distinct_id).toBe(cmdEvents[1]?.distinct_id);
+
+        // Cold-cache resetIdentity scrubs stale identified sdkState on disk before discovery resolves
+        const coldOrigin = "https://kit-cold-reset.convex.cloud";
+        const coldState = JSON.parse(readFileSync(resetStatePath, "utf8")) as {
+          deployments?: Record<string, { remoteConfig?: unknown; sdkState?: Record<string, unknown> }>;
+        };
+        coldState.deployments = {
+          ...(coldState.deployments || {}),
+          [coldOrigin]: {
+            sdkState: {
+              distinct_id: "user_stale_kit",
+              anonymous_id: "anon_old_kit",
+              person_mode: "identified",
+            },
+          },
+        };
+        writeFileSync(resetStatePath, JSON.stringify(coldState));
+        const coldCli = createCliAnalytics({
+          scheme: "myapp",
+          bin: "myapp",
+          version: "1.2.3",
+          cloudOrigin: coldOrigin,
+          env,
+          fetchImpl: (async () =>
+            new Response(
+              JSON.stringify({
+                status: "success",
+                value: {
+                  enabled: true,
+                  projectToken: "phc_kit_cold_reset",
+                  host: ingestHost,
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            )) as unknown as typeof fetch,
+        });
+        coldCli.resetIdentity();
+        coldCli.capture("cli_cold_after_reset", {});
+        await coldCli.shutdown(500);
+        const coldEvent = capturedEvents.find((e) => e.event === "cli_cold_after_reset");
+        expect(coldEvent?.distinct_id).toBeTruthy();
+        expect(coldEvent?.distinct_id).not.toBe("user_stale_kit");
+      } finally {
+        await new Promise<void>((resolve) => ingestServer.close(() => resolve()));
+      }
     } finally {
       rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  test("resolveTelemetryCommandName omits inline flags, PII, and arbitrary positional args", () => {
+    const manifest = {
+      operations: [
+        { path: "apps/list", method: "GET", description: "List apps" },
+        { path: "apps/delete", method: "POST", description: "Delete app" },
+      ],
+    };
+    const customCommands = {
+      analytics: { usage: "analytics [status|enable|disable|sync]" },
+      auth: { usage: "auth [cmd]" },
+    };
+
+    expect(
+      resolveTelemetryCommandName(
+        extractGlobalFlags(["login", "--username=alice@example.com"]),
+        manifest,
+        customCommands,
+      ),
+    ).toBe("login");
+    expect(
+      resolveTelemetryCommandName(
+        extractGlobalFlags(["login", "--email", "alice@example.com"]),
+        manifest,
+        customCommands,
+      ),
+    ).toBe("login");
+    expect(
+      resolveTelemetryCommandName(extractGlobalFlags(["login", "status", "--json"]), manifest, customCommands),
+    ).toBe("login status");
+    expect(
+      resolveTelemetryCommandName(
+        extractGlobalFlags(["keys", "revoke", "dsk_live_secret_token"]),
+        manifest,
+        customCommands,
+      ),
+    ).toBe("keys revoke");
+    expect(
+      resolveTelemetryCommandName(
+        extractGlobalFlags(["apps", "delete", "my-private-app-slug", "--yes"]),
+        manifest,
+        customCommands,
+      ),
+    ).toBe("apps delete");
+    expect(
+      resolveTelemetryCommandName(
+        extractGlobalFlags(["analytics", "enable", "--personal-api-key=phx_secret"]),
+        manifest,
+        customCommands,
+      ),
+    ).toBe("analytics enable");
+    expect(
+      resolveTelemetryCommandName(
+        extractGlobalFlags(["analytics", "my-secret-slug"]),
+        manifest,
+        customCommands,
+      ),
+    ).toBe("analytics");
+    expect(
+      resolveTelemetryCommandName(extractGlobalFlags(["auth", "secret-arg"]), manifest, customCommands),
+    ).toBe("auth");
+    expect(
+      resolveTelemetryCommandName(extractGlobalFlags(["--secret-flag=token"]), manifest, customCommands),
+    ).toBe("unknown");
+    expect(
+      resolveTelemetryCommandName(extractGlobalFlags(["--version"]), manifest, customCommands),
+    ).toBe("version");
+    expect(
+      resolveTelemetryCommandName(extractGlobalFlags(["--help"]), manifest, customCommands),
+    ).toBe("help");
+  });
+
+  test("AnalyticsProvider waits for remote configQuery before activating a build-time token", () => {
+    const prevKey = process.env.ONE_PUBLIC_POSTHOG_KEY;
+    process.env.ONE_PUBLIC_POSTHOG_KEY = "phc_baked_build_token";
+    try {
+      // With Convex available + configQuery still loading (useQuery mocked to return undefined),
+      // AnalyticsProvider must stay disabled until remote config resolves instead of activating buildConfig.
+      const pendingHtml = renderToStaticMarkup(
+        <ConvexAvailableContext.Provider value={true}>
+          <AnalyticsProvider configQuery={"analytics:config" as never}>
+            <AnalyticsPrivacyRow />
+          </AnalyticsProvider>
+        </ConvexAvailableContext.Provider>,
+      );
+      expect(pendingHtml).toBe("");
+
+      // Without Convex available (e.g., static route without Convex), buildConfig remains usable.
+      const staticHtml = renderToStaticMarkup(
+        <ConvexAvailableContext.Provider value={false}>
+          <AnalyticsProvider configQuery={"analytics:config" as never}>
+            <AnalyticsPrivacyRow />
+          </AnalyticsProvider>
+        </ConvexAvailableContext.Provider>,
+      );
+      expect(staticHtml).toContain("Usage analytics");
+    } finally {
+      if (prevKey === undefined) delete process.env.ONE_PUBLIC_POSTHOG_KEY;
+      else process.env.ONE_PUBLIC_POSTHOG_KEY = prevKey;
     }
   });
 
