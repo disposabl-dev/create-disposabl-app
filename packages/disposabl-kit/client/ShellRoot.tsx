@@ -5,6 +5,8 @@ export interface RootShellProps {
   lang?: string;
   lightColor?: string;
   darkColor?: string;
+  appleAppId?: string | number;
+  appleAppArgument?: string;
   head?: ReactNode;
 }
 

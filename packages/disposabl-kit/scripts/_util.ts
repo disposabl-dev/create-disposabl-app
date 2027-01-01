@@ -19,6 +19,7 @@ export interface AppManifest {
   id?: string;
   androidId?: string;
   macosId?: string;
+  appleAppId?: string | number;
   version?: string;
   scheme?: string;
   url?: string;
@@ -46,6 +47,7 @@ export interface AppManifest {
     llmsSummary?: string;
     ogImage?: string;
     ogTheme?: string;
+    appleAppId?: string | number;
   };
   updates?: { runtimeVersion?: string; retire?: string[] };
 }

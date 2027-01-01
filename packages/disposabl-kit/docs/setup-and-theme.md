@@ -10,17 +10,17 @@
 
 ## Feature Exports
 Both wrap `resolveFeatures(app)` from `@disposabl/kit/features`, with different exports:
-- **`apps/app/lib/features.ts`:** `features`, `app`, `apiEnabled`, `authenticationEnabled`, `billingEnabled`, `description`, `developerName`, `keywords`, `mobileCallback`, `seo`, `siteUrl`, `supportEmail`.
+- **`apps/app/lib/features.ts`:** `features`, `app`, `apiEnabled`, `appleAppId`, `authenticationEnabled`, `billingEnabled`, `description`, `developerName`, `keywords`, `mobileCallback`, `seo`, `siteUrl`, `supportEmail`.
 - **`packages/backend/convex/features.ts`:** `features`, `app`, `apiEnabled`, `authenticationEnabled`, `billingEnabled`, `developerName`, `mobileCallback`, `supportEmail`.
 
 ## SEO, AEO & Open Graph
-- Set `url`, `description`, `keywords`, and optional `seo` (`title`, `tagline`, `twitter`, `accentColor`, `themeColor`, `darkThemeColor`, `disallow`, `llmsSummary`, `ogTheme`) in `disposabl.json`.
+- Set `url`, `description`, `keywords`, optional `appleAppId` (numeric App Store ID for the iOS Safari Smart App Banner `<meta name="apple-itunes-app" content="app-id=...">`), and optional `seo` (`title`, `tagline`, `twitter`, `accentColor`, `themeColor`, `darkThemeColor`, `disallow`, `llmsSummary`, `ogTheme`) in `disposabl.json`.
 - Use `<SeoHead>` (`@disposabl/kit/client/seo`, JSON-LD from `@disposabl/kit/client/seo/schema`) per web route — never put page-specific `<meta name="description">` or `og:*` tags in `apps/app/layout.tsx` or `apps/app/routes/_layout.web.tsx` (One appends child `<Head>` tags without deduplicating).
-- `disposabl-kit static-docs` / `disposabl-kit seo` generates `robots.txt`, `sitemap.xml`, `llms.txt`, `llms-full.txt`, `changelog/rss.xml`, `manifest.webmanifest`, and 1200×630 `/og/*.png` cards automatically.
+- `disposabl-kit static-docs` / `disposabl-kit seo` generates `robots.txt`, `sitemap.xml`, `llms.txt`, `llms-full.txt`, `changelog/rss.xml`, `manifest.webmanifest`, and 1200×630 `/og/*.png` cards automatically, and injects `<meta name="apple-itunes-app" content="app-id=...">` across exported HTML whenever `appleAppId` is set in `disposabl.json` or synced via `APPLE_APP_ID` (`disposabl publish connect --store apple`).
 
 ## Theme Tokens & Browser Chrome
 - Edit `:root` `light-dark()` tokens, `--radius`, and `@theme` fonts in `apps/app/styles/globals.css` (imported once in `apps/app/layout.tsx`). Keep `color-scheme: light dark;`, `@import '@disposabl/kit/styles.css';`, and `@source '../node_modules/@disposabl/kit/client';`.
-- To match `<MetaTheme>` browser chrome to your palette, pass `lightColor` and `darkColor` directly to `<RootShell lightColor="..." darkColor="..." />` in `apps/app/layout.tsx` (no custom shell required).
+- To match `<MetaTheme>` browser chrome to your palette or configure the iOS Smart App Banner, pass `lightColor`, `darkColor`, and `appleAppId={features.appleAppId}` directly to `<RootShell />` in `apps/app/layout.tsx` (no custom shell required).
 
 ## Native Root Layouts & Offline Convex Guard
 - **Custom native root:** Passing custom `children` to `NativeAuthProvider` bypasses `NativeRootLayout`, so wrap your navigator in `<SchemeProvider>` explicitly.

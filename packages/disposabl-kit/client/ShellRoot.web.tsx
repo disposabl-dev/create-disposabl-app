@@ -1,10 +1,13 @@
 import { MetaTheme, SchemeProvider, Slot } from "one";
 import type { ReactNode } from "react";
+import { formatAppleItunesAppContent } from "../features";
 
 export interface RootShellProps {
   lang?: string;
   lightColor?: string;
   darkColor?: string;
+  appleAppId?: string | number;
+  appleAppArgument?: string;
   head?: ReactNode;
 }
 
@@ -12,8 +15,11 @@ export function RootShell({
   lang = "en",
   lightColor = "#f8f5ef",
   darkColor = "#0b0c0e",
+  appleAppId,
+  appleAppArgument,
   head,
 }: RootShellProps = {}) {
+  const appleItunesApp = formatAppleItunesAppContent(appleAppId, appleAppArgument);
   return (
     <html lang={lang} suppressHydrationWarning>
       <head>
@@ -37,6 +43,7 @@ export function RootShell({
         <link rel="icon" href="/app-icon.png" type="image/png" sizes="1024x1024" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
         <link rel="manifest" href="/manifest.webmanifest" />
+        {appleItunesApp && <meta name="apple-itunes-app" content={appleItunesApp} />}
         <MetaTheme lightColor={lightColor} darkColor={darkColor} />
         {head}
       </head>
