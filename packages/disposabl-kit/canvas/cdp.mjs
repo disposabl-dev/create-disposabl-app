@@ -1436,12 +1436,15 @@ export class CdpContext {
   }
 
   async storageState() {
-    if (this._closed || !this._browser.isConnected()) {
-      throw new Error("CDP context or browser is closed.");
-    }
-    if (this._hadPages && this._pages.size === 0) {
-      throw new Error("All pages in CDP context are closed.");
-    }
+    const assertOpen = () => {
+      if (this._closed || !this._browser.isConnected()) {
+        throw new Error("CDP context or browser is closed.");
+      }
+      if (this._hadPages && this._pages.size === 0) {
+        throw new Error("All pages in CDP context are closed.");
+      }
+    };
+    assertOpen();
     let cookies = [];
     try {
       const res = await this._browser.send("Storage.getCookies", {
@@ -1451,16 +1454,14 @@ export class CdpContext {
     } catch (err) {
       // Never swallow browser/context disconnect errors — callers like captureSessionLogin
       // rely on rejection to preserve the last good snapshot when the user closes the window.
-      if (this._closed || !this._browser.isConnected()) throw err;
+      assertOpen();
       const firstPage = this._pages.values().next().value;
       if (!firstPage || firstPage._closed) throw err;
       const res = await firstPage._send("Network.getAllCookies");
       if (Array.isArray(res?.cookies)) cookies = res.cookies;
     }
 
-    if (this._closed || !this._browser.isConnected()) {
-      throw new Error("CDP context or browser closed during storageState().");
-    }
+    assertOpen();
     const originMap = new Map();
     for (const page of [...this._pages]) {
       if (page._closed) continue;
@@ -1490,9 +1491,7 @@ export class CdpContext {
         originMap.set(snap.origin, snap);
       }
     }
-    if (this._closed || !this._browser.isConnected()) {
-      throw new Error("CDP context or browser closed during storageState().");
-    }
+    assertOpen();
     return {
       cookies,
       origins: [...originMap.values()],

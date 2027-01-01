@@ -339,12 +339,21 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
     expect(sameDocRes.status()).toBe(200);
     expect(performance.now() - tSameDoc).toBeLessThan(500);
 
-    // storageState() MUST reject (never return empty cookies/origins) when browser disconnects mid-poll
+    // storageState() MUST reject if the last tab closes (Target.targetDestroyed) while
+    // Storage.getCookies is in flight and browser stays connected (macOS headed Chrome)!
     const origSend = fakeWs.send.bind(fakeWs);
+    let cookiePollMode: "tab-close" | "ws-close" = "tab-close";
     fakeWs.send = (raw: string) => {
       const req = JSON.parse(raw);
       if (req.method === "Storage.getCookies") {
-        // Simulate user closing the login window while Storage.getCookies is in flight
+        if (cookiePollMode === "tab-close") {
+          queueMicrotask(() => {
+            emitToClient({ method: "Target.targetDestroyed", params: { targetId: "tgt-1" } });
+            emitToClient({ id: req.id, result: { cookies: [] } });
+          });
+          return;
+        }
+        // Simulate browser disconnect while Storage.getCookies is in flight
         queueMicrotask(() => {
           fakeWs.readyState = 3;
           for (const fn of listeners.get("close") ?? []) fn({});
@@ -353,7 +362,14 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       }
       origSend(raw);
     };
+    await expect(ctx.storageState()).rejects.toThrow(/All pages in CDP context are closed/i);
+    expect(shellBrowser.isConnected()).toBe(true);
+
+    // Open a fresh page and also verify browser disconnect during Storage.getCookies rejects
+    const page2 = await ctx.newPage();
+    cookiePollMode = "ws-close";
     await expect(ctx.storageState()).rejects.toThrow(/closed/i);
+    await page2.close().catch(() => {});
 
     // Restore mock WS for Browser.close check
     const closeListeners = new Map<string, Set<(ev: any) => void>>();
