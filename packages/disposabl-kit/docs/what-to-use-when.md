@@ -18,7 +18,7 @@ All kit code and docs come from `@disposabl/kit` (`node_modules/@disposabl/kit/`
 | **Verifying changes, controlling Disposabl Canvas, commenting, E2E, or changelog** | [verify-and-ship.md](./verify-and-ship.md) |
 | **Working in a worktree, Canvas subagent comment/fix loop, CI, or auto-merging** | [workflow.md](./workflow.md) |
 | **Running an independent fresh-subagent PR review** | [code-review.md](./code-review.md) |
-| **Publishing CLI / SDK packages to npm** | [publishing.md](./publishing.md) |
+| **Setting up TestFlight / Google Play or publishing CLI / SDK packages to npm** | [publishing.md](./publishing.md) |
 
 ## Quick ownership rules
 

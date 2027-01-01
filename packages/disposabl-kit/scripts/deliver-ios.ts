@@ -139,6 +139,53 @@ export interface ExtensionBundleInput {
   entitlementsPath?: string;
 }
 
+export const PUBLISHING_DOCS_URL = "https://www.disposabl.dev/docs/publishing";
+export const APPLE_CREATE_APP_URL = "https://appstoreconnect.apple.com/apps";
+export const APPLE_REGISTER_BUNDLE_ID_URL =
+  "https://developer.apple.com/account/resources/identifiers/add/bundleId";
+
+export type IosPreflightResult =
+  | {
+      status: "ready";
+      appId: string;
+      appName: string | null;
+      bundleRecordId: string | null;
+    }
+  | {
+      status: "setup_required";
+      reason: "missing_bundle_id_and_app" | "missing_app_record" | "missing_bundle_id";
+      missingBundleId: boolean;
+      missingAppRecord: boolean;
+      message: string;
+    };
+
+export type IosDeliverResult =
+  | { status: "skipped"; reason: "missing_credentials"; missingSecrets: string[] }
+  | {
+      status: "setup_required";
+      bundleId: string;
+      reason:
+        | "missing_bundle_id_and_app"
+        | "missing_app_record"
+        | "missing_bundle_id"
+        | "missing_ios_app_record";
+      message: string;
+    }
+  | {
+      status: "uploaded";
+      bundleId: string;
+      version: string;
+      buildNumber: string;
+    };
+
+export interface DeliverIosOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  summary?: (line: string) => void;
+  log?: (line: string) => void;
+}
+
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -695,6 +742,115 @@ function signAndVerifyBundle(
   runCmd("codesign", ["--verify", "--deep", "--strict", bundleDir]);
 }
 
+export function isAppleMissingAppRecordOutput(output: string): boolean {
+  return /no suitable application records were found|no app record found/i.test(output);
+}
+
+export async function findAppleAppRecord(
+  creds: AppleCredentials,
+  bundleId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ id: string; name: string | null } | null> {
+  let nextPath: string | null =
+    `/v1/apps?filter[bundleId]=${encodeURIComponent(bundleId)}&limit=10&fields[apps]=bundleId,name`;
+  for (let pages = 0; nextPath && pages < 5; pages++) {
+    const res = await ascRequest(creds, nextPath, undefined, fetchImpl);
+    const hit = (res?.data ?? []).find((item: any) => item?.attributes?.bundleId === bundleId);
+    if (hit?.id) {
+      return {
+        id: String(hit.id),
+        name: typeof hit?.attributes?.name === "string" ? hit.attributes.name : null,
+      };
+    }
+    nextPath = typeof res?.links?.next === "string" && res.links.next ? res.links.next : null;
+  }
+  return null;
+}
+
+export async function findAppleBundleIdRecord(
+  creds: AppleCredentials,
+  bundleId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<any | null> {
+  let nextPath: string | null =
+    `/v1/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&limit=200`;
+  for (let pages = 0; nextPath && pages < 5; pages++) {
+    const res = await ascRequest(creds, nextPath, undefined, fetchImpl);
+    const hit = (res?.data ?? []).find((item: any) => item?.attributes?.identifier === bundleId);
+    if (hit?.id) return hit;
+    nextPath = typeof res?.links?.next === "string" && res.links.next ? res.links.next : null;
+  }
+  return null;
+}
+
+export async function preflightIosStoreDelivery(
+  creds: AppleCredentials,
+  bundleId: string,
+  opts: { hasExplicitProfile?: boolean; fetchImpl?: typeof fetch } = {},
+): Promise<IosPreflightResult> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const appRecord = await findAppleAppRecord(creds, bundleId, fetchImpl);
+
+  let bundleRecord: any | null = null;
+  let bundleIdChecked = false;
+  if (!opts.hasExplicitProfile) {
+    try {
+      bundleRecord = await findAppleBundleIdRecord(creds, bundleId, fetchImpl);
+      bundleIdChecked = true;
+    } catch (err) {
+      if (appRecord) throw err;
+    }
+  }
+
+  if (!appRecord && bundleIdChecked && !bundleRecord) {
+    return {
+      status: "setup_required",
+      reason: "missing_bundle_id_and_app",
+      missingBundleId: true,
+      missingAppRecord: true,
+      message: `Bundle ID "${bundleId}" is not registered and no App Store Connect app record exists yet.`,
+    };
+  }
+  if (!appRecord) {
+    return {
+      status: "setup_required",
+      reason: "missing_app_record",
+      missingBundleId: false,
+      missingAppRecord: true,
+      message: `No App Store Connect app record exists yet for "${bundleId}".`,
+    };
+  }
+  if (bundleIdChecked && !bundleRecord) {
+    return {
+      status: "setup_required",
+      reason: "missing_bundle_id",
+      missingBundleId: true,
+      missingAppRecord: false,
+      message: `Bundle ID "${bundleId}" is not registered in App Store Connect.`,
+    };
+  }
+  return {
+    status: "ready",
+    appId: appRecord.id,
+    appName: appRecord.name,
+    bundleRecordId: typeof bundleRecord?.id === "string" ? bundleRecord.id : null,
+  };
+}
+
+function reportIosSetupRequired(
+  bundleId: string,
+  detail: string,
+  log: (line: string) => void,
+  summary: (line: string) => void,
+): void {
+  log(
+    `::notice title=TestFlight (iOS): Setup required::${detail} Native build succeeded; TestFlight upload skipped until one-time App Store Connect setup is completed. Run \`disposabl publish setup --store apple\` or see ${PUBLISHING_DOCS_URL}.`,
+  );
+  summary(
+    `- **TestFlight (iOS)**: **Setup required** — ${detail} Native build artifacts were still uploaded. Register Bundle ID \`${bundleId}\` (if needed) and create the app record once in [App Store Connect](${APPLE_CREATE_APP_URL}), or run \`disposabl publish setup --store apple\` — see [Publishing docs](${PUBLISHING_DOCS_URL}).`,
+  );
+}
+
 export async function resolveAppStoreProfile(
   creds: AppleCredentials,
   bundleId: string,
@@ -717,15 +873,7 @@ export async function resolveAppStoreProfile(
     return buf;
   }
 
-  const bundleRes = await ascRequest(
-    creds,
-    `/v1/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&limit=50`,
-    undefined,
-    fetchImpl,
-  );
-  let bundleRecord = (bundleRes?.data ?? []).find(
-    (i: any) => i?.attributes?.identifier === bundleId,
-  );
+  let bundleRecord = await findAppleBundleIdRecord(creds, bundleId, fetchImpl);
   if (!bundleRecord && autoCreateBundleId) {
     bundleRecord = (
       await ascRequest(
@@ -853,57 +1001,80 @@ export async function resolveAppStoreProfile(
   return buf;
 }
 
-export async function deliverIos(ipaArg: string): Promise<void> {
-  const ipaPath = resolve(ipaArg);
+export async function deliverIos(
+  ipaArg: string,
+  opts: DeliverIosOptions = {},
+): Promise<IosDeliverResult> {
+  const cwd = opts.cwd ?? process.cwd(),
+    env = opts.env ?? process.env,
+    fetchImpl = opts.fetchImpl ?? fetch,
+    summary = opts.summary ?? appendStepSummary,
+    log = opts.log ?? console.log;
+  const ipaPath = resolve(cwd, ipaArg);
   if (!existsSync(ipaPath)) throw new Error(`Missing IPA at ${ipaPath}`);
   const envVars = {
-    APP_STORE_CONNECT_ISSUER_ID: process.env.APP_STORE_CONNECT_ISSUER_ID?.trim(),
-    APP_STORE_CONNECT_KEY_ID: process.env.APP_STORE_CONNECT_KEY_ID?.trim(),
-    APP_STORE_CONNECT_PRIVATE_KEY: process.env.APP_STORE_CONNECT_PRIVATE_KEY?.trim(),
-    IOS_DISTRIBUTION_P12_BASE64: process.env.IOS_DISTRIBUTION_P12_BASE64?.trim(),
-    IOS_DISTRIBUTION_P12_PASSWORD: process.env.IOS_DISTRIBUTION_P12_PASSWORD,
+    APP_STORE_CONNECT_ISSUER_ID: env.APP_STORE_CONNECT_ISSUER_ID?.trim(),
+    APP_STORE_CONNECT_KEY_ID: env.APP_STORE_CONNECT_KEY_ID?.trim(),
+    APP_STORE_CONNECT_PRIVATE_KEY: env.APP_STORE_CONNECT_PRIVATE_KEY?.trim(),
+    IOS_DISTRIBUTION_P12_BASE64: env.IOS_DISTRIBUTION_P12_BASE64?.trim(),
+    IOS_DISTRIBUTION_P12_PASSWORD: env.IOS_DISTRIBUTION_P12_PASSWORD,
   };
   const missing = Object.entries(envVars)
     .filter(([, v]) => !v)
     .map(([k]) => k);
   if (missing.length) {
-    console.log(
+    log(
       `::notice::Skipping automatic TestFlight upload (missing GitHub secrets: ${missing.join(", ")}).`,
     );
-    appendStepSummary(
+    summary(
       `- **TestFlight**: Skipped — configure GitHub secrets \`${missing.join("`, `")}\` to auto-deliver merges on \`main\` to TestFlight.`,
     );
-    return;
+    return { status: "skipped", reason: "missing_credentials", missingSecrets: missing };
   }
 
-  const explicitExtensionProfiles = parseExtensionProfilesJson(
-    process.env.IOS_EXTENSION_PROFILES_JSON,
-  );
+  const app = readAppManifest(cwd),
+    bundleId = app.id?.trim();
+  if (!bundleId) throw new Error("Missing iOS bundle identifier (id) in disposabl.json.");
 
-  const app = readAppManifest(process.cwd()),
-    bundleId = app.id!;
-  const floorVersion = maxSemver(app.version || "1.0.0", process.env.APP_VERSION);
-  const buildNumber =
-    process.env.APP_BUILD_NUMBER || String(30000 + Number(process.env.GITHUB_RUN_NUMBER || 1));
-  const scratch = mkdtempSync(join(tmpdir(), "disposabl-testflight-")),
-    keychain = join(scratch, "signing.keychain-db"),
-    keychainPassword = randomBytes(24).toString("hex");
   const creds: AppleCredentials = {
     issuerId: envVars.APP_STORE_CONNECT_ISSUER_ID!,
     keyId: envVars.APP_STORE_CONNECT_KEY_ID!,
     privateKey: envVars.APP_STORE_CONNECT_PRIVATE_KEY!,
   };
+
+  const preflight = await preflightIosStoreDelivery(creds, bundleId, {
+    hasExplicitProfile: Boolean(env.IOS_APP_STORE_PROFILE_BASE64?.trim()),
+    fetchImpl,
+  });
+  if (preflight.status === "setup_required") {
+    reportIosSetupRequired(bundleId, preflight.message, log, summary);
+    return {
+      status: "setup_required",
+      bundleId,
+      reason: preflight.reason,
+      message: preflight.message,
+    };
+  }
+
+  const explicitExtensionProfiles = parseExtensionProfilesJson(env.IOS_EXTENSION_PROFILES_JSON);
+
+  const floorVersion = maxSemver(app.version || "1.0.0", env.APP_VERSION);
+  const buildNumber = env.APP_BUILD_NUMBER || String(30000 + Number(env.GITHUB_RUN_NUMBER || 1));
+  const scratch = mkdtempSync(join(tmpdir(), "disposabl-testflight-")),
+    keychain = join(scratch, "signing.keychain-db"),
+    keychainPassword = randomBytes(24).toString("hex");
   const resolved = await resolveStoreVersion({
     platform: "ios",
     floorVersion,
     bundleId,
     requestedBuildNumber: Number(buildNumber),
-    cwd: process.cwd(),
+    cwd,
     appleCreds: creds,
+    fetchImpl,
   });
   let version = resolved.effectiveVersion,
     versionNote = `[${resolved.source}] ${resolved.reason}`;
-  console.log(`Resolved TestFlight version ${version} (${buildNumber}) ${versionNote}`);
+  log(`Resolved TestFlight version ${version} (${buildNumber}) ${versionNote}`);
 
   try {
     const p12Path = join(scratch, "distribution.p12");
@@ -948,8 +1119,9 @@ export async function deliverIos(ipaArg: string): Promise<void> {
     const profileCache = new Map<string, Buffer>();
     const profileBytes = await resolveAppStoreProfile(creds, bundleId, identitySha1, {
       mode: push ? "push" : "app",
-      explicitBase64: process.env.IOS_APP_STORE_PROFILE_BASE64,
+      explicitBase64: env.IOS_APP_STORE_PROFILE_BASE64,
       cache: profileCache,
+      fetchImpl,
     });
     const mainProfile = decodeMobileProvisionPlist(profileBytes);
     const mainValidation = validateProvisioningProfile(mainProfile, {
@@ -963,6 +1135,7 @@ export async function deliverIos(ipaArg: string): Promise<void> {
         explicitBase64: explicitExtensionProfiles[extId],
         autoCreateBundleId,
         cache: profileCache,
+        fetchImpl,
       });
       const profile = decodeMobileProvisionPlist(bytes);
       validateProvisioningProfile(profile, {
@@ -1100,10 +1273,20 @@ export async function deliverIos(ipaArg: string): Promise<void> {
       if (res.error) throw res.error;
       if (res.status === 0) break;
       const combined = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+      if (isAppleMissingAppRecordOutput(combined)) {
+        const message = `App Store Connect has no matching iOS app record for "${bundleId}" yet.`;
+        reportIosSetupRequired(bundleId, message, log, summary);
+        return {
+          status: "setup_required",
+          bundleId,
+          reason: "missing_ios_app_record",
+          message,
+        };
+      }
       if (/90062|90186|must be higher than previously approved/i.test(combined) && attempt < 3) {
         const rejectedFloor = parseAppleRejectedVersion(combined),
           nextVersion = bumpSemver(maxSemver(version, rejectedFloor), "patch");
-        console.log(
+        log(
           `::notice::Apple rejected ${version} as already approved (${rejectedFloor ?? "unknown"}); retrying TestFlight upload as ${nextVersion}.`,
         );
         versionNote = `[retry-90062] bumped ${version} -> ${nextVersion} after Apple rejected ${rejectedFloor ?? version}`;
@@ -1113,13 +1296,14 @@ export async function deliverIos(ipaArg: string): Promise<void> {
       throw new Error(`xcrun --upload-app exited with status ${res.status}`);
     }
     if (preparedExtensions.length > 0) {
-      console.log(
+      log(
         `Signed ${preparedExtensions.length} embedded app extension(s): ${preparedExtensions.map((ext) => ext.extBundleId).join(", ")}`,
       );
     }
-    appendStepSummary(
+    summary(
       `- **TestFlight (iOS)**: Uploaded \`${bundleId}\` v${version} (${buildNumber}) to TestFlight internal testing — ${versionNote} (not submitted for App Store review).`,
     );
+    return { status: "uploaded", bundleId, version, buildNumber };
   } finally {
     spawnSync("security", ["delete-keychain", keychain], { stdio: "ignore" });
     rmSync(scratch, { recursive: true, force: true });

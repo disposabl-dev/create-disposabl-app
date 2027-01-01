@@ -76,6 +76,14 @@ export const APPLE_LOCKED_VERSION_STATES = new Set([
 ]);
 export const PLAY_LIVE_RELEASE_STATUSES = new Set(["completed", "inProgress", "halted"]);
 
+export function isPlayPackageNotFoundError(err: unknown): boolean {
+  const e = err as { status?: number; apiMessage?: string; message?: string } | null;
+  if (e?.status !== 404) return false;
+  const msg = `${e.apiMessage ?? ""} ${e.message ?? ""}`;
+  if (/\b(?:edit|track|bundle|apk|release)\b[^.]*not found/i.test(msg)) return false;
+  return /package not found|no application was found|application not found/i.test(msg);
+}
+
 const EXACT_TAG_SEMVER_RE = /^(\d+\.\d+(?:\.\d+)?)$/;
 const isNonNegInt = (n: unknown): n is number =>
   typeof n === "number" && Number.isInteger(n) && n >= 0;
@@ -508,9 +516,13 @@ export async function resolveStoreVersion(opts: {
         ));
     } catch (e) {
       if (opts.strict) throw e;
-      warn(
-        `Could not query ${opts.platform === "ios" ? "App Store Connect" : "Google Play"} versions for ${opts.bundleId}; falling back to local floor/commits (${e instanceof Error ? e.message : String(e)}).`,
-      );
+      if (opts.platform === "android" && isPlayPackageNotFoundError(e)) {
+        // App has not been created in Google Play Console yet; treat as no live version.
+      } else {
+        warn(
+          `Could not query ${opts.platform === "ios" ? "App Store Connect" : "Google Play"} versions for ${opts.bundleId}; falling back to local floor/commits (${e instanceof Error ? e.message : String(e)}).`,
+        );
+      }
     }
   }
   const commitInfo = computeVersionFromCommits(cwd, opts.platform, highestLiveVersion);

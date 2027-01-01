@@ -6,11 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildEntitlements,
+  deliverIos,
   discoverAppExtensions,
   DT_METADATA_KEYS,
   extractBundleEntitlements,
   findEmbeddedFrameworks,
+  isAppleMissingAppRecordOutput,
   parseExtensionProfilesJson,
+  preflightIosStoreDelivery,
   readBundleIdentifier,
   readPlistFile,
   resolveAppStoreProfile,
@@ -772,6 +775,251 @@ describe("extractBundleEntitlements", () => {
       });
     });
   }
+});
+
+describe("preflightIosStoreDelivery and setup-required delivery", () => {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const creds = {
+    issuerId: "issuer-test",
+    keyId: "KEYID12345",
+    privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+
+  test("marks setup_required when neither Bundle ID nor App Store Connect app record exists", async () => {
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === "/v1/apps") return Response.json({ data: [] });
+      if (url.pathname === "/v1/bundleIds") return Response.json({ data: [] });
+      return Response.json({}, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await preflightIosStoreDelivery(creds, "com.example.offx", { fetchImpl });
+    expect(result).toEqual({
+      status: "setup_required",
+      reason: "missing_bundle_id_and_app",
+      missingBundleId: true,
+      missingAppRecord: true,
+      message:
+        'Bundle ID "com.example.offx" is not registered and no App Store Connect app record exists yet.',
+    });
+  });
+
+  test("marks setup_required when Bundle ID exists but App Store Connect app record does not", async () => {
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === "/v1/apps") return Response.json({ data: [] });
+      if (url.pathname === "/v1/bundleIds") {
+        return Response.json({
+          data: [{ id: "bid_1", attributes: { identifier: "com.example.offx" } }],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await preflightIosStoreDelivery(creds, "com.example.offx", { fetchImpl });
+    expect(result).toEqual({
+      status: "setup_required",
+      reason: "missing_app_record",
+      missingBundleId: false,
+      missingAppRecord: true,
+      message: 'No App Store Connect app record exists yet for "com.example.offx".',
+    });
+  });
+
+  test("marks setup_required when app record exists but Bundle ID is not registered (without explicit profile)", async () => {
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === "/v1/apps") {
+        return Response.json({
+          data: [{ id: "app_1", attributes: { bundleId: "com.example.offx", name: "OffX" } }],
+        });
+      }
+      if (url.pathname === "/v1/bundleIds") return Response.json({ data: [] });
+      return Response.json({}, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await preflightIosStoreDelivery(creds, "com.example.offx", { fetchImpl });
+    expect(result).toEqual({
+      status: "setup_required",
+      reason: "missing_bundle_id",
+      missingBundleId: true,
+      missingAppRecord: false,
+      message: 'Bundle ID "com.example.offx" is not registered in App Store Connect.',
+    });
+  });
+
+  test("skips bundleIds check when explicit profile is provided and returns ready if app exists", async () => {
+    const paths: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      paths.push(url.pathname);
+      if (url.pathname === "/v1/apps") {
+        return Response.json({
+          data: [{ id: "app_1", attributes: { bundleId: "com.example.offx", name: "OffX" } }],
+        });
+      }
+      return Response.json({}, { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const result = await preflightIosStoreDelivery(creds, "com.example.offx", {
+      hasExplicitProfile: true,
+      fetchImpl,
+    });
+    expect(result).toEqual({
+      status: "ready",
+      appId: "app_1",
+      appName: "OffX",
+      bundleRecordId: null,
+    });
+    expect(paths).toEqual(["/v1/apps"]);
+  });
+
+  test("paginates /v1/bundleIds when prefix matches span multiple pages", async () => {
+    let pageCalls = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === "/v1/apps") {
+        return Response.json({
+          data: [{ id: "app_1", attributes: { bundleId: "com.example.offx", name: "OffX" } }],
+        });
+      }
+      if (url.pathname === "/v1/bundleIds") {
+        pageCalls++;
+        if (pageCalls === 1) {
+          return Response.json({
+            data: [{ id: "bid_ext", attributes: { identifier: "com.example.offx.widget" } }],
+            links: { next: "https://api.appstoreconnect.apple.com/v1/bundleIds?cursor=page2" },
+          });
+        }
+        return Response.json({
+          data: [{ id: "bid_main", attributes: { identifier: "com.example.offx" } }],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await preflightIosStoreDelivery(creds, "com.example.offx", { fetchImpl });
+    expect(result).toEqual({
+      status: "ready",
+      appId: "app_1",
+      appName: "OffX",
+      bundleRecordId: "bid_main",
+    });
+    expect(pageCalls).toBe(2);
+  });
+
+  test("still reports setup_required for missing app record if restricted key fails bundleIds lookup", async () => {
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === "/v1/apps") return Response.json({ data: [] });
+      if (url.pathname === "/v1/bundleIds") {
+        return Response.json(
+          { errors: [{ code: "FORBIDDEN_ERROR", detail: "Not allowed to list bundleIds" }] },
+          { status: 403 },
+        );
+      }
+      return Response.json({}, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await preflightIosStoreDelivery(creds, "com.example.offx", { fetchImpl });
+    expect(result.status).toBe("setup_required");
+    if (result.status === "setup_required") {
+      expect(result.reason).toBe("missing_app_record");
+    }
+  });
+
+  test("throws on genuine ASC auth/server errors so bad credentials are not hidden", async () => {
+    const fetchImpl = (async () =>
+      Response.json(
+        { errors: [{ code: "NOT_AUTHORIZED", detail: "Invalid API key" }] },
+        { status: 401 },
+      )) as unknown as typeof fetch;
+
+    await expect(
+      preflightIosStoreDelivery(creds, "com.example.offx", { fetchImpl }),
+    ).rejects.toThrow(/HTTP 401/);
+  });
+
+  test("deliverIos returns setup_required without failing CI when app is not created yet", async () => {
+    const dir = makeTempDir("deliver-ios-preflight-");
+    try {
+      const ipaPath = join(dir, "app.ipa");
+      writeFileSync(ipaPath, "fake-ipa");
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ name: "OffX", id: "com.example.offx", version: "1.0.0" }),
+      );
+
+      const logs: string[] = [];
+      const summaries: string[] = [];
+      const fetchImpl = (async (input: string | URL | Request) => {
+        const url = new URL(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        if (url.pathname === "/v1/apps") return Response.json({ data: [] });
+        if (url.pathname === "/v1/bundleIds") return Response.json({ data: [] });
+        return Response.json({}, { status: 500 });
+      }) as unknown as typeof fetch;
+
+      const res = await deliverIos(ipaPath, {
+        cwd: dir,
+        env: {
+          APP_STORE_CONNECT_ISSUER_ID: creds.issuerId,
+          APP_STORE_CONNECT_KEY_ID: creds.keyId,
+          APP_STORE_CONNECT_PRIVATE_KEY: creds.privateKey,
+          IOS_DISTRIBUTION_P12_BASE64: Buffer.from("unused-before-preflight").toString("base64"),
+          IOS_DISTRIBUTION_P12_PASSWORD: "secret",
+        },
+        fetchImpl,
+        log: (line) => logs.push(line),
+        summary: (line) => summaries.push(line),
+      });
+
+      expect(res).toEqual({
+        status: "setup_required",
+        bundleId: "com.example.offx",
+        reason: "missing_bundle_id_and_app",
+        message:
+          'Bundle ID "com.example.offx" is not registered and no App Store Connect app record exists yet.',
+      });
+      expect(logs.some((l) => l.includes("Setup required") && l.includes("com.example.offx"))).toBe(
+        true,
+      );
+      expect(
+        summaries.some(
+          (s) =>
+            s.includes("TestFlight (iOS)") &&
+            s.includes("Setup required") &&
+            s.includes("com.example.offx"),
+        ),
+      ).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("detects altool missing app record error text", () => {
+    expect(
+      isAppleMissingAppRecordOutput(
+        "ERROR: Asset validation failed: No suitable application records were found. Verify your bundle identifier 'com.example.offx' is correct.",
+      ),
+    ).toBe(true);
+    expect(isAppleMissingAppRecordOutput("ERROR: Invalid provisioning profile signature.")).toBe(
+      false,
+    );
+  });
 });
 
 describe("CLI entrypoint", () => {
