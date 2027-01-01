@@ -3131,21 +3131,20 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
     });
 
     // Direct child exits before timeout/abort while a background descendant keeps stdio open
-    const leakTimeoutRes = await spawnCommandWithCapture(
-      "sh",
-      ["-c", "sleep 30 & echo done; exit 0"],
-      { timeoutMs: 250 },
-    );
+    const leakChildCode =
+      'require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], { stdio: "inherit" }).unref(); process.stdout.write("done\\n");';
+    const leakTimeoutRes = await spawnCommandWithCapture(process.execPath, ["-e", leakChildCode], {
+      timeoutMs: 250,
+    });
     expect(leakTimeoutRes.timedOut).toBe(true);
     expect(leakTimeoutRes.stdout).toContain("done");
 
     const leakAc = new AbortController();
     setTimeout(() => leakAc.abort(), 150);
-    const leakAbortRes = await spawnCommandWithCapture(
-      "sh",
-      ["-c", "sleep 30 & echo done; exit 0"],
-      { timeoutMs: 5000, signal: leakAc.signal },
-    );
+    const leakAbortRes = await spawnCommandWithCapture(process.execPath, ["-e", leakChildCode], {
+      timeoutMs: 5000,
+      signal: leakAc.signal,
+    });
     expect(leakAbortRes.aborted).toBe(true);
 
     const marker = "__CANVAS_MACOS_JOB_abcd_";
