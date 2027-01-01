@@ -44,19 +44,28 @@ export async function runCliMain(entryUrl, options = {}) {
   const argv = options.argv ?? process.argv.slice(2);
   const env = options.env ?? process.env;
 
-  let flagOrigin;
+  let parsedFlags = null;
   try {
-    flagOrigin = extractGlobalFlags(argv).origin;
+    parsedFlags = extractGlobalFlags(argv);
   } catch {
     /* flag parse errors will be handled in the main try block */
   }
   const { origin, cloudOrigin } = tryResolveCliOrigins({
-    flagOrigin,
+    flagOrigin: parsedFlags?.origin,
     manifest,
     pkg,
     pkgDir,
     env,
   });
+
+  const skipDiscovery = Boolean(
+    parsedFlags &&
+      (parsedFlags.version ||
+        parsedFlags.help ||
+        !parsedFlags.rest.length ||
+        parsedFlags.rest[0] === "help" ||
+        parsedFlags.rest[0] === "telemetry"),
+  );
 
   const analytics = createCliAnalytics({
     scheme: manifest.scheme,
@@ -65,6 +74,7 @@ export async function runCliMain(entryUrl, options = {}) {
     projectToken: options.posthogProjectToken,
     host: options.posthogHost,
     cloudOrigin: options.cloudOrigin ?? cloudOrigin,
+    skipRemoteDiscovery: skipDiscovery,
     env,
   });
 
@@ -75,14 +85,18 @@ export async function runCliMain(entryUrl, options = {}) {
 
   const startedAt = Date.now();
   let commandName = "help";
+  // Use uncaughtExceptionMonitor so Node's default crash logging and non-zero exit stay intact.
   const onUncaught = (err) => {
     analytics.captureException(err, { cli_command: commandName, mechanism: "uncaughtException" });
   };
   const onUnhandled = (reason) => {
     analytics.captureException(reason, { cli_command: commandName, mechanism: "unhandledRejection" });
+    console.error(reason instanceof Error ? reason.stack || reason.message : String(reason));
+    process.exitCode = 1;
+    void analytics.shutdown(300).finally(() => process.exit(1));
   };
-  if (analytics.enabled) {
-    process.on("uncaughtException", onUncaught);
+  if (analytics.configured) {
+    process.on("uncaughtExceptionMonitor", onUncaught);
     process.on("unhandledRejection", onUnhandled);
   }
 
@@ -156,9 +170,11 @@ export async function runCliMain(entryUrl, options = {}) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;
   } finally {
-    if (analytics.enabled) {
-      process.off("uncaughtException", onUncaught);
+    if (analytics.configured) {
+      process.off("uncaughtExceptionMonitor", onUncaught);
       process.off("unhandledRejection", onUnhandled);
+    }
+    if (analytics.enabled) {
       await analytics.shutdown(800);
     }
   }

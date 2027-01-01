@@ -253,6 +253,7 @@ export function createPlatforms(
   };
   const all = operations(modules),
     tools: McpServerOptions["tools"] = {},
+    optedOutTools: McpServerOptions["tools"] = {},
     scopes: Record<string, string> = {},
     keyScopes: Record<string, string> = {};
   const uiBindings: Array<{
@@ -266,6 +267,14 @@ export function createPlatforms(
     keyScopes[op.name] = op.destructive ? `${op.description} (destructive)` : op.description;
     if (!op.mcp) continue;
     scopes[op.name] = keyScopes[op.name];
+    optedOutTools[op.name] = tool({
+      args: op.args,
+      returns: op.returns,
+      scope: op.name,
+      description: op.description,
+      annotations: defaultToolAnnotations(op),
+      handler: (ctx, args, user) => invoke(ctx, op, args, user.userId),
+    });
     tools[op.name] = tool({
       args: op.args,
       returns: op.returns,
@@ -344,25 +353,34 @@ export function createPlatforms(
       scopes,
       allowedOrigins: baseAllowedOrigins,
     }),
+    optedOutServer = new McpServer(component, {
+      ...resolvedMcpOptions,
+      tools: optedOutTools,
+      scopes,
+      allowedOrigins: baseAllowedOrigins,
+    }),
     keys = new McpServer(component, { ...resolvedMcpOptions, tools: {}, scopes: keyScopes });
   const consentPath = consentPathOf(resolvedMcpOptions.consentUrl),
-    originServers = boundedCache<string, McpServer>(16);
+    originServers = boundedCache<string, McpServer>(32);
   const resolveServer = async (request: Request) => {
+    const optedOut = isRequestTelemetryOptedOut(request);
     const origin = await verifyGatewayOrigin(request);
-    return !origin
-      ? server
-      : (originServers.get(origin) ??
-          originServers.set(
-            origin,
-            new McpServer(component, {
-              ...resolvedMcpOptions,
-              siteUrl: origin,
-              consentUrl: new URL(consentPath, origin).href,
-              tools,
-              scopes,
-              allowedOrigins: [...new Set([origin, ...baseAllowedOrigins])],
-            }),
-          ));
+    if (!origin) return optedOut ? optedOutServer : server;
+    const cacheKey = `${optedOut ? "0" : "1"}:${origin}`;
+    return (
+      originServers.get(cacheKey) ??
+      originServers.set(
+        cacheKey,
+        new McpServer(component, {
+          ...resolvedMcpOptions,
+          siteUrl: origin,
+          consentUrl: new URL(consentPath, origin).href,
+          tools: optedOut ? optedOutTools : tools,
+          scopes,
+          allowedOrigins: [...new Set([origin, ...baseAllowedOrigins])],
+        }),
+      )
+    );
   };
   const auth = {
     getUserId: (ctx: Pick<ToolCtx, "auth">) =>
@@ -401,7 +419,7 @@ export function createPlatforms(
         ...(analytics
           ? {
               onResourceRead: (ctx, info) => {
-                if (!analytics.enabled) return Promise.resolve();
+                if (!analytics.enabled || info.optedOut) return Promise.resolve();
                 return analytics
                   .capture(ctx, {
                     distinctId: info.userId,

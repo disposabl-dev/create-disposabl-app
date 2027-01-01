@@ -325,12 +325,20 @@ export function setupAuth(
   }).attachUserCallbacks(callbacks);
   const account = makeAccountQuery(
     enabled,
-    v.object({ label: v.string(), username: v.union(v.null(), v.string()) }),
+    v.object({
+      userId: v.id("users"),
+      label: v.string(),
+      username: v.union(v.null(), v.string()),
+    }),
     async (ctx, userId, user) => {
       const username = user.provider
         ? null
         : await ctx.runQuery(components.authUsername.public.getUsername, { userId });
-      return { username, label: username ?? user.verifiedEmail ?? providerLabel(user.provider) };
+      return {
+        userId,
+        username,
+        label: username ?? user.verifiedEmail ?? providerLabel(user.provider),
+      };
     },
   );
   return {
@@ -377,7 +385,12 @@ export function setupEmailPasswordAuth(
   }).attachUserCallbacks(callbacks);
   const account = makeAccountQuery(
     enabled,
-    v.object({ label: v.string(), email: v.union(v.null(), v.string()), hasPassword: v.boolean() }),
+    v.object({
+      userId: v.id("users"),
+      label: v.string(),
+      email: v.union(v.null(), v.string()),
+      hasPassword: v.boolean(),
+    }),
     async (ctx, userId, user) => {
       const email = user.provider
         ? null
@@ -387,6 +400,7 @@ export function setupEmailPasswordAuth(
           ? await ctx.runQuery(components.authUsername.public.getUsername, { userId })
           : null;
       return {
+        userId,
         email: email ?? user.verifiedEmail ?? null,
         hasPassword: !user.provider,
         label: email ?? legacyUsername ?? user.verifiedEmail ?? providerLabel(user.provider),

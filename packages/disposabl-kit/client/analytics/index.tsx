@@ -16,7 +16,13 @@ import {
 import { useConvexAvailable } from "../auth/client";
 import { Button, Switch } from "../ui";
 import { createAnalyticsAdapter } from "./adapter";
-import { addBreadcrumb, getBreadcrumbs, persistCrashMarker } from "./breadcrumbs";
+import {
+  addBreadcrumb,
+  clearBreadcrumbs,
+  consumeCrashMarker,
+  getBreadcrumbs,
+  persistCrashMarker,
+} from "./breadcrumbs";
 import { readAnalyticsOptOut, subscribeAnalyticsOptOut, writeAnalyticsOptOut } from "./storage";
 import {
   createNoopAnalyticsClient,
@@ -58,11 +64,16 @@ const AnalyticsContext = createContext<AnalyticsContextValue>({
 function isAnalyticsSuppressed(): boolean {
   if (process.env.ONE_PUBLIC_POSTHOG_DISABLED === "1") return true;
   if (process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV === "1") return true;
-  if (typeof window !== "undefined") {
+  if (process.env.ONE_PLATFORM === "web" && typeof window !== "undefined") {
     try {
-      const hash = window.location?.hash || "";
+      const win = window as unknown as {
+        location?: { hash?: string };
+        top?: unknown;
+        self?: unknown;
+      };
+      const hash = win.location?.hash || "";
       if (/(?:^|[#&])__canvas_live(?:=|&|$)/.test(hash)) return true;
-      if (process.env.NODE_ENV === "development" && window.top !== window.self) return true;
+      if (process.env.NODE_ENV === "development" && win.top !== win.self) return true;
     } catch {
       /* ignore cross-origin frame checks */
     }
@@ -109,16 +120,28 @@ function ConvexAnalyticsConfigSync({
 
 function ConvexAnalyticsIdentitySync({
   client,
+  optedOut,
   accountQuery,
 }: {
   client: AnalyticsClient;
+  optedOut: boolean;
   accountQuery?: Parameters<typeof useQuery>[0];
 }) {
   const { isAuthenticated, isLoading } = useConvexAuth();
   const account = useQuery(
     (accountQuery ?? (null as never)) as never,
     accountQuery && isAuthenticated ? ({} as never) : "skip",
-  ) as { userId?: string; id?: string; email?: string | null; username?: string | null; label?: string } | null | undefined;
+  ) as
+    | {
+        userId?: string;
+        id?: string;
+        _id?: string;
+        email?: string | null;
+        username?: string | null;
+        label?: string;
+      }
+    | null
+    | undefined;
   const lastIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -130,7 +153,9 @@ function ConvexAnalyticsIdentitySync({
       }
       return;
     }
-    const id = account?.userId || account?.id || account?.email || account?.username || account?.label;
+    if (optedOut) return;
+    // Never fall back to non-unique display labels (e.g. "Apple account") that merge unrelated users.
+    const id = account?.userId || account?.id || account?._id;
     if (id && id !== lastIdRef.current) {
       lastIdRef.current = id;
       client.identify(id, {
@@ -139,7 +164,7 @@ function ConvexAnalyticsIdentitySync({
         ...(account?.label ? { name: account.label } : {}),
       });
     }
-  }, [client, isAuthenticated, isLoading, account]);
+  }, [client, optedOut, isAuthenticated, isLoading, account]);
 
   return null;
 }
@@ -293,18 +318,27 @@ export function AnalyticsProvider({
   const prevExplicitIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!client.enabled || distinctId === undefined) return;
-    if (distinctId && distinctId !== prevExplicitIdRef.current) {
+    if (!distinctId) {
+      if (prevExplicitIdRef.current) {
+        prevExplicitIdRef.current = null;
+        client.reset();
+      }
+      return;
+    }
+    if (optedOut) return;
+    if (distinctId !== prevExplicitIdRef.current) {
       prevExplicitIdRef.current = distinctId;
       client.identify(distinctId, userProperties);
-    } else if (!distinctId && prevExplicitIdRef.current) {
-      prevExplicitIdRef.current = null;
-      client.reset();
     }
-  }, [client, distinctId, userProperties]);
+  }, [client, optedOut, distinctId, userProperties]);
 
   const setOptedOut = useCallback(
     (next: boolean) => {
       writeAnalyticsOptOut(next);
+      if (next) {
+        consumeCrashMarker();
+        clearBreadcrumbs();
+      }
       if (client.enabled) {
         if (next) client.optOut();
         else client.optIn();
@@ -335,7 +369,7 @@ export function AnalyticsProvider({
         <ConvexAnalyticsConfigSync configQuery={configQuery} onConfig={setRemoteConfig} />
       )}
       {convexAvailable && accountQuery && distinctId === undefined && (
-        <ConvexAnalyticsIdentitySync client={client} accountQuery={accountQuery} />
+        <ConvexAnalyticsIdentitySync client={client} optedOut={optedOut} accountQuery={accountQuery} />
       )}
       {isClient && client.enabled && <AnalyticsRouteTracker client={client} />}
       {content}
@@ -423,9 +457,13 @@ class AnalyticsErrorBoundaryInner extends Component<
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     const { client, appVersion } = this.props;
+    if (!client.enabled || client.optedOut) return;
     addBreadcrumb("error", `React ErrorBoundary: ${error.message}`);
     const platform = (One as unknown as { platform?: string })?.platform ?? "web";
-    const route = typeof window !== "undefined" ? window.location?.pathname : undefined;
+    const route =
+      process.env.ONE_PLATFORM === "web" && typeof window !== "undefined"
+        ? (window as unknown as { location?: { pathname?: string } }).location?.pathname
+        : undefined;
     persistCrashMarker({
       timestamp: Date.now(),
       route,

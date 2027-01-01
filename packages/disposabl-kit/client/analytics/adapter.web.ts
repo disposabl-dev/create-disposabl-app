@@ -93,6 +93,18 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       ...(options.tracingHosts?.length ? { __add_tracing_headers: [...options.tracingHosts] } : {}),
       loaded: (ph) => {
         if (destroyed) return;
+        // Reconcile posthog-js's internal persisted opt-in/out state with our single source of truth.
+        try {
+          if (isOptedOut) {
+            ph.opt_out_capturing();
+            ph.stopSessionRecording();
+          } else {
+            ph.opt_in_capturing();
+            if (enableReplay) ph.startSessionRecording();
+          }
+        } catch {
+          /* ignore */
+        }
         ph.register({
           app_name: options.appName,
           platform: "web",
@@ -351,15 +363,23 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
     async reloadFeatureFlags() {
       if (destroyed) return;
       await new Promise<void>((resolve) => {
-        const unsub = instance.onFeatureFlags(() => {
-          unsub();
+        let settled = false;
+        let armed = false;
+        let unsub: (() => void) | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (timer !== undefined) clearTimeout(timer);
+          unsub?.();
           resolve();
+        };
+        timer = setTimeout(finish, 4000);
+        unsub = instance.onFeatureFlags(() => {
+          if (armed) finish();
         });
+        armed = true;
         instance.reloadFeatureFlags();
-        setTimeout(() => {
-          unsub();
-          resolve();
-        }, 4000);
       });
       notifyFlags();
     },
@@ -409,11 +429,6 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       flagListeners.clear();
       try {
         instance.stopSessionRecording();
-      } catch {
-        /* ignore */
-      }
-      try {
-        instance.opt_out_capturing();
       } catch {
         /* ignore */
       }

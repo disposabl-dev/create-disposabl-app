@@ -114,6 +114,7 @@ function createErrorBuilder(): ErrorTracking.ErrorPropertiesBuilder {
 class OnePostHogClient extends PostHogCore {
   private readonly storage: KeyValueStorage;
   private readonly baseProps: Record<string, unknown>;
+  private readonly isOptedOutFn: () => boolean;
   private readonly errorBuilder: ErrorTracking.ErrorPropertiesBuilder;
 
   constructor(
@@ -122,6 +123,7 @@ class OnePostHogClient extends PostHogCore {
     optedOut: boolean,
     storage: KeyValueStorage,
     baseProps: Record<string, unknown>,
+    isOptedOutFn: () => boolean,
   ) {
     super(projectToken, {
       host,
@@ -132,10 +134,22 @@ class OnePostHogClient extends PostHogCore {
     });
     this.storage = storage;
     this.baseProps = baseProps;
+    this.isOptedOutFn = isOptedOutFn;
     this.errorBuilder = createErrorBuilder();
   }
 
   async fetch(url: string, options: PostHogFetchOptions): Promise<PostHogFetchResponse> {
+    if (
+      this.isOptedOutFn() &&
+      /\/(?:batch|capture|i\/v1\/(?:logs|metrics|traces))\/?(?:\?|$)/i.test(url)
+    ) {
+      return {
+        status: 204,
+        text: async () => "",
+        json: async () => ({}),
+        headers: { get: () => null },
+      };
+    }
     const res = await fetch(url, {
       method: options.method,
       headers: options.headers,
@@ -236,12 +250,18 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
   const storage = createSafeStorage();
   const baseProps = readOneContext(options.appName, options.appVersion);
   const environment = options.environment || process.env.NODE_ENV || "production";
-  const client = new OnePostHogClient(token, host, options.optedOut, storage, baseProps);
-
   let isOptedOut = options.optedOut;
   let destroyed = false;
   let currentScreen: string | undefined;
   let currentAppState: "foreground" | "background" = "foreground";
+  const client = new OnePostHogClient(
+    token,
+    host,
+    options.optedOut,
+    storage,
+    baseProps,
+    () => isOptedOut,
+  );
   const flagListeners = new Set<() => void>();
   const notifyFlags = () => {
     for (const listener of flagListeners) {
@@ -429,15 +449,18 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
     if (destroyed || isOptedOut) return;
     const breadcrumbs = getBreadcrumbs();
     const errorObj = error instanceof Error ? error : null;
-    persistCrashMarker({
-      timestamp: Date.now(),
-      route: currentScreen,
-      appVersion: options.appVersion,
-      platform: String(baseProps.platform ?? "native"),
-      errorName: errorObj?.name ?? "Error",
-      errorMessage: errorObj?.message ?? String(error),
-      breadcrumbs,
-    });
+    // Only persist a next-launch crash recovery marker for fatal/unhandled paths.
+    if (properties?.$exception_handled === false) {
+      persistCrashMarker({
+        timestamp: Date.now(),
+        route: currentScreen,
+        appVersion: options.appVersion,
+        platform: String(baseProps.platform ?? "native"),
+        errorName: errorObj?.name ?? "Error",
+        errorMessage: errorObj?.message ?? String(error),
+        breadcrumbs,
+      });
+    }
     client.captureStructuredException(error, {
       ...(breadcrumbs.length ? { $breadcrumbs: breadcrumbs } : {}),
       ...(currentScreen ? { route: currentScreen } : {}),
@@ -446,7 +469,7 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
   };
 
   const flushAll = async () => {
-    if (destroyed) return;
+    if (destroyed || isOptedOut) return;
     await Promise.allSettled([
       client.flush(),
       logsEngine.flush(),
@@ -670,6 +693,9 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       if (!destroyed) {
         void client.optOut();
         logsEngine.clearQueue();
+        metricsEngine.reset();
+        tracesEngine.reset();
+        consumeCrashMarker();
       }
     },
     optIn() {
@@ -704,6 +730,12 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
         }
       }
       flagListeners.clear();
+      if (isOptedOut) {
+        logsEngine.clearQueue();
+        metricsEngine.reset();
+        tracesEngine.reset();
+        return;
+      }
       void Promise.allSettled([
         logsEngine.flush(),
         metricsEngine.flush(),

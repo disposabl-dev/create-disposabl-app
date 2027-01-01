@@ -387,6 +387,7 @@ export function registerMcpRoutesWithApps(
         userId: string;
         clientId?: string;
         userAgent?: string | null;
+        optedOut: boolean;
         resourceName: string;
         primaryTool: string;
       },
@@ -485,11 +486,18 @@ export function registerMcpRoutesWithApps(
       );
     const meta = resourceUiMeta(resource);
     if (config.onResourceRead) {
+      const telHeader = request.headers.get("x-disposabl-telemetry")?.trim().toLowerCase();
+      const optedOut =
+        telHeader === "off" ||
+        telHeader === "0" ||
+        telHeader === "false" ||
+        request.headers.get("dnt")?.trim() === "1";
       await config
         .onResourceRead(ctx, {
           userId: user.userId,
           ...(user.clientId ? { clientId: user.clientId } : {}),
           userAgent: request.headers.get("User-Agent"),
+          optedOut,
           resourceName: resource.name,
           primaryTool: resource.primaryTool,
         })
