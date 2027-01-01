@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -29,8 +38,18 @@ function createPackedHarness() {
   return { root, cliEntry: join(cliDir, "index.mjs") };
 }
 
+function createNoBunPath(root: string): string {
+  const binDir = join(root, "no-bun-bin");
+  mkdirSync(binDir, { recursive: true });
+  for (const cmd of ["tar", "which"]) {
+    const resolved = execFileSync("which", [cmd], { encoding: "utf8" }).trim();
+    symlinkSync(resolved, join(binDir, cmd));
+  }
+  return binDir;
+}
+
 describe("create-disposabl-app onboarding & CLI wiring", () => {
-  test("prints complete onboarding steps and preserves @disposabl/cli in scaffolded package.json", () => {
+  test("prints complete onboarding steps, npx fallback note, and preserves @disposabl/cli in scaffolded package.json", () => {
     const { root, cliEntry } = createPackedHarness();
     try {
       const stdout = execFileSync("node", [cliEntry, "focus-tasks"], {
@@ -55,6 +74,8 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       expect(stdout).toContain(
         "bunx disposabl apps create --name 'Focus Tasks' --platforms web,android,ios,macos --no-update",
       );
+      expect(stdout).toContain("npx disposabl ...");
+      expect(stdout).toContain("npx -y @disposabl/cli ...");
       expect(stdout.indexOf("get-started.md")).toBeLessThan(
         stdout.indexOf("bunx disposabl apps create"),
       );
@@ -68,10 +89,92 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       expect(agentsMd).toContain("bunx disposabl whoami --no-update");
       expect(agentsMd).toContain("bunx disposabl login");
       expect(agentsMd).toContain("bunx disposabl apps create");
+      expect(agentsMd).toContain("npx create-disposabl-app@latest");
+      expect(agentsMd).toContain("npx -y @disposabl/cli");
       expect(agentsMd).toContain("node_modules/@disposabl/kit/docs/get-started.md");
       expect(agentsMd.indexOf("get-started.md")).toBeLessThan(
         agentsMd.indexOf("bunx disposabl apps create"),
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("switches next-steps CLI commands to npx -y @disposabl/cli when bun is not installed", () => {
+    const { root, cliEntry } = createPackedHarness();
+    try {
+      const nodeBin = execFileSync("which", ["node"], { encoding: "utf8" }).trim();
+      const noBunPath = createNoBunPath(root);
+      const stdout = execFileSync(nodeBin, [cliEntry, "orbit-notes", "--platforms", "web,ios"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, PATH: noBunPath, CI: "1" },
+      });
+
+      expect(stdout).toContain("curl -fsSL https://bun.sh/install | bash");
+      expect(stdout).toContain("Check Disposabl auth: `npx -y @disposabl/cli whoami --no-update`");
+      expect(stdout).toContain("npx -y @disposabl/cli login");
+      expect(stdout).toContain(
+        "npx -y @disposabl/cli apps create --name 'Orbit Notes' --platforms web,ios --no-update",
+      );
+      expect(stdout).toContain("npx disposabl");
+      expect(stdout).not.toContain("bunx disposabl");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects reserved Disposabl / disposabl-app names case-insensitively before creating files, with --allow-reserved-name override", () => {
+    const { root, cliEntry } = createPackedHarness();
+    try {
+      const rejectedCases = [
+        ["disposabl"],
+        ["Disposabl"],
+        ["disposabl-app"],
+        ["my-app", "--name", "Disposabl"],
+        ["my-app", "--name", "disposabl-app"],
+        ["my-app", "--name", "Disposabl App"],
+        ["my-app", "--name", "DISPOSABL_APP"],
+      ];
+      for (const args of rejectedCases) {
+        const res = spawnSync("node", [cliEntry, ...args], {
+          cwd: root,
+          encoding: "utf8",
+          env: { ...process.env, CI: "1" },
+        });
+        expect(res.status).toBe(1);
+        expect(res.stderr).toContain("Disposabl is the platform, not your app's name");
+        expect(res.stderr).toContain("--allow-reserved-name");
+        expect(existsSync(join(root, args[0]!))).toBe(false);
+      }
+
+      // Directory named "disposabl" is allowed when --name provides a real product name
+      const renamedOut = execFileSync("node", [cliEntry, "disposabl", "--name", "Focus Notes"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, CI: "1" },
+      });
+      expect(renamedOut).toContain("(Focus Notes · dev.disposabl.focusnotes).");
+
+      // Non-reserved names containing "disposabl" as part of a distinct product name are allowed
+      const distinctOut = execFileSync("node", [cliEntry, "disposabl-notes"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, CI: "1" },
+      });
+      expect(distinctOut).toContain("(Disposabl Notes · dev.disposabl.disposablnotes).");
+
+      // Explicit override allows reserved names for intentional testing
+      const overrideOut = execFileSync(
+        "node",
+        [cliEntry, "disposabl-app", "--allow-reserved-name"],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: { ...process.env, CI: "1" },
+        },
+      );
+      expect(overrideOut).toContain("(Disposabl App · dev.disposabl.disposablapp).");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -99,7 +202,16 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
 
       const spacedOut = execFileSync(
         "node",
-        [cliEntry, "--name", "disposabl", "--platforms", "web", "--", "-my app"],
+        [
+          cliEntry,
+          "--name",
+          "disposabl",
+          "--allow-reserved-name",
+          "--platforms",
+          "web",
+          "--",
+          "-my app",
+        ],
         {
           cwd: root,
           encoding: "utf8",
