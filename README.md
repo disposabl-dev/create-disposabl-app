@@ -94,7 +94,8 @@ Add the secrets for the features you want under **Settings → Secrets and varia
 | Repository secret | Purpose |
 | --- | --- |
 | `CONVEX_DEPLOY_KEY` | Use your app's Convex production key. The workflow reads the cloud and site URLs from that deployment for native builds and OTA. |
-| `CONVEX_DEPLOY_KEY_PREVIEW` | Deploy same-repository PRs using a [Convex preview key](https://docs.convex.dev/production/multiple-deployments). Branch `feat/search` on PR #42 reuses `feat-search-42`. The workflow summary links to the preview. |
+| `CONVEX_DEPLOY_KEY_PREVIEW` | Deploy same-repository PRs using a [Convex preview key](https://docs.convex.dev/production/multiple-deployments). Branch `feat/search` on PR #42 reuses `feat-search-42`. The workflow summary links to the preview, and [cleanup-preview.yml](.github/workflows/cleanup-preview.yml) automatically cleans it up when the PR closes or merges. |
+| `CONVEX_TEAM_TOKEN` | Optional Convex team/management token (`CONVEX_MANAGEMENT_TOKEN` also accepted) used by [cleanup-preview.yml](.github/workflows/cleanup-preview.yml) to permanently delete closed PR previews, expire previews older than 7 days on the daily schedule, and prune stale previews on `workflow_dispatch` instead of pausing them with `CONVEX_DEPLOY_KEY_PREVIEW`. |
 | `ANDROID_KEYSTORE_BASE64` | Base64 contents of your Android keystore. |
 | `ANDROID_KEYSTORE_PASSWORD` | Password shared by the keystore and its signing key. |
 | `ANDROID_KEY_ALIAS` | Optional name of the signing key to use when the keystore contains multiple keys. |
