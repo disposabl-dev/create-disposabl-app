@@ -4,9 +4,9 @@
 
 After scaffolding with `create-disposabl-app@latest` and running `bun install` (which installs `@disposabl/cli` locally):
 
-1. Check auth with `bunx disposabl login status` (or `bunx disposabl whoami --no-update` on older CLI builds). If signed out, run `bunx disposabl login` and share the approval link with the user so they can click **Approve** from any device.
-2. Lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json`, then immediately provision the app with `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update` before writing backend or UI code (skip only if already provisioned or the user explicitly asks to stay offline/local-only).
-3. Complete `node_modules/@disposabl/kit/docs/get-started.md` before writing UI.
+1. Check auth with `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it). If signed out, run `bunx disposabl login` and share the approval link with the user so they can click **Approve** from any device.
+2. Read `node_modules/@disposabl/kit/docs/get-started.md` and lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json` (for example, web-only games use `["web"]`).
+3. Immediately provision the app before writing backend or UI code using your final `disposabl.json` values: `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update` (skip if the app is already provisioned, or if the user explicitly asks to stay offline/local-only).
 
 ## Disposabl Docs
 

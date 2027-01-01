@@ -7,9 +7,9 @@ Choose platforms and features at the prompts or pass them directly. For example,
 ## Next steps
 
 1. `cd my-app && bun install` (installs `@disposabl/cli` and `@disposabl/kit` locally).
-2. Check auth with `bunx disposabl login status` (or `bunx disposabl whoami --no-update` on older CLI builds). If signed out, run `bunx disposabl login` and open or share the approval link from any device.
-3. Lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json`, then provision before writing backend or UI code: `bunx disposabl apps create --name "My App" --platforms web,android,ios,macos --no-update`.
-4. Read `AGENTS.md` and `node_modules/@disposabl/kit/docs/get-started.md`.
+2. Check auth with `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it). If signed out, run `bunx disposabl login` and open or share the approval link from any device.
+3. Read `AGENTS.md` and `node_modules/@disposabl/kit/docs/get-started.md`, then lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json`.
+4. Provision before writing backend or UI code using your final `disposabl.json` values: `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update`.
 
 ## Maintaining the starter
 

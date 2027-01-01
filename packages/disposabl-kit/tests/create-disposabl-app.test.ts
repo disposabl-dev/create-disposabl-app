@@ -42,15 +42,21 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       expect(stdout).toContain("Created ");
       expect(stdout).toContain("(Focus Tasks · dev.disposabl.focustasks).");
       expect(stdout).toContain("1. cd focus-tasks && bun install");
+      expect(stdout).toContain("Check Disposabl auth: `bunx disposabl whoami --no-update`");
       expect(stdout).toContain("bunx disposabl login status");
-      expect(stdout).toContain("bunx disposabl whoami --no-update");
       expect(stdout).toContain("bunx disposabl login");
       expect(stdout).toContain("approve from any device");
       expect(stdout).toContain(
-        "bunx disposabl apps create --name 'Focus Tasks' --platforms web,android,ios,macos --no-update",
+        "3. Read AGENTS.md and node_modules/@disposabl/kit/docs/get-started.md, then lock final identity/platforms in disposabl.json.",
       );
       expect(stdout).toContain(
-        "Read AGENTS.md and node_modules/@disposabl/kit/docs/get-started.md before building.",
+        "4. Provision the app before writing backend or UI code (update --name/--platforms below if you edited disposabl.json):",
+      );
+      expect(stdout).toContain(
+        "bunx disposabl apps create --name 'Focus Tasks' --platforms web,android,ios,macos --no-update",
+      );
+      expect(stdout.indexOf("get-started.md")).toBeLessThan(
+        stdout.indexOf("bunx disposabl apps create"),
       );
 
       const appDir = join(root, "focus-tasks");
@@ -59,10 +65,13 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       expect(pkg.devDependencies["@disposabl/kit"]).toBe("^1.2.3");
 
       const agentsMd = readFileSync(join(appDir, "AGENTS.md"), "utf8");
-      expect(agentsMd).toContain("bunx disposabl login status");
+      expect(agentsMd).toContain("bunx disposabl whoami --no-update");
       expect(agentsMd).toContain("bunx disposabl login");
       expect(agentsMd).toContain("bunx disposabl apps create");
       expect(agentsMd).toContain("node_modules/@disposabl/kit/docs/get-started.md");
+      expect(agentsMd.indexOf("get-started.md")).toBeLessThan(
+        agentsMd.indexOf("bunx disposabl apps create"),
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

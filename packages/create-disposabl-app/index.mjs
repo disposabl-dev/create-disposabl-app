@@ -370,11 +370,11 @@ try {
       '',
       'Next steps:',
       `  1. ${installStep}`,
-      '  2. Check Disposabl auth: bunx disposabl login status (or `bunx disposabl whoami --no-update` on older CLI builds)',
+      '  2. Check Disposabl auth: `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it)',
       '     If signed out, run `bunx disposabl login` and share the approval link so the user can approve from any device.',
-      '  3. Lock identity/platforms in disposabl.json, then provision before writing backend or UI code:',
+      '  3. Read AGENTS.md and node_modules/@disposabl/kit/docs/get-started.md, then lock final identity/platforms in disposabl.json.',
+      '  4. Provision the app before writing backend or UI code (update --name/--platforms below if you edited disposabl.json):',
       `     ${createCmd}`,
-      '  4. Read AGENTS.md and node_modules/@disposabl/kit/docs/get-started.md before building.',
     ].join('\n'),
   )
 } catch (error) {
