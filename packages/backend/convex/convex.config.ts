@@ -8,9 +8,17 @@ import stateMachines from "@convex-dev/state-machines/convex.config.js";
 import staticHosting from "@convex-dev/static-hosting/convex.config.js";
 import files from "@disposabl/kit/server/files/convex.config.js";
 import { disposablEnv, installDisposabl } from "@disposabl/kit/server/lib/install";
+import posthog from "@posthog/convex/convex.config.js";
 import { defineApp } from "convex/server";
 
 const app = defineApp({ env: disposablEnv });
-installDisposabl(app, { auth: { auth, password, username, google, apple }, mcp, stateMachines, staticHosting, files });
+installDisposabl(app, {
+  auth: { auth, password, username, google, apple },
+  mcp,
+  stateMachines,
+  staticHosting,
+  files,
+  posthog,
+});
 
 export default app;

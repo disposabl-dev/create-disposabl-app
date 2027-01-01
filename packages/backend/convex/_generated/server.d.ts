@@ -54,6 +54,11 @@ type Env = {
   readonly FEEDBACK_GITHUB_REPO: string | undefined;
   readonly GITHUB_TOKEN: string | undefined;
   readonly GOOGLE_PLAY_SERVICE_ACCOUNT: string | undefined;
+  readonly POSTHOG_DISABLE_LOCAL_EVALUATION: string | undefined;
+  readonly POSTHOG_FLAGS_POLLING_INTERVAL_SECONDS: string | undefined;
+  readonly POSTHOG_HOST: string | undefined;
+  readonly POSTHOG_PERSONAL_API_KEY: string | undefined;
+  readonly POSTHOG_PROJECT_TOKEN: string | undefined;
   readonly R2_ACCESS_KEY_ID: string | undefined;
   readonly R2_BUCKET: string | undefined;
   readonly R2_ENDPOINT: string | undefined;

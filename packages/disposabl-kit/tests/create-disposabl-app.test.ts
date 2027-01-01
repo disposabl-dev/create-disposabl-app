@@ -237,4 +237,36 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("omits analytics from disposabl.json by default and enables it only when explicitly requested", () => {
+    const { root, cliEntry } = createPackedHarness();
+    try {
+      execFileSync("node", [cliEntry, "default-app"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, CI: "1" },
+      });
+      const defaultManifest = JSON.parse(
+        readFileSync(join(root, "default-app/disposabl.json"), "utf8"),
+      );
+      expect(defaultManifest.features).toEqual(["authentication"]);
+      expect(defaultManifest.features).not.toContain("analytics");
+
+      execFileSync(
+        "node",
+        [cliEntry, "tracked-app", "--features", "authentication,analytics"],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: { ...process.env, CI: "1" },
+        },
+      );
+      const trackedManifest = JSON.parse(
+        readFileSync(join(root, "tracked-app/disposabl.json"), "utf8"),
+      );
+      expect(trackedManifest.features).toEqual(["authentication", "analytics"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
