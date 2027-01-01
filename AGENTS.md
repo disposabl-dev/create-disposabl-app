@@ -2,7 +2,7 @@
 
 ## New App Setup (Required Before Coding)
 
-After scaffolding with `create-disposabl-app@latest` and running `bun install` (which installs `@disposabl/cli` locally):
+Scaffold with `bunx create-disposabl-app@latest <dir>` (if `bun` is not installed, use `npx create-disposabl-app@latest <dir>`, then install [Bun](https://bun.com) via `curl -fsSL https://bun.sh/install | bash`) and run `bun install` (installs `@disposabl/cli` locally). Without `bun`, substitute `npx disposabl ...` after install or `npx -y @disposabl/cli ...` anywhere:
 
 1. Check auth with `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it). If signed out, run `bunx disposabl login` and share the approval link with the user so they can click **Approve** from any device.
 2. Read `node_modules/@disposabl/kit/docs/get-started.md` and lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json` (for example, web-only games use `["web"]`).

@@ -1,15 +1,15 @@
 # create-disposabl-app
 
-Run `bun create disposabl-app my-app` or `npm create disposabl-app@latest my-app` to copy the [Disposabl starter](https://github.com/disposabl-dev/create-disposabl-app). The CLI uses the system `tar` command and requires a new or empty directory.
+Run `bunx create-disposabl-app@latest my-app` (or `bun create disposabl-app my-app`). If `bun` is not installed, fall back to `npx create-disposabl-app@latest my-app` (or `npm create disposabl-app@latest my-app`) — the scaffolder runs on Node.js directly. It uses the system `tar` command and requires a new or empty directory.
 
-Choose platforms and features at the prompts or pass them directly. For example, `bun create disposabl-app my-app --platforms ios,android --features payments` includes web, both mobile apps, authentication, and payment controls. Configure the catalog and provider credentials before taking payments. Web is always included. Use `--features none` to start without accounts or billing. Unattended installs default to all supported platforms with authentication.
+Choose platforms and features at the prompts or pass them directly. For example, `bunx create-disposabl-app@latest my-app --platforms ios,android --features payments` includes web, both mobile apps, authentication, and payment controls. Web is always included. Use `--features none` to start without accounts or billing. Unattended installs default to all supported platforms with authentication. Pass a real product name (the scaffolder rejects `"Disposabl"` / `"disposabl-app"` by default since Disposabl is the platform; pass `--allow-reserved-name` only for intentional testing).
 
 ## Next steps
 
-1. `cd my-app && bun install` (installs `@disposabl/cli` and `@disposabl/kit` locally).
-2. Check auth with `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it). If signed out, run `bunx disposabl login` and open or share the approval link from any device.
+1. `cd my-app && bun install` — installs `@disposabl/cli` and `@disposabl/kit` locally (install [Bun](https://bun.com) first via `curl -fsSL https://bun.sh/install | bash` if not present).
+2. Check auth with `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it). If signed out, run `bunx disposabl login` and share the approval link so the user can approve from any device. Without `bun`, use `npx disposabl ...` after install or `npx -y @disposabl/cli ...` anywhere.
 3. Read `AGENTS.md` and `node_modules/@disposabl/kit/docs/get-started.md`, then lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json`.
-4. Provision before writing backend or UI code using your final `disposabl.json` values: `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update`.
+4. Provision before writing backend or UI code using your final `disposabl.json` values: `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update` (or `npx disposabl apps create ...` / `npx -y @disposabl/cli apps create ...`).
 
 ## Maintaining the starter
 

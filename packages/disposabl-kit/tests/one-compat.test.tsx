@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as oneShim from "../client/one-mcp-shim.web";
+import type { RootShellProps } from "../client/shell";
 import { definePaymentsCatalog } from "../payments";
 
 let syncResult: { status: "synced" | "cancelled" } = { status: "synced" };
@@ -23,6 +24,11 @@ mock.module("convex/react", () => ({
 }));
 mock.module("one", () => ({
   ...oneShim,
+  Slot: () => <div data-slot="root" />,
+  SchemeProvider: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+  MetaTheme: ({ lightColor, darkColor }: { lightColor?: string; darkColor?: string }) => (
+    <meta name="theme-color" data-light={lightColor} data-dark={darkColor} />
+  ),
   One: {
     ...oneShim.One,
     AppState: { subscribe: () => () => {} },
@@ -60,6 +66,8 @@ mock.module("one/ui", () => oneShim);
 const { nativeNotifications } = await import("../client/notifications/index");
 const { createAppleStore } = await import("../client/payments/apple");
 const { paymentErrorMessage, usePayments } = await import("../client/payments/index");
+const { RootShell } = await import("../client/shell");
+const { RootShell: WebRootShell } = await import("../client/ShellRoot.web");
 const {
   AlertDialog,
   AlertDialogAction,
@@ -303,5 +311,19 @@ describe("One v3.28/v3.29 compatibility", () => {
       }
       await win.happyDOM.close();
     }
+  });
+
+  test("RootShell accepts lightColor, darkColor, lang, and head props across native and web exports", () => {
+    const props: RootShellProps = {
+      lang: "en",
+      lightColor: "#faf9f6",
+      darkColor: "#0c1220",
+      head: <meta name="custom-head" content="1" />,
+    };
+    expect(renderToStaticMarkup(<RootShell {...props} />)).toContain('data-slot="root"');
+    const webHtml = renderToStaticMarkup(<WebRootShell {...props} />);
+    expect(webHtml).toContain('data-light="#faf9f6"');
+    expect(webHtml).toContain('data-dark="#0c1220"');
+    expect(webHtml).toContain('name="custom-head"');
   });
 });
