@@ -20,6 +20,8 @@ const usage = `Usage: create-disposabl-app [directory] [--name "My App"] [--id c
 Web is always included. Add Markdown files to docs/ or blog/ to enable /docs and /blog automatically. Use --features none to disable all optional features.`
 
 const PACKAGE_ID_RE = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*){1,7}$/
+const quoteShell = (v) =>
+  /^[a-zA-Z0-9._/@:+][a-zA-Z0-9._/@:+-]*$/.test(v) ? v : `'${v.replaceAll("'", "'\\''")}'`
 const toDisplayName = (dirName) => {
   const words = dirName
     .replace(/[^a-zA-Z0-9]+/g, ' ')
@@ -350,8 +352,30 @@ try {
     }
   }
   writeFileSync(manifestFile, JSON.stringify(config, null, 2) + '\n')
+  const installStep =
+    target === process.cwd()
+      ? 'bun install'
+      : `cd ${directory.startsWith('-') ? '-- ' : ''}${quoteShell(directory)} && bun install`
+  const createCmd = [
+    'bunx disposabl apps create',
+    `--name ${quoteShell(config.name)}`,
+    ...(Array.isArray(config.platforms) && config.platforms.length
+      ? [`--platforms ${config.platforms.join(',')}`]
+      : []),
+    '--no-update',
+  ].join(' ')
   console.log(
-    `Created ${target} (${config.name} · ${config.id}). Run bun install in that directory to get started.`,
+    [
+      `Created ${target} (${config.name} · ${config.id}).`,
+      '',
+      'Next steps:',
+      `  1. ${installStep}`,
+      '  2. Check Disposabl auth: `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it)',
+      '     If signed out, run `bunx disposabl login` and share the approval link so the user can approve from any device.',
+      '  3. Read AGENTS.md and node_modules/@disposabl/kit/docs/get-started.md, then lock final identity/platforms in disposabl.json.',
+      '  4. Provision the app before writing backend or UI code (update --name/--platforms below if you edited disposabl.json):',
+      `     ${createCmd}`,
+    ].join('\n'),
   )
 } catch (error) {
   console.error(error.message)
