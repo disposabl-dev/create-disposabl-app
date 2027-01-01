@@ -711,6 +711,45 @@ function CanvasApp() {
     });
   }, []);
 
+  const markSignedInSessionAvailable = useCallback(
+    (email?: string | null, fingerprint?: string) => {
+      setData((prev) => {
+        if (!prev) return prev;
+        const existing = prev.snapshot.sessions.find((s) => s.id === "signed-in");
+        if (existing?.hasSession && (!email || existing.email === email)) return prev;
+        const nextSessions = existing
+          ? prev.snapshot.sessions.map((s) =>
+              s.id === "signed-in"
+                ? {
+                    ...s,
+                    hasSession: true,
+                    ...(email !== undefined ? { email } : {}),
+                    ...(fingerprint ? { fingerprint } : {}),
+                  }
+                : s,
+            )
+          : [
+              ...prev.snapshot.sessions,
+              {
+                id: "signed-in",
+                label: "Signed in",
+                hasSession: true,
+                email: email ?? null,
+                ...(fingerprint ? { fingerprint } : {}),
+              },
+            ];
+        return {
+          ...prev,
+          snapshot: {
+            ...prev.snapshot,
+            sessions: nextSessions,
+          },
+        };
+      });
+    },
+    [],
+  );
+
   const pushIframeSession = useCallback(
     async (iframeWin: Window, targetOrigin: string, nextSessionId: string) => {
       if (!isLoopbackUrl(targetOrigin)) return false;
@@ -718,9 +757,12 @@ function CanvasApp() {
         const res = await api<{
           ok?: boolean;
           hasSession?: boolean;
+          email?: string | null;
+          fingerprint?: string;
           tokens?: { accessToken: string; refreshToken: string } | null;
         }>("/api/session/tokens?auto=1");
         if (!res.hasSession || !res.tokens) return false;
+        markSignedInSessionAvailable(res.email ?? null, res.fingerprint);
         iframeWin.postMessage(
           {
             type: "disposabl-canvas:set-session",
@@ -741,7 +783,7 @@ function CanvasApp() {
       );
       return true;
     },
-    [],
+    [markSignedInSessionAvailable],
   );
 
   const focusScreen = useCallback(
@@ -969,10 +1011,15 @@ function CanvasApp() {
           try {
             const tokRes = await api<{
               hasSession?: boolean;
+              email?: string | null;
+              fingerprint?: string;
               tokens?: { accessToken: string; refreshToken: string } | null;
             }>("/api/session/tokens?auto=1");
             if (liveSessionSeqRef.current !== nextSessionId) return false;
             canUseLiveBridge = Boolean(tokRes.hasSession && tokRes.tokens);
+            if (canUseLiveBridge) {
+              markSignedInSessionAvailable(tokRes.email ?? null, tokRes.fingerprint);
+            }
           } catch {
             canUseLiveBridge = false;
           }
@@ -1028,10 +1075,15 @@ function CanvasApp() {
             try {
               const tokRes = await api<{
                 hasSession?: boolean;
+                email?: string | null;
+                fingerprint?: string;
                 tokens?: { accessToken: string; refreshToken: string } | null;
               }>("/api/session/tokens?auto=1");
               if (liveSessionSeqRef.current !== nextSessionId) return false;
               useLiveBridge = Boolean(tokRes.hasSession && tokRes.tokens);
+              if (useLiveBridge) {
+                markSignedInSessionAvailable(tokRes.email ?? null, tokRes.fingerprint);
+              }
             } catch {
               useLiveBridge = false;
             }
@@ -1130,6 +1182,9 @@ function CanvasApp() {
           showToast("Interactive mode unavailable for this platform.");
           return false;
         }
+        if (effectiveAuthSession === "signed-in" && res.liveKind === "web-auth-bootstrap") {
+          markSignedInSessionAvailable();
+        }
         const liveUrl =
           res.liveKind === "web" ? appendCanvasLiveHash(res.liveUrl, screen.route) : res.liveUrl;
         setHoverNode(null);
@@ -1155,7 +1210,17 @@ function CanvasApp() {
         return false;
       }
     },
-    [target, orderedAllTargets, getOrientation, theme, sessionId, data, showToast, exitLiveCard],
+    [
+      target,
+      orderedAllTargets,
+      getOrientation,
+      theme,
+      sessionId,
+      data,
+      showToast,
+      exitLiveCard,
+      markSignedInSessionAvailable,
+    ],
   );
 
   const loadState = useCallback(async () => {

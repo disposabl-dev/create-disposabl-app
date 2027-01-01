@@ -347,13 +347,13 @@ function NativeCanvasControlBridgeImpl({
       void Promise.resolve(One.Linking?.initialURL?.())
         .then((initialUrl) => {
           if (initialUrl && parseCanvasControlUrl(initialUrl)) {
-            void bridge.applyHandoff(initialUrl);
+            void bridge.applyHandoff(initialUrl).catch(() => {});
           }
         })
         .catch(() => {});
       if (typeof One.Linking?.subscribe === "function") {
         unsub = One.Linking.subscribe((url) => {
-          if (parseCanvasControlUrl(url)) void bridge.applyHandoff(url);
+          if (parseCanvasControlUrl(url)) void bridge.applyHandoff(url).catch(() => {});
         });
       }
     } catch {

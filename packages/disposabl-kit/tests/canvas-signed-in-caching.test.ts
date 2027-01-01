@@ -28,6 +28,7 @@ import {
   buildMultiLaunchMacosTestScript,
   buildSingleLaunchMacosTestScript,
   createCanvasControlServer,
+  createE2eDesktopMacosDriver,
   createMacosDriver,
   probeE2eDesktopDriver,
 } from "../canvas/macos-driver.mjs";
@@ -1062,5 +1063,102 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
       expect(webProd).not.toContain(forbidden);
       expect(nativeProd).not.toContain(forbidden);
     }
+  });
+
+  test("createE2eDesktopMacosDriver sends job-0 handoff when canvasDev=true and relaunches per job when canvasDev=false", async () => {
+    const fakePng = Buffer.alloc(160, 0x89);
+    const launchesDev: Array<{ route: string; appearance: string }> = [];
+    const openedUrlsDev: string[] = [];
+    const devDriver = createE2eDesktopMacosDriver({
+      desktopEngine: {
+        launchApp: async ({ route, appearance }: { route: string; appearance: string }) => {
+          launchesDev.push({ route, appearance });
+          return {
+            openUrl: async (url: string) => {
+              openedUrlsDev.push(url);
+              const parsed = new URL(url);
+              const port = parsed.searchParams.get("port");
+              const nonce = parsed.searchParams.get("nonce");
+              await fetch(`http://127.0.0.1:${port}/api/canvas-control/${nonce}`);
+              await fetch(`http://127.0.0.1:${port}/api/canvas-control/${nonce}/ack`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ok: true }),
+              });
+            },
+            screenshot: async () => fakePng,
+            close: async () => {},
+          };
+        },
+      },
+      appPath: "/tmp/Demo.app",
+      scheme: "demo",
+      canvasDev: true,
+    });
+    const devWarnings: string[] = [];
+    const devOutputs = await devDriver.runBatch({
+      runnable: [
+        {
+          job: { sessionId: "signed-out", theme: "dark", variantKey: "macos:dark:default:signed-out" },
+          cleanRoute: "/",
+        },
+        {
+          job: { sessionId: "signed-out", theme: "light", variantKey: "macos:light:default:signed-out" },
+          cleanRoute: "/settings",
+        },
+      ],
+      warnings: devWarnings,
+    });
+    expect(devWarnings).toEqual([]);
+    expect(devOutputs.length).toBe(2);
+    expect(launchesDev.length).toBe(1);
+    expect(openedUrlsDev.length).toBe(2); // job 0 + job 1 both got control handoffs
+
+    // Non-dev fallback: relaunches per signed-out job without calling openUrl, and warns on signed-in
+    const launchesNonDev: Array<{ route: string; appearance: string }> = [];
+    let openUrlCallsNonDev = 0;
+    const nonDevDriver = createE2eDesktopMacosDriver({
+      desktopEngine: {
+        launchApp: async ({ route, appearance }: { route: string; appearance: string }) => {
+          launchesNonDev.push({ route, appearance });
+          return {
+            openUrl: async () => {
+              openUrlCallsNonDev += 1;
+            },
+            screenshot: async () => fakePng,
+            close: async () => {},
+          };
+        },
+      },
+      appPath: "/tmp/Demo.app",
+      scheme: "demo",
+      canvasDev: false,
+    });
+    const nonDevWarnings: string[] = [];
+    const nonDevOutputs = await nonDevDriver.runBatch({
+      runnable: [
+        {
+          job: { sessionId: "signed-out", theme: "dark", variantKey: "macos:dark:default:signed-out" },
+          cleanRoute: "/",
+        },
+        {
+          job: { sessionId: "signed-out", theme: "light", variantKey: "macos:light:default:signed-out" },
+          cleanRoute: "/settings",
+        },
+        {
+          job: { sessionId: "signed-in", theme: "dark", variantKey: "macos:dark:default:signed-in" },
+          cleanRoute: "/profile",
+        },
+      ],
+      warnings: nonDevWarnings,
+    });
+    expect(openUrlCallsNonDev).toBe(0);
+    expect(launchesNonDev).toEqual([
+      { route: "/", appearance: "dark" },
+      { route: "/settings", appearance: "light" },
+    ]);
+    expect(nonDevOutputs.length).toBe(2);
+    expect(nonDevWarnings.length).toBe(1);
+    expect(nonDevWarnings[0]).toContain("dev Convex deployment");
   });
 });

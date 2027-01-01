@@ -2388,6 +2388,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           const status = fresh.code === "non-dev" || fresh.code === "missing-env" ? 400 : 422;
           return sendJson(res, status, { ok: false, error: fresh.reason, code: fresh.code });
         }
+        if (
+          !current.hasSession ||
+          fresh.provisioned ||
+          fresh.refreshed ||
+          (fresh.fingerprint && fresh.fingerprint !== current.fingerprint)
+        ) {
+          emitSseUpdate("session");
+        }
         return sendJson(res, 200, {
           ok: true,
           hasSession: Boolean(fresh.session?.hasSession),

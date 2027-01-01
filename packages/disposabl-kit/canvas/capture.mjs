@@ -2619,7 +2619,7 @@ async function captureLocalPeachBatch(
       );
       const handoffUrl = handoff.urlForScheme("peach-canvas");
       await readJs(
-        `(void globalThis.__disposablCanvasBridge.applyHandoff(${JSON.stringify(handoffUrl)}),true)`,
+        `(void globalThis.__disposablCanvasBridge.applyHandoff(${JSON.stringify(handoffUrl)}).catch(function(){}),true)`,
       );
       const ack = await handoff.waitForAck(10_000, signal);
       if (!ack?.ok) {

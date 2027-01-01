@@ -847,23 +847,43 @@ export function createE2eDesktopMacosDriver({
   const runBatch = async ({ runnable, tokens = null, warnings = [], signal = null }) => {
     if (!runnable.length || signal?.aborted) return [];
     const outputs = [];
+    const canUseWarmControl = Boolean(canvasDev && effectiveScheme);
+    const closeSessionOnly = async () => {
+      const s = session;
+      session = null;
+      await s?.close?.().catch?.(() => {});
+    };
     try {
-      const first = runnable[0];
-      await ensureAppRunning({
-        initialRoute: first.job.sessionId === SIGNED_IN_SESSION_ID ? "/" : first.cleanRoute,
-        initialTheme: first.job.theme,
-        signal,
-      });
+      if (canUseWarmControl) {
+        const first = runnable[0];
+        await ensureAppRunning({
+          initialRoute: first.job.sessionId === SIGNED_IN_SESSION_ID ? "/" : first.cleanRoute,
+          initialTheme: first.job.theme,
+          signal,
+        });
+      }
       for (let idx = 0; idx < runnable.length; idx++) {
         if (signal?.aborted) break;
         const { job, cleanRoute } = runnable[idx];
         try {
-          if (idx > 0 || job.sessionId === SIGNED_IN_SESSION_ID) {
+          if (canUseWarmControl) {
             await applyState({
               sessionId: job.sessionId,
               tokens: job.sessionId === SIGNED_IN_SESSION_ID ? tokens : null,
               theme: job.theme,
               route: cleanRoute,
+              signal,
+            });
+          } else {
+            if (job.sessionId === SIGNED_IN_SESSION_ID) {
+              throw new Error(
+                "Signed-in macOS Canvas capture requires a dev Convex deployment and configured app scheme.",
+              );
+            }
+            if (session) await closeSessionOnly();
+            await ensureAppRunning({
+              initialRoute: cleanRoute,
+              initialTheme: job.theme,
               signal,
             });
           }
