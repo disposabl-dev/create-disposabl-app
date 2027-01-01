@@ -16,7 +16,13 @@ import {
   ogPathForRoute,
   toAbsoluteUrl,
 } from "../client/seo/schema";
-import { resolveFeatures, resolveSiteUrl, type DisposablApp } from "../features";
+import {
+  normalizeAppleAppId,
+  resolveAppleAppId,
+  resolveFeatures,
+  resolveSiteUrl,
+  type DisposablApp,
+} from "../features";
 import { emailFlowPaths, signupPaths, storeCompliancePages } from "../routes";
 import { findRepoRoot, readAppManifest, sha256, writeStaticFile, type AppManifest } from "./_util";
 import { collectBlog, type CollectedBlog } from "./blog-build";
@@ -500,6 +506,8 @@ function rewriteHtml(
     preview: boolean;
     distDir: string;
     iconHref?: string;
+    appleAppId?: string;
+    appleAppIdOverride?: boolean;
   },
 ): string {
   let out = html;
@@ -521,6 +529,35 @@ function rewriteHtml(
       /<\/head>/i,
       (m) => `<link rel="icon" href="${escAttr(opts.iconHref!)}"${type}/>${m}`,
     );
+  }
+  if (opts.appleAppId) {
+    const headHtml = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(out)?.[1] ?? "";
+    const hasAppleMetaTag = (headHtml.match(/<meta\b[^>]*>/gi) ?? []).some(
+      (tag) => attr(tag, "name")?.toLowerCase() === "apple-itunes-app",
+    );
+    if (!hasAppleMetaTag) {
+      out = out.replace(
+        /<\/head>/i,
+        (m) => `<meta name="apple-itunes-app" content="app-id=${escAttr(opts.appleAppId!)}"/>${m}`,
+      );
+    } else {
+      const existingAppleMeta = readMeta(headHtml, "name", "apple-itunes-app") ?? "";
+      const existingMatch = /(?:^|,)\s*app-id\s*=\s*([^,]*)/i.exec(existingAppleMeta);
+      const existingId = existingMatch?.[1]?.trim();
+      const existingValid = Boolean(existingId && /^[1-9]\d*$/.test(existingId));
+      if (!existingValid || opts.appleAppIdOverride) {
+        const nextContent =
+          existingMatch !== null
+            ? existingAppleMeta.replace(
+                /((?:^|,)\s*app-id\s*=\s*)[^,]*/i,
+                (_, pre: string) => `${pre}${opts.appleAppId}`,
+              )
+            : existingAppleMeta.trim()
+              ? `app-id=${opts.appleAppId}, ${existingAppleMeta.trim()}`
+              : `app-id=${opts.appleAppId}`;
+        out = setTagAttr(out, "meta", "name", "apple-itunes-app", "content", nextContent);
+      }
+    }
   }
   if (opts.preview) {
     out = /<meta\b[^>]*\bname=["']robots["'][^>]*>/i.test(out)
@@ -600,6 +637,8 @@ export async function writeStaticSeo(
   } as DisposablApp);
   const preview = Boolean(process.env.CONVEX_PREVIEW_NAME);
   const siteUrl = resolveSiteUrl(manifest);
+  const appleAppId = resolveAppleAppId(manifest);
+  const appleAppIdOverride = Boolean(normalizeAppleAppId(process.env.DISPOSABL_APPLE_APP_ID));
   const ownedUrls = [siteUrl, features.siteUrl];
   const site = parseSiteBase(siteUrl);
   const domain = site ? `${site.origin.replace(/^https?:\/\//i, "")}${site.basePath}` : undefined;
@@ -675,6 +714,8 @@ export async function writeStaticSeo(
       preview,
       distDir,
       iconHref,
+      appleAppId,
+      appleAppIdOverride,
     });
     if (next !== html) writeFileSync(route.filePath, next);
   }
@@ -744,5 +785,11 @@ export async function writeStaticSeo(
   if (llms) writeStaticFile(distDir, "llms.txt", llms);
   if (llmsFull) writeStaticFile(distDir, "llms-full.txt", llmsFull);
 
-  return { siteUrl, sitemapCount: sitemapEntries.length, ogCount: ogHashes.size, preview };
+  return {
+    siteUrl,
+    ...(appleAppId ? { appleAppId } : {}),
+    sitemapCount: sitemapEntries.length,
+    ogCount: ogHashes.size,
+    preview,
+  };
 }

@@ -11,7 +11,13 @@ import {
   serializeJsonLd,
   toAbsoluteUrl,
 } from "../client/seo/schema";
-import { resolveFeatures, resolveSiteUrl } from "../features";
+import {
+  formatAppleItunesAppContent,
+  normalizeAppleAppId,
+  resolveAppleAppId,
+  resolveFeatures,
+  resolveSiteUrl,
+} from "../features";
 import { resolveApp } from "../one";
 import { formatLlmsFullTxt, formatLlmsTxt } from "../scripts/docs-build";
 import { OG_HEIGHT, OG_WIDTH, renderOgCardPng, resolveOgPalette } from "../scripts/og-render";
@@ -65,12 +71,59 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
     expect(resolveSiteUrl({ url: "javascript:alert(1)" }, {})).toBeUndefined();
   });
 
+  test("normalizeAppleAppId, formatAppleItunesAppContent, and resolveAppleAppId validate and prioritize Apple App Store IDs", () => {
+    expect(normalizeAppleAppId("6805446871")).toBe("6805446871");
+    expect(normalizeAppleAppId(" 6805446871 ")).toBe("6805446871");
+    expect(normalizeAppleAppId(6805446871)).toBe("6805446871");
+    expect(normalizeAppleAppId("id6805446871")).toBe("6805446871");
+    expect(normalizeAppleAppId("app-id=6805446871")).toBe("6805446871");
+    expect(
+      normalizeAppleAppId("https://apps.apple.com/app/disposabl-build-apps-agents/id6805446871"),
+    ).toBe("6805446871");
+    expect(normalizeAppleAppId("https://itunes.apple.com/us/app/foo/id6805446871?mt=8")).toBe(
+      "6805446871",
+    );
+    expect(normalizeAppleAppId("YOUR_APP_ID")).toBeUndefined();
+    expect(normalizeAppleAppId("dev.disposabl.mobile")).toBeUndefined();
+    expect(normalizeAppleAppId("0")).toBeUndefined();
+    expect(normalizeAppleAppId("012345")).toBeUndefined();
+    expect(normalizeAppleAppId("https://evil.example.com/id6805446871")).toBeUndefined();
+
+    expect(formatAppleItunesAppContent("6805446871")).toBe("app-id=6805446871");
+    expect(formatAppleItunesAppContent("6805446871", "https://www.disposabl.dev/apps/a,b")).toBe(
+      "app-id=6805446871, app-argument=https://www.disposabl.dev/apps/a%2Cb",
+    );
+    expect(formatAppleItunesAppContent("6805446871", "javascript:alert(1)")).toBe(
+      "app-id=6805446871",
+    );
+    expect(formatAppleItunesAppContent("YOUR_APP_ID")).toBeUndefined();
+
+    expect(
+      resolveAppleAppId(
+        { appleAppId: "111111111", seo: { appleAppId: "222222222" } },
+        { DISPOSABL_APPLE_APP_ID: "333333333", APPLE_APP_ID: "444444444" },
+      ),
+    ).toBe("333333333");
+    expect(
+      resolveAppleAppId(
+        { appleAppId: "111111111", seo: { appleAppId: "222222222" } },
+        { APPLE_APP_ID: "444444444" },
+      ),
+    ).toBe("222222222");
+    expect(resolveAppleAppId({ appleAppId: "111111111" }, { APPLE_APP_ID: "444444444" })).toBe(
+      "111111111",
+    );
+    expect(resolveAppleAppId({}, { APPLE_APP_ID: "444444444" })).toBe("444444444");
+    expect(resolveAppleAppId({ appleAppId: "YOUR_APP_ID" }, {})).toBeUndefined();
+  });
+
   test("resolveFeatures and resolveApp wire SEO defaults and dark/tinted native icons", () => {
     const features = resolveFeatures({
       name: "Orbit",
       id: "dev.example.orbit",
       scheme: "orbit",
       url: "https://orbit.example.com/",
+      appleAppId: "6805446871",
       description: "Fast team planner.",
       keywords: ["planner", "calendar"],
       platforms: ["web", "ios"],
@@ -81,6 +134,8 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
       },
     });
     expect(features.siteUrl).toBe("https://orbit.example.com");
+    expect(features.appleAppId).toBe("6805446871");
+    expect(features.seo.appleAppId).toBe("6805446871");
     expect(features.seo.title).toBe("Orbit — Plan together.");
     expect(features.seo.description).toBe("Fast team planner.");
     expect(features.seo.keywords).toEqual(["planner", "calendar"]);
@@ -548,6 +603,93 @@ describe("SEO, AEO, OG image generation, and light/dark logos", () => {
       expect(llms).toContain("https://orbit.example.com/pricing");
       expect(llms).toContain("https://orbit.example.com/changelog.md");
     } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("writeStaticSeo injects, preserves, replaces placeholders, and overrides apple-itunes-app Smart App Banner meta tag", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "disposabl-apple-banner-"));
+    const prevAppleId = process.env.APPLE_APP_ID;
+    const prevOverride = process.env.DISPOSABL_APPLE_APP_ID;
+    delete process.env.APPLE_APP_ID;
+    delete process.env.DISPOSABL_APPLE_APP_ID;
+    try {
+      const distDir = join(tmp, "apps/app/dist/static");
+      mkdirSync(distDir, { recursive: true });
+      writeFileSync(
+        join(tmp, "disposabl.json"),
+        JSON.stringify({
+          name: "Orbit",
+          id: "dev.example.orbit",
+          scheme: "orbit",
+          url: "https://orbit.example.com",
+          platforms: ["web", "ios"],
+        }),
+      );
+      const seedHtml = () => {
+        // Route with SeoHead (og:title present) — hits early-return branch in rewriteHtml
+        writeFileSync(
+          join(distDir, "index.html"),
+          `<!doctype html><html><head><title>Orbit</title><meta property="og:title" content="Orbit"/></head><body></body></html>`,
+        );
+        // Route without og:title — hits fallback branch in rewriteHtml
+        writeFileSync(
+          join(distDir, "pricing.html"),
+          `<!doctype html><html><head><title>Pricing</title></head><body></body></html>`,
+        );
+        // Route already emitting valid tag with app-argument (e.g. from RootShell)
+        writeFileSync(
+          join(distDir, "docs.html"),
+          `<!doctype html><html><head><title>Docs</title><meta name="apple-itunes-app" content="app-id=6805446871, app-argument=https://orbit.example.com/docs"/></head><body></body></html>`,
+        );
+        // Route with placeholder tag
+        writeFileSync(
+          join(distDir, "placeholder.html"),
+          `<!doctype html><html><head><title>Placeholder</title><meta name="apple-itunes-app" content="app-id=YOUR_APP_ID"/></head><body></body></html>`,
+        );
+      };
+
+      // 1. Unset -> does not emit broken apple-itunes-app tag
+      seedHtml();
+      const emptyRes = await writeStaticSeo(tmp, distDir);
+      expect(emptyRes!.appleAppId).toBeUndefined();
+      expect(readFileSync(join(distDir, "index.html"), "utf8")).not.toContain("apple-itunes-app");
+      expect(readFileSync(join(distDir, "pricing.html"), "utf8")).not.toContain("apple-itunes-app");
+
+      // 2. Synced via APPLE_APP_ID env (default CI path from `disposabl publish connect --store apple`)
+      seedHtml();
+      process.env.APPLE_APP_ID = "6805446871";
+      const envRes = await writeStaticSeo(tmp, distDir);
+      expect(envRes!.appleAppId).toBe("6805446871");
+      const indexHtml = readFileSync(join(distDir, "index.html"), "utf8");
+      expect(indexHtml.match(/name="apple-itunes-app"/g)?.length).toBe(1);
+      expect(indexHtml).toContain('<meta name="apple-itunes-app" content="app-id=6805446871"/>');
+      const pricingHtml = readFileSync(join(distDir, "pricing.html"), "utf8");
+      expect(pricingHtml.match(/name="apple-itunes-app"/g)?.length).toBe(1);
+      expect(pricingHtml).toContain('<meta name="apple-itunes-app" content="app-id=6805446871"/>');
+      const docsHtml = readFileSync(join(distDir, "docs.html"), "utf8");
+      expect(docsHtml.match(/name="apple-itunes-app"/g)?.length).toBe(1);
+      expect(docsHtml).toContain(
+        'content="app-id=6805446871, app-argument=https://orbit.example.com/docs"',
+      );
+      const placeholderHtml = readFileSync(join(distDir, "placeholder.html"), "utf8");
+      expect(placeholderHtml.match(/name="apple-itunes-app"/g)?.length).toBe(1);
+      expect(placeholderHtml).toContain('content="app-id=6805446871"');
+
+      // 3. Explicit DISPOSABL_APPLE_APP_ID overrides existing app-id while preserving app-argument
+      process.env.DISPOSABL_APPLE_APP_ID = "999888777";
+      const overrideRes = await writeStaticSeo(tmp, distDir);
+      expect(overrideRes!.appleAppId).toBe("999888777");
+      const overrideDocs = readFileSync(join(distDir, "docs.html"), "utf8");
+      expect(overrideDocs.match(/name="apple-itunes-app"/g)?.length).toBe(1);
+      expect(overrideDocs).toContain(
+        'content="app-id=999888777, app-argument=https://orbit.example.com/docs"',
+      );
+    } finally {
+      if (prevAppleId === undefined) delete process.env.APPLE_APP_ID;
+      else process.env.APPLE_APP_ID = prevAppleId;
+      if (prevOverride === undefined) delete process.env.DISPOSABL_APPLE_APP_ID;
+      else process.env.DISPOSABL_APPLE_APP_ID = prevOverride;
       rmSync(tmp, { recursive: true, force: true });
     }
   });

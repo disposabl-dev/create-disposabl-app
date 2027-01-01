@@ -14,7 +14,7 @@ Neither Apple nor Google allows creating a brand-new store app record purely via
   disposabl publish setup --app <slug> --store play --open
   ```
 - **Connect & trigger first store build:**
-  - **Apple:** Register the Bundle ID (`id` in `disposabl.json`), create the app record once in App Store Connect, then run `disposabl publish connect --app <slug> --store apple`.
+  - **Apple:** Register the Bundle ID (`id` in `disposabl.json`), create the app record once in App Store Connect, then run `disposabl publish connect --app <slug> --store apple` (this also syncs `APPLE_APP_ID` so your web deploys automatically emit the iOS Smart App Banner `<meta name="apple-itunes-app">`).
   - **Google Play:** Create the app in Play Console, upload the **first signed `.aab`** manually to Internal Testing (Play's API returns `404 Package not found` until then), grant your service account access, and run `disposabl publish connect --app <slug> --store play`.
   - Because JS-only merges ship via OTA once a native baseline exists, run **Actions → Pipeline → Run workflow** (`force_native: true`) or merge a native change to send the first store build immediately.
 

@@ -2,6 +2,16 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2027-01-02
+
+### Automatic iOS Smart App Banners for generated web apps
+Platforms: Web, iOS
+
+Visiting a Disposabl web app in Safari on iPhone or iPad can now show Apple's native Smart App Banner at the top of the page so visitors can open or download the iOS app in one tap.
+
+- Automatically adds the Apple App Store banner tag across every page of new apps once an Apple App Store ID is configured or linked through App Store Connect.
+- Keeps unlinked apps clean until an App Store ID is set, and preserves custom deep-link arguments on individual pages without duplicating tags.
+
 ## 2027-01-01
 
 ### One-click desktop and CLI sign-in approval from any device

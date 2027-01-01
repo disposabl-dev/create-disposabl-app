@@ -157,6 +157,7 @@ jobs:
           IS_PR: ${{ github.event_name == 'pull_request' }}
           CONVEX_DEPLOY_KEY_PREVIEW: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && secrets.CONVEX_DEPLOY_KEY_PREVIEW || '' }}
           CONVEX_DEPLOY_KEY: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && secrets.CONVEX_DEPLOY_KEY || '' }}
+          APPLE_APP_ID: ${{ secrets.APPLE_APP_ID }}
           PR_NUMBER: ${{ github.event.number }}
           PREVIEW_BRANCH: ${{ github.head_ref || github.ref_name }}
           BASE_REF: ${{ github.base_ref }}
@@ -190,6 +191,8 @@ jobs:
           else printf 'convex_url=%s\nsite_url=%s\ndeployed=true\n' "$cloud" "$site" >> "$GITHUB_OUTPUT"; fi
       - name: Build web without deployment
         if: steps.deploy.outputs.deployed != 'true' && steps.deploy.outputs.preview_deployed != 'true'
+        env:
+          APPLE_APP_ID: ${{ secrets.APPLE_APP_ID }}
         run: bun run build --filter=app
 
   ota:

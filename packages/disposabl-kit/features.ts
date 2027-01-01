@@ -13,6 +13,7 @@ export type DisposablSeoConfig = {
   llmsSummary?: string;
   ogImage?: string;
   ogTheme?: string;
+  appleAppId?: string;
 };
 
 export type DisposablApp = {
@@ -20,6 +21,7 @@ export type DisposablApp = {
   id: string;
   androidId?: string;
   macosId?: string;
+  appleAppId?: string;
   version?: string;
   scheme: string;
   url?: string;
@@ -55,6 +57,7 @@ export type ResolvedSeoConfig = {
   llmsSummary?: string;
   ogImage?: string;
   ogTheme: "light" | "dark";
+  appleAppId?: string;
 };
 
 export type DisposablFeatures = {
@@ -70,6 +73,7 @@ export type DisposablFeatures = {
   iosBundleId: string;
   androidApplicationId: string;
   macosBundleId: string;
+  appleAppId?: string;
   appVersion: string;
   developerName: string;
   supportEmail?: string;
@@ -85,6 +89,70 @@ const strList = (v: unknown): string[] =>
   Array.isArray(v)
     ? [...new Set(v.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean))]
     : [];
+
+const APPLE_APP_ID_RE = /^[1-9]\d*$/;
+const UNSAFE_URL_SCHEME_RE = /^(?:javascript|data|vbscript):/i;
+
+export function normalizeAppleAppId(raw: unknown): string | undefined {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw > 0 ? String(raw) : undefined;
+  }
+  const s = optStr(raw);
+  if (!s) return undefined;
+  if (APPLE_APP_ID_RE.test(s)) return s;
+  const prefixed = /^(?:app-id\s*=\s*)?(?:id)?([1-9]\d*)$/i.exec(s);
+  if (prefixed && !/^\d+$/.test(s)) return prefixed[1];
+  try {
+    const parsed = new URL(s);
+    if (
+      parsed.protocol === "https:" &&
+      (parsed.hostname === "apps.apple.com" || parsed.hostname === "itunes.apple.com")
+    ) {
+      const m = /\/id([1-9]\d*)(?:\/|$)/i.exec(parsed.pathname);
+      if (m) return m[1];
+    }
+  } catch {
+    /* not a URL */
+  }
+  return undefined;
+}
+
+export function formatAppleItunesAppContent(
+  appleAppId: unknown,
+  appArgument?: string,
+): string | undefined {
+  const id = normalizeAppleAppId(appleAppId);
+  if (!id) return undefined;
+  const rawArg = optStr(appArgument);
+  if (rawArg && !/[\r\n]/.test(rawArg)) {
+    try {
+      const parsed = new URL(rawArg);
+      if (!UNSAFE_URL_SCHEME_RE.test(parsed.protocol)) {
+        return `app-id=${id}, app-argument=${rawArg.replaceAll(",", "%2C")}`;
+      }
+    } catch {
+      /* ignore invalid app-argument */
+    }
+  }
+  return `app-id=${id}`;
+}
+
+export function resolveAppleAppId(
+  app?: Pick<DisposablApp, "appleAppId" | "seo">,
+  env?: Record<string, string | undefined>,
+): string | undefined {
+  const sourceEnv =
+    env ??
+    (typeof process !== "undefined" && process.env
+      ? (process.env as Record<string, string | undefined>)
+      : {});
+  return (
+    normalizeAppleAppId(sourceEnv.DISPOSABL_APPLE_APP_ID) ??
+    normalizeAppleAppId(app?.seo?.appleAppId) ??
+    normalizeAppleAppId(app?.appleAppId) ??
+    normalizeAppleAppId(sourceEnv.APPLE_APP_ID)
+  );
+}
 
 function normalizeOrigin(raw: unknown): string | undefined {
   const s = optStr(raw);
@@ -130,6 +198,7 @@ export function resolveFeatures(app: DisposablApp): DisposablFeatures {
   const keywords = strList(rawSeo.keywords ?? app.keywords);
   const tagline = optStr(rawSeo.tagline);
   const title = optStr(rawSeo.title) ?? (tagline ? `${app.name} — ${tagline}` : app.name);
+  const appleAppId = normalizeAppleAppId(rawSeo.appleAppId) ?? normalizeAppleAppId(app.appleAppId);
   const seo: ResolvedSeoConfig = {
     title,
     ...(tagline ? { tagline } : {}),
@@ -145,6 +214,7 @@ export function resolveFeatures(app: DisposablApp): DisposablFeatures {
     ...(optStr(rawSeo.llmsSummary) ? { llmsSummary: optStr(rawSeo.llmsSummary) } : {}),
     ...(optStr(rawSeo.ogImage) ? { ogImage: optStr(rawSeo.ogImage) } : {}),
     ogTheme: rawSeo.ogTheme === "dark" ? "dark" : "light",
+    ...(appleAppId ? { appleAppId } : {}),
   };
   return {
     app,
@@ -158,6 +228,7 @@ export function resolveFeatures(app: DisposablApp): DisposablFeatures {
     iosBundleId: app.id,
     androidApplicationId: str(app.androidId, app.id),
     macosBundleId: str(app.macosId, app.id),
+    ...(appleAppId ? { appleAppId } : {}),
     appVersion: str(app.version, "1.0.0"),
     developerName: str(app.developerName, app.name),
     supportEmail: optStr(app.supportEmail),

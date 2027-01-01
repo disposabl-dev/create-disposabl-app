@@ -313,17 +313,29 @@ describe("One v3.28/v3.29 compatibility", () => {
     }
   });
 
-  test("RootShell accepts lightColor, darkColor, lang, and head props across native and web exports", () => {
+  test("RootShell accepts lightColor, darkColor, lang, appleAppId, and head props across native and web exports", () => {
     const props: RootShellProps = {
       lang: "en",
       lightColor: "#faf9f6",
       darkColor: "#0c1220",
+      appleAppId: "6805446871",
       head: <meta name="custom-head" content="1" />,
     };
     expect(renderToStaticMarkup(<RootShell {...props} />)).toContain('data-slot="root"');
     const webHtml = renderToStaticMarkup(<WebRootShell {...props} />);
     expect(webHtml).toContain('data-light="#faf9f6"');
     expect(webHtml).toContain('data-dark="#0c1220"');
+    expect(webHtml).toContain('<meta name="apple-itunes-app" content="app-id=6805446871"/>');
     expect(webHtml).toContain('name="custom-head"');
+
+    const withArg = renderToStaticMarkup(
+      <WebRootShell appleAppId="id6805446871" appleAppArgument="https://example.com/open" />,
+    );
+    expect(withArg).toContain(
+      '<meta name="apple-itunes-app" content="app-id=6805446871, app-argument=https://example.com/open"/>',
+    );
+
+    const placeholder = renderToStaticMarkup(<WebRootShell appleAppId="YOUR_APP_ID" />);
+    expect(placeholder).not.toContain("apple-itunes-app");
   });
 });
