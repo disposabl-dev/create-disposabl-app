@@ -399,8 +399,6 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           VITE_CONVEX_URL: ${{ needs.plan.outputs.convex_url }}
           CONVEX_SITE_URL: ${{ needs.plan.outputs.site_url }}
-          ONE_PUBLIC_POSTHOG_KEY: ${{ github.ref == 'refs/heads/main' && secrets.ONE_PUBLIC_POSTHOG_KEY || '' }}
-          ONE_PUBLIC_POSTHOG_HOST: ${{ github.ref == 'refs/heads/main' && secrets.ONE_PUBLIC_POSTHOG_HOST || '' }}
           ONE_UPDATES_PUBLIC_KEY: ${{ contains(needs.plan.outputs.mobile, matrix.platform) && needs.plan.outputs.public_key || '' }}
         run: one check --target "$PLATFORM"
       - name: Build and package
@@ -415,8 +413,8 @@ jobs:
           OTA_SIGNING_KEY_PEM: ${{ matrix.platform == 'macos' && needs.plan.outputs.site_url != '' && secrets.OTA_SIGNING_KEY_PEM || '' }}
           VITE_CONVEX_URL: ${{ needs.plan.outputs.convex_url }}
           CONVEX_SITE_URL: ${{ needs.plan.outputs.site_url }}
-          ONE_PUBLIC_POSTHOG_KEY: ${{ github.ref == 'refs/heads/main' && secrets.ONE_PUBLIC_POSTHOG_KEY || '' }}
-          ONE_PUBLIC_POSTHOG_HOST: ${{ github.ref == 'refs/heads/main' && secrets.ONE_PUBLIC_POSTHOG_HOST || '' }}
+          ONE_PUBLIC_POSTHOG_KEY: ${{ secrets.ONE_PUBLIC_POSTHOG_KEY }}
+          ONE_PUBLIC_POSTHOG_HOST: ${{ secrets.ONE_PUBLIC_POSTHOG_HOST }}
           ONE_UPDATES_PUBLIC_KEY: ${{ contains(needs.plan.outputs.mobile, matrix.platform) && needs.plan.outputs.public_key || '' }}
           ANDROID_KEYSTORE_BASE64: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
           GOOGLE_SERVICES_JSON: ${{ github.ref == 'refs/heads/main' && matrix.platform == 'android' && secrets.GOOGLE_SERVICES_JSON || '' }}
