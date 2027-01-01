@@ -24,7 +24,7 @@ import {
 
 export const CANVAS_HELP = (bin = "disposabl-kit") => `Usage: ${bin} canvas [command] [options]
 
-Worktree-aware Disposabl Canvas — Web + Mobile Web locally, auto-connecting cloud mobile simulators.
+Worktree-aware Disposabl Canvas — Web + Mobile Web (+ native macOS screenshots on Apple Silicon Macs), auto-connecting cloud mobile simulators.
 
 Commands:
   open (default)           Start Canvas board and open in browser
@@ -42,7 +42,7 @@ Options:
   --dev-url <url>          Attach to a custom dev server URL
   --port <port>            Board HTTP port (deterministic per worktree by default)
   --route <path>           Route(s) to sync, control, test, or comment on (repeatable / comma-list)
-  --target <id>            Target(s): web-desktop|web-mobile|ios|ios-duo|android
+  --target <id>            Target(s): web-desktop|web-mobile|macos|ios|ios-duo|android
   --theme <mode>           Theme(s): light|dark
   --orientation <mode>     Orientation(s): portrait|landscape|closed|open|laptop
   --session <id>           Session: signed-out|signed-in

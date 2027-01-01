@@ -21,7 +21,8 @@ type TargetInfo = {
   id: string;
   label: string;
   shortLabel: string;
-  engine: "web" | "peach";
+  engine: "web" | "peach" | "macos";
+  interactive?: boolean;
   orientations: string[];
   locked: boolean;
 };
@@ -51,6 +52,7 @@ type ScreenInfo = {
   sourceFile: string | null;
   web?: boolean;
   native?: boolean;
+  macos?: boolean;
   variants: Record<string, VariantFrame>;
 };
 type DomNode = {
@@ -221,6 +223,16 @@ function PlatformIcon({ id }: { id: string }) {
         <path d="M8.1 11.2h3.8" />
       </svg>
     );
+  if (id === "macos")
+    return (
+      <svg {...p}>
+        <rect x="2.2" y="3.2" width="15.6" height="13.6" rx="2.4" />
+        <path d="M2.6 7h14.8" />
+        <circle cx="5.1" cy="5.1" r="0.65" fill="currentColor" stroke="none" />
+        <circle cx="7.4" cy="5.1" r="0.65" fill="currentColor" stroke="none" />
+        <circle cx="9.7" cy="5.1" r="0.65" fill="currentColor" stroke="none" />
+      </svg>
+    );
   if (id === "ios")
     return (
       <svg {...p}>
@@ -315,21 +327,24 @@ function CommentIcon() {
 
 function defaultOrientationFor(targetId: string, orientations?: string[]) {
   if (orientations && orientations.length > 0) return orientations[0];
-  if (targetId === "web-desktop") return "landscape";
+  if (targetId === "web-desktop" || targetId === "macos") return "landscape";
   if (targetId === "ios-duo") return "closed";
   return "portrait";
 }
 
 function screensForTarget(allScreens: ScreenInfo[], targetInfo: TargetInfo): ScreenInfo[] {
   const list =
-    targetInfo.engine === "peach"
-      ? allScreens.filter((s) => s.native !== false)
-      : allScreens.filter((s) => s.web !== false);
+    targetInfo.engine === "macos"
+      ? allScreens.filter((s) => s.macos !== false)
+      : targetInfo.engine === "peach"
+        ? allScreens.filter((s) => s.native !== false)
+        : allScreens.filter((s) => s.web !== false);
   return list.length > 0 ? list : allScreens.slice(0, 1);
 }
 
 function defaultCardDimensions(targetId: string, orientation: string) {
   if (targetId === "web-desktop") return { w: 1440, h: 900 };
+  if (targetId === "macos") return { w: 1280, h: 840 };
   if (targetId === "ios-duo") {
     return orientation === "closed" ? { w: 420, h: 611 } : { w: 860, h: 605 };
   }
@@ -337,6 +352,10 @@ function defaultCardDimensions(targetId: string, orientation: string) {
   if (targetId === "android") return { w: 390, h: 875 };
   if (targetId === "web-mobile") return { w: 390, h: 844 };
   return { w: 402, h: 874 };
+}
+
+function targetSupportsLive(targetInfo?: TargetInfo | null): boolean {
+  return Boolean(targetInfo && targetInfo.engine !== "macos" && targetInfo.interactive !== false);
 }
 
 function CanvasApp() {
@@ -348,6 +367,7 @@ function CanvasApp() {
   const [orientationsByTarget, setOrientationsByTarget] = useState<Record<string, string>>({
     "web-desktop": "landscape",
     "web-mobile": "portrait",
+    macos: "landscape",
     ios: "portrait",
     "ios-duo": "closed",
     android: "portrait",
@@ -491,9 +511,11 @@ function CanvasApp() {
           ? 1
           : id === "ios-duo"
             ? 2
-            : id === "web-mobile"
+            : id === "macos"
               ? 3
-              : 4;
+              : id === "web-mobile"
+                ? 4
+                : 5;
     return [...list].sort((a, b) => rank(a.id) - rank(b.id));
   }, [data]);
 
@@ -514,7 +536,7 @@ function CanvasApp() {
           : [];
     return targets.map((t) => {
       const orient = getOrientation(t.id, t.orientations);
-      const sid = t.engine === "peach" ? "signed-out" : sessionId;
+      const sid = t.engine !== "web" ? "signed-out" : sessionId;
       const vk = variantKey(t.id, theme, orient, sid);
       return {
         targetInfo: t,
@@ -721,6 +743,10 @@ function CanvasApp() {
       const th = overrides?.theme ?? theme;
       const screenKey = `${tgt}:${screen.id}`;
       const tgtInfo = data?.snapshot.targets.find((t) => t.id === tgt);
+      if (tgt === "macos" || (tgtInfo && !targetSupportsLive(tgtInfo))) {
+        showToast("macOS shows native screenshots for commenting (live simulation is unavailable).");
+        return false;
+      }
       const isPeach = tgtInfo?.engine === "peach";
       const fallback = defaultCardDimensions(tgt, orient);
 
@@ -1048,7 +1074,7 @@ function CanvasApp() {
         (s) => s.route === pending.route || s.id === pending.route,
       );
       if (match) {
-        const effectiveSess = focusSpec?.engine === "peach" ? "signed-out" : pending.sessionId;
+        const effectiveSess = focusSpec?.engine !== "web" ? "signed-out" : pending.sessionId;
         const key = variantKey(focusTarget, pending.theme, liveOrient, effectiveSess);
         void openLiveForScreen(match, match.variants[key] ?? null, {
           target: focusTarget,
@@ -1259,7 +1285,7 @@ function CanvasApp() {
     }
   }, [liveCard, target, theme, getOrientation, exitLiveCard]);
 
-  const effectiveSessionId = activeTargetInfo?.engine === "peach" ? "signed-out" : sessionId;
+  const effectiveSessionId = activeTargetInfo?.engine !== "web" ? "signed-out" : sessionId;
 
   useEffect(() => {
     const onUnload = () => {
@@ -1308,7 +1334,7 @@ function CanvasApp() {
           const or = opts.orientOverride ?? getOrientation(tgt);
           const tgtInfo = data?.snapshot.targets.find((t) => t.id === tgt);
           const sid =
-            tgtInfo?.engine === "peach" ? "signed-out" : (opts.sessionOverride ?? sessionId);
+            tgtInfo?.engine !== "web" ? "signed-out" : (opts.sessionOverride ?? sessionId);
           await api("/api/sync", {
             method: "POST",
             body: JSON.stringify({
@@ -1699,7 +1725,7 @@ function CanvasApp() {
       target === "all" ? orderedAllTargets[0]?.id || "web-desktop" : target;
     const resolvedOrient = getOrientation(resolvedTarget);
     const resolvedSession =
-      data?.snapshot.targets.find((t) => t.id === resolvedTarget)?.engine === "peach"
+      data?.snapshot.targets.find((t) => t.id === resolvedTarget)?.engine !== "web"
         ? "signed-out"
         : sessionId;
     (window as unknown as Record<string, unknown>).__disposablCanvas = {
@@ -2633,6 +2659,7 @@ function CanvasApp() {
                     {section.screens.map((screen) => {
                       const screenKey = `${secTarget.id}:${screen.id}`;
                       const frame = screen.variants[secVk];
+                      const canLive = targetSupportsLive(secTarget);
                       const cardComments = (data?.comments ?? []).filter(
                         (c) =>
                           c.screenId === screen.id &&
@@ -2787,7 +2814,7 @@ function CanvasApp() {
                                 </>
                               ) : (
                                 <>
-                                  {frame && (
+                                  {frame && canLive && (
                                     <Button
                                       size="sm"
                                       variant="ghost"
@@ -2844,7 +2871,11 @@ function CanvasApp() {
                               frame?.hasDeviceFrame
                                 ? "rounded-[36px] border-0 bg-transparent shadow-none"
                                 : "rounded-2xl",
-                              !isLive && tool === "browse" && !isSectionLocked && "cursor-pointer",
+                              !isLive &&
+                                tool === "browse" &&
+                                !isSectionLocked &&
+                                canLive &&
+                                "cursor-pointer",
                               isLive && tool === "comment" && "ring-2 ring-primary/60",
                             )}
                             onPointerDown={(e) => {
@@ -2852,6 +2883,7 @@ function CanvasApp() {
                                 tool !== "browse" ||
                                 isLive ||
                                 isSectionLocked ||
+                                !canLive ||
                                 e.button !== 0 ||
                                 pointersRef.current.size > 0 ||
                                 (e.target as HTMLElement).closest("[data-card-interactive]")
@@ -2876,6 +2908,7 @@ function CanvasApp() {
                                 tool !== "browse" ||
                                 isLive ||
                                 isSectionLocked ||
+                                !canLive ||
                                 e.button !== 0 ||
                                 pointersRef.current.size > 1 ||
                                 (e.target as HTMLElement).closest("[data-card-interactive]")
@@ -3156,7 +3189,7 @@ function CanvasApp() {
                                 draggable={false}
                                 decoding="async"
                                 className={
-                                  secTarget.engine === "peach"
+                                  secTarget.engine !== "web"
                                     ? "block h-full w-full object-contain"
                                     : "block w-full"
                                 }
@@ -3189,9 +3222,11 @@ function CanvasApp() {
                                     {secSyncing ? <Spinner /> : null}
                                     <span>
                                       {secSyncing
-                                        ? secTarget.engine === "peach"
-                                          ? `Loading ${secTarget.label} (${secOrient})…`
-                                          : `Capturing ${screen.label}…`
+                                        ? secTarget.engine === "macos"
+                                          ? `Building & capturing ${secTarget.label} (${screen.label})…`
+                                          : secTarget.engine === "peach"
+                                            ? `Loading ${secTarget.label} (${secOrient})…`
+                                            : `Capturing ${screen.label}…`
                                         : "Not captured yet — click Refresh"}
                                     </span>
                                   </>

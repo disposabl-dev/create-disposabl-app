@@ -30,6 +30,17 @@ export const TARGET_SPECS = {
       landscape: { width: 844, height: 390, dpr: 2 },
     },
   },
+  macos: {
+    id: "macos",
+    label: "macOS",
+    shortLabel: "macOS",
+    engine: "macos",
+    interactive: false,
+    orientations: ["landscape"],
+    viewports: {
+      landscape: { width: 1280, height: 840, dpr: 2 },
+    },
+  },
   ios: {
     id: "ios",
     label: "iPhone",
@@ -70,6 +81,71 @@ export const TARGET_SPECS = {
   },
 };
 
+export function isMacosHostSupported(platform = process.platform, arch = process.arch) {
+  return platform === "darwin" && arch === "arm64";
+}
+
+export function readDesktopWindowSize(appDir) {
+  const candidates = [
+    join(appDir, "_desktop.ts"),
+    join(appDir, "_desktop.tsx"),
+    join(appDir, "_desktop.js"),
+    join(appDir, "_desktop.mjs"),
+    join(appDir, "src", "_desktop.ts"),
+    join(appDir, "src", "_desktop.tsx"),
+    join(appDir, "routes", "_desktop.ts"),
+    join(appDir, "routes", "_desktop.tsx"),
+    join(appDir, "routes", "_desktop.js"),
+    join(appDir, "routes", "_desktop.mjs"),
+    join(appDir, "app", "_desktop.ts"),
+    join(appDir, "src", "app", "_desktop.ts"),
+  ];
+  const file = candidates.find((p) => existsSync(p));
+  if (!file) return null;
+  try {
+    const src = stripJsComments(readFileSync(file, "utf8"));
+    let scope = src;
+    const mainKey = /\bmain\s*:\s*\{/m.exec(src);
+    if (mainKey) {
+      let depth = 1;
+      let cur = mainKey.index + mainKey[0].length;
+      let quote = null;
+      while (cur < src.length && depth > 0) {
+        const ch = src[cur];
+        if (quote) {
+          if (ch === "\\" && cur + 1 < src.length) cur++;
+          else if (ch === quote) quote = null;
+        } else if (ch === "'" || ch === '"' || ch === "`") {
+          quote = ch;
+        } else if (ch === "{") {
+          depth++;
+        } else if (ch === "}") {
+          depth--;
+        }
+        cur++;
+      }
+      if (depth === 0) scope = src.slice(mainKey.index + mainKey[0].length, cur - 1);
+    }
+    const sizeMatch = /\bsize\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(scope);
+    if (!sizeMatch) return null;
+    const width = Number(sizeMatch[1]);
+    const height = Number(sizeMatch[2]);
+    if (
+      Number.isInteger(width) &&
+      Number.isInteger(height) &&
+      width >= 320 &&
+      width <= 3840 &&
+      height >= 240 &&
+      height <= 2400
+    ) {
+      return { width, height };
+    }
+  } catch {
+    /* ignore unreadable desktop config */
+  }
+  return null;
+}
+
 export function findAppDir(worktreeRoot, invocationDir = null) {
   const candidates = [
     ...(invocationDir ? [invocationDir] : []),
@@ -103,10 +179,13 @@ export function readDisposablConfig(worktreeRoot, appDir) {
   return { config: {}, configPath: null };
 }
 
-export function resolveEnabledTargets(config) {
+export function resolveEnabledTargets(config, opts = {}) {
   const raw = Array.isArray(config?.platforms) ? config.platforms : ["web"];
   const set = new Set(raw.map((p) => String(p).toLowerCase()));
+  const platform = opts.platform ?? process.platform;
+  const arch = opts.arch ?? process.arch;
   const targets = ["web-desktop", "web-mobile"];
+  if (set.has("macos") && isMacosHostSupported(platform, arch)) targets.push("macos");
   if (set.has("ios")) targets.push("ios", "ios-duo");
   if (set.has("android")) targets.push("android");
   return targets;
@@ -145,11 +224,13 @@ function scanRouteDir(rootDir, prefix = "", out = []) {
     }
     if (!/\.(tsx|ts|jsx|js)$/.test(entry.name)) continue;
     if (/\+(api|middleware)\./.test(entry.name) || /\.(test|spec|d)\./.test(entry.name)) continue;
-    if (/\.macos\.(tsx|ts|jsx|js)$/.test(entry.name)) continue;
+    if (/\.(linux|windows)\.(tsx|ts|jsx|js)$/.test(entry.name)) continue;
     const isWebOnly = /\.web\.(tsx|ts|jsx|js)$/.test(entry.name);
-    const isNativeOnly = /\.(ios|android)\.(tsx|ts|jsx|js)$/.test(entry.name);
+    const isMobileOnly = /\.(ios|android)\.(tsx|ts|jsx|js)$/.test(entry.name);
+    const isNativeShared = /\.native\.(tsx|ts|jsx|js)$/.test(entry.name);
+    const isMacosOnly = /\.(macos|desktop)\.(tsx|ts|jsx|js)$/.test(entry.name);
     const stem = entry.name
-      .replace(/\.(web|ios|android)\.(tsx|ts|jsx|js)$/, "")
+      .replace(/\.(web|ios|android|native|macos|desktop)\.(tsx|ts|jsx|js)$/, "")
       .replace(/\.(tsx|ts|jsx|js)$/, "");
     if (stem.startsWith("_") || stem === "layout" || stem === "loading" || stem === "error")
       continue;
@@ -160,8 +241,9 @@ function scanRouteDir(rootDir, prefix = "", out = []) {
     out.push({
       route,
       sourceFile: full,
-      web: !isNativeOnly,
-      native: !isWebOnly,
+      web: !isMobileOnly && !isNativeShared && !isMacosOnly,
+      native: !isWebOnly && !isMacosOnly,
+      macos: !isWebOnly && !isMobileOnly,
     });
   }
   return out;
@@ -246,10 +328,11 @@ function parseRoutesTsConfig(routesTsTxt) {
   const clean = stripJsComments(routesTsTxt);
   const dirs = [];
   const routeFlags = new Map();
-  const markRouteFlag = (p, { web = false, native = false }) => {
-    const cur = routeFlags.get(p) ?? { web: false, native: false };
+  const markRouteFlag = (p, { web = false, native = false, macos = false }) => {
+    const cur = routeFlags.get(p) ?? { web: false, native: false, macos: false };
     if (web) cur.web = true;
     if (native) cur.native = true;
+    if (macos) cur.macos = true;
     routeFlags.set(p, cur);
   };
   const normalizeCfgPath = (raw) => {
@@ -291,11 +374,17 @@ function parseRoutesTsConfig(routesTsTxt) {
         const p = normalizeCfgPath(props.path);
         if (!p.includes(":") && !p.includes("[") && !p.includes("*")) {
           if (/\.web\.[jt]sx?$/i.test(props.file)) {
-            markRouteFlag(p, { web: true, native: false });
-          } else if (/\.(ios|android|native)\.[jt]sx?$/i.test(props.file)) {
-            markRouteFlag(p, { web: false, native: true });
+            markRouteFlag(p, { web: true, native: false, macos: false });
+          } else if (/\.(macos|desktop)\.[jt]sx?$/i.test(props.file)) {
+            markRouteFlag(p, { web: false, native: false, macos: true });
+          } else if (/\.(ios|android)\.[jt]sx?$/i.test(props.file)) {
+            markRouteFlag(p, { web: false, native: true, macos: false });
+          } else if (/\.native\.[jt]sx?$/i.test(props.file)) {
+            markRouteFlag(p, { web: false, native: true, macos: true });
+          } else if (/\.(linux|windows)\.[jt]sx?$/i.test(props.file)) {
+            markRouteFlag(p, { web: false, native: false, macos: false });
           } else {
-            markRouteFlag(p, { web: true, native: true });
+            markRouteFlag(p, { web: true, native: true, macos: true });
           }
         }
       }
@@ -444,7 +533,7 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
   const add = (
     route,
     sourceFile,
-    { web = true, native = true, keepQuery = false, mergeFlags = true } = {},
+    { web = true, native = true, macos = native, keepQuery = false, mergeFlags = true } = {},
   ) => {
     let clean;
     if (keepQuery) {
@@ -469,10 +558,12 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
         sourceFile: sourceFile ? relative(worktreeRoot, sourceFile).replaceAll("\\", "/") : null,
         web: Boolean(web),
         native: Boolean(native),
+        macos: Boolean(macos),
       });
     } else if (mergeFlags) {
       if (web) existing.web = true;
       if (native) existing.native = true;
+      if (macos) existing.macos = true;
       if (!existing.sourceFile && sourceFile) {
         existing.sourceFile = relative(worktreeRoot, sourceFile).replaceAll("\\", "/");
       }
@@ -487,22 +578,27 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
   if (configuredDirs.length > 0) {
     for (const dirEntry of configuredDirs) {
       for (const hit of scanRouteDir(dirEntry.dir, dirEntry.prefix)) {
-        add(hit.route, hit.sourceFile, { web: hit.web, native: hit.native });
+        add(hit.route, hit.sourceFile, { web: hit.web, native: hit.native, macos: hit.macos });
       }
     }
   } else {
     for (const dir of [join(appDir, "routes"), join(appDir, "app"), join(appDir, "src", "app")]) {
       for (const hit of scanRouteDir(dir)) {
-        add(hit.route, hit.sourceFile, { web: hit.web, native: hit.native });
+        add(hit.route, hit.sourceFile, { web: hit.web, native: hit.native, macos: hit.macos });
       }
     }
   }
 
   for (const [p, flags] of cfg.routeFlags.entries()) {
-    if (flags.native) {
-      add(p, routesTs, { web: flags.web, native: true, mergeFlags: true });
+    if (flags.native || flags.macos) {
+      add(p, routesTs, {
+        web: flags.web,
+        native: flags.native,
+        macos: flags.macos,
+        mergeFlags: true,
+      });
     } else if (flags.web && byRoute.has(p)) {
-      add(p, routesTs, { web: true, native: false, mergeFlags: true });
+      add(p, routesTs, { web: true, native: false, macos: false, mergeFlags: true });
     }
   }
 
@@ -545,9 +641,11 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
         !/\/\([^/]+\)/.test(p)
       ) {
         const cfgFlag = cfg.routeFlags.get(p);
+        if (cfgFlag && !cfgFlag.web && !cfgFlag.native && !cfgFlag.macos) continue;
         const isNative = cfgFlag ? cfgFlag.native : !WEB_ONLY_ROUTE_RE.test(p);
+        const isMacos = cfgFlag ? cfgFlag.macos : !WEB_ONLY_ROUTE_RE.test(p);
         const isWeb = cfgFlag ? cfgFlag.web : true;
-        add(p, routesDts, { web: isWeb, native: isNative, mergeFlags: false });
+        add(p, routesDts, { web: isWeb, native: isNative, macos: isMacos, mergeFlags: false });
       }
     }
   }
@@ -559,9 +657,11 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
       const p = m[1];
       if (!p.startsWith("/api/") && !p.startsWith("/_")) {
         const cfgFlag = cfg.routeFlags.get(p);
+        if (cfgFlag && !cfgFlag.web && !cfgFlag.native && !cfgFlag.macos) continue;
         const isNative = cfgFlag ? cfgFlag.native : !WEB_ONLY_ROUTE_RE.test(p);
+        const isMacos = cfgFlag ? cfgFlag.macos : !WEB_ONLY_ROUTE_RE.test(p);
         const isWeb = cfgFlag ? cfgFlag.web : true;
-        add(p, routesTs, { web: isWeb, native: isNative, mergeFlags: false });
+        add(p, routesTs, { web: isWeb, native: isNative, macos: isMacos, mergeFlags: false });
       }
     }
     const features = new Set(
@@ -599,11 +699,12 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     }
   }
 
-  if (byRoute.size === 0) add("/", null, { web: true, native: true });
+  if (byRoute.size === 0) add("/", null, { web: true, native: true, macos: true });
   const sorted = [...byRoute.values()].sort((a, b) =>
     a.route === "/" ? -1 : b.route === "/" ? 1 : a.route.localeCompare(b.route),
   );
   if (!sorted.some((s) => s.native) && sorted[0]) sorted[0].native = true;
+  if (!sorted.some((s) => s.macos) && sorted[0]) sorted[0].macos = true;
   return sorted;
 }
 
@@ -837,7 +938,8 @@ function fingerprintTree(dirs) {
         ent.name.startsWith(".") ||
         ent.name === "node_modules" ||
         ent.name === "_generated" ||
-        ent.name === "dist"
+        ent.name === "dist" ||
+        ent.name === "routes.d.ts"
       ) {
         continue;
       }
@@ -872,7 +974,15 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
   const { config } = readDisposablConfig(worktreeRoot, appDir);
   const appName =
     (typeof config?.name === "string" && config.name.trim()) || basename(worktreeRoot) || "App";
-  const enabledTargets = resolveEnabledTargets(config);
+  const scheme =
+    typeof config?.scheme === "string" && config.scheme.trim()
+      ? config.scheme.trim().toLowerCase()
+      : null;
+  const desktopWindowSize = readDesktopWindowSize(appDir);
+  const enabledTargets = resolveEnabledTargets(config, {
+    platform: opts.platform,
+    arch: opts.arch,
+  });
   const selectedTargets =
     Array.isArray(opts.targets) && opts.targets.length
       ? opts.targets.filter((t) => TARGET_SPECS[t])
@@ -899,6 +1009,7 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
           sourceFile: baseScreen?.sourceFile ?? null,
           web: baseScreen ? baseScreen.web : true,
           native: baseScreen ? baseScreen.native : !WEB_ONLY_ROUTE_RE.test(clean),
+          macos: baseScreen ? baseScreen.macos : !WEB_ONLY_ROUTE_RE.test(clean),
         });
       }
     }
@@ -925,6 +1036,7 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
           sourceFile: baseScreen?.sourceFile ?? null,
           web: true,
           native: true,
+          macos: true,
         },
       );
     }
@@ -936,7 +1048,15 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
     join(appDir, "routes"),
     ...extraDirs,
     join(appDir, "routes.ts"),
+    join(appDir, "_desktop.ts"),
+    join(appDir, "_desktop.tsx"),
+    join(appDir, "_desktop.js"),
+    join(appDir, "_desktop.mjs"),
+    join(appDir, "_commands.ts"),
+    join(appDir, "_commands.tsx"),
     join(appDir, "layout.tsx"),
+    join(appDir, "one.config.ts"),
+    join(appDir, "package.json"),
     join(appDir, "app"),
     join(appDir, "src"),
     join(appDir, "components"),
@@ -961,14 +1081,20 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
         : spec.orientations;
     const filteredScreens = hasExplicitRoutes
       ? screens
-      : spec.engine === "peach"
-        ? screens.filter((s) => s.native !== false)
-        : screens.filter((s) => s.web !== false);
+      : spec.engine === "macos"
+        ? screens.filter((s) => s.macos !== false)
+        : spec.engine === "peach"
+          ? screens.filter((s) => s.native !== false)
+          : screens.filter((s) => s.web !== false);
     const screenList = filteredScreens.length > 0 ? filteredScreens : screens.slice(0, 1);
     for (const screen of screenList) {
       for (const theme of themes) {
         for (const orientation of orientations) {
-          const viewport = spec.viewports[orientation] || Object.values(spec.viewports)[0];
+          const baseViewport = spec.viewports[orientation] || Object.values(spec.viewports)[0];
+          const viewport =
+            spec.engine === "macos" && desktopWindowSize
+              ? { ...baseViewport, width: desktopWindowSize.width, height: desktopWindowSize.height }
+              : baseViewport;
           const variantKey = makeVariantKey(target, theme, orientation, sessionId);
           const inputHash = sha256String(
             [screen.route, appFingerprint, variantKey, sessionFingerprint, sourceKey].join("|"),
@@ -996,6 +1122,8 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
   return {
     appDir,
     appName,
+    scheme,
+    desktopWindowSize,
     appFingerprint,
     targets: enabledTargets,
     screens,

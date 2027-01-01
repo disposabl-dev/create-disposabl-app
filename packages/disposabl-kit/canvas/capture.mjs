@@ -1,11 +1,26 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { buildSyncPlan, findAppDir, normalizeRoutePath, TARGET_SPECS } from "./planner.mjs";
+import {
+  buildSyncPlan,
+  findAppDir,
+  isMacosHostSupported,
+  normalizeRoutePath,
+  TARGET_SPECS,
+} from "./planner.mjs";
 import { createSandboxManager, isSandboxEnvironment, mapMobileSimStep } from "./sandbox.mjs";
 import {
   clearSignedInSession,
@@ -463,6 +478,582 @@ function computeMobileCardDimensions(buf, vp) {
   };
 }
 
+export function computeMacosCardDimensions(buf, vp, desktopWindowSize = null) {
+  const raw = readPngRawDimensions(buf);
+  const fallbackW = desktopWindowSize?.width || vp?.width || 1280;
+  const fallbackH = desktopWindowSize?.height || vp?.height || 840;
+  if (raw.width <= 0 || raw.height <= 0) {
+    return {
+      viewportWidth: fallbackW,
+      viewportHeight: fallbackH,
+      contentWidth: fallbackW,
+      contentHeight: fallbackH,
+      pixelWidth: Math.round(fallbackW * (vp?.dpr ?? 2)),
+      pixelHeight: Math.round(fallbackH * (vp?.dpr ?? 2)),
+    };
+  }
+  let scale = 1;
+  if (desktopWindowSize?.width > 0) {
+    const ratio = raw.width / desktopWindowSize.width;
+    scale = ratio >= 1.5 ? Math.max(1, Math.min(3, Math.round(ratio))) : 1;
+  } else {
+    scale = raw.width > 1440 ? 2 : 1;
+  }
+  const displayW = Math.round(raw.width / scale);
+  const displayH = Math.round(raw.height / scale);
+  return {
+    viewportWidth: displayW,
+    viewportHeight: displayH,
+    contentWidth: displayW,
+    contentHeight: displayH,
+    pixelWidth: raw.width,
+    pixelHeight: raw.height,
+  };
+}
+
+export function extractMacosRuntimeError(stderr) {
+  const lines = String(stderr || "")
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd());
+  const errIdx = lines.findIndex((l) =>
+    /^\s*(?:error|uncaught(?:\s+\w*error)?|\w*Error)\s*:/i.test(l),
+  );
+  if (errIdx < 0) return null;
+  const collected = [lines[errIdx].trim()];
+  for (let i = errIdx + 1; i < lines.length && collected.length < 5; i++) {
+    const line = lines[i].trim();
+    if (!line) break;
+    if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/.test(line)) break;
+    if (/^sandbox_extension_issue_file_to_process\b/.test(line)) break;
+    collected.push(line);
+  }
+  return normalizeRuntimeError(collected.join("\n"));
+}
+
+export function extractMacosJobRuntimeErrors(stderr, jobCount, markerPrefix = null) {
+  const out = Array.from({ length: Math.max(0, jobCount) }, () => null);
+  const raw = String(stderr || "");
+  if (!raw || jobCount <= 0) return out;
+  if (markerPrefix) {
+    const escaped = markerPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`${escaped}(\\d+)__`, "g");
+    const hits = [];
+    for (const m of raw.matchAll(re)) {
+      const idx = Number(m[1]);
+      if (Number.isInteger(idx) && idx >= 0 && idx < jobCount) {
+        hits.push({ idx, start: m.index, end: m.index + m[0].length });
+      }
+    }
+    if (hits.length > 0) {
+      for (let i = 0; i < hits.length; i++) {
+        const sliceStart = hits[i].end;
+        const sliceEnd = i + 1 < hits.length ? hits[i + 1].start : raw.length;
+        const err = extractMacosRuntimeError(raw.slice(sliceStart, sliceEnd));
+        if (err && !out[hits[i].idx]) out[hits[i].idx] = err;
+      }
+      return out;
+    }
+  }
+  if (jobCount === 1) {
+    out[0] = extractMacosRuntimeError(raw);
+  }
+  return out;
+}
+
+export function parseOneTestJsonOutput(stdout) {
+  const raw = String(stdout || "").trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.tests)) return parsed;
+  } catch {
+    /* noise may precede/follow JSON (e.g. macOS OSLog lines) */
+  }
+  let lastValid = null;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== "{") continue;
+    if (i > 0 && raw[i - 1] !== "\n" && raw[i - 1] !== "\r") continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let j = i; j < raw.length; j++) {
+      const ch = raw[j];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end > i) {
+      try {
+        const candidate = JSON.parse(raw.slice(i, end + 1));
+        if (candidate && typeof candidate === "object" && Array.isArray(candidate.tests)) {
+          lastValid = candidate;
+        }
+      } catch {
+        /* keep scanning */
+      }
+      i = end;
+    }
+  }
+  return lastValid;
+}
+
+export function spawnCommandWithCapture(
+  bin,
+  args,
+  { cwd, env, timeoutMs = 120_000, signal = null } = {},
+) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (signal?.aborted) {
+      resolvePromise({ code: null, stdout: "", stderr: "", timedOut: false, aborted: true });
+      return;
+    }
+    const inv = prepareCommandInvocation(bin, args);
+    const child = spawn(inv.command, inv.args, {
+      cwd,
+      env,
+      detached: !IS_WIN,
+      stdio: ["ignore", "pipe", "pipe"],
+      ...inv.extraOpts,
+    });
+    const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let aborted = false;
+    let settled = false;
+    let exited = false;
+    let exitCode = null;
+
+    const appendBounded = (cur, chunk) => {
+      const next = cur + String(chunk);
+      return next.length > MAX_CAPTURE_BYTES ? next.slice(-MAX_CAPTURE_BYTES) : next;
+    };
+    child.stdout?.on("data", (d) => {
+      stdout = appendBounded(stdout, d);
+    });
+    child.stderr?.on("data", (d) => {
+      stderr = appendBounded(stderr, d);
+    });
+
+    let closeFallbackTimer = null;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (closeFallbackTimer) clearTimeout(closeFallbackTimer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const settle = (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolvePromise({ code: code ?? exitCode ?? 1, stdout, stderr, timedOut, aborted });
+    };
+    const terminateProcessGroup = (sig) => {
+      if (!child.pid) return;
+      if (IS_WIN) {
+        try {
+          spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        /* already gone */
+      }
+    };
+    const armCloseFallback = (delayMs) => {
+      if (settled || closeFallbackTimer) return;
+      closeFallbackTimer = setTimeout(() => {
+        terminateProcessGroup("SIGKILL");
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        settle(exitCode ?? 1);
+      }, delayMs);
+      closeFallbackTimer.unref?.();
+    };
+    const forceStop = () => {
+      killTree(child);
+      if (exited) {
+        terminateProcessGroup("SIGTERM");
+        armCloseFallback(300);
+      } else {
+        armCloseFallback(3500);
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      forceStop();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      forceStop();
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectPromise(err);
+    });
+    child.once("exit", (code) => {
+      exited = true;
+      exitCode = code ?? 1;
+      if (timedOut || aborted) {
+        terminateProcessGroup("SIGTERM");
+        armCloseFallback(300);
+      }
+    });
+    child.once("close", (code) => {
+      settle(code);
+    });
+  });
+}
+
+function resolveBuiltMacosAppPath(macosBuildDir) {
+  const macosDir = join(macosBuildDir, "macos");
+  const lastAppFile = join(macosDir, "last-app");
+  if (existsSync(lastAppFile)) {
+    try {
+      const firstLine = readFileSync(lastAppFile, "utf8").split(/\r?\n/)[0]?.trim();
+      if (firstLine) {
+        const candidate = resolve(macosDir, firstLine);
+        if (existsSync(candidate)) return candidate;
+      }
+    } catch {
+      /* fall through to directory scan */
+    }
+  }
+  for (const dir of [macosDir, macosBuildDir]) {
+    if (!existsSync(dir)) continue;
+    try {
+      const entry = readdirSync(dir, { withFileTypes: true }).find(
+        (d) => d.isDirectory() && d.name.endsWith(".app"),
+      );
+      if (entry) return join(dir, entry.name);
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+export async function buildMacosApp(appDir, worktreeRoot, paths, opts = {}) {
+  const macosBuildDir = join(paths.appRoot, "macos-build");
+  const metaPath = join(macosBuildDir, ".canvas-build-meta.json");
+  const buildFingerprint = sha256String(
+    [opts.appFingerprint || "", opts.convexUrl || ""].join("|"),
+  ).slice(0, 24);
+
+  if (!opts.forceRebuild && existsSync(metaPath)) {
+    try {
+      const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+      if (
+        meta?.buildFingerprint === buildFingerprint &&
+        typeof meta?.appPath === "string" &&
+        existsSync(meta.appPath)
+      ) {
+        return { appPath: meta.appPath, cached: true };
+      }
+    } catch {
+      /* rebuild below */
+    }
+  }
+
+  const oneBin = opts.oneBin || resolveExecutable("one", [appDir, worktreeRoot]);
+  if (!oneBin && typeof opts.runCommand !== "function") {
+    throw new Error("Could not find `one` CLI to build the macOS app.");
+  }
+  mkdirSync(macosBuildDir, { recursive: true });
+  rmSync(metaPath, { force: true });
+  const env = {
+    ...loadWorktreeDevEnv(worktreeRoot, appDir),
+    DISPOSABL_MACOS_BUILD: "1",
+    ONE_PLATFORM: "macos",
+    CI: "1",
+  };
+  const args = ["build", "--root", appDir, "--target", "macos", "--outdir", macosBuildDir];
+  const res =
+    typeof opts.runCommand === "function"
+      ? await opts.runCommand({
+          kind: "build",
+          bin: oneBin || "one",
+          args,
+          cwd: appDir,
+          env,
+          signal: opts.signal ?? null,
+        })
+      : await spawnCommandWithCapture(oneBin, args, {
+          cwd: appDir,
+          env,
+          timeoutMs: 180_000,
+          signal: opts.signal ?? null,
+        });
+  if (res?.aborted || opts.signal?.aborted) {
+    throw new Error("macOS build aborted.");
+  }
+  if (res?.timedOut) {
+    throw new Error("Timed out building macOS app (180s).");
+  }
+  if (res?.code !== 0) {
+    const detail = `${res?.stderr || ""}\n${res?.stdout || ""}`
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(-4)
+      .join(" | ")
+      .slice(0, 320);
+    throw new Error(`Failed building macOS app${detail ? `: ${detail}` : "."}`);
+  }
+  const appPath = res?.appPath || resolveBuiltMacosAppPath(macosBuildDir);
+  if (!appPath || !existsSync(appPath)) {
+    throw new Error(`macOS build completed but no .app bundle was found in ${macosBuildDir}.`);
+  }
+  const tmpMeta = `${metaPath}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
+  writeFileSync(
+    tmpMeta,
+    JSON.stringify({ buildFingerprint, appPath, builtAt: new Date().toISOString() }, null, 2) +
+      "\n",
+  );
+  renameSync(tmpMeta, metaPath);
+  return { appPath, cached: false };
+}
+
+export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) {
+  if (!jobs.length || opts.signal?.aborted) return [];
+  const hostPlatform = opts.platform ?? process.platform;
+  const hostArch = opts.arch ?? process.arch;
+  if (!isMacosHostSupported(hostPlatform, hostArch)) {
+    warnings.push(
+      `Skipped macOS capture: native macOS screenshots require an Apple Silicon macOS host (current host: ${hostPlatform}/${hostArch}).`,
+    );
+    return [];
+  }
+
+  const runnable = [];
+  for (const job of jobs) {
+    if (job.sessionId !== DEFAULT_SESSION_ID) {
+      warnings.push(`Skipped ${job.variantKey}: macOS captures Signed-out view only.`);
+      continue;
+    }
+    const cleanRoute = job.route ? normalizeRoutePath(job.route) : "/";
+    if (cleanRoute !== "/" && !plan.scheme) {
+      warnings.push(
+        `Skipped macOS route ${cleanRoute}: set "scheme" in disposabl.json to deep-link non-root macOS routes.`,
+      );
+      continue;
+    }
+    runnable.push({ job, cleanRoute });
+  }
+  if (!runnable.length) return [];
+
+  const oneBin = opts.oneBin || resolveExecutable("one", [plan.appDir, paths.worktreeRoot]);
+  if (!oneBin && typeof opts.runCommand !== "function") {
+    warnings.push("Skipped macOS capture: could not find `one` CLI.");
+    return [];
+  }
+
+  let appPath;
+  try {
+    ({ appPath } = await buildMacosApp(plan.appDir, paths.worktreeRoot, paths, {
+      appFingerprint: plan.appFingerprint,
+      convexUrl: opts.convexUrl ?? null,
+      forceRebuild: Boolean(opts.forceRebuild),
+      oneBin,
+      runCommand: opts.runCommand,
+      signal: opts.signal ?? null,
+    }));
+  } catch (err) {
+    if (!opts.signal?.aborted) {
+      warnings.push(
+        `macOS capture failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return [];
+  }
+
+  if (opts.signal?.aborted) return [];
+
+  const runId = randomBytes(4).toString("hex");
+  const testPrefix = `canvas-macos-${runId}`;
+  const stderrMarkerPrefix = `__CANVAS_MACOS_JOB_${runId}_`;
+  const tmpTestFile = join(paths.appRoot, `.${testPrefix}-${process.pid}.one.test.ts`);
+  const capturesDir = join(plan.appDir, ".one", "captures", "macos");
+  const testLines = [
+    'import { open, test } from "one/test";',
+    "",
+    ...runnable.map(({ job, cleanRoute }, idx) => {
+      const testName = `job-${idx}`;
+      const shotName = `${testPrefix}-${idx}`;
+      return [
+        `test(${JSON.stringify(testName)}, async () => {`,
+        `  process.stderr.write(${JSON.stringify(`\n${stderrMarkerPrefix}${idx}__\n`)});`,
+        `  const app = await open({ path: ${JSON.stringify(cleanRoute)}, appearance: ${JSON.stringify(job.theme)} });`,
+        `  await app.clock.settle({ timeoutMs: 5000 }).catch(() => app.clock.advance(400));`,
+        `  await app.screenshot(${JSON.stringify(shotName)});`,
+        `});`,
+      ].join("\n");
+    }),
+    "",
+  ];
+  writeFileSync(tmpTestFile, testLines.join("\n"), "utf8");
+
+  const createdCaptureFiles = new Set();
+  const results = [];
+  try {
+    const args = [
+      "test",
+      tmpTestFile,
+      "--root",
+      plan.appDir,
+      "--target",
+      "macos",
+      "--app",
+      appPath,
+      ...(plan.scheme ? ["--scheme", plan.scheme] : []),
+      "--json",
+    ];
+    const env = {
+      ...loadWorktreeDevEnv(paths.worktreeRoot, plan.appDir),
+      CI: "1",
+    };
+    const timeoutMs = Math.max(45_000, runnable.length * 15_000);
+    const res =
+      typeof opts.runCommand === "function"
+        ? await opts.runCommand({
+            kind: "test",
+            bin: oneBin || "one",
+            args,
+            cwd: plan.appDir,
+            env,
+            appPath,
+            testFile: tmpTestFile,
+            jobs: runnable,
+            testPrefix,
+            stderrMarkerPrefix,
+            capturesDir,
+            signal: opts.signal ?? null,
+          })
+        : await spawnCommandWithCapture(oneBin, args, {
+            cwd: plan.appDir,
+            env,
+            timeoutMs,
+            signal: opts.signal ?? null,
+          });
+
+    if (res?.aborted || opts.signal?.aborted) return results;
+    if (res?.timedOut) {
+      warnings.push("Timed out capturing macOS screenshots.");
+      return results;
+    }
+
+    const parsed = parseOneTestJsonOutput(res?.stdout || "");
+    if (!parsed) {
+      const detail = `${res?.stderr || ""}\n${res?.stdout || ""}`
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(-4)
+        .join(" | ")
+        .slice(0, 320);
+      warnings.push(`macOS screenshot capture failed${detail ? `: ${detail}` : "."}`);
+      return results;
+    }
+
+    const jobRuntimeErrors = extractMacosJobRuntimeErrors(
+      res?.stderr || "",
+      runnable.length,
+      stderrMarkerPrefix,
+    );
+    const byName = new Map();
+    for (const t of parsed.tests) {
+      if (t && typeof t.name === "string") byName.set(t.name, t);
+    }
+
+    for (let idx = 0; idx < runnable.length; idx++) {
+      if (opts.signal?.aborted) break;
+      const { job, cleanRoute } = runnable[idx];
+      const tRes = byName.get(`job-${idx}`);
+      const expectedFile = join(capturesDir, `${testPrefix}-${idx}.png`);
+      const reportedPath =
+        Array.isArray(tRes?.captures) && typeof tRes.captures[0] === "string"
+          ? tRes.captures[0]
+          : null;
+      const capturePath =
+        reportedPath && existsSync(reportedPath)
+          ? reportedPath
+          : existsSync(expectedFile)
+            ? expectedFile
+            : null;
+      if (capturePath) createdCaptureFiles.add(capturePath);
+      if (!capturePath) {
+        const errLine =
+          typeof tRes?.error === "string"
+            ? tRes.error.split(/\r?\n/)[0].trim().slice(0, 220)
+            : "No screenshot captured";
+        warnings.push(`macOS capture failed for ${cleanRoute} (${job.variantKey}): ${errLine}`);
+        continue;
+      }
+      const png = readFileSync(capturePath);
+      if (png.byteLength < 100) {
+        warnings.push(`macOS capture returned an empty PNG for ${cleanRoute} (${job.variantKey}).`);
+        continue;
+      }
+      const dims = computeMacosCardDimensions(png, job.viewport, plan.desktopWindowSize);
+      const frameBlob = writeObjectBlob(paths, png, "png");
+      const entry = {
+        frameHash: frameBlob.hash,
+        frameFile: frameBlob.fileName,
+        nodesFile: null,
+        ...dims,
+        scrollable: false,
+        hasDeviceFrame: false,
+        runtimeError: jobRuntimeErrors[idx] ?? null,
+      };
+      writeCacheEntry(paths, job.inputHash, entry);
+      opts.onFrameCaptured?.({ job, entry });
+      results.push({ job, entry });
+    }
+  } finally {
+    rmSync(tmpTestFile, { force: true });
+    for (const file of createdCaptureFiles) {
+      if (basename(file).startsWith(`${testPrefix}-`)) {
+        rmSync(file, { force: true });
+      }
+    }
+    if (existsSync(capturesDir)) {
+      try {
+        for (const name of readdirSync(capturesDir)) {
+          if (name.startsWith(`${testPrefix}-`) && name.endsWith(".png")) {
+            rmSync(join(capturesDir, name), { force: true });
+          }
+        }
+      } catch {
+        /* ignore cleanup errors */
+      }
+    }
+  }
+  return results;
+}
+
 function normalizeRuntimeError(raw) {
   const text = String(raw || "").trim();
   if (!text) return null;
@@ -525,6 +1116,9 @@ export async function resolveInteractiveTargetUrl({
   sandboxBrowserUrl = null,
 }) {
   const spec = TARGET_SPECS[target];
+  if (spec?.engine === "macos") {
+    return { kind: "static", interactive: false, url: null };
+  }
   if (spec?.engine === "peach") {
     if (devPort) {
       const meta = readPeachBridgeMeta();
@@ -1800,6 +2394,8 @@ export function buildLiveSnapshot(paths, extra = {}) {
     sourceKey,
     sessionId: DEFAULT_SESSION_ID,
     sessionFingerprint: DEFAULT_SESSION_ID,
+    platform: extra.platform,
+    arch: extra.arch,
   });
   const signedInPlan = signedInSnap.hasSession
     ? buildSyncPlan(paths.worktreeRoot, {
@@ -1808,6 +2404,8 @@ export function buildLiveSnapshot(paths, extra = {}) {
         sourceKey,
         sessionId: SIGNED_IN_SESSION_ID,
         sessionFingerprint: signedInSnap.fingerprint,
+        platform: extra.platform,
+        arch: extra.arch,
       })
     : null;
 
@@ -1858,6 +2456,7 @@ export function buildLiveSnapshot(paths, extra = {}) {
       label: TARGET_SPECS[id].label,
       shortLabel: TARGET_SPECS[id].shortLabel,
       engine: TARGET_SPECS[id].engine,
+      interactive: TARGET_SPECS[id].interactive !== false,
       orientations: TARGET_SPECS[id].orientations,
       locked: TARGET_SPECS[id].engine === "peach" && !mobileUnlocked,
     })),
@@ -1892,7 +2491,12 @@ export async function runCanvasSync(paths, opts = {}) {
   let sessionSnap = readSessionSnapshot(paths, sessionId, { convexUrl });
   const warnings = [];
 
-  if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession) {
+  const macosOnlyRequest =
+    Array.isArray(opts.targets) &&
+    opts.targets.length > 0 &&
+    opts.targets.every((t) => TARGET_SPECS[t]?.engine === "macos");
+
+  if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession && !macosOnlyRequest) {
     const devHint =
       opts.devUrl || (opts.devPort ? `http://127.0.0.1:${opts.devPort}` : "http://127.0.0.1:3000");
     const auto = await ensureAutoSignedInSession(paths, devHint, { appDir, env: devEnv });
@@ -1900,7 +2504,14 @@ export async function runCanvasSync(paths, opts = {}) {
       sessionSnap = auto.session;
     } else {
       warnings.push(auto.reason);
-      return buildLiveSnapshot(paths, { sourceKey, mobileUnlocked, warnings, extraRoutes });
+      return buildLiveSnapshot(paths, {
+        sourceKey,
+        mobileUnlocked,
+        warnings,
+        extraRoutes,
+        platform: opts.platform,
+        arch: opts.arch,
+      });
     }
   }
 
@@ -1914,6 +2525,8 @@ export async function runCanvasSync(paths, opts = {}) {
     sourceKey,
     sessionId,
     sessionFingerprint: sessionSnap.fingerprint,
+    platform: opts.platform,
+    arch: opts.arch,
   });
 
   let wantRemoteMobileAttach = false;
@@ -1943,8 +2556,17 @@ export async function runCanvasSync(paths, opts = {}) {
     }
   }
 
+  const hostPlatform = opts.platform ?? process.platform;
+  const hostArch = opts.arch ?? process.arch;
+  const macosSupported = isMacosHostSupported(hostPlatform, hostArch);
+  if (!macosSupported && plan.jobs.some((j) => j.engine === "macos")) {
+    warnings.push(
+      `Skipped macOS capture: native macOS screenshots require an Apple Silicon macOS host (current host: ${hostPlatform}/${hostArch}).`,
+    );
+  }
   const pending = plan.jobs.filter((job) => {
     if (job.engine === "peach" && !mobileUnlocked && !wantRemoteMobileAttach) return false;
+    if (job.engine === "macos" && !macosSupported) return false;
     return opts.fresh || !lookupCacheEntry(paths, job.inputHash);
   });
 
@@ -1952,150 +2574,209 @@ export async function runCanvasSync(paths, opts = {}) {
     if (pending.length > 0 && !opts.signal?.aborted) {
       const webJobs = pending.filter((j) => j.engine === "web");
       const nativeJobs = pending.filter((j) => j.engine === "peach");
-      // Prefer the same platform-specific slot used by /api/interact. A
-      // second, temporary simulator can stall waiting for a game to go idle.
-      const useLocalService = localSandbox && nativeJobs.length && !opts.devUrl &&
-        await localCanvasAvailable();
-      const meta = localSandbox && nativeJobs.length && !useLocalService ? readPeachBridgeMeta() : null;
-      const localPeachReady = meta ? await isPeachBridgeAlive(meta) : false;
-      const peachBin = localPeachReady
-        ? resolveExecutable("peach", [plan.appDir, paths.worktreeRoot])
-        : null;
-      const needBrowser = webJobs.length > 0 || (localPeachReady && nativeJobs.length > 0);
+      const macosJobs = pending.filter((j) => j.engine === "macos");
 
-      let dev = null;
-      let browser = null;
-      let warmRelease = null;
-      try {
-        if (opts.warmRuntime) {
-          ({
-            dev,
-            browser,
-            release: warmRelease,
-          } = await opts.warmRuntime.acquire(plan.appDir, paths.worktreeRoot, {
-            devPort: opts.devPort,
-            devUrl: opts.devUrl,
-            needBrowser,
-            spki: meta?.spki ?? null,
-            signal: opts.signal,
-          }));
-        } else {
-          dev = await resolveOrStartDevServer(plan.appDir, paths.worktreeRoot, opts);
-          if (needBrowser)
-            browser = await launchChromium(
-              [plan.appDir, paths.worktreeRoot, process.cwd()],
-              meta?.spki ?? null,
-            );
-        }
+      const needDevServer = webJobs.length > 0 || nativeJobs.length > 0;
+      const onFrameCaptured =
+        typeof opts.onFrameCaptured === "function" ? opts.onFrameCaptured : null;
+      let webOrMobileCaptured = 0;
+      const onWebOrMobileFrame = (ev) => {
+        webOrMobileCaptured += 1;
+        onFrameCaptured?.(ev);
+      };
+      let macosCaptured = 0;
+      const onMacosFrame = (ev) => {
+        macosCaptured += 1;
+        onFrameCaptured?.(ev);
+      };
 
-        const webGroups = new Map();
-        for (const j of webJobs) {
-          const k = `${j.target}|${j.theme}|${j.orientation}`;
-          if (!webGroups.has(k)) webGroups.set(k, []);
-          webGroups.get(k).push(j);
-        }
-        const workers = computeWorkerCount(opts.workers ?? null);
-        const webSemaphore = createSemaphore(workers);
-        const onFrameCaptured = typeof opts.onFrameCaptured === "function" ? opts.onFrameCaptured : null;
-        await Promise.all([
-          Promise.all(
-            [...webGroups.values()].map((group) =>
-              signalAborted(opts.signal)
-                ? Promise.resolve([])
-                : captureWebGroup(
-                    browser,
-                    dev.url,
-                    group,
-                    paths,
-                    workers,
-                    warnings,
-                    opts.signal,
-                    convexUrl,
-                    { onFrameCaptured, semaphore: webSemaphore },
-                  ),
-            ),
-          ),
-          (async () => {
-            if (!nativeJobs.length) return;
-            if (opts.signal?.aborted) return;
-            if (wantRemoteMobileAttach && sandboxManager && dev?.port) {
-              if (sandboxManager.getStatus().connected) {
-                remoteConnected = true;
-                mobileUnlocked = true;
-              } else {
-                try {
-                  const st = opts.connectSandbox
-                    ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
-                    : await sandboxManager.checkRunning({ localDevPort: dev.port });
-                  remoteConnected = Boolean(st?.connected);
-                  mobileUnlocked = localSandbox || remoteConnected;
-                } catch (err) {
-                  warnings.push(
-                    `Mobile sandbox attach failed: ${err instanceof Error ? err.message : String(err)}`,
-                  );
-                }
-              }
-            }
-            if (opts.signal?.aborted) return;
-            if (remoteConnected || (useLocalService && dev.port)) {
-              const service = remoteConnected
-                ? sandboxManager
-                : {
-                    getStatus: () => ({ connected: true }),
-                    getTunnelPort: () => String(dev.port),
-                    getHealth: () => getLocalCanvasHealth(4000),
-                    captureRemoteFrameWithDiagnostics: (args) =>
-                      runLocalCanvasServiceInteract({ ...args, port: dev.port, steps: [] }),
-                  };
-              await captureSandboxBatch(
-                service,
-                nativeJobs,
-                paths,
-                plan.appName,
-                warnings,
-                opts.signal,
-                {
-                  onFrameCaptured,
-                  withMobileLock: opts.withMobileLock,
-                  slotScope: remoteConnected ? sandboxManager : LOCAL_SERVICE_SCOPE,
-                },
+      const webAndMobileLane = async () => {
+        if (!needDevServer || opts.signal?.aborted) return;
+        // Prefer the same platform-specific slot used by /api/interact. A
+        // second, temporary simulator can stall waiting for a game to go idle.
+        const useLocalService =
+          localSandbox && nativeJobs.length && !opts.devUrl && (await localCanvasAvailable());
+        const meta =
+          localSandbox && nativeJobs.length && !useLocalService ? readPeachBridgeMeta() : null;
+        const localPeachReady = meta ? await isPeachBridgeAlive(meta) : false;
+        const peachBin = localPeachReady
+          ? resolveExecutable("peach", [plan.appDir, paths.worktreeRoot])
+          : null;
+        const needBrowser = webJobs.length > 0 || (localPeachReady && nativeJobs.length > 0);
+
+        let dev = null;
+        let browser = null;
+        let warmRelease = null;
+        try {
+          if (opts.warmRuntime) {
+            ({
+              dev,
+              browser,
+              release: warmRelease,
+            } = await opts.warmRuntime.acquire(plan.appDir, paths.worktreeRoot, {
+              devPort: opts.devPort,
+              devUrl: opts.devUrl,
+              needBrowser,
+              spki: meta?.spki ?? null,
+              signal: opts.signal,
+            }));
+          } else {
+            dev = await resolveOrStartDevServer(plan.appDir, paths.worktreeRoot, opts);
+            if (needBrowser)
+              browser = await launchChromium(
+                [plan.appDir, paths.worktreeRoot, process.cwd()],
+                meta?.spki ?? null,
               );
-            } else if (localPeachReady && peachBin) {
-              const groups = new Map();
-              for (const j of nativeJobs) {
-                const k = `${j.target}|${j.orientation}`;
-                if (!groups.has(k)) groups.set(k, []);
-                groups.get(k).push(j);
-              }
-              const runLocal = async () => {
-                for (const group of groups.values()) {
-                  if (opts.signal?.aborted) break;
-                  await captureLocalPeachBatch(
-                    browser,
-                    peachBin,
-                    meta,
-                    dev,
-                    group,
-                    paths,
-                    warnings,
-                    opts.signal,
-                    { onFrameCaptured },
-                  );
+          }
+
+          const webGroups = new Map();
+          for (const j of webJobs) {
+            const k = `${j.target}|${j.theme}|${j.orientation}`;
+            if (!webGroups.has(k)) webGroups.set(k, []);
+            webGroups.get(k).push(j);
+          }
+          const workers = computeWorkerCount(opts.workers ?? null);
+          const webSemaphore = createSemaphore(workers);
+          await Promise.all([
+            Promise.all(
+              [...webGroups.values()].map((group) =>
+                signalAborted(opts.signal)
+                  ? Promise.resolve([])
+                  : captureWebGroup(
+                      browser,
+                      dev.url,
+                      group,
+                      paths,
+                      workers,
+                      warnings,
+                      opts.signal,
+                      convexUrl,
+                      { onFrameCaptured: onWebOrMobileFrame, semaphore: webSemaphore },
+                    ),
+              ),
+            ),
+            (async () => {
+              if (!nativeJobs.length) return;
+              if (opts.signal?.aborted) return;
+              if (wantRemoteMobileAttach && sandboxManager && dev?.port) {
+                if (sandboxManager.getStatus().connected) {
+                  remoteConnected = true;
+                  mobileUnlocked = true;
+                } else {
+                  try {
+                    const st = opts.connectSandbox
+                      ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
+                      : await sandboxManager.checkRunning({ localDevPort: dev.port });
+                    remoteConnected = Boolean(st?.connected);
+                    mobileUnlocked = localSandbox || remoteConnected;
+                  } catch (err) {
+                    warnings.push(
+                      `Mobile sandbox attach failed: ${err instanceof Error ? err.message : String(err)}`,
+                    );
+                  }
                 }
-              };
-              if (typeof opts.withMobileLock === "function") {
-                await opts.withMobileLock(runLocal);
-              } else {
-                await runLocal();
               }
-            }
-          })(),
-        ]);
-      } finally {
-        warmRelease?.();
-        if (!opts.warmRuntime) {
-          await browser?.close().catch(() => {});
-          dev?.stop();
+              if (opts.signal?.aborted) return;
+              if (remoteConnected || (useLocalService && dev.port)) {
+                const service = remoteConnected
+                  ? sandboxManager
+                  : {
+                      getStatus: () => ({ connected: true }),
+                      getTunnelPort: () => String(dev.port),
+                      getHealth: () => getLocalCanvasHealth(4000),
+                      captureRemoteFrameWithDiagnostics: (args) =>
+                        runLocalCanvasServiceInteract({ ...args, port: dev.port, steps: [] }),
+                    };
+                await captureSandboxBatch(
+                  service,
+                  nativeJobs,
+                  paths,
+                  plan.appName,
+                  warnings,
+                  opts.signal,
+                  {
+                    onFrameCaptured: onWebOrMobileFrame,
+                    withMobileLock: opts.withMobileLock,
+                    slotScope: remoteConnected ? sandboxManager : LOCAL_SERVICE_SCOPE,
+                  },
+                );
+              } else if (localPeachReady && peachBin) {
+                const groups = new Map();
+                for (const j of nativeJobs) {
+                  const k = `${j.target}|${j.orientation}`;
+                  if (!groups.has(k)) groups.set(k, []);
+                  groups.get(k).push(j);
+                }
+                const runLocal = async () => {
+                  for (const group of groups.values()) {
+                    if (opts.signal?.aborted) break;
+                    await captureLocalPeachBatch(
+                      browser,
+                      peachBin,
+                      meta,
+                      dev,
+                      group,
+                      paths,
+                      warnings,
+                      opts.signal,
+                      { onFrameCaptured: onWebOrMobileFrame },
+                    );
+                  }
+                };
+                if (typeof opts.withMobileLock === "function") {
+                  await opts.withMobileLock(runLocal);
+                } else {
+                  await runLocal();
+                }
+              }
+            })(),
+          ]);
+        } finally {
+          warmRelease?.();
+          if (!opts.warmRuntime) {
+            await browser?.close().catch(() => {});
+            dev?.stop();
+          }
+        }
+      };
+
+      const macosLane = async () => {
+        if (!macosJobs.length || opts.signal?.aborted) return;
+        const runMacos = () =>
+          captureMacosBatch(plan, macosJobs, paths, warnings, {
+            convexUrl,
+            forceRebuild: Boolean(opts.fresh),
+            onFrameCaptured: onMacosFrame,
+            oneBin: opts.oneBin,
+            runCommand: opts.runMacosCommand,
+            platform: hostPlatform,
+            arch: hostArch,
+            signal: opts.signal ?? null,
+          });
+        if (typeof opts.withMacosLock === "function") {
+          await opts.withMacosLock(runMacos);
+        } else {
+          await runMacos();
+        }
+      };
+
+      const [webRes, macRes] = await Promise.allSettled([webAndMobileLane(), macosLane()]);
+      if (webRes.status === "rejected" && !opts.signal?.aborted) {
+        if (macosCaptured > 0) {
+          warnings.push(
+            `Web/mobile capture failed: ${webRes.reason instanceof Error ? webRes.reason.message : String(webRes.reason)}`,
+          );
+        } else {
+          throw webRes.reason;
+        }
+      }
+      if (macRes.status === "rejected" && !opts.signal?.aborted) {
+        if (webOrMobileCaptured > 0) {
+          warnings.push(
+            `macOS capture failed: ${macRes.reason instanceof Error ? macRes.reason.message : String(macRes.reason)}`,
+          );
+        } else {
+          throw macRes.reason;
         }
       }
     }
@@ -2106,6 +2787,8 @@ export async function runCanvasSync(paths, opts = {}) {
       mobileUnlocked,
       extraRoutes,
       warnings: [...new Set(warnings)],
+      platform: opts.platform,
+      arch: opts.arch,
     });
   } finally {
     if (ephemeralSandbox) sandboxManager?.disconnect();
@@ -2512,6 +3195,79 @@ export async function runCanvasInteract(paths, opts = {}) {
     themes: [theme],
     orientations: [orientation],
   });
+
+  if (spec.engine === "macos") {
+    const hostPlatform = opts.platform ?? process.platform;
+    const hostArch = opts.arch ?? process.arch;
+    if (!isMacosHostSupported(hostPlatform, hostArch)) {
+      throw new Error(
+        `Unsupported target "macos" on ${hostPlatform}/${hostArch}: native macOS screenshots require an Apple Silicon macOS host.`,
+      );
+    }
+    if (sessionId !== DEFAULT_SESSION_ID) {
+      throw new Error(
+        `Unsupported session "${sessionId}" for macOS target: macOS captures Signed-out view only.`,
+      );
+    }
+    if (steps.length > 0) {
+      throw new Error(
+        "Unsupported interactive steps for macOS target: macOS supports native screenshot capture and comments (use `canvas sync --target macos` or omit `--steps`).",
+      );
+    }
+    const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+    const interactConvexUrl =
+      normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "") || null;
+    const sourceKey = resolveSourceKey(opts, devEnv);
+    const macPlan = buildSyncPlan(paths.worktreeRoot, {
+      invocationDir: paths.invocationDir,
+      routes: [route],
+      targets: [target],
+      themes: [theme],
+      orientations: [orientation],
+      sourceKey,
+      sessionId: DEFAULT_SESSION_ID,
+      sessionFingerprint: DEFAULT_SESSION_ID,
+      platform: hostPlatform,
+      arch: hostArch,
+    });
+    const macWarnings = [];
+    const executeMacos = () =>
+      captureMacosBatch(macPlan, macPlan.jobs, paths, macWarnings, {
+        convexUrl: interactConvexUrl,
+        forceRebuild: false,
+        onFrameCaptured: opts.onFrameCaptured,
+        oneBin: opts.oneBin,
+        runCommand: opts.runMacosCommand,
+        platform: hostPlatform,
+        arch: hostArch,
+        signal: opts.signal ?? null,
+      });
+    const captured =
+      typeof opts.withMacosLock === "function"
+        ? await opts.withMacosLock(executeMacos)
+        : await executeMacos();
+    const hit = captured[0];
+    if (!hit) {
+      throw new Error(macWarnings[0] || `Failed capturing macOS screenshot for ${route}.`);
+    }
+    return {
+      ok: true,
+      route,
+      target,
+      theme,
+      orientation,
+      frameFile: hit.entry.frameFile,
+      framePath: join(paths.objectsDir, hit.entry.frameFile),
+      viewportWidth: hit.entry.viewportWidth,
+      viewportHeight: hit.entry.viewportHeight,
+      contentWidth: hit.entry.contentWidth,
+      contentHeight: hit.entry.contentHeight,
+      pixelWidth: hit.entry.pixelWidth,
+      pixelHeight: hit.entry.pixelHeight,
+      runtimeError: hit.entry.runtimeError ?? null,
+      stepResults: [],
+    };
+  }
 
   if (spec.engine === "peach") {
     if (target !== "ios-duo" && orientation !== "portrait") {
