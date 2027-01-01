@@ -92,10 +92,10 @@ function reportAndroidSetupRequired(
   summary: (line: string) => void,
 ): void {
   log(
-    `::notice title=Google Play Testing: Setup required::${detail} Native build succeeded; Google Play upload skipped until the app is created and its first signed .aab is uploaded manually in Play Console. Run \`disposabl publish setup --store play\` or see ${PUBLISHING_DOCS_URL}.`,
+    `::notice title=Google Play Testing: Setup required::${detail} Native build and artifact upload run independently; Google Play upload skipped until the app is created and its first signed .aab is uploaded manually in Play Console. Run \`disposabl publish setup --store play\` or see ${PUBLISHING_DOCS_URL}.`,
   );
   summary(
-    `- **Google Play Testing**: **Setup required** — ${detail} Native build artifacts were still uploaded. Create \`${packageName}\` in [Google Play Console](${PLAY_CONSOLE_URL}) and upload the first signed \`.aab\` manually (or run \`disposabl publish setup --store play\`) — see [Publishing docs](${PUBLISHING_DOCS_URL}).`,
+    `- **Google Play Testing**: **Setup required** — ${detail} Native build and artifact upload run independently of store delivery. Create \`${packageName}\` in [Google Play Console](${PLAY_CONSOLE_URL}) and upload the first signed \`.aab\` manually (or run \`disposabl publish setup --store play\`) — see [Publishing docs](${PUBLISHING_DOCS_URL}).`,
   );
 }
 

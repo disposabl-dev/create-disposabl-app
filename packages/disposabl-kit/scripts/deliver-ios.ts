@@ -844,10 +844,10 @@ function reportIosSetupRequired(
   summary: (line: string) => void,
 ): void {
   log(
-    `::notice title=TestFlight (iOS): Setup required::${detail} Native build succeeded; TestFlight upload skipped until one-time App Store Connect setup is completed. Run \`disposabl publish setup --store apple\` or see ${PUBLISHING_DOCS_URL}.`,
+    `::notice title=TestFlight (iOS): Setup required::${detail} Native build and artifact upload run independently; TestFlight upload skipped until one-time App Store Connect setup is completed. Run \`disposabl publish setup --store apple\` or see ${PUBLISHING_DOCS_URL}.`,
   );
   summary(
-    `- **TestFlight (iOS)**: **Setup required** — ${detail} Native build artifacts were still uploaded. Register Bundle ID \`${bundleId}\` (if needed) and create the app record once in [App Store Connect](${APPLE_CREATE_APP_URL}), or run \`disposabl publish setup --store apple\` — see [Publishing docs](${PUBLISHING_DOCS_URL}).`,
+    `- **TestFlight (iOS)**: **Setup required** — ${detail} Native build and artifact upload run independently of store delivery. Register Bundle ID \`${bundleId}\` (if needed) and create the app record once in [App Store Connect](${APPLE_CREATE_APP_URL}), or run \`disposabl publish setup --store apple\` — see [Publishing docs](${PUBLISHING_DOCS_URL}).`,
   );
 }
 

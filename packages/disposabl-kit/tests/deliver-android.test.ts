@@ -42,6 +42,21 @@ describe("Play package-not-found and first-upload error classification", () => {
     expect(
       isPlayPackageNotFoundError({
         status: 404,
+        apiMessage: "Package not found: com.example.track",
+        message: "Google Play POST /edits: HTTP 404 Package not found: com.example.track",
+      }),
+    ).toBe(true);
+    expect(
+      isPlayPackageNotFoundError({
+        status: 404,
+        apiMessage: "",
+        message:
+          "Google Play POST /edits/edit-1/bundles: HTTP 404 Package not found: com.example.release",
+      }),
+    ).toBe(true);
+    expect(
+      isPlayPackageNotFoundError({
+        status: 404,
         apiMessage: "No application was found for the given package name.",
       }),
     ).toBe(true);
@@ -346,43 +361,51 @@ describe("preflightAndroidStoreDelivery and deliverAndroid", () => {
   });
 
   test("resolveStoreVersion on Android falls back quietly on 404 Package not found unless strict", async () => {
-    const warnings: string[] = [];
-    const fetchImpl = (async (input: string | URL | Request) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url === "https://oauth2.googleapis.com/token") {
-        return Response.json({ access_token: "play-token" });
-      }
-      return Response.json(
-        { error: { code: 404, message: "Package not found: com.example.offx." } },
-        { status: 404 },
-      );
-    }) as unknown as typeof fetch;
+    const dir = makeTempDir("store-version-404-");
+    try {
+      const warnings: string[] = [];
+      const fetchImpl = (async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === "https://oauth2.googleapis.com/token") {
+          return Response.json({ access_token: "play-token" });
+        }
+        return Response.json(
+          { error: { code: 404, message: "Package not found: com.example.offx." } },
+          { status: 404 },
+        );
+      }) as unknown as typeof fetch;
 
-    const resolved = await resolveStoreVersion({
-      platform: "android",
-      floorVersion: "1.0.0",
-      bundleId: "com.example.offx",
-      requestedBuildNumber: 30010,
-      playServiceAccountJson: serviceAccountJson,
-      fetchImpl,
-      onWarning: (m) => warnings.push(m),
-    });
-    expect(resolved.effectiveVersion).toBe("1.0.0");
-    expect(resolved.effectiveBuildNumber).toBe(30010);
-    expect(resolved.source).toBe("floor");
-    expect(warnings).toEqual([]);
-
-    await expect(
-      resolveStoreVersion({
+      const resolved = await resolveStoreVersion({
         platform: "android",
         floorVersion: "1.0.0",
         bundleId: "com.example.offx",
         requestedBuildNumber: 30010,
+        cwd: dir,
         playServiceAccountJson: serviceAccountJson,
-        strict: true,
         fetchImpl,
-      }),
-    ).rejects.toThrow(/HTTP 404/);
+        onWarning: (m) => warnings.push(m),
+      });
+      expect(resolved.effectiveVersion).toBe("1.0.0");
+      expect(resolved.effectiveBuildNumber).toBe(30010);
+      expect(resolved.source).toBe("floor");
+      expect(warnings).toEqual([]);
+
+      await expect(
+        resolveStoreVersion({
+          platform: "android",
+          floorVersion: "1.0.0",
+          bundleId: "com.example.offx",
+          requestedBuildNumber: 30010,
+          cwd: dir,
+          playServiceAccountJson: serviceAccountJson,
+          strict: true,
+          fetchImpl,
+        }),
+      ).rejects.toThrow(/HTTP 404/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

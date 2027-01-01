@@ -79,9 +79,16 @@ export const PLAY_LIVE_RELEASE_STATUSES = new Set(["completed", "inProgress", "h
 export function isPlayPackageNotFoundError(err: unknown): boolean {
   const e = err as { status?: number; apiMessage?: string; message?: string } | null;
   if (e?.status !== 404) return false;
-  const msg = `${e.apiMessage ?? ""} ${e.message ?? ""}`;
-  if (/\b(?:edit|track|bundle|apk|release)\b[^.]*not found/i.test(msg)) return false;
-  return /package not found|no application was found|application not found/i.test(msg);
+  const raw =
+    (typeof e.apiMessage === "string" && e.apiMessage.trim()) ||
+    (typeof e.message === "string"
+      ? e.message.replace(/^Google Play [A-Z]+ \S+: HTTP \d+\s*/i, "").trim()
+      : "");
+  if (!raw) return false;
+  if (/^(?:edit|track|bundle|apk|release)\b[^.\n]*\bnot found\b/i.test(raw)) return false;
+  return /\bpackage\b[^.\n]*\bnot found\b|\bno application was found\b|\bapplication not found\b/i.test(
+    raw,
+  );
 }
 
 const EXACT_TAG_SEMVER_RE = /^(\d+\.\d+(?:\.\d+)?)$/;
