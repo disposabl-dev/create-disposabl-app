@@ -20,6 +20,7 @@ import {
   createWarmCaptureRuntime,
   ensureAutoSignedInSession,
   ensureLocalSlotReady,
+  extractMacosJobRuntimeErrors,
   extractMacosRuntimeError,
   isDevConvexDeployment,
   parseOneTestJsonOutput,
@@ -29,6 +30,7 @@ import {
   runCanvasInteract,
   runCanvasSync,
   runLocalCanvasServiceInteract,
+  spawnCommandWithCapture,
   validateWebInteractSteps,
 } from "../canvas/capture.mjs";
 import {
@@ -3069,9 +3071,246 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           interactive: false,
           liveUrl: null,
         });
+
+        // /api/view rejects live: true on macOS (non-interactive target)
+        const viewLiveRes = await fetch(`${srv.url}/api/view`, {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({ target: "macos", live: true }),
+        });
+        expect(viewLiveRes.status).toBe(400);
+
+        // /api/sync with explicit signed-in on macOS skips with warning instead of silently returning signed-out
+        const boardSignedInRes = await fetch(`${srv.url}/api/sync`, {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({ targets: ["macos"], themes: ["dark"], sessionId: "signed-in" }),
+        });
+        expect(boardSignedInRes.status).toBe(200);
+        const boardSignedInData = await boardSignedInRes.json();
+        expect(
+          boardSignedInData.snapshot.warnings.some((w: string) => /Signed-out view only/i.test(w)),
+        ).toBe(true);
+
+        // /api/interact rejects explicit signed-in on macOS with HTTP 400
+        const interactSignedInRes = await fetch(`${srv.url}/api/interact`, {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({
+            target: "macos",
+            route: "/",
+            theme: "dark",
+            sessionId: "signed-in",
+            steps: [],
+          }),
+        });
+        expect(interactSignedInRes.status).toBe(400);
       } finally {
         await srv.close();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("macOS PR review regressions: close-drain, per-job stderr isolation, build-meta invalidation, mixed-lane isolation, linux/windows route exclusion, root _desktop.ts", async () => {
+    // 1. spawnCommandWithCapture drains full stdout on close (never truncates large trailing JSON)
+    const bigJsonRes = await spawnCommandWithCapture(process.execPath, [
+      "-e",
+      `process.stdout.write("x".repeat(200000) + "\\n" + JSON.stringify({ target: "macos", passed: true, tests: [{ name: "job-0" }] }) + "\\n");`,
+    ]);
+    expect(bigJsonRes.code).toBe(0);
+    expect(parseOneTestJsonOutput(bigJsonRes.stdout)).toMatchObject({
+      target: "macos",
+      passed: true,
+    });
+
+    // 2. extractMacosJobRuntimeErrors isolates per-job stderr slices and never contaminates healthy jobs
+    const marker = "__CANVAS_MACOS_JOB_abcd_";
+    const multiStderr = [
+      `${marker}0__`,
+      "2027-01-01 12:00:00.000 One[1:2] ApplePersistenceIgnoreState: ok",
+      `${marker}1__`,
+      "error: Route /broken crashed",
+      "    at BrokenView (broken.tsx:12:4)",
+      `${marker}2__`,
+      "2027-01-01 12:00:01.000 One[1:2] ApplePersistenceIgnoreState: ok",
+    ].join("\n");
+    expect(extractMacosJobRuntimeErrors(multiStderr, 3, marker)).toEqual([
+      null,
+      "error: Route /broken crashed\nat BrokenView (broken.tsx:12:4)",
+      null,
+    ]);
+    // Without markers in a multi-job batch, never contaminate all healthy jobs
+    expect(extractMacosJobRuntimeErrors("error: global boom", 2, marker)).toEqual([null, null]);
+    expect(extractMacosJobRuntimeErrors("error: solo boom", 1, marker)).toEqual([
+      "error: solo boom",
+    ]);
+
+    const dir = mkdtempSync(join(tmpdir(), "canvas-macos-reg-"));
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ name: "RegApp", scheme: "regapp", platforms: ["web", "macos"] }),
+      );
+      // Root _desktop.ts & _commands.ts (One's convention when routes.ts exists)
+      writeFileSync(
+        join(dir, "_desktop.ts"),
+        `export default defineDesktop({ windows: { main: { route: '/', size: [1360, 880] } } })\n`,
+      );
+      writeFileSync(join(dir, "_commands.ts"), `export default defineCommands({})\n`);
+      // routes.ts with .linux.tsx / .windows.tsx routes + generated routes.d.ts mentioning them
+      writeFileSync(
+        join(dir, "routes.ts"),
+        [
+          `export default [`,
+          `  { path: '/', file: './routes/index.tsx' },`,
+          `  { path: '/ok', file: './routes/ok.tsx' },`,
+          `  { path: '/tray', file: './routes/tray.windows.tsx' },`,
+          `  { path: '/dbus', file: './routes/dbus.linux.tsx' },`,
+          `]`,
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(dir, "routes.d.ts"),
+        `export interface OneRoutes { StaticRoutes: \`/\` | \`/ok\` | \`/tray\` | \`/dbus\`; DynamicRoutes: never; }\n`,
+      );
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default function Home() {}");
+      writeFileSync(join(dir, "routes", "ok.tsx"), "export default function Ok() {}");
+
+      // Root _desktop.ts window size and fingerprint tracking
+      expect(readDesktopWindowSize(dir)).toEqual({ width: 1360, height: 880 });
+      const fp1 = buildSyncPlan(dir, { platform: "darwin", arch: "arm64", targets: ["macos"] }).appFingerprint;
+      writeFileSync(
+        join(dir, "_desktop.ts"),
+        `export default defineDesktop({ windows: { main: { route: '/', size: [1400, 900] } } })\n`,
+      );
+      const fp2 = buildSyncPlan(dir, { platform: "darwin", arch: "arm64", targets: ["macos"] }).appFingerprint;
+      expect(fp2).not.toBe(fp1);
+
+      // .linux.tsx / .windows.tsx routes in routes.ts must not leak into any target
+      const screens = discoverScreens(dir, dir, { platforms: ["web", "macos"] });
+      expect(screens.map((s) => s.route)).toEqual(["/", "/ok"]);
+
+      const paths = resolveCanvasPaths("regapp", dir);
+      ensureCanvasDirs(paths);
+      const makePng = (w: number, h: number, bVal: number) => {
+        const b = Buffer.alloc(160, bVal);
+        Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(b, 0);
+        b.writeUInt32BE(w, 16);
+        b.writeUInt32BE(h, 20);
+        return b;
+      };
+
+      // 3. Per-job stderr attribution in real captureMacosBatch + stale build-meta removal on failed rebuild
+      let builds = 0;
+      let failNextBuild = false;
+      const runner = async (req: Record<string, any>) => {
+        if (req.kind === "build") {
+          builds += 1;
+          if (failNextBuild) {
+            return { code: 1, stdout: "", stderr: "compiler boom" };
+          }
+          const outdir = req.args[req.args.indexOf("--outdir") + 1];
+          const appBundle = join(outdir, "macos", "RegApp.app");
+          mkdirSync(appBundle, { recursive: true });
+          writeFileSync(join(outdir, "macos", "last-app"), "RegApp.app\n");
+          return { code: 0, stdout: "", stderr: "", appPath: appBundle };
+        }
+        mkdirSync(req.capturesDir, { recursive: true });
+        const stderrParts: string[] = [];
+        const tests = req.jobs.map((entry: any, idx: number) => {
+          const outPng = join(req.capturesDir, `${req.testPrefix}-${idx}.png`);
+          writeFileSync(outPng, makePng(2800, 1800, idx + 1));
+          stderrParts.push(`${req.stderrMarkerPrefix}${idx}__`);
+          if (entry.cleanRoute === "/ok") {
+            stderrParts.push("error: boom on /ok\n    at Ok (ok.tsx:1:1)");
+          }
+          return { name: `job-${idx}`, captures: [outPng] };
+        });
+        return {
+          code: 0,
+          stdout: JSON.stringify({ target: "macos", passed: true, tests }),
+          stderr: stderrParts.join("\n"),
+        };
+      };
+
+      // Mixed web-desktop + macos sync when web runtime startup FAILS: macOS MUST still run and capture!
+      const failingWarmRuntime = {
+        acquire: async () => {
+          throw new Error("Simulated Chromium missing");
+        },
+      };
+      const mixedSnap = await runCanvasSync(paths, {
+        targets: ["web-desktop", "macos"],
+        themes: ["dark"],
+        platform: "darwin",
+        arch: "arm64",
+        warmRuntime: failingWarmRuntime,
+        runMacosCommand: runner,
+      });
+      expect(builds).toBe(1);
+      expect(mixedSnap.warnings.some((w: string) => /Simulated Chromium missing/.test(w))).toBe(true);
+      const rootVar = mixedSnap.screens.find((s) => s.route === "/")?.variants["macos:dark:landscape"];
+      const okVar = mixedSnap.screens.find((s) => s.route === "/ok")?.variants["macos:dark:landscape"];
+      expect(rootVar?.frameFile).toBeTruthy();
+      expect(rootVar?.runtimeError).toBeNull();
+      expect(okVar?.frameFile).toBeTruthy();
+      expect(okVar?.runtimeError).toContain("error: boom on /ok");
+
+      // Failed fresh rebuild must invalidate .canvas-build-meta.json so next non-fresh sync rebuilds
+      failNextBuild = true;
+      const failedFresh = await runCanvasSync(paths, {
+        targets: ["macos"],
+        themes: ["light"],
+        fresh: true,
+        platform: "darwin",
+        arch: "arm64",
+        runMacosCommand: runner,
+      });
+      expect(builds).toBe(2);
+      expect(failedFresh.warnings.some((w: string) => /compiler boom/.test(w))).toBe(true);
+      expect(existsSync(join(paths.appRoot, "macos-build", ".canvas-build-meta.json"))).toBe(false);
+
+      failNextBuild = false;
+      const recovered = await runCanvasSync(paths, {
+        targets: ["macos"],
+        themes: ["light"],
+        fresh: false,
+        platform: "darwin",
+        arch: "arm64",
+        runMacosCommand: runner,
+      });
+      expect(builds).toBe(3);
+      expect(
+        recovered.screens.find((s) => s.route === "/")?.variants["macos:light:landscape"]?.frameFile,
+      ).toBeTruthy();
+
+      // Explicit signed-in macOS direct sync & interact fail/skip cleanly without web auto-login
+      const directSignedIn = await runCanvasSync(paths, {
+        targets: ["macos"],
+        themes: ["dark"],
+        sessionId: "signed-in",
+        platform: "darwin",
+        arch: "arm64",
+        runMacosCommand: runner,
+      });
+      expect(directSignedIn.warnings.some((w: string) => /Signed-out view only/i.test(w))).toBe(
+        true,
+      );
+      await expect(
+        runCanvasInteract(paths, {
+          target: "macos",
+          route: "/",
+          theme: "dark",
+          sessionId: "signed-in",
+          steps: [],
+          platform: "darwin",
+          arch: "arm64",
+          runMacosCommand: runner,
+        }),
+      ).rejects.toThrow(/Unsupported session "signed-in" for macOS/i);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

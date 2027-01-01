@@ -20,6 +20,7 @@ import {
 } from "./capture.mjs";
 import {
   findAppDir,
+  isMacosHostSupported,
   normalizeRoutePath,
   readDisposablConfig,
   resolveConfiguredRouteDirs,
@@ -809,7 +810,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     }
 
     if (macosTargets.length > 0) {
-      const macosOpts = { ...cleanOpts, targets: macosTargets, sessionId: DEFAULT_SESSION_ID };
+      const macosOpts = { ...cleanOpts, targets: macosTargets };
       const key = JSON.stringify({
         lane: "macos",
         fresh: Boolean(macosOpts.fresh),
@@ -817,7 +818,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         targets: macosTargets,
         themes: macosOpts.themes ?? null,
         orientations: macosOpts.orientations ?? null,
-        sessionId: DEFAULT_SESSION_ID,
+        sessionId: macosOpts.sessionId ?? null,
       });
       promises.push(
         enqueueOnLane(macosQueueState, {
@@ -879,7 +880,13 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
     if (promises.length === 0) return Promise.resolve(currentSnapshot());
     if (promises.length === 1) return promises[0];
-    return Promise.all(promises).then(() => currentSnapshot());
+    return Promise.all(promises).then((snaps) => {
+      const mergedWarnings = [
+        ...new Set(snaps.flatMap((s) => (Array.isArray(s?.warnings) ? s.warnings : []))),
+      ];
+      const base = currentSnapshot();
+      return mergedWarnings.length ? { ...base, warnings: mergedWarnings } : base;
+    });
   };
 
   const prewarmMacos = (theme = activeTheme, { fresh = false, routes = undefined } = {}) => {
@@ -1003,6 +1010,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           join(appDir, "routes"),
           ...extraDirs,
           routesTsPath,
+          join(appDir, "_desktop.ts"),
+          join(appDir, "_desktop.tsx"),
+          join(appDir, "_commands.ts"),
+          join(appDir, "_commands.tsx"),
           join(appDir, "layout.tsx"),
           join(appDir, "one.config.ts"),
           join(appDir, "components"),
@@ -1031,7 +1042,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         }
       }, 450);
       watchTimer.unref();
-      if (currentSnapshot().targets.some((t) => t.id === "macos")) {
+      if (isMacosHostSupported(opts.platform, opts.arch)) {
         if (macosWatchTimer) clearTimeout(macosWatchTimer);
         macosWatchTimer = setTimeout(() => {
           macosWatchTimer = null;
@@ -1318,6 +1329,11 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         if (body.live !== undefined) {
           if (body.live !== null && typeof body.live !== "boolean") {
             return sendJson(res, 400, { error: "Invalid `live` flag; expected boolean or null." });
+          }
+          if (body.live === true && TARGET_SPECS[effectiveTarget]?.interactive === false) {
+            return sendJson(res, 400, {
+              error: `Live mode is not supported for target "${effectiveTarget}".`,
+            });
           }
           nextLive = body.live;
         }

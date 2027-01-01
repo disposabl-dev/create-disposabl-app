@@ -743,7 +743,7 @@ function CanvasApp() {
       const th = overrides?.theme ?? theme;
       const screenKey = `${tgt}:${screen.id}`;
       const tgtInfo = data?.snapshot.targets.find((t) => t.id === tgt);
-      if (tgtInfo && !targetSupportsLive(tgtInfo)) {
+      if (tgt === "macos" || (tgtInfo && !targetSupportsLive(tgtInfo))) {
         showToast("macOS shows native screenshots for commenting (live simulation is unavailable).");
         return false;
       }

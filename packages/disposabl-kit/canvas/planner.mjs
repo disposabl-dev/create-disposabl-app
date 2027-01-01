@@ -87,6 +87,12 @@ export function isMacosHostSupported(platform = process.platform, arch = process
 
 export function readDesktopWindowSize(appDir) {
   const candidates = [
+    join(appDir, "_desktop.ts"),
+    join(appDir, "_desktop.tsx"),
+    join(appDir, "_desktop.js"),
+    join(appDir, "_desktop.mjs"),
+    join(appDir, "src", "_desktop.ts"),
+    join(appDir, "src", "_desktop.tsx"),
     join(appDir, "routes", "_desktop.ts"),
     join(appDir, "routes", "_desktop.tsx"),
     join(appDir, "routes", "_desktop.js"),
@@ -376,7 +382,7 @@ function parseRoutesTsConfig(routesTsTxt) {
           } else if (/\.native\.[jt]sx?$/i.test(props.file)) {
             markRouteFlag(p, { web: false, native: true, macos: true });
           } else if (/\.(linux|windows)\.[jt]sx?$/i.test(props.file)) {
-            // Skip other desktop OS-only routes
+            markRouteFlag(p, { web: false, native: false, macos: false });
           } else {
             markRouteFlag(p, { web: true, native: true, macos: true });
           }
@@ -635,6 +641,7 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
         !/\/\([^/]+\)/.test(p)
       ) {
         const cfgFlag = cfg.routeFlags.get(p);
+        if (cfgFlag && !cfgFlag.web && !cfgFlag.native && !cfgFlag.macos) continue;
         const isNative = cfgFlag ? cfgFlag.native : !WEB_ONLY_ROUTE_RE.test(p);
         const isMacos = cfgFlag ? cfgFlag.macos : !WEB_ONLY_ROUTE_RE.test(p);
         const isWeb = cfgFlag ? cfgFlag.web : true;
@@ -650,6 +657,7 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
       const p = m[1];
       if (!p.startsWith("/api/") && !p.startsWith("/_")) {
         const cfgFlag = cfg.routeFlags.get(p);
+        if (cfgFlag && !cfgFlag.web && !cfgFlag.native && !cfgFlag.macos) continue;
         const isNative = cfgFlag ? cfgFlag.native : !WEB_ONLY_ROUTE_RE.test(p);
         const isMacos = cfgFlag ? cfgFlag.macos : !WEB_ONLY_ROUTE_RE.test(p);
         const isWeb = cfgFlag ? cfgFlag.web : true;
@@ -1040,6 +1048,12 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
     join(appDir, "routes"),
     ...extraDirs,
     join(appDir, "routes.ts"),
+    join(appDir, "_desktop.ts"),
+    join(appDir, "_desktop.tsx"),
+    join(appDir, "_desktop.js"),
+    join(appDir, "_desktop.mjs"),
+    join(appDir, "_commands.ts"),
+    join(appDir, "_commands.tsx"),
     join(appDir, "layout.tsx"),
     join(appDir, "one.config.ts"),
     join(appDir, "package.json"),
