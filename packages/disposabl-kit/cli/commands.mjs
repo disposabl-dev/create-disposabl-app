@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
+import { isCliTelemetryOptedOut, runTelemetryCommand } from "./analytics.mjs";
 import {
   convexRpc,
   keysRpc,
@@ -25,7 +26,15 @@ const toKebab = (s) =>
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
     .toLowerCase();
 export const WHOAMI_OPERATION_PATHS = ["users/profile", "users/me"];
-export const BUILTIN_COMMANDS = new Set(["login", "logout", "whoami", "keys", "update", "help"]);
+export const BUILTIN_COMMANDS = new Set([
+  "login",
+  "logout",
+  "whoami",
+  "keys",
+  "telemetry",
+  "update",
+  "help",
+]);
 export const findWhoamiOperation = (ops) => {
   const list = Array.isArray(ops) ? ops : [];
   for (const p of WHOAMI_OPERATION_PATHS) {
@@ -161,6 +170,7 @@ const formatRootHelp = (m, pkg, tree, cmds, pwAuth) => {
     "  logout                 Revoke the saved CLI session",
     "  whoami                 Show the currently signed-in account",
     "  keys <action>          Manage personal API keys (create, list, revoke)",
+    "  telemetry [on|off]     Manage anonymous CLI analytics and crash reporting",
     "  update                 Check for and install the latest CLI version",
     "  help [command...]      Show help for a command",
     ...(app.length ? ["", "App commands:", ...app] : []),
@@ -330,9 +340,17 @@ async function parseOperationArgs(op, tokens) {
 
 export async function callOperation(origin, op, args, authOpts, timeoutMs = 60_000) {
   let { apiKey, managed } = await resolveApiKey(origin, authOpts);
+  const optedOut = isCliTelemetryOptedOut(authOpts?.env, null, authOpts?.scheme || authOpts?.bin);
   const send = async (token) => {
     const url = new URL(`/api/${op.path}`, origin),
-      headers = { Authorization: `Bearer ${token}` },
+      headers = {
+        Authorization: `Bearer ${token}`,
+        "X-Disposabl-Platform": "cli",
+        ...(authOpts?.bin
+          ? { "User-Agent": `${authOpts.bin}-cli/${authOpts.version || "0.0.0"}` }
+          : {}),
+        ...(optedOut ? { "X-Disposabl-Telemetry": "off" } : {}),
+      },
       init = {
         method: op.method,
         headers,
@@ -444,6 +462,7 @@ export async function runCli({
     scheme: m.scheme,
     bin: m.bin,
     name: m.name,
+    version: pkg?.version,
     env,
     cloudOrigin: resolveCloudOrigin({ origin, manifest: m, pkg, pkgDir, env }),
   });
@@ -594,6 +613,16 @@ export async function runCli({
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       }),
     );
+  }
+  if (first === "telemetry") {
+    return runTelemetryCommand({
+      bin: m.bin,
+      scheme: m.scheme,
+      tail,
+      showHelp,
+      output,
+      env,
+    });
   }
   if (first === "logout" || first === "whoami" || first === "update") {
     const desc = {

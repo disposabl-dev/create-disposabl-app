@@ -65,6 +65,7 @@ export type DisposablFeatures = {
   /** @deprecated Use `app`. */
   project: DisposablApp;
   apiEnabled: boolean;
+  analyticsEnabled: boolean;
   notificationsEnabled: boolean;
   paymentsEnabled: boolean;
   authenticationEnabled: boolean;
@@ -223,6 +224,7 @@ export function resolveFeatures(app: DisposablApp): DisposablFeatures {
     app,
     project: app,
     apiEnabled: platforms.includes("api"),
+    analyticsEnabled: features.includes("analytics"),
     notificationsEnabled: features.includes("notifications"),
     paymentsEnabled,
     authenticationEnabled: paymentsEnabled || features.includes("authentication"),

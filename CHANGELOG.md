@@ -4,6 +4,15 @@
 
 ## 2027-01-02
 
+### PostHog analytics, feature flags, session replay, crash tracking, and privacy controls
+Platforms: Web, iOS, Android, Mac, CLI
+
+Added an opt-in, all-platform PostHog analytics runtime to `@disposabl/kit` with built-in compliance controls and zero overhead when disabled.
+
+- Adds split Web (`posthog-js` with Session Replay, Error Tracking, Heatmaps, Dead Clicks, Web Vitals, WebMCP, Surveys, Product Tours, Logs, and Metrics) and Native (`@posthog/core` + `One.Storage` with lifecycle events, crash recovery markers, breadcrumbs, and OTLP Logs, Metrics, and Traces) adapters behind one shared React hook API.
+- Integrates `@posthog/convex` into `installDisposabl` with dynamic runtime enablement (`analyticsApi`) and official PostHog LLM Analytics (`$ai_generation` / `$ai_span`) helpers.
+- Adds automatic CLI telemetry/crash capture with `DO_NOT_TRACK` support and renders a compliant **Usage analytics & crash reports** opt-out toggle in Settings and Account views whenever analytics is active.
+
 ### Automatic iOS Smart App Banners for generated web apps
 Platforms: Web, iOS
 
