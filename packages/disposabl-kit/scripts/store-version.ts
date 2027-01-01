@@ -85,8 +85,8 @@ export function isPlayPackageNotFoundError(err: unknown): boolean {
       ? e.message.replace(/^Google Play [A-Z]+ \S+: HTTP \d+\s*/i, "").trim()
       : "");
   if (!raw) return false;
-  if (/^(?:edit|track|bundle|apk|release)\b[^.\n]*\bnot found\b/i.test(raw)) return false;
-  return /\bpackage\b[^.\n]*\bnot found\b|\bno application was found\b|\bapplication not found\b/i.test(
+  if (/^(?:the\s+)?(?:edit|track|bundle|apk|release)\b[^\n]*\bnot found\b/i.test(raw)) return false;
+  return /(?<!\b(?:for|in|of)\s+)\b(?:package|application)(?:\s+['"`]?[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+['"`]?)?(?:\s+was)?\s+not found\b|\bno application was found\b/i.test(
     raw,
   );
 }

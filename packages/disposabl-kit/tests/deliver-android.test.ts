@@ -57,6 +57,18 @@ describe("Play package-not-found and first-upload error classification", () => {
     expect(
       isPlayPackageNotFoundError({
         status: 404,
+        apiMessage: "Package com.example.track not found",
+      }),
+    ).toBe(true);
+    expect(
+      isPlayPackageNotFoundError({
+        status: 404,
+        apiMessage: "Package 'com.example.app' was not found.",
+      }),
+    ).toBe(true);
+    expect(
+      isPlayPackageNotFoundError({
+        status: 404,
         apiMessage: "No application was found for the given package name.",
       }),
     ).toBe(true);
@@ -76,6 +88,24 @@ describe("Play package-not-found and first-upload error classification", () => {
       isPlayPackageNotFoundError({
         status: 404,
         apiMessage: "Edit not found",
+      }),
+    ).toBe(false);
+    expect(
+      isPlayPackageNotFoundError({
+        status: 404,
+        apiMessage: "Package edit 123 not found",
+      }),
+    ).toBe(false);
+    expect(
+      isPlayPackageNotFoundError({
+        status: 404,
+        apiMessage: "Package track internal not found",
+      }),
+    ).toBe(false);
+    expect(
+      isPlayPackageNotFoundError({
+        status: 404,
+        apiMessage: "Edit not found for package com.example.app",
       }),
     ).toBe(false);
     expect(
