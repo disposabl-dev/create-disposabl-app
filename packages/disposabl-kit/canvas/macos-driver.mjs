@@ -1205,6 +1205,11 @@ export function createDirectOneMacosDriver(opts) {
       child,
       sockPath,
       getStderr: () => stderr,
+      consumeStderr: () => {
+        const out = stderr;
+        stderr = "";
+        return out;
+      },
       hasExited: () => exited || (child && child.exitCode !== null),
       getExitCode: () => exitCode ?? child?.exitCode ?? null,
       getSpawnError: () => spawnErr,
@@ -1373,7 +1378,10 @@ export function createDirectOneMacosDriver(opts) {
             if (signal?.aborted) break;
             const entry = activeRunnable[idx];
             const { job, cleanRoute } = entry;
-            const stderrStart = sess.getStderr().length;
+            // Job 0 keeps boot/startup stderr accumulated before the first handoff; subsequent
+            // jobs reset the rolling stderr buffer right before their handoff so each job sees
+            // only its own errors even when total stderr exceeds 64 KB.
+            if (idx > 0) sess.consumeStderr();
             const handoff = activeControl.registerHandoff(
               {
                 sessionId: job.sessionId,
@@ -1396,7 +1404,7 @@ export function createDirectOneMacosDriver(opts) {
               });
               if (signal?.aborted) break;
               const png = await captureShot(sockPath, tmpPng, signal);
-              const runtimeError = extractStderrError(sess.getStderr().slice(stderrStart));
+              const runtimeError = extractStderrError(sess.consumeStderr());
               const capturedItem = {
                 job,
                 cleanRoute,
@@ -1460,7 +1468,7 @@ export function createDirectOneMacosDriver(opts) {
                 if (signal?.aborted) break;
                 const entry = themeJobs[idx];
                 const { job, cleanRoute } = entry;
-                const stderrStart = sess.getStderr().length;
+                if (idx > 0) sess.consumeStderr();
                 await waitForSettle(sockPath, signal).catch((err) => {
                   if (err instanceof DirectOneFallbackError) throw err;
                 });
@@ -1471,7 +1479,7 @@ export function createDirectOneMacosDriver(opts) {
                 );
                 try {
                   const png = await captureShot(sockPath, tmpPng, signal);
-                  const runtimeError = extractStderrError(sess.getStderr().slice(stderrStart));
+                  const runtimeError = extractStderrError(sess.consumeStderr());
                   const capturedItem = {
                     job,
                     cleanRoute,
@@ -1530,7 +1538,7 @@ export function createDirectOneMacosDriver(opts) {
               if (signal?.aborted) break;
               const entry = themeJobs[idx];
               const { job, cleanRoute } = entry;
-              const stderrStart = sess.getStderr().length;
+              if (idx > 0) sess.consumeStderr();
               const tmpPng = join(
                 paths.appRoot,
                 `.canvas-macos-direct-${runId}-${theme}-${idx}.png`,
@@ -1545,7 +1553,7 @@ export function createDirectOneMacosDriver(opts) {
                 });
                 if (signal?.aborted) break;
                 const png = await captureShot(sockPath, tmpPng, signal);
-                const runtimeError = extractStderrError(sess.getStderr().slice(stderrStart));
+                const runtimeError = extractStderrError(sess.consumeStderr());
                 const capturedItem = {
                   job,
                   cleanRoute,

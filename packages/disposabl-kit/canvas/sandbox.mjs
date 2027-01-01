@@ -874,12 +874,17 @@ export function createSandboxManager(callbacks = {}) {
       notifyStateChange();
       return getStatus();
     }
+    // Do not issue a status probe while a user-initiated connect() is already in flight,
+    // so a stale `{ running: false }` response cannot tear down the freshly established tunnel.
+    if (state.connecting) return getStatus();
     const startGen = connectGen;
+    const wasConnected = state.connected;
     try {
       const [info] = await Promise.all([
         apiCall("/api/canvas/status", {}, 10_000),
         checkBalance().catch(() => null),
       ]);
+      if (connectGen !== startGen || state.connecting) return getStatus();
       const isRunning = Boolean(info?.running);
       state = { ...state, signedIn: true, sandboxRunning: isRunning };
       notifyStateChange();
@@ -907,7 +912,7 @@ export function createSandboxManager(callbacks = {}) {
           }
         }
       }
-      if (!isRunning && state.connected && connectGen === startGen) {
+      if (!isRunning && wasConnected && state.connected && !state.connecting && connectGen === startGen) {
         markDisconnected("stopped", "Mobile sandbox stopped.");
       }
       return getStatus();

@@ -312,6 +312,27 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       { type: "keyUp", key: "Shift", modifiers: 0 },
     ]);
 
+    sentCommands.length = 0;
+    await page.keyboard.press("Shift+a");
+    const shiftLowerA = sentCommands.find(
+      (c) => c.method === "Input.dispatchKeyEvent" && c.params.code === "KeyA" && c.params.type === "keyDown",
+    );
+    expect(shiftLowerA?.params).toMatchObject({
+      key: "A",
+      text: "A",
+      unmodifiedText: "a",
+      modifiers: 8,
+    });
+
+    if (process.platform === "darwin") {
+      sentCommands.length = 0;
+      await page.keyboard.press("Meta+A");
+      const metaA = sentCommands.find(
+        (c) => c.method === "Input.dispatchKeyEvent" && c.params.code === "KeyA" && c.params.type === "rawKeyDown",
+      );
+      expect(metaA?.params?.commands).toEqual(["selectAll"]);
+    }
+
     // Same-document goto() (no loaderId returned by Page.navigate) resolves immediately without hanging
     const tSameDoc = performance.now();
     const sameDocRes = await page.goto("http://127.0.0.1:4320/dest#section", { timeout: 2000 });
@@ -346,6 +367,7 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           <label for="email-input">Email</label>
           <input id="email-input" placeholder="you@example.com" />
           <button id="submit-btn" onclick="document.getElementById('status').textContent = 'Saved: ' + document.getElementById('email-input').value">Save<span hidden>Save</span></button>
+          <div style="padding:10px"><span hidden>SecretOnly</span></div>
           <button class="dup-btn">Dup</button>
           <button class="dup-btn">Dup</button>
           <a href="#details" id="anchor-link">Jump</a>
@@ -382,6 +404,9 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
 
           // Hidden descendant `<span hidden>Save</span>` must NOT hide visible parent `<button>Save</button>`
           await page.getByText("Save").first().waitFor({ state: "visible", timeout: 2000 });
+
+          // Visible container with ONLY hidden text (`<span hidden>SecretOnly</span>`) must NOT match visible text!
+          await page.getByText("SecretOnly").first().waitFor({ state: "hidden", timeout: 1000 });
 
           // Strict locator (`first: false` / without `.first()`) rejects ambiguous matches
           await expect(page.locator(".dup-btn").click({ timeout: 1000 })).rejects.toThrow(
@@ -636,6 +661,57 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         theme: "light",
         route: "/profile",
       });
+
+      // Verify boot stderr + >64KB stderr on job 0 do not blind job 1's runtimeError extraction
+      let warmStderrEmit: ((d: string) => void) | null = null;
+      let warmJobIdx = 0;
+      const warmStderrDriver = createDirectOneMacosDriver({
+        appDir: dir,
+        worktreeRoot: dir,
+        paths: { appRoot: dir },
+        appPath,
+        scheme: "speedapp",
+        canvasDev: true,
+        extractMacosJobRuntimeErrors,
+        spawnApp: ({ sockPath }: any) => {
+          const fake = createFakeSocketChild(sockPath, "ok");
+          const origOn = fake.stderr.on.bind(fake.stderr);
+          fake.stderr.on = (ev: string, fn: (d: string) => void) => {
+            origOn(ev, fn);
+            if (ev === "data") {
+              warmStderrEmit = fn;
+              // Emit >64KB noise + a boot-time error BEFORE waitForSocketReady() completes!
+              fn("x".repeat(70_000) + "\nReferenceError: boot error\n");
+            }
+          };
+          return fake;
+        },
+        openUrl: async ({ url }: any) => {
+          const u = new URL(url);
+          const port = u.searchParams.get("port");
+          const nonce = u.searchParams.get("nonce");
+          await fetch(`http://127.0.0.1:${port}/api/canvas-control/${nonce}`);
+          if (warmJobIdx === 1) {
+            warmStderrEmit?.("Error: second job error\n");
+          }
+          warmJobIdx += 1;
+          await fetch(`http://127.0.0.1:${port}/api/canvas-control/${nonce}/ack`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ok: true }),
+          });
+        },
+      });
+      const stderrOut = await warmStderrDriver.runBatch({
+        runnable: [
+          { job: { theme: "dark", sessionId: DEFAULT_SESSION_ID, variantKey: "m0" }, cleanRoute: "/" },
+          { job: { theme: "light", sessionId: DEFAULT_SESSION_ID, variantKey: "m1" }, cleanRoute: "/settings" },
+        ],
+        warnings: [],
+      });
+      expect(stderrOut).toHaveLength(2);
+      expect(stderrOut[0].runtimeError).toContain("ReferenceError: boot error");
+      expect(stderrOut[1].runtimeError).toContain("Error: second job error");
 
       // 3. Partial-theme fallback: if dark captures cleanly and light returns `error unhandled`,
       //    keep dark's frame AND run OneTestMacosDriver fallback strictly for the remaining light job!
@@ -1126,6 +1202,46 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       releaseSlowStart();
       await activeConnect;
       expect(cancelledByRace).toBe(false);
+
+      // Verify a stale checkRunning() returning `{ running: false }` started while connect() is
+      // in flight NEVER tears down the newly connected tunnel!
+      let statusCalls = 0;
+      const staleCheckMgr = createSandboxManager({
+        localSandbox: false,
+        hasSession: () => true,
+        callApi: async (path: string) => {
+          if (path === "/api/canvas/status") {
+            statusCalls += 1;
+            return { running: false };
+          }
+          return { credits: 100 };
+        },
+      });
+      // While connecting, checkRunning returns immediately without issuing a stale status probe
+      const slowStartMgr = createSandboxManager({
+        localSandbox: false,
+        hasSession: () => true,
+        callApi: async (path: string) => {
+          if (path === "/api/canvas/status") {
+            statusCalls += 1;
+            return { running: false };
+          }
+          if (path === "/api/canvas/start") {
+            await new Promise((r) => setTimeout(r, 40));
+            throw new Error("done");
+          }
+          return { credits: 100 };
+        },
+      });
+      statusCalls = 0;
+      const pConn = slowStartMgr.connect({ localDevPort: dummyDevPort, allowLogin: false }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 10));
+      expect(slowStartMgr.getStatus().connecting).toBe(true);
+      const beforeStatusCalls = statusCalls;
+      await slowStartMgr.checkRunning({ localDevPort: dummyDevPort });
+      expect(statusCalls).toBe(beforeStatusCalls);
+      await pConn;
+      expect(staleCheckMgr.getStatus().connected).toBe(false);
 
       // Verify SSE emits immediate "sandbox" event on /api/sandbox/disconnect
       let disconnected = false;

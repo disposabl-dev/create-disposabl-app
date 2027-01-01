@@ -69,27 +69,48 @@ function parseKeyChord(rawKey) {
   return { modifiers, mainKey };
 }
 
-function resolveSingleKeyDef(keyStr, hasNonShiftModifier = false) {
+function resolveSingleKeyDef(keyStr, { hasNonShiftModifier = false, hasShift = false } = {}) {
   if (KEY_DEFINITIONS[keyStr]) {
     const def = KEY_DEFINITIONS[keyStr];
     return hasNonShiftModifier ? { ...def, text: undefined } : def;
   }
   const isSingle = keyStr.length === 1;
-  const upper = isSingle ? keyStr.toUpperCase() : keyStr;
+  const effectiveKey = isSingle && hasShift && /^[a-z]$/.test(keyStr) ? keyStr.toUpperCase() : keyStr;
+  const upper = isSingle ? effectiveKey.toUpperCase() : effectiveKey;
   const code = isSingle
     ? /^[A-Z]$/.test(upper)
       ? `Key${upper}`
       : /^[0-9]$/.test(upper)
         ? `Digit${upper}`
-        : keyStr
-    : keyStr;
+        : effectiveKey
+    : effectiveKey;
   const keyCode = isSingle ? upper.charCodeAt(0) : 0;
   return {
-    key: keyStr,
+    key: effectiveKey,
     code,
     keyCode,
-    text: isSingle && !hasNonShiftModifier ? keyStr : undefined,
+    text: isSingle && !hasNonShiftModifier ? effectiveKey : undefined,
+    unmodifiedText: isSingle && !hasNonShiftModifier ? keyStr : undefined,
   };
+}
+
+function resolveMacEditingCommands(mainKey, mask) {
+  if (process.platform !== "darwin") return null;
+  const hasMeta = Boolean(mask & 4);
+  const hasCtrlOrAlt = Boolean(mask & (1 | 2));
+  const hasShift = Boolean(mask & 8);
+  if (!hasMeta || hasCtrlOrAlt) return null;
+  const lower = String(mainKey || "").toLowerCase();
+  if (!hasShift) {
+    if (lower === "a") return ["selectAll"];
+    if (lower === "c") return ["copy"];
+    if (lower === "x") return ["cut"];
+    if (lower === "v") return ["paste"];
+    if (lower === "z") return ["undo"];
+  } else if (lower === "z") {
+    return ["redo"];
+  }
+  return null;
 }
 
 function parseVersionSegments(name) {
@@ -548,7 +569,8 @@ const LOCATOR_RESOLVER_FN = `function __resolveDisposablLocator(spec) {
     const allVisible = Array.from(document.querySelectorAll("*")).filter((el) => {
       if (el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "NOSCRIPT") return false;
       if (!isVisible(el)) return false;
-      const txt = norm(el.innerText || el.textContent);
+      const rawTxt = typeof el.innerText === "string" ? el.innerText : el.textContent;
+      const txt = norm(rawTxt);
       return txt && txt.includes(want);
     });
     // Prefer deepest VISIBLE matching elements so hidden descendants never shadow a visible parent.
@@ -756,7 +778,9 @@ export class CdpPage {
             });
           }
           const hasNonShiftMod = Boolean(mask & (1 | 2 | 4));
-          const def = resolveSingleKeyDef(mainKey, hasNonShiftMod);
+          const hasShift = Boolean(mask & 8);
+          const def = resolveSingleKeyDef(mainKey, { hasNonShiftModifier: hasNonShiftMod, hasShift });
+          const commands = resolveMacEditingCommands(mainKey, mask);
           await this._send("Input.dispatchKeyEvent", {
             type: def.text ? "keyDown" : "rawKeyDown",
             key: def.key,
@@ -764,7 +788,8 @@ export class CdpPage {
             windowsVirtualKeyCode: def.keyCode,
             nativeVirtualKeyCode: def.keyCode,
             modifiers: mask,
-            ...(def.text ? { text: def.text, unmodifiedText: def.text } : {}),
+            ...(def.text ? { text: def.text, unmodifiedText: def.unmodifiedText ?? def.text } : {}),
+            ...(commands ? { commands } : {}),
           });
           await this._send("Input.dispatchKeyEvent", {
             type: "keyUp",
