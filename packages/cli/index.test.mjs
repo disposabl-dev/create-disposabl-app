@@ -357,6 +357,9 @@ test("agent-friendly login --start/--wait and timeout/cancel handling work clean
   let nextSeq = 1;
   let cancelledCount = 0;
   let statusDelayMs = 0;
+  let holdStatusRequestId = null;
+  let notifyStatusHeld = null;
+  let releaseHeldStatus = null;
   try {
     await withServer(
       async ({ url, body }) => {
@@ -377,7 +380,15 @@ test("agent-friendly login --start/--wait and timeout/cancel handling work clean
           return { status: "success", value: { id, code, proof, expiresAt: Date.now() + 60_000 } };
         }
         if (url === "/api/query" && body?.path === "auth:desktopStatus") {
-          if (statusDelayMs > 0) await new Promise((r) => setTimeout(r, statusDelayMs));
+          if (holdStatusRequestId && arg.request === holdStatusRequestId) {
+            holdStatusRequestId = null;
+            notifyStatusHeld?.();
+            await new Promise((r) => {
+              releaseHeldStatus = r;
+            });
+          } else if (statusDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, statusDelayMs));
+          }
           const dev = devices.get(arg.request);
           if (!dev || dev.cancelled) return { status: "success", value: null };
           return { status: "success", value: { id: dev.id, approved: dev.approved } };
@@ -439,11 +450,18 @@ test("agent-friendly login --start/--wait and timeout/cancel handling work clean
 
         // Step 4: Stale --wait for request A does NOT delete a newer --start request B's file
         const startA = JSON.parse((await runBinStatus(cli.bin, ["login", "--start", "--origin", origin], env)).stdout);
-        statusDelayMs = 150;
+        const statusHeld = new Promise((r) => {
+          notifyStatusHeld = r;
+        });
+        holdStatusRequestId = startA.request;
         const waitAPromise = runBinStatus(cli.bin, ["login", "--wait", "--origin", origin], env);
-        await new Promise((r) => setTimeout(r, 40));
-        statusDelayMs = 0;
-        const startB = JSON.parse((await runBinStatus(cli.bin, ["login", "--start", "--origin", origin], env)).stdout);
+        await statusHeld;
+        let startB;
+        try {
+          startB = JSON.parse((await runBinStatus(cli.bin, ["login", "--start", "--origin", origin], env)).stdout);
+        } finally {
+          releaseHeldStatus?.();
+        }
         const waitARes = await waitAPromise;
         assert.equal(waitARes.code, 1);
         assert.equal(existsSync(pendingReqFile(startA.request)), false);
