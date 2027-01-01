@@ -230,14 +230,19 @@ class CliPostHogClient extends PostHogCore {
       host,
       flushAt: 10,
       flushInterval: 10_000,
+      fetchRetryCount: 0,
+      requestTimeout: 1_500,
       sendFeatureFlagEvent: true,
     });
+    // Suppress PostHogCore internal console/stderr warnings (e.g. shutdown drain timeout) on CLI exit.
+    this._logger = SILENT_INTERNAL_LOGGER;
     this._statePath = statePath;
     this._depKey = depKey;
     this._sdkState = { ...(initialSdkState || {}) };
     this._meta = meta;
     this._isOptedOutFn = isOptedOutFn;
     this._detached = false;
+    this._inflightControllers = new Set();
     this._errorBuilder = new ErrorTracking.ErrorPropertiesBuilder(
       [
         new ErrorTracking.ErrorCoercer(),
@@ -325,18 +330,45 @@ class CliPostHogClient extends PostHogCore {
         headers: { get: () => null },
       };
     }
-    const res = await fetch(url, {
-      method: options.method,
-      headers: options.headers,
-      body: options.body,
-      signal: options.signal ?? AbortSignal.timeout(4_000),
-    });
-    return {
-      status: res.status,
-      text: () => res.text(),
-      json: () => res.json(),
-      headers: res.headers,
-    };
+    const ctrl = new AbortController();
+    this._inflightControllers.add(ctrl);
+    const timeoutSignal = AbortSignal.timeout(1_500);
+    const signals = [ctrl.signal, timeoutSignal];
+    if (options.signal) signals.push(options.signal);
+    const combinedSignal =
+      typeof AbortSignal.any === "function" ? AbortSignal.any(signals) : ctrl.signal;
+    try {
+      const res = await fetch(url, {
+        method: options.method,
+        headers: options.headers,
+        body: options.body,
+        signal: combinedSignal,
+      });
+      if (!res.ok && /\/(?:batch|capture|i\/v1\/(?:logs|metrics|traces))\/?(?:\?|$)/i.test(url)) {
+        // Best-effort CLI telemetry must never pollute stderr via PostHogCore's logFlushError().
+        return {
+          status: 204,
+          text: async () => "",
+          json: async () => ({}),
+          headers: res.headers,
+        };
+      }
+      return {
+        status: res.status,
+        text: () => res.text(),
+        json: () => res.json(),
+        headers: res.headers,
+      };
+    } catch {
+      return {
+        status: 204,
+        text: async () => "",
+        json: async () => ({}),
+        headers: { get: () => null },
+      };
+    } finally {
+      this._inflightControllers.delete(ctrl);
+    }
   }
 
   getLibraryId() {
@@ -368,6 +400,23 @@ class CliPostHogClient extends PostHogCore {
     }));
   }
 
+  abortInflight() {
+    for (const ctrl of this._inflightControllers) {
+      try {
+        ctrl.abort();
+      } catch {
+        /* ignore */
+      }
+    }
+    this._inflightControllers.clear();
+    try {
+      this.clearFlushTimer?.();
+      this.cancelOtlpSends?.();
+    } catch {
+      /* ignore */
+    }
+  }
+
   detach() {
     if (this._detached) return;
     this._detached = true;
@@ -387,12 +436,7 @@ class CliPostHogClient extends PostHogCore {
     } catch {
       /* ignore */
     }
-    try {
-      this.clearFlushTimer?.();
-      this.cancelOtlpSends?.();
-    } catch {
-      /* ignore */
-    }
+    this.abortInflight();
   }
 
   getCommonEventProperties() {
@@ -463,21 +507,24 @@ class CliPostHogClient extends PostHogCore {
   }
 
   async flushAll(timeoutMs = 800) {
-    if (this._isOptedOutFn()) {
-      this._logs?.clearQueue?.();
-      this._metrics?.reset?.();
-      this._traces?.reset?.();
+    if (this._detached || this._isOptedOutFn()) {
+      this.detach();
       return;
     }
-    await Promise.race([
-      Promise.allSettled([
-        this._logs?.flush?.(),
-        this._metrics?.flush?.(),
-        this._traces?.flush?.(),
-        this.shutdown(timeoutMs),
-      ]),
-      unrefDelay(timeoutMs),
-    ]);
+    try {
+      await Promise.race([
+        Promise.allSettled([
+          this._logs?.flush?.(),
+          this._metrics?.flush?.(),
+          this._traces?.flush?.(),
+          this.shutdown(timeoutMs),
+        ]),
+        unrefDelay(timeoutMs),
+      ]);
+    } finally {
+      // Abort any still-pending sockets and clear timers immediately so CLI exit never hangs.
+      this.detach();
+    }
   }
 }
 
@@ -533,6 +580,7 @@ export function createCliAnalytics({
   let activeToken = !optedOut && initialToken ? initialToken : null;
   let activeHost = !optedOut && initialToken ? initialHost : null;
   let closed = false;
+  let shutdownPromise = null;
   let discoveryController = null;
   let lastIdentify = null;
 
@@ -712,28 +760,32 @@ export function createCliAnalytics({
         /* ignore */
       }
     },
-    async shutdown(timeoutMs = 800) {
-      if (optedOut || closed) return;
-      const deadline = Date.now() + timeoutMs;
-      if (remoteRefreshPromise) {
-        const remainingBudget = deadline - Date.now();
-        // When cold-starting without a cached client, give discovery most of the shutdown budget
-        // (reserving 250 ms to flush queued events) so short commands populate the cache cleanly.
-        const discoveryWait = client
-          ? Math.max(50, Math.min(200, remainingBudget))
-          : Math.max(50, remainingBudget - 250);
-        await Promise.race([remoteRefreshPromise, unrefDelay(discoveryWait)]);
-      }
-      closed = true;
-      discoveryController?.abort();
-      pendingOps.length = 0;
-      if (!client) return;
-      const remaining = Math.max(50, deadline - Date.now());
-      try {
-        await client.flushAll(remaining);
-      } catch {
-        /* ignore */
-      }
+    shutdown(timeoutMs = 800) {
+      if (optedOut) return Promise.resolve();
+      if (shutdownPromise) return shutdownPromise;
+      shutdownPromise = (async () => {
+        const deadline = Date.now() + timeoutMs;
+        if (remoteRefreshPromise) {
+          const remainingBudget = deadline - Date.now();
+          // When cold-starting without a cached client, give discovery most of the shutdown budget
+          // (reserving 250 ms to flush queued events) so short commands populate the cache cleanly.
+          const discoveryWait = client
+            ? Math.max(50, Math.min(200, remainingBudget))
+            : Math.max(50, remainingBudget - 250);
+          await Promise.race([remoteRefreshPromise, unrefDelay(discoveryWait)]);
+        }
+        closed = true;
+        discoveryController?.abort();
+        pendingOps.length = 0;
+        if (!client) return;
+        const remaining = Math.max(50, deadline - Date.now());
+        try {
+          await client.flushAll(remaining);
+        } catch {
+          /* ignore */
+        }
+      })();
+      return shutdownPromise;
     },
   };
 }
