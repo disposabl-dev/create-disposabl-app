@@ -448,7 +448,7 @@ export function readComments(paths) {
 }
 
 function defaultOrientationForTarget(target) {
-  if (target === "web-desktop") return "landscape";
+  if (target === "web-desktop" || target === "macos") return "landscape";
   if (target === "ios-duo") return "closed";
   return "portrait";
 }

@@ -15,11 +15,14 @@ import {
   buildLiveSnapshot,
   captureSandboxBatch,
   captureWebGroup,
+  computeMacosCardDimensions,
   createSemaphore,
   createWarmCaptureRuntime,
   ensureAutoSignedInSession,
   ensureLocalSlotReady,
+  extractMacosRuntimeError,
   isDevConvexDeployment,
+  parseOneTestJsonOutput,
   prepareCommandInvocation,
   remapLoopbackStorageState,
   resolveInteractiveTargetUrl,
@@ -39,7 +42,9 @@ import {
   discoverScreens,
   extractAppThemeCss,
   findAppDir,
+  isMacosHostSupported,
   normalizeRoutePath,
+  readDesktopWindowSize,
   resolveEnabledTargets,
   routeToScreenId,
 } from "../canvas/planner.mjs";
@@ -2702,6 +2707,371 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(warns).toEqual([]);
       expect(openPages).toBe(0);
       expect(maxOpenPages).toBeLessThanOrEqual(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("macOS target gating, desktop window sizing, and platform-specific route discovery", () => {
+    expect(isMacosHostSupported("darwin", "arm64")).toBe(true);
+    expect(isMacosHostSupported("linux", "x64")).toBe(false);
+    expect(isMacosHostSupported("linux", "arm64")).toBe(false);
+    expect(isMacosHostSupported("win32", "x64")).toBe(false);
+    expect(isMacosHostSupported("darwin", "x64")).toBe(false);
+
+    const cfgWithMac = { platforms: ["web", "macos", "ios", "android"] };
+    expect(resolveEnabledTargets(cfgWithMac, { platform: "darwin", arch: "arm64" })).toEqual([
+      "web-desktop",
+      "web-mobile",
+      "macos",
+      "ios",
+      "ios-duo",
+      "android",
+    ]);
+    expect(resolveEnabledTargets(cfgWithMac, { platform: "linux", arch: "x64" })).toEqual([
+      "web-desktop",
+      "web-mobile",
+      "ios",
+      "ios-duo",
+      "android",
+    ]);
+    expect(
+      resolveEnabledTargets({ platforms: ["web", "ios"] }, { platform: "darwin", arch: "arm64" }),
+    ).toEqual(["web-desktop", "web-mobile", "ios", "ios-duo"]);
+
+    const dir = mkdtempSync(join(tmpdir(), "canvas-macos-plan-"));
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({
+          name: "MacApp",
+          scheme: "MacApp",
+          platforms: ["web", "macos", "ios"],
+        }),
+      );
+      writeFileSync(
+        join(dir, "routes", "_desktop.ts"),
+        `import { defineDesktop } from 'one/desktop'\nexport default defineDesktop({ windows: { main: { route: '/', title: 'MacApp', size: [1280, 840] } } })\n`,
+      );
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default function Home() {}");
+      writeFileSync(
+        join(dir, "routes", "inspector.macos.tsx"),
+        "export default function Inspector() {}",
+      );
+      writeFileSync(
+        join(dir, "routes", "prefs.desktop.tsx"),
+        "export default function Prefs() {}",
+      );
+      writeFileSync(join(dir, "routes", "pricing.web.tsx"), "export default function Pricing() {}");
+      writeFileSync(join(dir, "routes", "camera.ios.tsx"), "export default function Camera() {}");
+      writeFileSync(
+        join(dir, "routes", "offline.native.tsx"),
+        "export default function Offline() {}",
+      );
+
+      expect(readDesktopWindowSize(dir)).toEqual({ width: 1280, height: 840 });
+
+      const screens = discoverScreens(dir, dir, { platforms: ["web", "macos", "ios"] });
+      const byRoute = new Map(screens.map((s) => [s.route, s]));
+      expect(byRoute.get("/")).toMatchObject({ web: true, native: true, macos: true });
+      expect(byRoute.get("/inspector")).toMatchObject({ web: false, native: false, macos: true });
+      expect(byRoute.get("/prefs")).toMatchObject({ web: false, native: false, macos: true });
+      expect(byRoute.get("/pricing")).toMatchObject({ web: true, native: false, macos: false });
+      expect(byRoute.get("/camera")).toMatchObject({ web: false, native: true, macos: false });
+      expect(byRoute.get("/offline")).toMatchObject({ web: false, native: true, macos: true });
+
+      const macPlan = buildSyncPlan(dir, {
+        platform: "darwin",
+        arch: "arm64",
+        targets: ["macos"],
+        themes: ["dark"],
+      });
+      // Generated routes/routes.d.ts written during `one build` / `one dev` must not invalidate appFingerprint
+      const fpBefore = macPlan.appFingerprint;
+      writeFileSync(join(dir, "routes", "routes.d.ts"), "export type StaticRoutes = '/';\n");
+      const fpAfter = buildSyncPlan(dir, {
+        platform: "darwin",
+        arch: "arm64",
+        targets: ["macos"],
+        themes: ["dark"],
+      }).appFingerprint;
+      expect(fpAfter).toBe(fpBefore);
+      expect(macPlan.scheme).toBe("macapp");
+      expect(macPlan.desktopWindowSize).toEqual({ width: 1280, height: 840 });
+      expect(macPlan.jobs.map((j) => j.route)).toEqual(["/", "/inspector", "/offline", "/prefs"]);
+      expect(macPlan.jobs[0].viewport).toMatchObject({ width: 1280, height: 840 });
+
+      const ubuntuPlan = buildSyncPlan(dir, { platform: "linux", arch: "x64" });
+      expect(ubuntuPlan.targets).not.toContain("macos");
+      expect(ubuntuPlan.jobs.some((j) => j.target === "macos")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("parseOneTestJsonOutput handles macOS OSLog prefix noise and computeMacosCardDimensions scales Retina PNGs", () => {
+    const noisyStdout = [
+      "sandbox_extension_issue_file_to_process failed for /tmp/App.app: 1 (Operation not permitted)",
+      "2027-01-01 15:03:35.520 One[123:456] ApplePersistenceIgnoreState: ...",
+      JSON.stringify(
+        {
+          target: "macos",
+          passed: false,
+          tests: [
+            { name: "job-0", captures: ["/tmp/a.png"] },
+            { name: "job-1", error: "Route timed out" },
+          ],
+        },
+        null,
+        2,
+      ),
+    ].join("\n");
+    const parsed = parseOneTestJsonOutput(noisyStdout);
+    expect(parsed).toMatchObject({ target: "macos", passed: false });
+    expect(parsed.tests).toHaveLength(2);
+    expect(parsed.tests[0].captures).toEqual(["/tmp/a.png"]);
+
+    const makePng = (w: number, h: number) => {
+      const b = Buffer.alloc(128);
+      Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(b, 0);
+      b.writeUInt32BE(w, 16);
+      b.writeUInt32BE(h, 20);
+      return b;
+    };
+    expect(
+      computeMacosCardDimensions(
+        makePng(2560, 1664),
+        { width: 1280, height: 840, dpr: 2 },
+        { width: 1280, height: 840 },
+      ),
+    ).toEqual({
+      viewportWidth: 1280,
+      viewportHeight: 832,
+      contentWidth: 1280,
+      contentHeight: 832,
+      pixelWidth: 2560,
+      pixelHeight: 1664,
+    });
+    expect(
+      computeMacosCardDimensions(
+        makePng(1280, 832),
+        { width: 1280, height: 840, dpr: 2 },
+        { width: 1280, height: 840 },
+      ),
+    ).toEqual({
+      viewportWidth: 1280,
+      viewportHeight: 832,
+      contentWidth: 1280,
+      contentHeight: 832,
+      pixelWidth: 1280,
+      pixelHeight: 832,
+    });
+  });
+
+  test("runCanvasSync skips macOS cleanly on Ubuntu/Linux and builds, caches, captures, and comments on macOS", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-macos-sync-"));
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({
+          name: "DeskStudio",
+          scheme: "deskstudio",
+          platforms: ["web", "macos"],
+        }),
+      );
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default function Home() {}");
+      writeFileSync(join(dir, "routes", "settings.tsx"), "export default function Settings() {}");
+
+      const paths = resolveCanvasPaths("deskstudio", dir);
+      ensureCanvasDirs(paths);
+
+      // 1. On Ubuntu/Linux, explicit --target macos skips gracefully with warning and never invokes commands
+      let linuxInvocations = 0;
+      const linuxSnap = await runCanvasSync(paths, {
+        targets: ["macos"],
+        themes: ["dark"],
+        platform: "linux",
+        arch: "x64",
+        runMacosCommand: async () => {
+          linuxInvocations += 1;
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      });
+      expect(linuxInvocations).toBe(0);
+      expect(linuxSnap.targets.map((t) => t.id)).toEqual(["web-desktop", "web-mobile"]);
+      expect(linuxSnap.warnings.some((w) => /Apple Silicon macOS host/i.test(w))).toBe(true);
+
+      // 2. On Apple Silicon macOS, builds .app once, caches build across light/dark, captures PNGs, and cleans up temp files
+      const makePng = (w: number, h: number, marker: number) => {
+        const b = Buffer.alloc(160, marker);
+        Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(b, 0);
+        b.writeUInt32BE(w, 16);
+        b.writeUInt32BE(h, 20);
+        return b;
+      };
+      let buildCount = 0;
+      let testCount = 0;
+      let lastTestFile = "";
+      let lastCapturedFiles: string[] = [];
+      const mockRunner = async (req: Record<string, any>) => {
+        if (req.kind === "build") {
+          buildCount += 1;
+          const outdir = req.args[req.args.indexOf("--outdir") + 1];
+          const appBundle = join(outdir, "macos", "DeskStudio.app");
+          mkdirSync(appBundle, { recursive: true });
+          writeFileSync(join(outdir, "macos", "last-app"), "DeskStudio.app\n");
+          return { code: 0, stdout: "Built macos", stderr: "", appPath: appBundle };
+        }
+        testCount += 1;
+        lastTestFile = req.testFile;
+        lastCapturedFiles = [];
+        mkdirSync(req.capturesDir, { recursive: true });
+        const tests = req.jobs.map((entry: any, idx: number) => {
+          const outPng = join(req.capturesDir, `${req.testPrefix}-${idx}.png`);
+          writeFileSync(outPng, makePng(1920, 1504, idx + testCount));
+          lastCapturedFiles.push(outPng);
+          return { name: `job-${idx}`, captures: [outPng] };
+        });
+        return {
+          code: 0,
+          stdout: `sandbox_extension noise\n${JSON.stringify({ target: "macos", passed: true, tests })}`,
+          stderr: "",
+        };
+      };
+
+      const darkSnap = await runCanvasSync(paths, {
+        targets: ["macos"],
+        themes: ["dark"],
+        platform: "darwin",
+        arch: "arm64",
+        runMacosCommand: mockRunner,
+      });
+      expect(buildCount).toBe(1);
+      expect(testCount).toBe(1);
+      expect(darkSnap.warnings).toEqual([]);
+      expect(darkSnap.targets.find((t) => t.id === "macos")).toMatchObject({
+        id: "macos",
+        engine: "macos",
+        interactive: false,
+        locked: false,
+      });
+      const homeDark = darkSnap.screens.find((s) => s.route === "/")?.variants[
+        "macos:dark:landscape"
+      ];
+      const settingsDark = darkSnap.screens.find((s) => s.route === "/settings")?.variants[
+        "macos:dark:landscape"
+      ];
+      expect(homeDark?.viewportWidth).toBe(960);
+      expect(homeDark?.viewportHeight).toBe(752);
+      expect(homeDark?.pixelWidth).toBe(1920);
+      expect(existsSync(homeDark.framePath)).toBe(true);
+      expect(existsSync(settingsDark.framePath)).toBe(true);
+      // Temp test script and temp captures in .one/captures/macos must be cleaned up
+      expect(existsSync(lastTestFile)).toBe(false);
+      for (const f of lastCapturedFiles) expect(existsSync(f)).toBe(false);
+
+      // Switching to Light theme reuses the cached .app without rebuilding!
+      const lightSnap = await runCanvasSync(paths, {
+        targets: ["macos"],
+        themes: ["light"],
+        platform: "darwin",
+        arch: "arm64",
+        runMacosCommand: mockRunner,
+      });
+      expect(buildCount).toBe(1);
+      expect(testCount).toBe(2);
+      expect(
+        lightSnap.screens.find((s) => s.route === "/")?.variants["macos:light:landscape"]
+          ?.frameFile,
+      ).toBeTruthy();
+
+      // Comments pinned on macOS default to landscape orientation and export cleanly in prompts
+      const macComment = addComment(paths, {
+        route: "/settings",
+        target: "macos",
+        theme: "dark",
+        xPct: 0.42,
+        yPct: 0.25,
+        body: "Sidebar title clips inside macOS compact titlebar.",
+        author: "user",
+      });
+      expect(macComment.orientation).toBe("landscape");
+      expect(macComment.target).toBe("macos");
+      const prompt = formatCommentsPrompt(readComments(paths), { appName: "DeskStudio" });
+      expect(prompt).toContain("macos / dark / landscape");
+      expect(prompt).toContain("Sidebar title clips inside macOS compact titlebar.");
+
+      // runCanvasInteract rejects interactive steps on macOS but allows steps: [] screenshot recapture
+      await expect(
+        runCanvasInteract(paths, {
+          target: "macos",
+          route: "/",
+          theme: "dark",
+          steps: [{ action: "click", text: "Save" }],
+          platform: "darwin",
+          arch: "arm64",
+          runMacosCommand: mockRunner,
+        }),
+      ).rejects.toThrow(/Unsupported interactive steps for macOS/i);
+
+      expect(
+        extractMacosRuntimeError(
+          "2027-01-01 15:14:18.883 One[123:456] ApplePersistenceIgnoreState: ok",
+        ),
+      ).toBeNull();
+      expect(
+        extractMacosRuntimeError(
+          "error: useWindow requires a desktop window\n      at useWindow (desktop.ts:1:10)\n2027-01-01 15:14:18.883 One[123:456] ApplePersistenceIgnoreState",
+        ),
+      ).toBe("error: useWindow requires a desktop window\nat useWindow (desktop.ts:1:10)");
+
+      const interactRes = await runCanvasInteract(paths, {
+        target: "macos",
+        route: "/",
+        theme: "dark",
+        steps: [],
+        platform: "darwin",
+        arch: "arm64",
+        runMacosCommand: mockRunner,
+      });
+      expect(interactRes.ok).toBe(true);
+      expect(interactRes.target).toBe("macos");
+      expect(existsSync(interactRes.framePath)).toBe(true);
+
+      // Server exposes macOS target on darwin/arm64 and marks /api/dev-server/ensure as static
+      const srv = await startCanvasBoardServer(paths, {
+        noSync: true,
+        watch: false,
+        platform: "darwin",
+        arch: "arm64",
+        runMacosCommand: mockRunner,
+      });
+      try {
+        const hdrs = {
+          "X-Canvas-Token": srv.authToken,
+          "Content-Type": "application/json",
+        };
+        const stRes = await fetch(`${srv.url}/api/state`, { headers: hdrs });
+        const stData = await stRes.json();
+        expect(stData.snapshot.targets.some((t: any) => t.id === "macos")).toBe(true);
+
+        const ensureRes = await fetch(`${srv.url}/api/dev-server/ensure`, {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({ target: "macos" }),
+        });
+        const ensureData = await ensureRes.json();
+        expect(ensureData).toMatchObject({
+          ok: true,
+          liveKind: "static",
+          interactive: false,
+          liveUrl: null,
+        });
+      } finally {
+        await srv.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

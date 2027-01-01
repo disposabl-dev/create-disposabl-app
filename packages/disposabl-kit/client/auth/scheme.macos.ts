@@ -33,11 +33,17 @@ export function useAppScheme(): {
   set: (next: SchemeSetting) => void;
   canToggle: boolean;
 } {
-  const system = useSystemScheme(),
+  const system = useSystemScheme();
+  let win: ReturnType<typeof useWindow> | null = null;
+  try {
     win = useWindow();
+  } catch {
+    /* outside desktop window (e.g. routes.ts without desktop config) */
+  }
   const setting = useSyncExternalStore<SchemeSetting>(subscribe, getSavedScheme, () => "system");
 
   useEffect(() => {
+    if (setting === "system" || !win) return;
     try {
       win.setAppearance(setting);
     } catch {
@@ -54,7 +60,7 @@ export function useAppScheme(): {
         /* ignore */
       }
       try {
-        win.setAppearance(next);
+        win?.setAppearance(next);
       } catch {
         /* ignore */
       }
