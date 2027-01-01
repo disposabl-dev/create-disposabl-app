@@ -187,15 +187,20 @@ export function readSavedSessionUserId(origin, scheme, env = process.env) {
   }
 }
 
-export async function fetchRemoteAnalyticsConfig(cloudOrigin, fetchImpl = fetch) {
+export async function fetchRemoteAnalyticsConfig(cloudOrigin, fetchImpl = fetch, signal) {
   const clean = String(cloudOrigin ?? "").trim().replace(/\/+$/, "");
   if (!clean) return null;
   try {
+    const timeoutSignal = AbortSignal.timeout(REMOTE_CONFIG_TIMEOUT_MS);
+    const combinedSignal =
+      signal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([signal, timeoutSignal])
+        : signal ?? timeoutSignal;
     const res = await fetchImpl(`${clean}/api/query`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path: "analytics:config", args: {} }),
-      signal: AbortSignal.timeout(REMOTE_CONFIG_TIMEOUT_MS),
+      signal: combinedSignal,
     });
     if (!res.ok) return null;
     const json = await res.json();
@@ -496,6 +501,12 @@ export function createCliAnalytics({
   const isCurrentlyOptedOut = () =>
     optedOut || isCliTelemetryOptedOut(env, readStateFile(statePath));
 
+  let activeToken = !optedOut && initialToken ? initialToken : null;
+  let activeHost = !optedOut && initialToken ? initialHost : null;
+  let closed = false;
+  let discoveryController = null;
+  let lastIdentify = null;
+
   let client =
     !optedOut && initialToken
       ? new CliPostHogClient(
@@ -527,20 +538,37 @@ export function createCliAnalytics({
       Date.now() - cached.fetchedAt > REMOTE_CONFIG_TTL_MS);
 
   if (shouldRefreshRemote) {
-    remoteRefreshPromise = fetchRemoteAnalyticsConfig(cloudOrigin, fetchImpl)
+    discoveryController = new AbortController();
+    remoteRefreshPromise = fetchRemoteAnalyticsConfig(
+      cloudOrigin,
+      fetchImpl,
+      discoveryController.signal,
+    )
       .then((remote) => {
-        if (!remote) return;
+        if (closed || !remote) return;
         const latest = mergeDeploymentBucket(statePath, depKey, (bucket) => ({
           ...bucket,
           remoteConfig: remote,
         }));
-        if (isCliTelemetryOptedOut(env, latest) || !remote.enabled || !remote.projectToken) {
+        if (
+          closed ||
+          isCliTelemetryOptedOut(env, latest) ||
+          !remote.enabled ||
+          !remote.projectToken
+        ) {
           client = null;
+          activeToken = null;
+          activeHost = null;
           pendingOps.length = 0;
           return;
         }
-        if (!client) {
+        const configChanged =
+          !client || activeToken !== remote.projectToken || activeHost !== remote.host;
+        if (configChanged) {
+          const previousClient = client;
           const freshBucket = getDeploymentBucket(latest, depKey);
+          activeToken = remote.projectToken;
+          activeHost = remote.host;
           client = new CliPostHogClient(
             remote.projectToken,
             remote.host,
@@ -554,6 +582,19 @@ export function createCliAnalytics({
             },
             isCurrentlyOptedOut,
           );
+          if (previousClient) {
+            previousClient._logs?.reset?.();
+            previousClient._metrics?.reset?.();
+            previousClient._traces?.reset?.();
+            void previousClient.optOut?.().catch?.(() => {});
+          }
+          if (lastIdentify) {
+            try {
+              client.identify(lastIdentify.distinctId, lastIdentify.properties);
+            } catch {
+              /* ignore */
+            }
+          }
           for (const op of pendingOps.splice(0, pendingOps.length)) {
             try {
               op(client);
@@ -567,7 +608,7 @@ export function createCliAnalytics({
   }
 
   const runOrQueue = (fn) => {
-    if (optedOut) return;
+    if (optedOut || closed) return;
     if (client) {
       try {
         fn(client);
@@ -602,6 +643,7 @@ export function createCliAnalytics({
     },
     identify(distinctId, properties) {
       if (!distinctId) return;
+      lastIdentify = { distinctId, properties };
       runOrQueue((c) => c.identify(distinctId, properties));
     },
     log(level, message, attributes) {
@@ -641,12 +683,15 @@ export function createCliAnalytics({
       }
     },
     async shutdown(timeoutMs = 800) {
-      if (optedOut) return;
+      if (optedOut || closed) return;
       const deadline = Date.now() + timeoutMs;
       if (remoteRefreshPromise) {
         const remaining = Math.max(50, Math.min(250, deadline - Date.now()));
         await Promise.race([remoteRefreshPromise, unrefDelay(remaining)]);
       }
+      closed = true;
+      discoveryController?.abort();
+      pendingOps.length = 0;
       if (!client) return;
       const remaining = Math.max(50, deadline - Date.now());
       try {
