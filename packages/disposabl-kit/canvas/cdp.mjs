@@ -24,7 +24,73 @@ const KEY_DEFINITIONS = {
   End: { key: "End", code: "End", keyCode: 35 },
   PageUp: { key: "PageUp", code: "PageUp", keyCode: 33 },
   PageDown: { key: "PageDown", code: "PageDown", keyCode: 34 },
+  Shift: { key: "Shift", code: "ShiftLeft", keyCode: 16, modBit: 8 },
+  Control: { key: "Control", code: "ControlLeft", keyCode: 17, modBit: 2 },
+  Alt: { key: "Alt", code: "AltLeft", keyCode: 18, modBit: 1 },
+  Meta: { key: "Meta", code: "MetaLeft", keyCode: 91, modBit: 4 },
 };
+
+const MODIFIER_ALIASES = {
+  alt: "Alt",
+  option: "Alt",
+  control: "Control",
+  ctrl: "Control",
+  meta: "Meta",
+  cmd: "Meta",
+  command: "Meta",
+  shift: "Shift",
+  controlormeta: process.platform === "darwin" ? "Meta" : "Control",
+};
+
+function parseKeyChord(rawKey) {
+  const str = String(rawKey || "Enter");
+  if (str === "+") return { modifiers: [], mainKey: "+" };
+  const parts = [];
+  let cur = "";
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === "+" && cur.length > 0) {
+      parts.push(cur);
+      cur = "";
+    } else {
+      cur += str[i];
+    }
+  }
+  if (cur.length > 0) parts.push(cur);
+  if (parts.length <= 1) return { modifiers: [], mainKey: str };
+
+  const modifiers = [];
+  const mainKey = parts.pop();
+  for (const part of parts) {
+    const canonical = MODIFIER_ALIASES[part.trim().toLowerCase()];
+    if (canonical && !modifiers.includes(canonical)) {
+      modifiers.push(canonical);
+    }
+  }
+  return { modifiers, mainKey };
+}
+
+function resolveSingleKeyDef(keyStr, hasNonShiftModifier = false) {
+  if (KEY_DEFINITIONS[keyStr]) {
+    const def = KEY_DEFINITIONS[keyStr];
+    return hasNonShiftModifier ? { ...def, text: undefined } : def;
+  }
+  const isSingle = keyStr.length === 1;
+  const upper = isSingle ? keyStr.toUpperCase() : keyStr;
+  const code = isSingle
+    ? /^[A-Z]$/.test(upper)
+      ? `Key${upper}`
+      : /^[0-9]$/.test(upper)
+        ? `Digit${upper}`
+        : keyStr
+    : keyStr;
+  const keyCode = isSingle ? upper.charCodeAt(0) : 0;
+  return {
+    key: keyStr,
+    code,
+    keyCode,
+    text: isSingle && !hasNonShiftModifier ? keyStr : undefined,
+  };
+}
 
 function parseVersionSegments(name) {
   const cleaned = String(name || "").replace(/^chromium[-_]?(?:headless[-_]?shell)?[-_]?/i, "");
@@ -479,13 +545,14 @@ const LOCATOR_RESOLVER_FN = `function __resolveDisposablLocator(spec) {
     );
   } else if (spec.kind === "text") {
     const want = norm(spec.value);
-    const all = Array.from(document.querySelectorAll("*")).filter((el) => {
+    const allVisible = Array.from(document.querySelectorAll("*")).filter((el) => {
       if (el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "NOSCRIPT") return false;
+      if (!isVisible(el)) return false;
       const txt = norm(el.innerText || el.textContent);
       return txt && txt.includes(want);
     });
-    // Prefer deepest matching elements (leaf-most nodes containing the target text)
-    matches = all.filter((el) => !all.some((other) => other !== el && el.contains(other)));
+    // Prefer deepest VISIBLE matching elements so hidden descendants never shadow a visible parent.
+    matches = allVisible.filter((el) => !allVisible.some((other) => other !== el && el.contains(other)));
   }
   const visible = matches.filter(isVisible);
   return { total: matches.length, visibleCount: visible.length, target: visible[0] || matches[0] || null, visibleTarget: visible[0] || null };
@@ -512,8 +579,16 @@ export class CdpLocator {
       const res = await this._page.evaluate(
         `(spec => { ${LOCATOR_RESOLVER_FN} const r = __resolveDisposablLocator(spec); return { total: r.total, visibleCount: r.visibleCount }; })(${JSON.stringify(this._spec)})`,
       );
-      const isVis = (res?.visibleCount ?? 0) > 0;
-      if (state === "visible" && isVis) return true;
+      const visibleCount = res?.visibleCount ?? 0;
+      const isVis = visibleCount > 0;
+      if (state === "visible" && isVis) {
+        if (!this._firstOnly && visibleCount > 1) {
+          throw new Error(
+            `Strict mode violation: locator ${this._describe()} resolved to ${visibleCount} visible elements (pass first: true or narrow the locator).`,
+          );
+        }
+        return true;
+      }
       if (state === "hidden" && !isVis) return true;
       if (Date.now() >= deadline) {
         throw new Error(
@@ -662,28 +737,57 @@ export class CdpPage {
 
     this.keyboard = {
       press: async (rawKey) => {
-        const keyStr = String(rawKey || "Enter");
-        const def = KEY_DEFINITIONS[keyStr] || {
-          key: keyStr,
-          code: keyStr.length === 1 ? `Key${keyStr.toUpperCase()}` : keyStr,
-          keyCode: keyStr.length === 1 ? keyStr.charCodeAt(0) : 0,
-          text: keyStr.length === 1 ? keyStr : undefined,
-        };
-        await this._send("Input.dispatchKeyEvent", {
-          type: def.text ? "keyDown" : "rawKeyDown",
-          key: def.key,
-          code: def.code,
-          windowsVirtualKeyCode: def.keyCode,
-          nativeVirtualKeyCode: def.keyCode,
-          ...(def.text ? { text: def.text, unmodifiedText: def.text } : {}),
-        });
-        await this._send("Input.dispatchKeyEvent", {
-          type: "keyUp",
-          key: def.key,
-          code: def.code,
-          windowsVirtualKeyCode: def.keyCode,
-          nativeVirtualKeyCode: def.keyCode,
-        });
+        const { modifiers, mainKey } = parseKeyChord(rawKey);
+        let mask = 0;
+        const pressedMods = [];
+        try {
+          for (const modName of modifiers) {
+            const modDef = KEY_DEFINITIONS[modName];
+            if (!modDef) continue;
+            mask |= modDef.modBit || 0;
+            pressedMods.push(modDef);
+            await this._send("Input.dispatchKeyEvent", {
+              type: "rawKeyDown",
+              key: modDef.key,
+              code: modDef.code,
+              windowsVirtualKeyCode: modDef.keyCode,
+              nativeVirtualKeyCode: modDef.keyCode,
+              modifiers: mask,
+            });
+          }
+          const hasNonShiftMod = Boolean(mask & (1 | 2 | 4));
+          const def = resolveSingleKeyDef(mainKey, hasNonShiftMod);
+          await this._send("Input.dispatchKeyEvent", {
+            type: def.text ? "keyDown" : "rawKeyDown",
+            key: def.key,
+            code: def.code,
+            windowsVirtualKeyCode: def.keyCode,
+            nativeVirtualKeyCode: def.keyCode,
+            modifiers: mask,
+            ...(def.text ? { text: def.text, unmodifiedText: def.text } : {}),
+          });
+          await this._send("Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key: def.key,
+            code: def.code,
+            windowsVirtualKeyCode: def.keyCode,
+            nativeVirtualKeyCode: def.keyCode,
+            modifiers: mask,
+          });
+        } finally {
+          for (let i = pressedMods.length - 1; i >= 0; i--) {
+            const modDef = pressedMods[i];
+            mask &= ~(modDef.modBit || 0);
+            await this._send("Input.dispatchKeyEvent", {
+              type: "keyUp",
+              key: modDef.key,
+              code: modDef.code,
+              windowsVirtualKeyCode: modDef.keyCode,
+              nativeVirtualKeyCode: modDef.keyCode,
+              modifiers: mask,
+            }).catch(() => {});
+          }
+        }
       },
     };
   }
@@ -927,16 +1031,26 @@ export class CdpPage {
     this._lastNavStatus = null;
     this._pendingLoaderId = null;
 
+    let cancelWait = () => {};
     const waitPromise = new Promise((resolve, reject) => {
       let settled = false;
-      const finish = (err) => {
-        if (settled) return;
-        settled = true;
+      const cleanup = () => {
         clearTimeout(timer);
         this._loadWaiters.delete(onDone);
         this._domContentWaiters.delete(onDone);
+      };
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         if (err) reject(err);
         else resolve();
+      };
+      cancelWait = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
       };
       const onDone = (err) => finish(err);
       const timer = setTimeout(() => finish(new Error(`Timed out navigating to ${url}`)), ms);
@@ -944,18 +1058,32 @@ export class CdpPage {
       if (waitUntil === "domcontentloaded") this._domContentWaiters.add(onDone);
       else this._loadWaiters.add(onDone);
     });
-    // Avoid unhandled rejection if Page.navigate fails synchronously before awaiting waitPromise
+    // Avoid unhandled rejection if Page.navigate fails before awaiting waitPromise
     waitPromise.catch(() => {});
 
-    const nav = await this._send("Page.navigate", { url }, ms);
+    let nav;
+    try {
+      nav = await this._send("Page.navigate", { url }, ms);
+    } catch (err) {
+      cancelWait();
+      throw err;
+    }
     if (nav?.errorText) {
+      cancelWait();
       throw new Error(`Navigation to ${url} failed: ${nav.errorText}`);
     }
     if (nav?.frameId) this._mainFrameId = nav.frameId;
     if (nav?.loaderId) this._pendingLoaderId = nav.loaderId;
     this._url = url;
 
-    if (waitUntil === "networkidle") {
+    // Same-document navigations (e.g. `#section` or identical URL) return no `loaderId`
+    // and do NOT emit `Page.loadEventFired` / `Page.domContentEventFired`.
+    if (!nav?.loaderId) {
+      cancelWait();
+      if (waitUntil === "networkidle") {
+        await this.waitForLoadState("networkidle", { timeout: Math.min(3000, ms) }).catch(() => {});
+      }
+    } else if (waitUntil === "networkidle") {
       await waitPromise.catch(() => {});
       await this.waitForLoadState("networkidle", { timeout: Math.min(3000, ms) }).catch(() => {});
     } else {
@@ -1298,6 +1426,7 @@ export class CdpBrowser {
     this._contexts = new Set();
     this._emitter = createTinyEmitter();
     this._connected = true;
+    this._closing = false;
     this._closed = false;
     this._closePromise = null;
     this._signal = signal;
@@ -1393,7 +1522,7 @@ export class CdpBrowser {
   }
 
   isConnected() {
-    return Boolean(!this._closed && this._connected && this._ws && this._ws.readyState === 1);
+    return Boolean(!this._closed && !this._closing && this._connected && this._ws && this._ws.readyState === 1);
   }
 
   _registerSession(sessionId, handler) {
@@ -1409,8 +1538,8 @@ export class CdpBrowser {
     };
   }
 
-  send(method, params = {}, sessionId = null, timeoutMs = 30_000) {
-    if (!this.isConnected()) {
+  _sendRaw(method, params = {}, sessionId = null, timeoutMs = 30_000) {
+    if (this._closed || !this._connected || !this._ws || this._ws.readyState !== 1) {
       return Promise.reject(new Error(`CDP browser is not connected (calling ${method}).`));
     }
     const id = ++this._nextId;
@@ -1433,8 +1562,15 @@ export class CdpBrowser {
     });
   }
 
+  send(method, params = {}, sessionId = null, timeoutMs = 30_000) {
+    if (!this.isConnected()) {
+      return Promise.reject(new Error(`CDP browser is not connected (calling ${method}).`));
+    }
+    return this._sendRaw(method, params, sessionId, timeoutMs);
+  }
+
   async newContext(opts = {}) {
-    if (this._closed) throw new Error("CDP browser is closed.");
+    if (this._closed || this._closing) throw new Error("CDP browser is closed.");
     const { browserContextId } = await this.send("Target.createBrowserContext", {
       disposeOnDetach: true,
     });
@@ -1445,12 +1581,13 @@ export class CdpBrowser {
 
   close() {
     if (this._closePromise) return this._closePromise;
-    this._closed = true;
+    this._closing = true;
     this._signal?.removeEventListener("abort", this._onAbort);
     this._closePromise = (async () => {
-      if (this.isConnected()) {
-        await this.send("Browser.close", {}, null, 500).catch(() => {});
+      if (!this._closed && this._connected && this._ws && this._ws.readyState === 1) {
+        await this._sendRaw("Browser.close", {}, null, 500).catch(() => {});
       }
+      this._closed = true;
       this._connected = false;
       for (const [id, entry] of this._pending.entries()) {
         clearTimeout(entry.timer);
@@ -1475,7 +1612,11 @@ export class CdpBrowser {
         await exited;
       }
       if (this._userDataDir) {
-        rmSync(this._userDataDir, { recursive: true, force: true });
+        try {
+          rmSync(this._userDataDir, { recursive: true, force: true });
+        } catch {
+          /* ignore transient file locks on teardown */
+        }
       }
       this._emitter.clear();
     })();
@@ -1572,7 +1713,7 @@ export async function launchCdpBrowser({
 
   const child = spawn(discovered.executablePath, args, {
     detached: !IS_WIN,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
     env,
   });
@@ -1597,6 +1738,7 @@ export async function launchCdpBrowser({
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
         child.stderr?.off("data", onStderr);
+        child.stderr?.resume?.();
         child.off("error", onError);
         child.off("exit", onExit);
         if (err) rejectUrl(err);

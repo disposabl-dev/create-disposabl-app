@@ -874,6 +874,7 @@ export function createSandboxManager(callbacks = {}) {
       notifyStateChange();
       return getStatus();
     }
+    const startGen = connectGen;
     try {
       const [info] = await Promise.all([
         apiCall("/api/canvas/status", {}, 10_000),
@@ -882,13 +883,15 @@ export function createSandboxManager(callbacks = {}) {
       const isRunning = Boolean(info?.running);
       state = { ...state, signedIn: true, sandboxRunning: isRunning };
       notifyStateChange();
-      if (isRunning && !state.connected) {
+      if (isRunning && !state.connected && !state.connecting && connectGen === startGen) {
         const resolvedDevPort =
           localDevPort ||
           (typeof getDevPort === "function"
             ? await Promise.resolve(getDevPort()).catch(() => null)
             : null);
-        if (resolvedDevPort && !state.connected) {
+        // Re-check generation and in-flight state AFTER awaiting getDevPort so a concurrent
+        // user disconnect() or connect() is never undone or cancelled.
+        if (resolvedDevPort && !state.connected && !state.connecting && connectGen === startGen) {
           const myGen = ++connectGen;
           const hasAttachCreds = Boolean(
             (info.canvasUrl || info.url) &&
@@ -899,12 +902,12 @@ export function createSandboxManager(callbacks = {}) {
             : info.canvasReady !== false
               ? await apiCall("/api/canvas/start", {}, 45_000)
               : null;
-          if (attachInfo && connectGen === myGen) {
+          if (attachInfo && connectGen === myGen && !state.connected && !state.connecting) {
             return await attachToRemote(attachInfo, resolvedDevPort, myGen);
           }
         }
       }
-      if (!isRunning && state.connected) {
+      if (!isRunning && state.connected && connectGen === startGen) {
         markDisconnected("stopped", "Mobile sandbox stopped.");
       }
       return getStatus();

@@ -1297,6 +1297,14 @@ export function createDirectOneMacosDriver(opts) {
     for (const f of [...tempFiles]) cleanupTempFile(f);
   };
 
+  const extractStderrError = (rawStderr) => {
+    if (!rawStderr) return null;
+    if (typeof opts.extractMacosJobRuntimeErrors === "function") {
+      return opts.extractMacosJobRuntimeErrors(rawStderr, 1)?.[0] ?? null;
+    }
+    return null;
+  };
+
   const runBatch = async ({
     runnable,
     tokens = null,
@@ -1337,7 +1345,9 @@ export function createDirectOneMacosDriver(opts) {
 
     const runId = randomBytes(4).toString("hex");
     const outputs = [];
-    let anyCaptured = false;
+    const capturedSet = new Set();
+    const fallbackEntries = [];
+    const fallbackReasons = [];
     const onAbort = () => {
       void close().catch(() => {});
     };
@@ -1348,67 +1358,10 @@ export function createDirectOneMacosDriver(opts) {
     );
 
     try {
-      if (!needsDeepLink) {
-        // Pure signed-out `/` frames: run `dark` and `light` cleanly IN PARALLEL on separate
-        // temp Unix sockets (`input-<runId>-dark.sock`, `input-<runId>-light.sock`).
-        const byTheme = new Map();
-        for (const item of activeRunnable) {
-          const th = item.job.theme === "light" ? "light" : "dark";
-          if (!byTheme.has(th)) byTheme.set(th, []);
-          byTheme.get(th).push(item);
-        }
-        await Promise.all(
-          [...byTheme.entries()].map(async ([theme, themeJobs]) => {
-            if (signal?.aborted) return;
-            const sockPath = join(tmpdir(), `input-${runId}-${theme}.sock`);
-            rmSync(sockPath, { force: true });
-            const sess = spawnDirectSession({ execPath, theme, sockPath, signal });
-            try {
-              await waitForSocketReady(sess, signal);
-              for (let idx = 0; idx < themeJobs.length; idx++) {
-                if (signal?.aborted) break;
-                const { job, cleanRoute } = themeJobs[idx];
-                await waitForSettle(sockPath, signal).catch((err) => {
-                  if (err instanceof DirectOneFallbackError) throw err;
-                });
-                if (signal?.aborted) break;
-                const tmpPng = join(
-                  paths.appRoot,
-                  `.canvas-macos-direct-${runId}-${theme}-${idx}.png`,
-                );
-                try {
-                  const png = await captureShot(sockPath, tmpPng, signal);
-                  anyCaptured = true;
-                  const capturedItem = {
-                    job,
-                    cleanRoute,
-                    png,
-                    nodes: null,
-                    runtimeError: null,
-                  };
-                  onItemCaptured?.(capturedItem);
-                  outputs.push(capturedItem);
-                } catch (err) {
-                  if (err instanceof DirectOneFallbackError) throw err;
-                  if (!signal?.aborted) {
-                    warnings.push(
-                      `macOS capture failed for ${cleanRoute} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
-                    );
-                  }
-                } finally {
-                  cleanupTempFile(tmpPng);
-                }
-              }
-            } finally {
-              await stopChild(sess.child);
-              cleanupTempFile(sockPath);
-            }
-          }),
-        );
-      } else if (canUseWarmControl) {
-        // Signed-in or multi-route capture: keep ONE warm process alive so macOS LaunchServices
-        // `open -g -a <appPath> <scheme>-canvas://__canvas/control?...` always targets this exact
-        // instance with zero cross-instance routing races and zero focus stealing.
+      if (canUseWarmControl) {
+        // Canvas dev bridge is active: always deliver a control handoff (even for signed-out `/`)
+        // so explicit theme, session, and route always override any saved `disposabl.macos.scheme`
+        // or persisted macOS state, while avoiding LaunchServices same-bundle-ID routing collisions.
         activeControl = await createCanvasControlServer();
         const firstTheme = activeRunnable[0].job.theme === "light" ? "light" : "dark";
         const sockPath = join(tmpdir(), `input-${runId}-${firstTheme}.sock`);
@@ -1418,7 +1371,9 @@ export function createDirectOneMacosDriver(opts) {
           await waitForSocketReady(sess, signal);
           for (let idx = 0; idx < activeRunnable.length; idx++) {
             if (signal?.aborted) break;
-            const { job, cleanRoute } = activeRunnable[idx];
+            const entry = activeRunnable[idx];
+            const { job, cleanRoute } = entry;
+            const stderrStart = sess.getStderr().length;
             const handoff = activeControl.registerHandoff(
               {
                 sessionId: job.sessionId,
@@ -1441,18 +1396,27 @@ export function createDirectOneMacosDriver(opts) {
               });
               if (signal?.aborted) break;
               const png = await captureShot(sockPath, tmpPng, signal);
-              anyCaptured = true;
+              const runtimeError = extractStderrError(sess.getStderr().slice(stderrStart));
               const capturedItem = {
                 job,
                 cleanRoute,
                 png,
                 nodes: null,
-                runtimeError: null,
+                runtimeError,
               };
+              capturedSet.add(entry);
               onItemCaptured?.(capturedItem);
               outputs.push(capturedItem);
             } catch (err) {
-              if (err instanceof DirectOneFallbackError) throw err;
+              if (err instanceof DirectOneFallbackError) {
+                fallbackReasons.push(err.message);
+                for (let rem = idx; rem < activeRunnable.length; rem++) {
+                  if (!capturedSet.has(activeRunnable[rem])) {
+                    fallbackEntries.push(activeRunnable[rem]);
+                  }
+                }
+                break;
+              }
               if (!signal?.aborted) {
                 warnings.push(
                   `macOS capture failed for ${cleanRoute} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
@@ -1462,10 +1426,90 @@ export function createDirectOneMacosDriver(opts) {
               cleanupTempFile(tmpPng);
             }
           }
+        } catch (err) {
+          if (err instanceof DirectOneFallbackError) {
+            fallbackReasons.push(err.message);
+            for (const entry of activeRunnable) {
+              if (!capturedSet.has(entry)) fallbackEntries.push(entry);
+            }
+          } else {
+            throw err;
+          }
         } finally {
           await stopChild(sess.child);
           cleanupTempFile(sockPath);
         }
+      } else if (!needsDeepLink) {
+        // Non-dev signed-out `/` frames: run `dark` and `light` cleanly IN PARALLEL on separate
+        // temp Unix sockets (`input-<runId>-dark.sock`, `input-<runId>-light.sock`).
+        const byTheme = new Map();
+        for (const item of activeRunnable) {
+          const th = item.job.theme === "light" ? "light" : "dark";
+          if (!byTheme.has(th)) byTheme.set(th, []);
+          byTheme.get(th).push(item);
+        }
+        await Promise.allSettled(
+          [...byTheme.entries()].map(async ([theme, themeJobs]) => {
+            if (signal?.aborted) return;
+            const sockPath = join(tmpdir(), `input-${runId}-${theme}.sock`);
+            rmSync(sockPath, { force: true });
+            const sess = spawnDirectSession({ execPath, theme, sockPath, signal });
+            try {
+              await waitForSocketReady(sess, signal);
+              for (let idx = 0; idx < themeJobs.length; idx++) {
+                if (signal?.aborted) break;
+                const entry = themeJobs[idx];
+                const { job, cleanRoute } = entry;
+                const stderrStart = sess.getStderr().length;
+                await waitForSettle(sockPath, signal).catch((err) => {
+                  if (err instanceof DirectOneFallbackError) throw err;
+                });
+                if (signal?.aborted) break;
+                const tmpPng = join(
+                  paths.appRoot,
+                  `.canvas-macos-direct-${runId}-${theme}-${idx}.png`,
+                );
+                try {
+                  const png = await captureShot(sockPath, tmpPng, signal);
+                  const runtimeError = extractStderrError(sess.getStderr().slice(stderrStart));
+                  const capturedItem = {
+                    job,
+                    cleanRoute,
+                    png,
+                    nodes: null,
+                    runtimeError,
+                  };
+                  capturedSet.add(entry);
+                  onItemCaptured?.(capturedItem);
+                  outputs.push(capturedItem);
+                } catch (err) {
+                  if (err instanceof DirectOneFallbackError) throw err;
+                  if (!signal?.aborted) {
+                    warnings.push(
+                      `macOS capture failed for ${cleanRoute} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
+                    );
+                  }
+                } finally {
+                  cleanupTempFile(tmpPng);
+                }
+              }
+            } catch (err) {
+              if (err instanceof DirectOneFallbackError) {
+                fallbackReasons.push(`${theme}: ${err.message}`);
+                for (const entry of themeJobs) {
+                  if (!capturedSet.has(entry)) fallbackEntries.push(entry);
+                }
+              } else if (!signal?.aborted) {
+                warnings.push(
+                  `macOS capture failed (${theme}): ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+            } finally {
+              await stopChild(sess.child);
+              cleanupTempFile(sockPath);
+            }
+          }),
+        );
       } else {
         // Non-dev build with custom URL scheme routes: run per-theme sequentially so `open -g`
         // routes cleanly to the active instance.
@@ -1484,7 +1528,9 @@ export function createDirectOneMacosDriver(opts) {
             await waitForSocketReady(sess, signal);
             for (let idx = 0; idx < themeJobs.length; idx++) {
               if (signal?.aborted) break;
-              const { job, cleanRoute } = themeJobs[idx];
+              const entry = themeJobs[idx];
+              const { job, cleanRoute } = entry;
+              const stderrStart = sess.getStderr().length;
               const tmpPng = join(
                 paths.appRoot,
                 `.canvas-macos-direct-${runId}-${theme}-${idx}.png`,
@@ -1499,14 +1545,15 @@ export function createDirectOneMacosDriver(opts) {
                 });
                 if (signal?.aborted) break;
                 const png = await captureShot(sockPath, tmpPng, signal);
-                anyCaptured = true;
+                const runtimeError = extractStderrError(sess.getStderr().slice(stderrStart));
                 const capturedItem = {
                   job,
                   cleanRoute,
                   png,
                   nodes: null,
-                  runtimeError: null,
+                  runtimeError,
                 };
+                capturedSet.add(entry);
                 onItemCaptured?.(capturedItem);
                 outputs.push(capturedItem);
               } catch (err) {
@@ -1520,26 +1567,52 @@ export function createDirectOneMacosDriver(opts) {
                 cleanupTempFile(tmpPng);
               }
             }
+          } catch (err) {
+            if (err instanceof DirectOneFallbackError) {
+              fallbackReasons.push(`${theme}: ${err.message}`);
+              for (const entry of themeJobs) {
+                if (!capturedSet.has(entry)) fallbackEntries.push(entry);
+              }
+            } else if (!signal?.aborted) {
+              warnings.push(
+                `macOS capture failed (${theme}): ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
           } finally {
             await stopChild(sess.child);
             cleanupTempFile(sockPath);
           }
         }
       }
-      return outputs;
-    } catch (err) {
-      await close().catch(() => {});
-      if (err instanceof DirectOneFallbackError && !anyCaptured && !signal?.aborted) {
+
+      // Run OneTestMacosDriver fallback for ANY remaining uncaptured jobs (including partial
+      // theme failures when one theme captured cleanly and the sibling theme failed!).
+      if (fallbackEntries.length > 0 && !signal?.aborted) {
+        await close().catch(() => {});
+        const reasonSummary = [...new Set(fallbackReasons)].join("; ");
         warnings.push(
-          `Direct macOS ONE_TEST_INPUT capture unavailable (${err.message}); falling back to one/test driver.`,
+          `Direct macOS ONE_TEST_INPUT capture unavailable (${reasonSummary}); falling back to one/test driver.`,
         );
         const fallback = createOneTestMacosDriver(opts);
         try {
-          return await fallback.runBatch({ runnable: activeRunnable, tokens, warnings, signal });
+          const fbItems = await fallback.runBatch({
+            runnable: fallbackEntries,
+            tokens,
+            warnings,
+            signal,
+          });
+          for (const item of fbItems) {
+            onItemCaptured?.(item);
+            outputs.push(item);
+          }
         } finally {
           await fallback.close().catch(() => {});
         }
       }
+
+      return outputs;
+    } catch (err) {
+      await close().catch(() => {});
       if (!signal?.aborted) {
         warnings.push(
           `macOS capture failed: ${err instanceof Error ? err.message : String(err)}`,

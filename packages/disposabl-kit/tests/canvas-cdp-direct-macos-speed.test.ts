@@ -13,8 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   attachConvexWsAuthTracker,
+  buildBrowserArgs,
   captureWebGroup,
   computeWorkerCount,
+  extractMacosJobRuntimeErrors,
   runCanvasInteract,
   runLocalPeachGroups,
 } from "../canvas/capture.mjs";
@@ -285,90 +287,155 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
     const shotFull = sentCommands.findLast((c) => c.method === "Page.captureScreenshot");
     expect(shotFull?.params?.optimizeForSpeed).toBe(true);
 
+    // Keyboard chord press splits modifiers, sends bitmask, and releases in reverse order
+    sentCommands.length = 0;
+    await page.keyboard.press("Control+A");
+    const ctrlEvents = sentCommands
+      .filter((c) => c.method === "Input.dispatchKeyEvent")
+      .map((c) => ({ type: c.params.type, key: c.params.key, modifiers: c.params.modifiers, text: c.params.text }));
+    expect(ctrlEvents).toEqual([
+      { type: "rawKeyDown", key: "Control", modifiers: 2, text: undefined },
+      { type: "rawKeyDown", key: "A", modifiers: 2, text: undefined },
+      { type: "keyUp", key: "A", modifiers: 2, text: undefined },
+      { type: "keyUp", key: "Control", modifiers: 0, text: undefined },
+    ]);
+
+    sentCommands.length = 0;
+    await page.keyboard.press("Shift+Tab");
+    const shiftTabEvents = sentCommands
+      .filter((c) => c.method === "Input.dispatchKeyEvent")
+      .map((c) => ({ type: c.params.type, key: c.params.key, modifiers: c.params.modifiers }));
+    expect(shiftTabEvents).toEqual([
+      { type: "rawKeyDown", key: "Shift", modifiers: 8 },
+      { type: "rawKeyDown", key: "Tab", modifiers: 8 },
+      { type: "keyUp", key: "Tab", modifiers: 8 },
+      { type: "keyUp", key: "Shift", modifiers: 0 },
+    ]);
+
+    // Same-document goto() (no loaderId returned by Page.navigate) resolves immediately without hanging
+    const tSameDoc = performance.now();
+    const sameDocRes = await page.goto("http://127.0.0.1:4320/dest#section", { timeout: 2000 });
+    expect(sameDocRes.status()).toBe(200);
+    expect(performance.now() - tSameDoc).toBeLessThan(500);
+
+    // Browser.close MUST actually transmit before closing the WebSocket
     await ctx.close();
+    sentCommands.length = 0;
     await shellBrowser.close();
+    expect(sentCommands.some((c) => c.method === "Browser.close")).toBe(true);
   });
 
-  test("live headless CDP launch captures interactive page via runCanvasInteract and cleans up process group & tmpdir", async () => {
-    const discovered = findChromiumBinary({ headless: true });
-    if (!discovered) {
-      // Skip live launch only on CI images without any Chromium installed
-      return;
-    }
-    const dir = mkdtempSync(join(tmpdir(), "canvas-cdp-live-"));
-    const srv = http.createServer((req, res) => {
-      if (req.url === "/about") {
-        res.writeHead(200, { "Content-Type": "text/html" });
-        res.end("<!doctype html><html><title>About</title><body><h1>About Page</h1></body></html>");
+  test(
+    "live headless CDP launch captures interactive page via runCanvasInteract, enforces strict locators & visible text matching, and cleans up process group & tmpdir",
+    async () => {
+      const discovered = findChromiumBinary({ headless: true });
+      if (!discovered) {
+        // Skip live launch only on CI images without any Chromium installed
         return;
       }
-      res.writeHead(200, { "Content-Type": "text/html" });
-      res.end(`<!doctype html><html><head><title>Home</title></head><body>
-        <h1>Welcome</h1>
-        <label for="email-input">Email</label>
-        <input id="email-input" placeholder="you@example.com" />
-        <button id="submit-btn" onclick="document.getElementById('status').textContent = 'Saved: ' + document.getElementById('email-input').value">Save</button>
-        <p id="status" style="display:none"></p>
-        <script>
-          document.getElementById('submit-btn').addEventListener('click', () => {
-            document.getElementById('status').style.display = 'block';
-          });
-        </script>
-      </body></html>`);
-    });
-    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-    const port = (srv.address() as net.AddressInfo).port;
-    try {
-      // 1. Direct launchCdpBrowser + teardown verification
-      const browser = await launchCdpBrowser({ headless: true });
-      const userDataDir = browser._userDataDir;
-      const pid = browser._child?.pid;
-      expect(existsSync(userDataDir)).toBe(true);
-      expect(browser.isConnected()).toBe(true);
-      await browser.close();
-      expect(browser.isConnected()).toBe(false);
-      expect(existsSync(userDataDir)).toBe(false);
-      if (pid) {
-        let alive = true;
-        try {
-          process.kill(pid, 0);
-        } catch {
-          alive = false;
+      const dir = mkdtempSync(join(tmpdir(), "canvas-cdp-live-"));
+      const srv = http.createServer((req, res) => {
+        if (req.url === "/about") {
+          res.writeHead(200, { "Content-Type": "text/html" });
+          res.end("<!doctype html><html><title>About</title><body><h1>About Page</h1></body></html>");
+          return;
         }
-        expect(alive).toBe(false);
-      }
-
-      // 2. End-to-end runCanvasInteract via direct CDP (zero playwright-core!)
-      mkdirSync(join(dir, "routes"), { recursive: true });
-      writeFileSync(
-        join(dir, "disposabl.json"),
-        JSON.stringify({ name: "CdpLive", scheme: "cdplive", platforms: ["web"] }),
-      );
-      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;\n");
-      const paths = resolveCanvasPaths("cdplive", dir);
-      ensureCanvasDirs(paths);
-
-      const res = await runCanvasInteract(paths, {
-        route: "/",
-        target: "web-desktop",
-        theme: "dark",
-        devPort: port,
-        steps: [
-          { action: "fill", label: "Email", value: "alice@example.com" },
-          { action: "click", role: "button", name: "Save" },
-          { action: "assert", text: "Saved: alice@example.com", visible: true },
-        ],
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end(`<!doctype html><html><head><title>Home</title></head><body>
+          <h1>Welcome</h1>
+          <label for="email-input">Email</label>
+          <input id="email-input" placeholder="you@example.com" />
+          <button id="submit-btn" onclick="document.getElementById('status').textContent = 'Saved: ' + document.getElementById('email-input').value">Save<span hidden>Save</span></button>
+          <button class="dup-btn">Dup</button>
+          <button class="dup-btn">Dup</button>
+          <a href="#details" id="anchor-link">Jump</a>
+          <p id="status" style="display:none"></p>
+          <script>
+            document.getElementById('submit-btn').addEventListener('click', () => {
+              document.getElementById('status').style.display = 'block';
+            });
+          </script>
+        </body></html>`);
       });
-      expect(res.ok).toBe(true);
-      expect(res.title).toBe("Home");
-      expect(res.stepResults).toHaveLength(3);
-      expect(res.stepResults.every((s: any) => s.ok)).toBe(true);
-      expect(existsSync(res.framePath)).toBe(true);
-    } finally {
-      srv.close();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+      await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+      const port = (srv.address() as net.AddressInfo).port;
+      try {
+        // 1. Direct launchCdpBrowser with CI-safe args + same-doc navigation + locator strictness + teardown
+        const browser = await launchCdpBrowser({
+          headless: true,
+          extraArgs: buildBrowserArgs(process.platform),
+        });
+        const userDataDir = browser._userDataDir;
+        const pid = browser._child?.pid;
+        try {
+          expect(existsSync(userDataDir)).toBe(true);
+          expect(browser.isConnected()).toBe(true);
+
+          const ctx = await browser.newContext({ viewport: { width: 800, height: 600 } });
+          const page = await ctx.newPage();
+          await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "load" });
+
+          // Same-document hash navigation resolves promptly on live Chromium
+          const tHash = performance.now();
+          await page.goto(`http://127.0.0.1:${port}/#details`, { timeout: 2000 });
+          expect(performance.now() - tHash).toBeLessThan(1500);
+
+          // Hidden descendant `<span hidden>Save</span>` must NOT hide visible parent `<button>Save</button>`
+          await page.getByText("Save").first().waitFor({ state: "visible", timeout: 2000 });
+
+          // Strict locator (`first: false` / without `.first()`) rejects ambiguous matches
+          await expect(page.locator(".dup-btn").click({ timeout: 1000 })).rejects.toThrow(
+            /Strict mode violation/i,
+          );
+          await ctx.close();
+        } finally {
+          await browser.close();
+        }
+        expect(browser.isConnected()).toBe(false);
+        expect(existsSync(userDataDir)).toBe(false);
+        if (pid) {
+          let alive = true;
+          try {
+            process.kill(pid, 0);
+          } catch {
+            alive = false;
+          }
+          expect(alive).toBe(false);
+        }
+
+        // 2. End-to-end runCanvasInteract via direct CDP (zero playwright-core!)
+        mkdirSync(join(dir, "routes"), { recursive: true });
+        writeFileSync(
+          join(dir, "disposabl.json"),
+          JSON.stringify({ name: "CdpLive", scheme: "cdplive", platforms: ["web"] }),
+        );
+        writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;\n");
+        const paths = resolveCanvasPaths("cdplive", dir);
+        ensureCanvasDirs(paths);
+
+        const res = await runCanvasInteract(paths, {
+          route: "/",
+          target: "web-desktop",
+          theme: "dark",
+          devPort: port,
+          steps: [
+            { action: "fill", label: "Email", value: "alice@example.com" },
+            { action: "click", text: "Save" },
+            { action: "assert", text: "Saved: alice@example.com", visible: true },
+          ],
+        });
+        expect(res.ok).toBe(true);
+        expect(res.title).toBe("Home");
+        expect(res.stepResults).toHaveLength(3);
+        expect(res.stepResults.every((s: any) => s.ok)).toBe(true);
+        expect(existsSync(res.framePath)).toBe(true);
+      } finally {
+        srv.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    20_000,
+  );
 
   test("DirectOneMacosDriver runs dark+light in parallel over Unix sockets, uses -NSWindow Frame main & PEACH_NO_KEYCHAIN_PROMPT, supports open -g handoffs, falls back on error unhandled, and cleans up on abort", async () => {
     const dir = mkdtempSync(join(tmpdir(), "canvas-direct-mac-"));
@@ -399,13 +466,19 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         "100 100 1280 840 0 0 1920 1050 ",
       ]);
 
-      // 1. Parallel dark & light signed-out `/` capture over REAL Unix domain sockets
+      // 1. Non-dev signed-out `/` captures dark & light IN PARALLEL over REAL Unix domain sockets,
+      //    extracts stderr runtimeError, and cleanly removes temp sockets.
       const spawnedSpecs: Array<{ args: string[]; env: Record<string, string>; sockPath: string }> = [];
       let activeSessions = 0;
       let maxConcurrent = 0;
       const streamedFrames: string[] = [];
 
-      const createFakeSocketChild = (sockPath: string, mode: "ok" | "unhandled" = "ok") => {
+      const createFakeSocketChild = (
+        sockPath: string,
+        mode: "ok" | "unhandled" = "ok",
+        stderrLine = "",
+      ) => {
+        const stderrHandlers: Array<(d: string) => void> = [];
         const srv = net.createServer((conn) => {
           conn.setEncoding("utf8");
           let buf = "";
@@ -423,6 +496,9 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
               return;
             }
             if (cmd.startsWith("screenshot ")) {
+              if (stderrLine) {
+                for (const fn of stderrHandlers) fn(stderrLine);
+              }
               const outFile = cmd.slice("screenshot ".length).trim();
               writeFileSync(outFile, makeFakePng(2560, 1680));
               conn.end("ok\n");
@@ -439,7 +515,11 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           pid: 99999,
           exitCode: null,
           once() {},
-          stderr: { on() {} },
+          stderr: {
+            on(ev: string, fn: (d: string) => void) {
+              if (ev === "data") stderrHandlers.push(fn);
+            },
+          },
           stop: async () => {
             if (stopped) return;
             stopped = true;
@@ -455,11 +535,16 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         paths: { appRoot: dir },
         appPath,
         scheme: "speedapp",
-        canvasDev: true,
+        canvasDev: false,
         desktopWindowSize: { width: 1280, height: 840 },
-        spawnApp: ({ args, env, sockPath }: any) => {
+        extractMacosJobRuntimeErrors,
+        spawnApp: ({ args, env, sockPath, theme }: any) => {
           spawnedSpecs.push({ args, env, sockPath });
-          return createFakeSocketChild(sockPath, "ok");
+          return createFakeSocketChild(
+            sockPath,
+            "ok",
+            theme === "light" ? "TypeError: light boom\n" : "",
+          );
         },
       });
       const warnings: string[] = [];
@@ -477,6 +562,10 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       expect(parallelOut).toHaveLength(2);
       expect(maxConcurrent).toBe(2);
       expect(streamedFrames.sort()).toEqual(["dark", "light"]);
+      expect(parallelOut.find((o: any) => o.job.theme === "light")?.runtimeError).toContain(
+        "TypeError: light boom",
+      );
+      expect(parallelOut.find((o: any) => o.job.theme === "dark")?.runtimeError).toBeNull();
       expect(spawnedSpecs).toHaveLength(2);
       for (const spec of spawnedSpecs) {
         expect(spec.args).toContain("-NSWindow Frame main");
@@ -487,7 +576,8 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         expect(existsSync(spec.sockPath)).toBe(false);
       }
 
-      // 2. Signed-in + multi-route uses background `open -g` control channel + `/ack` + socket `screenshot`
+      // 2. Canvas dev bridge (`canvasDev: true`) ALWAYS delivers background `open -g` control handoffs
+      //    (even for signed-out `/`) so saved `disposabl.macos.scheme` never overrides capture theme!
       const openedCalls: Array<{ args: string[]; url: string }> = [];
       const receivedPayloads: any[] = [];
       const warmDriver = createDirectOneMacosDriver({
@@ -498,6 +588,7 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         scheme: "speedapp",
         canvasDev: true,
         desktopWindowSize: { width: 1280, height: 840 },
+        extractMacosJobRuntimeErrors,
         spawnApp: ({ sockPath }: any) => createFakeSocketChild(sockPath, "ok"),
         openUrl: async ({ args, url }: any) => {
           openedCalls.push({ args, url });
@@ -518,8 +609,8 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       const signedInOut = await warmDriver.runBatch({
         runnable: [
           {
-            job: { theme: "dark", sessionId: SIGNED_IN_SESSION_ID, variantKey: "macos|dark|in" },
-            cleanRoute: "/settings",
+            job: { theme: "dark", sessionId: DEFAULT_SESSION_ID, variantKey: "macos|dark|out" },
+            cleanRoute: "/",
           },
           {
             job: { theme: "light", sessionId: SIGNED_IN_SESSION_ID, variantKey: "macos|light|in" },
@@ -534,19 +625,21 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       expect(openedCalls[0].args[0]).toBe("-g");
       expect(openedCalls[0].url).toStartWith("speedapp-canvas://__canvas/control?port=");
       expect(receivedPayloads[0]).toMatchObject({
-        sessionId: "signed-in",
-        tokens: { accessToken: "tok-a", refreshToken: "tok-r" },
+        sessionId: "signed-out",
+        tokens: null,
         theme: "dark",
-        route: "/settings",
+        route: "/",
       });
       expect(receivedPayloads[1]).toMatchObject({
         sessionId: "signed-in",
+        tokens: { accessToken: "tok-a", refreshToken: "tok-r" },
         theme: "light",
         route: "/profile",
       });
 
-      // 3. Fallback to OneTestMacosDriver when socket returns `error unhandled`
-      let fallbackInvoked = 0;
+      // 3. Partial-theme fallback: if dark captures cleanly and light returns `error unhandled`,
+      //    keep dark's frame AND run OneTestMacosDriver fallback strictly for the remaining light job!
+      let fallbackJobsCount = 0;
       const fallbackWarnings: string[] = [];
       const fallbackDriver = createDirectOneMacosDriver({
         appDir: dir,
@@ -554,30 +647,34 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         paths: { appRoot: dir },
         appPath,
         scheme: "speedapp",
-        canvasDev: true,
-        spawnApp: ({ sockPath }: any) => createFakeSocketChild(sockPath, "unhandled"),
+        canvasDev: false,
+        spawnApp: ({ sockPath, theme }: any) =>
+          createFakeSocketChild(sockPath, theme === "light" ? "unhandled" : "ok"),
         runCommand: async (req: any) => {
-          fallbackInvoked += 1;
+          fallbackJobsCount = req.jobs.length;
+          expect(req.jobs[0].job.theme).toBe("light");
           mkdirSync(req.capturesDir, { recursive: true });
           const f = join(req.capturesDir, `${req.testPrefix}-0.png`);
           writeFileSync(f, makeFakePng(2560, 1680));
           return {
             code: 0,
-            stdout: JSON.stringify({ tests: [{ name: "canvas-batch", captures: [f] }] }),
+            stdout: JSON.stringify({ tests: [{ name: "job-0", captures: [f] }] }),
             stderr: "",
           };
         },
         parseOneTestJsonOutput: (s: string) => JSON.parse(s),
-        extractMacosJobRuntimeErrors: () => [null],
+        extractMacosJobRuntimeErrors,
       });
       const fbOut = await fallbackDriver.runBatch({
         runnable: [
           { job: { theme: "dark", sessionId: DEFAULT_SESSION_ID, variantKey: "macos|dark" }, cleanRoute: "/" },
+          { job: { theme: "light", sessionId: DEFAULT_SESSION_ID, variantKey: "macos|light" }, cleanRoute: "/" },
         ],
         warnings: fallbackWarnings,
       });
-      expect(fallbackInvoked).toBe(1);
-      expect(fbOut).toHaveLength(1);
+      expect(fallbackJobsCount).toBe(1);
+      expect(fbOut).toHaveLength(2);
+      expect(fbOut.map((o: any) => o.job.theme).sort()).toEqual(["dark", "light"]);
       expect(fallbackWarnings.some((w) => /falling back to one\/test/i.test(w))).toBe(true);
 
       // 4. Cleanup on AbortSignal stops spawned process and removes temp socket
@@ -968,6 +1065,67 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       });
       expect(st.connected).toBe(false);
       expect(getDevPortCalls).toBe(0);
+
+      // Verify disconnect() while getDevPort() is resolving prevents stale reconnect
+      let startApiCalls = 0;
+      let releasePort!: (p: number) => void;
+      const portGate = new Promise<number>((r) => {
+        releasePort = r;
+      });
+      const raceMgr = createSandboxManager({
+        localSandbox: false,
+        hasSession: () => true,
+        callApi: async (path: string) => {
+          if (path === "/api/canvas/status") {
+            return { running: true, canvasReady: true };
+          }
+          if (path === "/api/canvas/start") {
+            startApiCalls += 1;
+            return { canvasUrl: "http://127.0.0.1:1", previewToken: "tok" };
+          }
+          return { credits: 100 };
+        },
+      });
+      const checkPromise = raceMgr.checkRunning({
+        localDevPort: null,
+        getDevPort: () => portGate,
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      raceMgr.disconnect();
+      releasePort(dummyDevPort);
+      const afterDisconnect = await checkPromise;
+      expect(afterDisconnect.connected).toBe(false);
+      expect(startApiCalls).toBe(0);
+
+      // Verify active connect() (`connecting: true`) is NOT cancelled by a concurrent checkRunning()
+      let releaseSlowStart!: () => void;
+      const slowStartGate = new Promise<void>((r) => {
+        releaseSlowStart = r;
+      });
+      let cancelledByRace = false;
+      const connectRaceMgr = createSandboxManager({
+        localSandbox: false,
+        hasSession: () => true,
+        callApi: async (path: string) => {
+          if (path === "/api/canvas/status") return { running: true, canvasReady: true };
+          if (path === "/api/canvas/start") {
+            await slowStartGate;
+            throw new Error("expected-terminal-error");
+          }
+          return { credits: 100 };
+        },
+      });
+      const activeConnect = connectRaceMgr
+        .connect({ localDevPort: dummyDevPort, allowLogin: false })
+        .catch((err: Error) => {
+          if (/Connection cancelled/i.test(err.message)) cancelledByRace = true;
+        });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(connectRaceMgr.getStatus().connecting).toBe(true);
+      await connectRaceMgr.checkRunning({ localDevPort: dummyDevPort });
+      releaseSlowStart();
+      await activeConnect;
+      expect(cancelledByRace).toBe(false);
 
       // Verify SSE emits immediate "sandbox" event on /api/sandbox/disconnect
       let disconnected = false;

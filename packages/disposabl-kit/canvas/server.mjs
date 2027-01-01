@@ -2625,9 +2625,15 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         };
         const hasPositiveCredits =
           typeof latestStatus?.credits === "number" && latestStatus.credits > 0;
-        if (latestStatus?.signedIn && hasPositiveCredits) {
+        if (
+          latestStatus?.signedIn &&
+          hasPositiveCredits &&
+          !latestStatus.connected &&
+          !latestStatus.connecting
+        ) {
           const resolvedPort = await ensureDevPort().catch(() => null);
-          if (resolvedPort && !closed && !sandboxManager.getStatus().connected) {
+          const curStatus = sandboxManager.getStatus();
+          if (resolvedPort && !closed && !curStatus.connected && !curStatus.connecting) {
             emitSseUpdate("sandbox", null, { immediate: true });
             const connectedSt = await sandboxManager
               .connect({ localDevPort: resolvedPort, allowLogin: false })

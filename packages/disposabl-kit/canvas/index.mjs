@@ -626,7 +626,7 @@ export async function runCanvasCommand(
   const existing = readInstance(paths);
   const existingRunning = Boolean(existing && (await probeRunning(existing)));
   if (existingRunning && canReuseOpenBoard(existing, opts)) {
-    if (opts.connect || opts.autoMobile) {
+    if (autoMobile) {
       await boardApiRequest(
         existing,
         "POST",
