@@ -18,7 +18,7 @@ Start with [what-to-use-when.md](./what-to-use-when.md) to pick the exact guide 
 - [verify-and-ship.md](./verify-and-ship.md) — Affected-surface verification matrix, `one check`/`one verify --fps`, local `e2e`, worktree Disposabl Canvas (screen control, `interact`, comments & mobile simulators), Proof v2, and clean `CHANGELOG.md`.
 - [workflow.md](./workflow.md) — Isolated `disposabl/<slug>` worktrees, Disposabl Canvas subagent verification & comment-resolution loop, parallel CI + fresh-subagent PR review, and auto-merge cleanup.
 - [code-review.md](./code-review.md) — Fresh-subagent code, visual proof, and completeness review guide.
-- [publishing.md](./publishing.md) — npm Trusted Publishing (OIDC) for CLI & SDK packages and planned app store flows.
+- [publishing.md](./publishing.md) — First-time TestFlight / Google Play setup (non-blocking CI preflight, `disposabl publish setup`) and npm Trusted Publishing (OIDC) for CLI & SDK packages.
 
 ## Paired Framework Docs
 

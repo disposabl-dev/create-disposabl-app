@@ -2,6 +2,16 @@
 
 <!-- Human-readable updates shown on /changelog. Add new dates at the top. -->
 
+## 2027-01-01
+
+### Native builds stay green before first-time TestFlight and Google Play setup
+Platforms: iOS, Android
+
+Merging to main no longer fails native builds when your developer account is connected but a brand-new app has not yet been created in App Store Connect or Google Play Console.
+
+- Preflights App Store Connect and Google Play readiness before attempting store delivery, preserving uploaded native build artifacts and marking store delivery as setup required instead of failing the build.
+- Adds clear first-time setup guidance for registering an Apple Bundle ID, creating the App Store Connect app record, and completing the initial Google Play Console upload.
+
 ## 2026-12-31
 
 ### Restored 3D iPhone Duo showcase, Disposabl credits, and reliable mobile simulators on Canvas
