@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import { join } from "node:path";
 import { loadSession, loginBrowser, normalizeOrigin, rotateCliApiKey } from "../cli/auth.mjs";
 import { normalizeRoutePath } from "./store.mjs";
 
@@ -9,9 +11,156 @@ const DEFAULT_CLOUD_ORIGIN = "https://patient-giraffe-483.convex.cloud";
 const BILLING_URL = "https://www.disposabl.dev/pricing";
 const MAX_TUNNEL_RESPONSE_BYTES = 50 * 1024 * 1024;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const SANDBOX_DAEMON_PATH = "/run/peachd/daemon.json";
 
-export function isSandboxEnvironment() {
-  return existsSync("/run/peachd/daemon.json");
+export function formatUrlHost(host) {
+  const h = String(host || "127.0.0.1").trim();
+  return h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+export function readLocalPeachDaemon(opts = {}) {
+  const peachHome = opts.peachHome ?? join(os.homedir(), ".peach");
+  const candidates = Array.isArray(opts.daemonPaths)
+    ? opts.daemonPaths
+    : [SANDBOX_DAEMON_PATH, join(peachHome, "daemon.json")];
+  for (const filePath of candidates) {
+    if (!filePath || !existsSync(filePath)) continue;
+    const isLinuxSandboxFile = filePath === SANDBOX_DAEMON_PATH;
+    let data = null;
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+      if (parsed && typeof parsed === "object") data = parsed;
+    } catch {
+      if (!isLinuxSandboxFile) continue;
+    }
+    const rawHost =
+      typeof data?.host === "string" && data.host.trim() ? data.host.trim() : "127.0.0.1";
+    if (!LOOPBACK_HOSTS.has(rawHost.toLowerCase())) {
+      if (!isLinuxSandboxFile) continue;
+    }
+    const host = LOOPBACK_HOSTS.has(rawHost.toLowerCase()) ? rawHost : "127.0.0.1";
+    const rawPort = Number(data?.bridgePort ?? data?.port ?? data?.runtimePort ?? 7668);
+    if (!Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) {
+      if (!isLinuxSandboxFile) continue;
+    }
+    const port =
+      Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 7668;
+    const rawPid = Number(data?.pid);
+    const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null;
+    if (!isLinuxSandboxFile && pid && opts.checkPid !== false && !isPidAlive(pid)) {
+      continue;
+    }
+    const token =
+      typeof data?.token === "string" && data.token.trim()
+        ? data.token.trim()
+        : typeof data?.authToken === "string" && data.authToken.trim()
+          ? data.authToken.trim()
+          : null;
+    const activeRuntime =
+      typeof data?.activeRuntime === "string" ? data.activeRuntime.trim() : "";
+    return {
+      source: isLinuxSandboxFile ? "sandbox" : "local-peach",
+      path: filePath,
+      host,
+      port,
+      token,
+      pid,
+      activeRuntime,
+      raw: data,
+    };
+  }
+  return null;
+}
+
+export function isSandboxEnvironment(opts = {}) {
+  if (!opts.daemonPaths && !opts.peachHome && existsSync(SANDBOX_DAEMON_PATH)) {
+    return true;
+  }
+  return readLocalPeachDaemon(opts) !== null;
+}
+
+export async function probeLocalPeachRuntime(opts = {}) {
+  const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : fetch;
+  const timeoutMs =
+    Number.isFinite(Number(opts.timeoutMs)) && Number(opts.timeoutMs) > 0
+      ? Number(opts.timeoutMs)
+      : 1000;
+  const daemon = readLocalPeachDaemon(opts);
+
+  if (opts.checkCanvasService !== false) {
+    const canvasServiceUrl = String(opts.canvasServiceUrl || "http://127.0.0.1:7670").replace(
+      /\/+$/,
+      "",
+    );
+    try {
+      const res = await fetchImpl(`${canvasServiceUrl}/health`, {
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) {
+        const health = await res.json().catch(() => null);
+        if (health?.apiSim === true) {
+          const parsed = new URL(canvasServiceUrl);
+          return {
+            available: true,
+            mode: "canvas-service",
+            source: daemon?.source || "local-canvas",
+            host: parsed.hostname,
+            port: Number(parsed.port || 7670),
+            token: null,
+            daemon,
+            health,
+          };
+        }
+      }
+    } catch {
+      /* local canvas service not running */
+    }
+  }
+
+  if (daemon) {
+    try {
+      const headers = daemon.token ? { Authorization: `Bearer ${daemon.token}` } : undefined;
+      const res = await fetchImpl(`http://${formatUrlHost(daemon.host)}:${daemon.port}/`, {
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status < 500) {
+        return {
+          available: true,
+          mode: "peach-daemon",
+          source: daemon.source,
+          host: daemon.host,
+          port: daemon.port,
+          token: daemon.token,
+          daemon,
+          health: null,
+        };
+      }
+    } catch {
+      /* daemon unreachable */
+    }
+  }
+
+  return {
+    available: false,
+    mode: null,
+    source: null,
+    host: null,
+    port: null,
+    token: null,
+    daemon: null,
+    health: null,
+  };
 }
 
 function assertSafeRemoteUrl(rawUrl, label = "URL") {
@@ -369,17 +518,30 @@ export function buildRemotePreviewAuth(info) {
 }
 
 export function createSandboxManager(callbacks = {}) {
-  const localSandbox =
-    typeof callbacks.localSandbox === "boolean" ? callbacks.localSandbox : isSandboxEnvironment();
+  const explicitLocalSandbox = typeof callbacks.localSandbox === "boolean";
+  const initialDaemon = explicitLocalSandbox ? null : readLocalPeachDaemon();
+  const initialLocalSandbox = explicitLocalSandbox
+    ? callbacks.localSandbox
+    : existsSync(SANDBOX_DAEMON_PATH) || initialDaemon !== null;
+  const initialLocalMode = initialLocalSandbox
+    ? existsSync(SANDBOX_DAEMON_PATH)
+      ? "canvas-service"
+      : initialDaemon
+        ? "peach-daemon"
+        : "canvas-service"
+    : null;
   const apiCall = typeof callbacks.callApi === "function" ? callbacks.callApi : callCanvasApi;
   const checkHasSession =
     typeof callbacks.hasSession === "function" ? callbacks.hasSession : hasCliSession;
+  const runLocalProbe =
+    typeof callbacks.probeLocal === "function" ? callbacks.probeLocal : probeLocalPeachRuntime;
   let state = {
-    localSandbox,
+    localSandbox: initialLocalSandbox,
+    localMode: initialLocalMode,
     signedIn: checkHasSession(),
-    connected: localSandbox,
+    connected: initialLocalSandbox,
     connecting: false,
-    sandboxRunning: localSandbox,
+    sandboxRunning: initialLocalSandbox,
     disconnectedReason: null, // "stopped" | "credits" | null
     error: null,
     browserUrl: null,
@@ -399,6 +561,52 @@ export function createSandboxManager(callbacks = {}) {
   let inFlightBalance = null;
   let loginController = null;
   let balanceCache = null;
+
+  const probeLocal = async () => {
+    if (explicitLocalSandbox) return state.localSandbox;
+    const probed = await runLocalProbe().catch(() => null);
+    if (probed?.available) {
+      if (!state.localSandbox) {
+        connectGen += 1;
+        closeTunnel();
+      }
+      state = {
+        ...state,
+        localSandbox: true,
+        localMode: probed.mode ?? "peach-daemon",
+        signedIn: true,
+        connected: true,
+        connecting: false,
+        sandboxRunning: true,
+        disconnectedReason: null,
+        error: null,
+        browserUrl: null,
+        canvasUrl: null,
+        hostOrigin: null,
+        query: "",
+        authMode: null,
+        cookie: null,
+        token: null,
+        tunnelPort: null,
+      };
+      return true;
+    }
+    if (state.localSandbox && !existsSync(SANDBOX_DAEMON_PATH)) {
+      const wasConnected = state.connected;
+      connectGen += 1;
+      closeTunnel();
+      state = {
+        ...state,
+        localSandbox: false,
+        localMode: null,
+        connected: false,
+        sandboxRunning: false,
+      };
+      if (wasConnected) callbacks.onDisconnect?.("stopped");
+      return false;
+    }
+    return state.localSandbox;
+  };
 
   const closeTunnel = () => {
     const t = tunnel;
@@ -428,6 +636,7 @@ export function createSandboxManager(callbacks = {}) {
         : state.disconnectedReason;
     return {
       localSandbox: state.localSandbox,
+      localMode: state.localMode,
       signedIn,
       connected: state.connected,
       connecting: state.connecting,
@@ -448,7 +657,7 @@ export function createSandboxManager(callbacks = {}) {
   };
 
   const checkBalance = async ({ force = false } = {}) => {
-    if (localSandbox) return getStatus();
+    if (state.localSandbox) return getStatus();
     if (!checkHasSession()) {
       balanceGen += 1;
       balanceCache = null;
@@ -536,7 +745,7 @@ export function createSandboxManager(callbacks = {}) {
       tunnelPort: null,
     };
     if (wasConnected) callbacks.onDisconnect?.(reason);
-    if (!localSandbox && reason && reason !== "credits" && checkHasSession()) {
+    if (!state.localSandbox && reason && reason !== "credits" && checkHasSession()) {
       void checkBalance({ force: true })
         .then((st) => {
           if (connectGen !== myGen || state.connected) return;
@@ -635,7 +844,11 @@ export function createSandboxManager(callbacks = {}) {
    * If a sandbox is ALREADY running and `localDevPort` is given, attaches automatically for free!
    */
   const checkRunning = async ({ localDevPort = null } = {}) => {
-    if (localSandbox) return getStatus();
+    if (!explicitLocalSandbox) {
+      if (await probeLocal()) return getStatus();
+    } else if (state.localSandbox) {
+      return getStatus();
+    }
     if (!checkHasSession()) {
       balanceCache = null;
       state = { ...state, signedIn: false, sandboxRunning: false };
@@ -682,7 +895,11 @@ export function createSandboxManager(callbacks = {}) {
    * - Calls `POST /api/canvas/start` and surfaces billing link on 402/out-of-credits.
    */
   const connect = async ({ localDevPort, allowLogin = true } = {}) => {
-    if (localSandbox) return getStatus();
+    if (!explicitLocalSandbox) {
+      if (await probeLocal()) return getStatus();
+    } else if (state.localSandbox) {
+      return getStatus();
+    }
     if (!localDevPort)
       throw new Error("Local dev server port is required to connect mobile sandbox.");
     const myGen = ++connectGen;
@@ -1148,7 +1365,8 @@ export function createSandboxManager(callbacks = {}) {
   };
 
   return {
-    isLocalSandbox: () => localSandbox,
+    isLocalSandbox: () => state.localSandbox,
+    probeLocal,
     getStatus,
     getBrowserUrl,
     getTunnelPort: () => state.tunnelPort,

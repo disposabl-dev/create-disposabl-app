@@ -21,7 +21,14 @@ import {
   normalizeRoutePath,
   TARGET_SPECS,
 } from "./planner.mjs";
-import { createSandboxManager, isSandboxEnvironment, mapMobileSimStep } from "./sandbox.mjs";
+import {
+  createSandboxManager,
+  formatUrlHost,
+  isSandboxEnvironment,
+  mapMobileSimStep,
+  probeLocalPeachRuntime,
+  readLocalPeachDaemon,
+} from "./sandbox.mjs";
 import {
   clearSignedInSession,
   DEFAULT_SESSION_ID,
@@ -1063,7 +1070,7 @@ function normalizeRuntimeError(raw) {
   return text.slice(0, 600);
 }
 
-function readPeachBridgeMeta() {
+export function readPeachBridgeMeta(opts = {}) {
   const readJ = (files) => {
     for (const f of files) {
       if (existsSync(f)) {
@@ -1076,29 +1083,37 @@ function readPeachBridgeMeta() {
     }
     return null;
   };
-  const daemon = readJ(["/run/peachd/daemon.json", join(PEACH_HOME, "daemon.json")]);
+  const daemon = readLocalPeachDaemon(opts);
   if (!daemon) return null;
-  const bridgePort = Number(daemon.bridgePort ?? daemon.port ?? 7668);
-  const rt = typeof daemon.activeRuntime === "string" ? daemon.activeRuntime.trim() : "";
+  const peachHome = opts.peachHome ?? PEACH_HOME;
+  const host = daemon.host || "127.0.0.1";
+  const bridgePort = daemon.port;
+  const rt = daemon.activeRuntime || "";
   const transport = readJ([
     `/run/peachd/fetch-transport-${bridgePort}.json`,
-    join(PEACH_HOME, "fetch-transport", `${bridgePort}.json`),
+    join(peachHome, "fetch-transport", `${bridgePort}.json`),
   ]);
   const tPort = Number(transport?.port || 0);
   return {
+    source: daemon.source,
+    host,
     bridgePort,
+    token: daemon.token,
     runtimeHost: rt
       ? `http://${Buffer.from(rt, "utf8").toString("hex")}.runtime.localhost:${bridgePort}`
-      : `http://127.0.0.1:${bridgePort}`,
+      : `http://${formatUrlHost(host)}:${bridgePort}`,
     fetchProxyOrigin: tPort ? `https://127.0.0.1:${tPort}` : null,
     spki: transport?.spki ? String(transport.spki) : null,
   };
 }
 
-async function isPeachBridgeAlive(meta) {
+export async function isPeachBridgeAlive(meta, opts = {}) {
   if (!meta) return false;
+  const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : fetch;
   try {
-    const res = await fetch(`http://127.0.0.1:${meta.bridgePort}/`, {
+    const headers = meta.token ? { Authorization: `Bearer ${meta.token}` } : undefined;
+    const res = await fetchImpl(`http://${formatUrlHost(meta.host || "127.0.0.1")}:${meta.bridgePort}/`, {
+      headers,
       signal: AbortSignal.timeout(1000),
     });
     return res.status < 500;
@@ -1135,7 +1150,7 @@ export async function resolveInteractiveTargetUrl({
           renderResolution: "medium",
           orientation: peachOrient,
           landscapeSide: "left",
-          bundle: `http://127.0.0.1:${devPort}/native.bundle?host=peach&hot=true`,
+          bundle: `http://127.0.0.1:${devPort}/native.bundle?host=peach&hot=true&platform=${target === "android" ? "android" : "ios"}`,
           ...(posture ? { posture, rest: posture } : {}),
           ...(meta.fetchProxyOrigin ? { fetchProxyOrigin: meta.fetchProxyOrigin } : {}),
         });
@@ -1498,6 +1513,326 @@ const EXTRACT_NODES_SCRIPT = `(() => {
   return { docHeight, nodes: out };
 })()`;
 
+const CONVEX_SYNC_WS_RE = /(?:^wss?:\/\/[^/]*\.convex\.cloud\/api\/.*\/sync|\/api\/[0-9.]+\/sync(?:\?|$))/i;
+
+function parseWsJson(payload) {
+  if (typeof payload !== "string" || !payload.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(payload);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function attachConvexWsAuthTracker(page) {
+  let hasConvexWs = false;
+  let settled = false;
+  const openResolvers = [];
+  const settleResolvers = [];
+  const detachFns = [];
+
+  const markOpened = () => {
+    if (hasConvexWs) return;
+    hasConvexWs = true;
+    while (openResolvers.length) openResolvers.shift()();
+  };
+  const markSettled = () => {
+    if (settled) return;
+    settled = true;
+    while (settleResolvers.length) settleResolvers.shift()();
+  };
+
+  const onWebSocket = (ws) => {
+    const wsUrl = typeof ws?.url === "function" ? String(ws.url() || "") : "";
+    // Track auth version & chunk reassembly strictly per socket so pre-auth
+    // transitions or unrelated sockets never prematurely mark auth settled.
+    let isConvex = CONVEX_SYNC_WS_RE.test(wsUrl);
+    let targetIdentityVersion = 0;
+    let chunkBuf = null;
+    if (isConvex) markOpened();
+
+    const inspectTransition = (msg) => {
+      const endId = msg?.endVersion?.identity;
+      if (typeof endId === "number" && endId >= targetIdentityVersion) {
+        markSettled();
+      }
+    };
+
+    const onFrameSent = (ev) => {
+      const msg = parseWsJson(ev?.payload);
+      if (!msg || msg.type !== "Authenticate") return;
+      isConvex = true;
+      markOpened();
+      if (msg.tokenType === "None") return;
+      const baseVer =
+        typeof msg.baseVersion === "number" && Number.isInteger(msg.baseVersion) && msg.baseVersion >= 0
+          ? msg.baseVersion
+          : 0;
+      targetIdentityVersion = Math.max(targetIdentityVersion, baseVer + 1);
+    };
+
+    const onFrameReceived = (ev) => {
+      if (!isConvex || targetIdentityVersion <= 0) return;
+      const msg = parseWsJson(ev?.payload);
+      if (!msg) return;
+      if (msg.type === "Transition") {
+        inspectTransition(msg);
+      } else if (msg.type === "TransitionChunk") {
+        const part = Number(msg.partNumber);
+        const total = Number(msg.totalParts);
+        if (!Number.isInteger(part) || !Number.isInteger(total) || total <= 0 || part < 0 || part >= total) {
+          chunkBuf = null;
+          return;
+        }
+        if (!chunkBuf || chunkBuf.transitionId !== msg.transitionId || chunkBuf.totalParts !== total) {
+          chunkBuf = part === 0 ? { transitionId: msg.transitionId, totalParts: total, chunks: [] } : null;
+        }
+        if (!chunkBuf || part !== chunkBuf.chunks.length) {
+          chunkBuf = null;
+          return;
+        }
+        chunkBuf.chunks.push(String(msg.chunk ?? ""));
+        if (chunkBuf.chunks.length === total) {
+          const assembled = parseWsJson(chunkBuf.chunks.join(""));
+          chunkBuf = null;
+          if (assembled?.type === "Transition") inspectTransition(assembled);
+        }
+      } else if (msg.type === "FatalError") {
+        markSettled();
+      }
+    };
+
+    const onSocketError = () => {
+      if (isConvex && targetIdentityVersion > 0) markSettled();
+    };
+
+    if (typeof ws?.on === "function") {
+      ws.on("framesent", onFrameSent);
+      ws.on("framereceived", onFrameReceived);
+      ws.on("socketerror", onSocketError);
+      detachFns.push(() => {
+        ws.off?.("framesent", onFrameSent);
+        ws.off?.("framereceived", onFrameReceived);
+        ws.off?.("socketerror", onSocketError);
+      });
+    }
+  };
+
+  if (typeof page?.on === "function") {
+    page.on("websocket", onWebSocket);
+    detachFns.push(() => page.off?.("websocket", onWebSocket));
+  }
+
+  const waitWithTimeout = (alreadyDone, resolvers, timeoutMs, signal) => {
+    if (alreadyDone || signal?.aborted || timeoutMs <= 0) return Promise.resolve(alreadyDone);
+    return new Promise((resolve) => {
+      let finished = false;
+      const done = (val) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        const idx = resolvers.indexOf(onReady);
+        if (idx >= 0) resolvers.splice(idx, 1);
+        resolve(val);
+      };
+      const onReady = () => done(true);
+      const onAbort = () => done(false);
+      const timer = setTimeout(() => done(false), timeoutMs);
+      timer.unref?.();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      resolvers.push(onReady);
+    });
+  };
+
+  return {
+    hasConvexWs: () => hasConvexWs,
+    isSettled: () => settled,
+    waitOpened: (timeoutMs, signal) => waitWithTimeout(hasConvexWs, openResolvers, timeoutMs, signal),
+    waitSettled: (timeoutMs, signal) => waitWithTimeout(settled, settleResolvers, timeoutMs, signal),
+    detach: () => {
+      while (detachFns.length) {
+        try {
+          detachFns.pop()();
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Waits for signed-in web pages to finish Convex WebSocket / async auth hydration
+ * and DOM settling within a strict bounded window so signed-in captures never
+ * screenshot the transient signed-out landing page.
+ */
+export async function waitForSignedInPageSettle(
+  page,
+  { signal = null, wsTracker = null, maxWaitMs = 2800, quietMs = 300 } = {},
+) {
+  if (signal?.aborted) return;
+  const boundedMax = Math.max(100, Math.min(5000, Number(maxWaitMs) || 2800));
+  const boundedQuiet = Math.max(50, Math.min(1000, Number(quietMs) || 300));
+  const deadline = Date.now() + boundedMax;
+
+  if (wsTracker?.hasConvexWs()) {
+    const wsBudget = Math.max(0, deadline - Date.now() - boundedQuiet);
+    await wsTracker.waitSettled(wsBudget, signal);
+  } else {
+    const netBudget = Math.min(500, Math.max(0, deadline - Date.now() - boundedQuiet));
+    if (netBudget > 0) {
+      const racers = [];
+      if (typeof page?.waitForLoadState === "function") {
+        racers.push(page.waitForLoadState("networkidle", { timeout: netBudget }).catch(() => {}));
+      }
+      if (wsTracker) {
+        racers.push(wsTracker.waitOpened(netBudget, signal));
+      }
+      if (racers.length > 0) {
+        await Promise.race(racers).catch(() => {});
+      }
+    }
+    if (!signal?.aborted && wsTracker?.hasConvexWs() && !wsTracker.isSettled()) {
+      const wsBudget = Math.max(0, deadline - Date.now() - boundedQuiet);
+      await wsTracker.waitSettled(wsBudget, signal);
+    }
+  }
+
+  if (signal?.aborted) return;
+  const remainingMs = Math.max(0, deadline - Date.now());
+  const wsSettled = Boolean(wsTracker?.isSettled());
+
+  const evalPromise = page
+    .evaluate(
+      async ({ maxMs, quiet, wsDone }) => {
+        const hasAuthSettledSignal = () => {
+          const w = window;
+          if (w.__DISPOSABL_AUTH_SETTLED__ === true) return true;
+          const st = document.documentElement?.dataset?.authState;
+          return st === "authenticated" || st === "signed-in" || st === "settled";
+        };
+        const isBusy = () =>
+          Boolean(
+            document.querySelector(
+              '[aria-busy="true"], [data-auth-loading="true"], [data-loading="true"]',
+            ),
+          );
+        const hasConvexTokens = (() => {
+          try {
+            for (let i = 0; i < window.localStorage.length; i++) {
+              const k = window.localStorage.key(i) || "";
+              if (k.startsWith("__convexAuthJWT_") || k.startsWith("__convexAuthRefreshToken_")) {
+                return true;
+              }
+            }
+          } catch {
+            /* ignore storage errors */
+          }
+          return false;
+        })();
+
+        if (maxMs > 0 && !(hasAuthSettledSignal() && !isBusy())) {
+          await new Promise((resolve) => {
+            const startedAt = Date.now();
+            const initialHref = location.href;
+            let lastMutationAt = startedAt;
+            let sawMutation = false;
+            let done = false;
+            const noMutationWaitMs = wsDone
+              ? Math.min(maxMs, quiet)
+              : hasConvexTokens
+                ? Math.min(maxMs, 1600)
+                : Math.min(maxMs, 350);
+
+            let observer = null;
+            let pollTimer = null;
+            let hardTimer = null;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              observer?.disconnect();
+              if (pollTimer) clearInterval(pollTimer);
+              if (hardTimer) clearTimeout(hardTimer);
+              resolve();
+            };
+
+            const check = () => {
+              const now = Date.now();
+              if (now - startedAt >= maxMs) {
+                finish();
+                return;
+              }
+              if (location.href !== initialHref) {
+                sawMutation = true;
+              }
+              if (hasAuthSettledSignal() && !isBusy()) {
+                finish();
+                return;
+              }
+              if (isBusy()) return;
+              if (sawMutation) {
+                if (now - lastMutationAt >= quiet) finish();
+              } else if (now - startedAt >= noMutationWaitMs) {
+                finish();
+              }
+            };
+
+            if (typeof MutationObserver !== "undefined" && document.documentElement) {
+              observer = new MutationObserver(() => {
+                sawMutation = true;
+                lastMutationAt = Date.now();
+              });
+              observer.observe(document.documentElement, {
+                childList: true,
+                subtree: true,
+                characterData: true,
+                attributes: true,
+                attributeFilter: [
+                  "aria-busy",
+                  "data-auth-state",
+                  "data-auth-loading",
+                  "data-loading",
+                  "hidden",
+                ],
+              });
+            }
+            pollTimer = setInterval(check, 60);
+            hardTimer = setTimeout(finish, maxMs);
+            check();
+          });
+        }
+
+        await document.fonts?.ready;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      },
+      { maxMs: remainingMs, quiet: boundedQuiet, wsDone: wsSettled },
+    )
+    .catch(() => {});
+
+  if (!signal) {
+    await evalPromise;
+    return;
+  }
+  let onAbort = null;
+  try {
+    await Promise.race([
+      evalPromise,
+      new Promise((resolve) => {
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+        onAbort = () => resolve();
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export async function captureWebGroup(
   browser,
   devUrl,
@@ -1509,7 +1844,12 @@ export async function captureWebGroup(
   convexUrl = null,
   extra = {},
 ) {
-  const { onFrameCaptured = null, semaphore = null } = extra || {};
+  const {
+    onFrameCaptured = null,
+    semaphore = null,
+    signedInSettleMs = 2800,
+    signedInQuietMs = 300,
+  } = extra || {};
   const first = jobs[0];
   const vp = first.viewport;
   const dpr = vp.dpr ?? 1;
@@ -1552,6 +1892,8 @@ export async function captureWebGroup(
           while (cursor < jobs.length && !signal?.aborted && !invalidated) {
             const job = jobs[cursor++];
             const url = `${devUrl.replace(/\/+$/, "")}${job.route}`;
+            const wsTracker =
+              job.sessionId !== DEFAULT_SESSION_ID ? attachConvexWsAuthTracker(page) : null;
             try {
               if (signal?.aborted || invalidated) break;
               let res = await page
@@ -1570,14 +1912,23 @@ export async function captureWebGroup(
                 continue;
               }
               await page.addStyleTag({ content: FREEZE_CSS }).catch(() => {});
-              await page
-                .evaluate(async () => {
-                  await document.fonts?.ready;
-                  await new Promise((r) =>
-                    requestAnimationFrame(() => requestAnimationFrame(r)),
-                  );
-                })
-                .catch(() => {});
+              if (job.sessionId !== DEFAULT_SESSION_ID) {
+                await waitForSignedInPageSettle(page, {
+                  signal,
+                  wsTracker,
+                  maxWaitMs: signedInSettleMs,
+                  quietMs: signedInQuietMs,
+                });
+              } else {
+                await page
+                  .evaluate(async () => {
+                    await document.fonts?.ready;
+                    await new Promise((r) =>
+                      requestAnimationFrame(() => requestAnimationFrame(r)),
+                    );
+                  })
+                  .catch(() => {});
+              }
 
               if (job.sessionId !== DEFAULT_SESSION_ID) {
                 const landed = new URL(page.url()).pathname.replace(/\/+$/, "") || "/";
@@ -1644,6 +1995,8 @@ export async function captureWebGroup(
                   `Capture failed for ${job.route} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
                 );
               }
+            } finally {
+              wsTracker?.detach();
             }
           }
         } finally {
@@ -2481,7 +2834,13 @@ export async function runCanvasSync(paths, opts = {}) {
   ];
   let sandboxManager = opts.sandboxManager ?? null;
   let ephemeralSandbox = false;
-  const localSandbox = sandboxManager ? sandboxManager.isLocalSandbox() : isSandboxEnvironment();
+  let localSandbox;
+  if (sandboxManager) {
+    localSandbox = sandboxManager.isLocalSandbox();
+  } else {
+    const probed = await probeLocalPeachRuntime().catch(() => null);
+    localSandbox = Boolean(probed?.available);
+  }
   let remoteConnected = Boolean(
     sandboxManager && !localSandbox && sandboxManager.getStatus().connected,
   );
@@ -2728,6 +3087,12 @@ export async function runCanvasSync(paths, opts = {}) {
                 } else {
                   await runLocal();
                 }
+              } else if (localSandbox) {
+                warnings.push(
+                  peachBin
+                    ? "Local Peach daemon is not reachable; start Peach or connect a Disposabl mobile sandbox."
+                    : "Local Peach CLI (`peach`) not found on PATH; install Peach or connect a Disposabl mobile sandbox.",
+                );
               }
             })(),
           ]);
@@ -3285,11 +3650,21 @@ export async function runCanvasInteract(paths, opts = {}) {
     const posture = target === "ios-duo" ? orientation : null;
     let sandboxManager = opts.sandboxManager ?? null;
     let ephemeralSandbox = false;
-    const localSandbox = sandboxManager ? sandboxManager.isLocalSandbox() : isSandboxEnvironment();
+    // Select mobile interact backend by capability: `:7670` local Canvas simulator service
+    // is required for local step interaction. A standalone local Peach bridge (`:7668` only)
+    // must not block cloud sandbox attach or explicit `--connect`.
+    const localCanvasSvcReady = await localCanvasAvailable();
+    const explicitLocalOnly = Boolean(
+      sandboxManager &&
+        sandboxManager.isLocalSandbox() &&
+        sandboxManager.getStatus().localMode !== "peach-daemon",
+    );
+    const useLocalCanvasSvc = localCanvasSvcReady && (!sandboxManager || sandboxManager.isLocalSandbox());
 
     const executeMobile = async () => {
       let dev = null;
       let warmRelease = null;
+      let remoteManager = sandboxManager;
       try {
         if (opts.warmRuntime) {
           ({ dev, release: warmRelease } = await opts.warmRuntime.acquire(
@@ -3306,33 +3681,34 @@ export async function runCanvasInteract(paths, opts = {}) {
           dev = await resolveOrStartDevServer(appDir, paths.worktreeRoot, opts);
         }
 
-        if (!localSandbox && (!sandboxManager || !sandboxManager.getStatus().connected)) {
-          if (!sandboxManager) {
-            sandboxManager = createSandboxManager({ localSandbox: false });
-            ephemeralSandbox = true;
-          }
-          const st = opts.connectSandbox
-            ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
-            : await sandboxManager.checkRunning({ localDevPort: dev.port });
-          if (!st?.connected) {
-            throw new Error(
-              "Mobile sandbox is not connected. Start it with `disposabl canvas start` or pass `--connect`.",
-            );
+        if (!useLocalCanvasSvc && explicitLocalOnly) {
+          throw new Error(
+            "Local Disposabl Canvas simulator service (:7670) is not running. Start it or use `disposabl-canvas` directly.",
+          );
+        }
+
+        if (!useLocalCanvasSvc) {
+          const alreadyConnectedRemote = Boolean(
+            remoteManager && !remoteManager.isLocalSandbox() && remoteManager.getStatus().connected,
+          );
+          if (!alreadyConnectedRemote) {
+            if (!remoteManager || remoteManager.isLocalSandbox()) {
+              remoteManager = createSandboxManager({ localSandbox: false });
+              ephemeralSandbox = true;
+            }
+            const st = opts.connectSandbox
+              ? await remoteManager.connect({ localDevPort: dev.port, allowLogin: false })
+              : await remoteManager.checkRunning({ localDevPort: dev.port });
+            if (!st?.connected) {
+              throw new Error(
+                "Mobile simulator interaction requires either the local Disposabl Canvas service (:7670) or a connected cloud mobile sandbox (`disposabl canvas start` or `--connect`).",
+              );
+            }
           }
         }
 
         let out;
-        if (localSandbox) {
-          const alive = await fetch("http://127.0.0.1:7670/health", {
-            signal: AbortSignal.timeout(1500),
-          })
-            .then((r) => r.ok)
-            .catch(() => false);
-          if (!alive) {
-            throw new Error(
-              "Local Disposabl Canvas simulator service (:7670) is not running. Start it or use `disposabl-canvas` directly.",
-            );
-          }
+        if (useLocalCanvasSvc) {
           out = await runLocalCanvasServiceInteract({
             port: dev.port,
             slotId,
@@ -3345,7 +3721,7 @@ export async function runCanvasInteract(paths, opts = {}) {
             preserveSession: Boolean(opts.preserveSession),
           });
         } else {
-          out = await sandboxManager.interactRemote({
+          out = await remoteManager.interactRemote({
             slotId,
             theme,
             posture,
@@ -3405,7 +3781,7 @@ export async function runCanvasInteract(paths, opts = {}) {
       } finally {
         warmRelease?.();
         if (!opts.warmRuntime) dev?.stop();
-        if (ephemeralSandbox) sandboxManager?.disconnect();
+        if (ephemeralSandbox) remoteManager?.disconnect();
       }
     };
 
@@ -3482,23 +3858,38 @@ export async function runCanvasInteract(paths, opts = {}) {
     });
 
     const baseUrl = dev.url.replace(/\/+$/, "");
-    let navRes = await page
-      .goto(`${baseUrl}${route}`, { waitUntil: "load", timeout: 12_000 })
-      .catch(() => null);
-    if (!navRes) {
-      navRes = await page
-        .goto(`${baseUrl}${route}`, { waitUntil: "domcontentloaded", timeout: 12_000 })
+    const wsTracker =
+      sessionId !== DEFAULT_SESSION_ID ? attachConvexWsAuthTracker(page) : null;
+    try {
+      let navRes = await page
+        .goto(`${baseUrl}${route}`, { waitUntil: "load", timeout: 12_000 })
         .catch(() => null);
+      if (!navRes) {
+        navRes = await page
+          .goto(`${baseUrl}${route}`, { waitUntil: "domcontentloaded", timeout: 12_000 })
+          .catch(() => null);
+      }
+      if (!navRes || navRes.status() >= 400) {
+        throw new Error(`Failed loading ${route}: HTTP ${navRes ? navRes.status() : "unreachable"}.`);
+      }
+      if (sessionId !== DEFAULT_SESSION_ID) {
+        await waitForSignedInPageSettle(page, {
+          signal: opts.signal ?? null,
+          wsTracker,
+          maxWaitMs: opts.signedInSettleMs ?? 2800,
+          quietMs: opts.signedInQuietMs ?? 300,
+        });
+      } else {
+        await page
+          .evaluate(async () => {
+            await document.fonts?.ready;
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          })
+          .catch(() => {});
+      }
+    } finally {
+      wsTracker?.detach();
     }
-    if (!navRes || navRes.status() >= 400) {
-      throw new Error(`Failed loading ${route}: HTTP ${navRes ? navRes.status() : "unreachable"}.`);
-    }
-    await page
-      .evaluate(async () => {
-        await document.fonts?.ready;
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      })
-      .catch(() => {});
 
     const stepResults = [];
     let failedStep = false;

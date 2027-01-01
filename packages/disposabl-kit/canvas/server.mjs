@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync, watch } from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -11,6 +12,7 @@ import {
   ensureAutoSignedInSession,
   ensureLocalSlotReady,
   getLocalCanvasHealth,
+  isLoopbackHttpUrl,
   loadWorktreeDevEnv,
   resolveInteractiveTargetUrl,
   resolveMobileSlotId,
@@ -40,6 +42,7 @@ import {
   readComments,
   readInstance,
   readOrCreateCanvasToken,
+  readSessionSnapshot,
   sha256String,
   SIGNED_IN_SESSION_ID,
   updateComment,
@@ -396,12 +399,402 @@ export function createMobileConcurrencyGate({
   };
 }
 
+function safeInlineScriptJson(value) {
+  return JSON.stringify(value)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+function extractBootstrapLocalStorage(storageState, targetOrigin) {
+  const origins = Array.isArray(storageState?.origins) ? storageState.origins : [];
+  const exact = origins.find(
+    (o) => o?.origin === targetOrigin && Array.isArray(o.localStorage) && o.localStorage.length > 0,
+  );
+  const src =
+    exact ||
+    origins.find(
+      (o) =>
+        isLoopbackHttpUrl(o?.origin) &&
+        Array.isArray(o.localStorage) &&
+        o.localStorage.length > 0,
+    ) ||
+    origins.find((o) => Array.isArray(o?.localStorage) && o.localStorage.length > 0);
+  if (!src) return [];
+  return src.localStorage
+    .filter((entry) => entry && typeof entry.name === "string" && typeof entry.value === "string")
+    .map((entry) => [entry.name, entry.value]);
+}
+
+function extractBootstrapCookies(storageState) {
+  const cookies = Array.isArray(storageState?.cookies) ? storageState.cookies : [];
+  const out = [];
+  for (const c of cookies) {
+    if (!c || typeof c.name !== "string" || !c.name.trim()) continue;
+    if (/[\r\n;=]/.test(c.name)) continue;
+    if (typeof c.domain === "string" && c.domain.trim()) {
+      const dom = c.domain.trim().replace(/^\./, "").toLowerCase();
+      if (!LOOPBACK_HOSTS.has(dom)) continue;
+    }
+    const val = String(c.value ?? "");
+    if (/[\r\n;]/.test(val)) continue;
+    const cookiePath =
+      typeof c.path === "string" && c.path.startsWith("/") && !/[\r\n;]/.test(c.path)
+        ? c.path
+        : "/";
+    out.push({ name: c.name.trim(), value: val, path: cookiePath });
+  }
+  return out;
+}
+
+function cookiePathMatches(reqPath, cookiePath) {
+  const p = String(reqPath || "/").split("?")[0] || "/";
+  const cp = cookiePath === "/" ? "/" : String(cookiePath || "/").replace(/\/+$/, "");
+  if (cp === "/") return true;
+  return p === cp || p.startsWith(`${cp}/`);
+}
+
+function applySetCookieHeadersToJar(jar, rawSetCookies) {
+  const list = Array.isArray(rawSetCookies)
+    ? rawSetCookies
+    : typeof rawSetCookies === "string"
+      ? [rawSetCookies]
+      : [];
+  for (const header of list) {
+    const parts = String(header || "").split(";");
+    const pair = parts.shift() || "";
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name || /[\r\n;=]/.test(name) || /[\r\n;]/.test(value)) continue;
+    let cookiePath = "/";
+    let expired = false;
+    for (const attr of parts) {
+      const aEq = attr.indexOf("=");
+      const k = (aEq >= 0 ? attr.slice(0, aEq) : attr).trim().toLowerCase();
+      const v = aEq >= 0 ? attr.slice(aEq + 1).trim() : "";
+      if (k === "path" && v.startsWith("/") && !/[\r\n;]/.test(v)) {
+        cookiePath = v;
+      } else if (k === "max-age") {
+        const secs = Number(v);
+        if (Number.isFinite(secs) && secs <= 0) expired = true;
+      } else if (k === "expires") {
+        const ts = Date.parse(v);
+        if (Number.isFinite(ts) && ts <= Date.now()) expired = true;
+      }
+    }
+    const key = `${name}\0${cookiePath}`;
+    if (expired) jar.delete(key);
+    else jar.set(key, { name, value, path: cookiePath });
+  }
+}
+
+function serializeJarCookieHeader(jar, reqPath) {
+  const pairs = [];
+  for (const entry of jar.values()) {
+    if (cookiePathMatches(reqPath, entry.path)) {
+      pairs.push(`${entry.name}=${entry.value}`);
+    }
+  }
+  return pairs.join("; ");
+}
+
+/**
+ * Dedicated loopback-only HTTP + WebSocket proxy for signed-in Live web iframes.
+ * Keeps Canvas's own origin & X-Canvas-Token isolated from app JS, keeps saved
+ * session cookies server-side in a proxy-scoped jar (never writing host-wide
+ * cookies onto 127.0.0.1), and hydrates minted localStorage via a single-use token.
+ */
+export function createLiveWebAuthProxy() {
+  let proxyServer = null;
+  let proxyPort = null;
+  let upstreamOrigin = null;
+  let upstreamConnectHost = "127.0.0.1";
+  let upstreamHostHeader = null;
+  let upstreamPort = null;
+  let startPromise = null;
+  let generation = 0;
+  let closed = false;
+  const pendingBootstraps = new Map();
+  const activeSockets = new Set();
+  const cookieJar = new Map();
+
+  const pruneExpired = () => {
+    const now = Date.now();
+    for (const [k, entry] of pendingBootstraps.entries()) {
+      if (entry.expiresAt <= now) pendingBootstraps.delete(k);
+    }
+  };
+
+  const consumeBootstrap = (provided) => {
+    if (!provided || typeof provided !== "string") return null;
+    pruneExpired();
+    for (const [tok, entry] of pendingBootstraps.entries()) {
+      if (tokenMatches(provided, tok)) {
+        pendingBootstraps.delete(tok);
+        return entry;
+      }
+    }
+    return null;
+  };
+
+  const loadCookiesIntoJar = (storageState) => {
+    cookieJar.clear();
+    for (const c of extractBootstrapCookies(storageState)) {
+      cookieJar.set(`${c.name}\0${c.path}`, c);
+    }
+  };
+
+  const teardownServer = async () => {
+    generation += 1;
+    pendingBootstraps.clear();
+    cookieJar.clear();
+    for (const s of activeSockets) {
+      try {
+        s.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
+    activeSockets.clear();
+    const srv = proxyServer;
+    proxyServer = null;
+    proxyPort = null;
+    if (srv) {
+      srv.closeAllConnections?.();
+      await new Promise((r) => srv.close(() => r()));
+    }
+  };
+
+  const ensureStarted = async () => {
+    if (closed) throw new Error("Live auth proxy closed.");
+    if (proxyServer && proxyPort) return proxyPort;
+    if (startPromise) return startPromise;
+    const myGen = generation;
+    startPromise = (async () => {
+      const srv = http.createServer((req, res) => {
+        const host = String(req.headers.host || "").trim();
+        const hostName = host.startsWith("[")
+          ? host.slice(0, host.indexOf("]") + 1)
+          : host.split(":")[0];
+        if (!host || !LOOPBACK_HOSTS.has(hostName)) {
+          res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Forbidden Host");
+          return;
+        }
+
+        const parsedUrl = new URL(req.url || "/", `http://127.0.0.1:${proxyPort || 80}`);
+        if (parsedUrl.pathname === "/__canvas_auth_bootstrap" && (req.method || "GET") === "GET") {
+          const entry = consumeBootstrap(parsedUrl.searchParams.get("token") || "");
+          if (!entry) {
+            res.writeHead(401, {
+              "Content-Type": "text/plain; charset=utf-8",
+              "Cache-Control": "no-store",
+            });
+            res.end("Invalid or expired Canvas auth bootstrap token.");
+            return;
+          }
+          loadCookiesIntoJar(entry.storageState);
+          const items = extractBootstrapLocalStorage(entry.storageState, upstreamOrigin || "");
+          const html = `<!doctype html>
+<html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"></head>
+<body><script>
+(() => {
+  try {
+    const entries = ${safeInlineScriptJson(items)};
+    window.localStorage.clear();
+    for (const [k, v] of entries) window.localStorage.setItem(k, v);
+  } catch {}
+  window.location.replace(${safeInlineScriptJson(entry.nextRoute)});
+})();
+</script></body></html>`;
+          const buf = Buffer.from(html, "utf8");
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Length": buf.byteLength,
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(buf);
+          return;
+        }
+
+        if (!upstreamOrigin || !upstreamPort || !upstreamHostHeader) {
+          res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Upstream dev server unavailable.");
+          return;
+        }
+
+        const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+        const fwdHeaders = { ...req.headers, host: upstreamHostHeader };
+        // Keep browser cookies on 127.0.0.1 (including Canvas's own auth cookie) isolated
+        // from upstream; inject only the proxy's dedicated signed-in cookie jar.
+        const jarCookie = serializeJarCookieHeader(cookieJar, req.url || "/");
+        if (jarCookie) fwdHeaders.cookie = jarCookie;
+        else delete fwdHeaders.cookie;
+        if (typeof fwdHeaders.origin === "string" && fwdHeaders.origin === proxyOrigin) {
+          fwdHeaders.origin = upstreamOrigin;
+        }
+        if (typeof fwdHeaders.referer === "string" && fwdHeaders.referer.startsWith(proxyOrigin)) {
+          fwdHeaders.referer = upstreamOrigin + fwdHeaders.referer.slice(proxyOrigin.length);
+        }
+
+        const upReq = http.request(
+          {
+            hostname: upstreamConnectHost,
+            port: upstreamPort,
+            method: req.method || "GET",
+            path: req.url || "/",
+            headers: fwdHeaders,
+          },
+          (upRes) => {
+            const outHeaders = { ...upRes.headers };
+            if (outHeaders["set-cookie"]) {
+              applySetCookieHeadersToJar(cookieJar, outHeaders["set-cookie"]);
+              delete outHeaders["set-cookie"];
+            }
+            delete outHeaders["x-frame-options"];
+            if (typeof outHeaders.location === "string" && outHeaders.location.startsWith(upstreamOrigin)) {
+              outHeaders.location = proxyOrigin + outHeaders.location.slice(upstreamOrigin.length);
+            }
+            res.writeHead(upRes.statusCode || 200, outHeaders);
+            upRes.pipe(res);
+          },
+        );
+        upReq.on("error", (err) => {
+          if (!res.headersSent) {
+            res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+          }
+          res.end(`Live auth proxy error: ${err.message}`);
+        });
+        req.pipe(upReq);
+      });
+
+      srv.on("upgrade", (req, socket, head) => {
+        const host = String(req.headers.host || "").trim();
+        const hostName = host.startsWith("[")
+          ? host.slice(0, host.indexOf("]") + 1)
+          : host.split(":")[0];
+        if (!host || !LOOPBACK_HOSTS.has(hostName) || !upstreamPort || !upstreamHostHeader || closed) {
+          socket.destroy();
+          return;
+        }
+        activeSockets.add(socket);
+        const upstream = net.connect(upstreamPort, upstreamConnectHost, () => {
+          const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+          const jarCookie = serializeJarCookieHeader(cookieJar, req.url || "/");
+          const lines = [`${req.method || "GET"} ${req.url || "/"} HTTP/1.1`];
+          for (let i = 0; i < req.rawHeaders.length; i += 2) {
+            const k = req.rawHeaders[i];
+            let v = req.rawHeaders[i + 1];
+            const lower = k.toLowerCase();
+            if (lower === "cookie") continue;
+            if (lower === "host") v = upstreamHostHeader;
+            else if (lower === "origin" && v === proxyOrigin) v = upstreamOrigin;
+            lines.push(`${k}: ${v}`);
+          }
+          if (jarCookie) lines.push(`Cookie: ${jarCookie}`);
+          upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
+          if (head && head.byteLength > 0) upstream.write(head);
+          upstream.pipe(socket);
+          socket.pipe(upstream);
+        });
+        activeSockets.add(upstream);
+        const teardown = () => {
+          activeSockets.delete(socket);
+          activeSockets.delete(upstream);
+          socket.destroy();
+          upstream.destroy();
+        };
+        socket.on("error", teardown);
+        upstream.on("error", teardown);
+        socket.on("close", () => {
+          activeSockets.delete(socket);
+          upstream.destroy();
+        });
+        upstream.on("close", () => {
+          activeSockets.delete(upstream);
+          socket.destroy();
+        });
+      });
+
+      await new Promise((resolveListen, rejectListen) => {
+        srv.once("error", rejectListen);
+        srv.listen(0, "127.0.0.1", resolveListen);
+      });
+      if (closed || myGen !== generation) {
+        srv.closeAllConnections?.();
+        await new Promise((r) => srv.close(() => r()));
+        throw new Error("Live auth proxy reset during startup.");
+      }
+      const addr = srv.address();
+      proxyServer = srv;
+      proxyPort = typeof addr === "object" && addr ? addr.port : null;
+      return proxyPort;
+    })();
+    try {
+      return await startPromise;
+    } finally {
+      startPromise = null;
+    }
+  };
+
+  return {
+    async createBootstrapUrl({ devUrl, route = "/", storageState }) {
+      if (!isLoopbackHttpUrl(devUrl)) {
+        throw new Error("Refusing to send local signed-in session to non-loopback dev URL.");
+      }
+      const parsed = new URL(devUrl);
+      if (parsed.protocol !== "http:") {
+        throw new Error("Live signed-in bootstrap proxy requires an HTTP loopback dev server.");
+      }
+      const nextRoute = normalizeRoutePath(route || "/");
+      upstreamOrigin = parsed.origin;
+      upstreamConnectHost =
+        parsed.hostname === "localhost"
+          ? "127.0.0.1"
+          : parsed.hostname.replace(/^\[|\]$/g, "");
+      upstreamHostHeader = parsed.host;
+      upstreamPort = Number(parsed.port || 80);
+      const port = await ensureStarted();
+      pruneExpired();
+      while (pendingBootstraps.size >= 32) {
+        const oldestKey = pendingBootstraps.keys().next().value;
+        if (oldestKey === undefined) break;
+        pendingBootstraps.delete(oldestKey);
+      }
+      const token = randomBytes(24).toString("hex");
+      pendingBootstraps.set(token, {
+        storageState,
+        nextRoute,
+        expiresAt: Date.now() + 30_000,
+      });
+      return `http://127.0.0.1:${port}/__canvas_auth_bootstrap?token=${token}`;
+    },
+    clearPending() {
+      pendingBootstraps.clear();
+    },
+    async reset() {
+      await teardownServer();
+    },
+    async close() {
+      closed = true;
+      await teardownServer();
+    },
+  };
+}
+
 export async function startCanvasBoardServer(paths, opts = {}) {
   ensureCanvasDirs(paths);
   const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
   const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
   const sourceKey = resolveSourceKey(opts, devEnv);
   const warmRuntime = createWarmCaptureRuntime();
+  const liveWebAuthProxy = createLiveWebAuthProxy();
   let sandboxLeaseRelease = null;
   let liveLeaseRelease = null;
   let liveMobileTarget = null;
@@ -1660,6 +2053,15 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         if (!localMode && !sandboxManager.getStatus().connected) {
           return sendJson(res, 404, { ok: false, error: "Mobile sandbox is not connected." });
         }
+        if (localMode && sandboxManager.getStatus().localMode !== "canvas-service") {
+          const health = await getLocalCanvasHealth(1000);
+          if (!health?.apiSim) {
+            return sendJson(res, 404, {
+              ok: false,
+              error: "Local Disposabl Canvas live input service (:7670) is not running.",
+            });
+          }
+        }
         try {
           const result = localMode
             ? await dispatchLocalLiveInput({ slotId, steps: body.steps })
@@ -1790,6 +2192,19 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           });
         }
         const orientParam = typeof body.orientation === "string" ? body.orientation : "portrait";
+        const reqSessionId =
+          body.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
+        let reqRoute = "/";
+        if (body.route !== undefined && body.route !== null && body.route !== "") {
+          try {
+            reqRoute = normalizeRoutePath(body.route);
+          } catch (err) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : "Invalid route.",
+            });
+          }
+        }
         const localDevPort = await ensureDevPort();
         const devUrl = getDevUrl() || `http://127.0.0.1:${localDevPort}`;
         const live = await resolveInteractiveTargetUrl({
@@ -1800,6 +2215,49 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           sandboxStatus: sandboxManager.getStatus(),
           sandboxBrowserUrl: sandboxManager.getBrowserUrl(),
         });
+        if (live.kind === "web" && reqSessionId === SIGNED_IN_SESSION_ID) {
+          if (!isLoopbackHttpUrl(devUrl)) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: "Refusing to send local signed-in session to non-loopback dev URL.",
+            });
+          }
+          const latestEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+          const convexUrl =
+            String(latestEnv.VITE_CONVEX_URL || latestEnv.CONVEX_URL || "")
+              .trim()
+              .replace(/\/+$/, "") || null;
+          let snap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
+          if (!snap.hasSession) {
+            const auto = await ensureAutoSignedInSession(paths, devUrl, {
+              appDir,
+              env: latestEnv,
+            });
+            if (!auto.ok) {
+              const status = auto.code === "non-dev" || auto.code === "missing-env" ? 400 : 422;
+              return sendJson(res, status, {
+                ok: false,
+                error: auto.reason,
+                code: auto.code,
+              });
+            }
+            snap = auto.session;
+          }
+          const bootstrapUrl = await liveWebAuthProxy.createBootstrapUrl({
+            devUrl,
+            route: reqRoute,
+            storageState: snap.storageState,
+          });
+          setLiveLease(true, targetId, orientParam);
+          return sendJson(res, 200, {
+            ok: true,
+            devUrl,
+            liveKind: "web-auth-bootstrap",
+            interactive: true,
+            liveUrl: bootstrapUrl,
+            sessionId: SIGNED_IN_SESSION_ID,
+          });
+        }
         if (live.interactive || live.kind === "remote-sandbox") {
           setLiveLease(true, targetId, orientParam);
         }
@@ -1809,6 +2267,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           liveKind: live.kind,
           interactive: live.interactive,
           liveUrl: live.url,
+          sessionId: DEFAULT_SESSION_ID,
         });
       }
 
@@ -1845,6 +2304,9 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             code: auto.code,
           });
         }
+        if (body.force || auto.provisioned) {
+          await liveWebAuthProxy.reset().catch(() => {});
+        }
         return sendJson(res, 200, {
           ok: true,
           method: "auto",
@@ -1860,6 +2322,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/session" && method === "DELETE") {
         clearSignedInSession(paths);
+        await liveWebAuthProxy.reset().catch(() => {});
+        emitSseUpdate("session");
         return sendJson(res, 200, { ok: true });
       }
 
@@ -1872,10 +2336,19 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }
 
       if (p === "/api/comments/prompt" && method === "GET") {
+        const commentId = url.searchParams.get("id");
         const openOnly = url.searchParams.get("all") !== "1";
         const snap = currentSnapshot();
+        const all = readComments(paths);
+        if (commentId) {
+          const match = all.find((c) => c.id === commentId);
+          if (!match) return sendJson(res, 404, { error: "Comment not found" });
+          return sendJson(res, 200, {
+            prompt: formatCommentsPrompt([match], { appName: snap.appName, openOnly: false }),
+          });
+        }
         return sendJson(res, 200, {
-          prompt: formatCommentsPrompt(readComments(paths), { appName: snap.appName, openOnly }),
+          prompt: formatCommentsPrompt(all, { appName: snap.appName, openOnly }),
         });
       }
 
@@ -1942,6 +2415,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     }).catch(() => {});
     void (async () => {
       const localDevPort = opts.devPort || null;
+      await sandboxManager.probeLocal?.().catch(() => false);
+      if (closed) return;
       if (!sandboxManager.isLocalSandbox()) {
         const st = await sandboxManager.checkRunning({ localDevPort }).catch(() => null);
         if (closed) return;
@@ -1993,6 +2468,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         ...[...mobileQueueStates.values()].map((st) => st.active),
         ...[...mobileLocks.values()],
       ]);
+      await liveWebAuthProxy.close().catch(() => {});
       await warmRuntime.close().catch(() => {});
       if (readInstance(paths)?.pid === process.pid) clearInstance(paths);
       server.closeAllConnections?.();
