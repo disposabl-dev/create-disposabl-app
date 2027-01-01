@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { publicEncrypt } from "node:crypto";
+import { createHash, publicEncrypt } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, chmodSync, copyFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -323,7 +323,20 @@ test("login status returns exit codes and JSON output for signed-out, session, A
         assert.equal(corruptRes.code, 1);
         assert.equal(JSON.parse(corruptRes.stdout).reason, "invalid_session");
 
-        // 6. Help output for login status
+        // 6. Invalid cloud origin still emits valid JSON on stdout with --json
+        const badCloud = await runBinStatus(
+          cli.bin,
+          ["login", "status", "--json", "--origin", origin],
+          { ...env, DISPOSABL_CLOUD_ORIGIN: "not-a-url" },
+        );
+        assert.equal(badCloud.code, 1);
+        assert.equal(badCloud.stderr, "");
+        const parsedBadCloud = JSON.parse(badCloud.stdout);
+        assert.equal(parsedBadCloud.signedIn, false);
+        assert.equal(parsedBadCloud.origin, origin);
+        assert.equal(parsedBadCloud.reason, "invalid_config");
+
+        // 7. Help output for login status
         const helpRes = await runBinStatus(cli.bin, ["login", "status", "--help"], env);
         assert.equal(helpRes.code, 0);
         assert.match(helpRes.stdout, /Usage: example login status \[--json\]/);
@@ -340,30 +353,48 @@ test("agent-friendly login --start/--wait and timeout/cancel handling work clean
   const cli = createIsolatedCli();
   const configHome = mkdtempSync(join(tmpdir(), "disposabl-start-wait-"));
   const validJwt = `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.s`;
-  let serverPubKey = null;
-  let approved = false;
+  const devices = new Map();
+  let nextSeq = 1;
   let cancelledCount = 0;
+  let statusDelayMs = 0;
   try {
     await withServer(
-      ({ url, body }) => {
+      async ({ url, body }) => {
         const arg = Array.isArray(body?.args) ? body.args[0] : body?.args;
         if (url === "/api/mutation" && body?.path === "auth:startDesktop") {
-          serverPubKey = Buffer.from(arg.publicKey.$bytes, "base64");
-          return { status: "success", value: { id: "req_aw1", code: "BEEF5678", proof: "proof_aw1", expiresAt: Date.now() + 60_000 } };
+          const seq = nextSeq++;
+          const id = `req_aw${seq}`;
+          const code = seq === 1 ? "BEEF5678" : `CAFE000${seq}`;
+          const proof = `proof_aw${seq}`;
+          devices.set(id, {
+            id,
+            code,
+            proof,
+            publicKey: Buffer.from(arg.publicKey.$bytes, "base64"),
+            approved: false,
+            cancelled: false,
+          });
+          return { status: "success", value: { id, code, proof, expiresAt: Date.now() + 60_000 } };
         }
         if (url === "/api/query" && body?.path === "auth:desktopStatus") {
-          return { status: "success", value: { id: "req_aw1", approved } };
+          if (statusDelayMs > 0) await new Promise((r) => setTimeout(r, statusDelayMs));
+          const dev = devices.get(arg.request);
+          if (!dev || dev.cancelled) return { status: "success", value: null };
+          return { status: "success", value: { id: dev.id, approved: dev.approved } };
         }
         if (url === "/api/mutation" && body?.path === "auth:takeDesktop") {
+          const dev = devices.get(arg.id);
           if (arg.cancel) {
+            if (dev) dev.cancelled = true;
             cancelledCount += 1;
             return { status: "success", value: null };
           }
+          if (!dev || !dev.approved) return { status: "success", value: null };
           const sealed = publicEncrypt(
-            { key: serverPubKey, format: "der", type: "spki", oaepHash: "sha256" },
-            Buffer.from("rt_aw_secret"),
+            { key: dev.publicKey, format: "der", type: "spki", oaepHash: "sha256" },
+            Buffer.from(`rt_${dev.id}`),
           );
-          return { status: "success", value: { sealed: { $bytes: sealed.toString("base64") }, userId: "u_aw1" } };
+          return { status: "success", value: { sealed: { $bytes: sealed.toString("base64") }, userId: `u_${dev.id}` } };
         }
         if (url === "/api/mutation" && body?.path === "auth:refreshSession") {
           return { status: "success", value: { kind: "rotated", tokens: { accessToken: validJwt, refreshToken: "rt_aw2" } } };
@@ -375,9 +406,14 @@ test("agent-friendly login --start/--wait and timeout/cancel handling work clean
       },
       async (origin) => {
         const env = { XDG_CONFIG_HOME: configHome };
-        const pendingPath = join(configHome, "example", `pending-login-${Buffer.from(origin).toString("hex")}.json`);
+        const pendingReqFile = (reqId) =>
+          join(
+            configHome,
+            "example",
+            `pending-login-${Buffer.from(origin).toString("hex")}-${createHash("sha256").update(reqId).digest("hex").slice(0, 16)}.json`,
+          );
 
-        // Step 1: --start returns immediately with one-click URL and saves pending key
+        // Step 1: --start returns immediately with one-click URL and saves request-scoped pending key
         const startRes = await runBinStatus(cli.bin, ["login", "--start", "--origin", origin], env);
         assert.equal(startRes.code, 0);
         const started = JSON.parse(startRes.stdout);
@@ -385,33 +421,56 @@ test("agent-friendly login --start/--wait and timeout/cancel handling work clean
         assert.equal(started.request, "req_aw1");
         assert.equal(started.code, "BEEF-5678");
         assert.equal(started.url, `${origin}/device?request=req_aw1&code=BEEF5678&client=cli`);
-        assert.equal(existsSync(pendingPath), true);
+        assert.equal(existsSync(pendingReqFile("req_aw1")), true);
 
         // Step 2: --wait times out cleanly without deleting pending state when still valid
         const timeoutRes = await runBinStatus(cli.bin, ["login", "--wait", "--timeout", "0.05", "--origin", origin], env);
         assert.equal(timeoutRes.code, 1);
         assert.match(timeoutRes.stderr, /Timed out/);
-        assert.equal(existsSync(pendingPath), true);
+        assert.equal(existsSync(pendingReqFile("req_aw1")), true);
         assert.equal(cancelledCount, 0);
 
-        // Step 3: User approves on another device -> --wait completes and cleans up pending file
-        approved = true;
+        // Step 3: User approves on another device -> --wait completes and cleans up request file
+        devices.get("req_aw1").approved = true;
         const waitRes = await runBinStatus(cli.bin, ["login", "--wait", "--origin", origin], env);
         assert.equal(waitRes.code, 0);
-        assert.deepEqual(JSON.parse(waitRes.stdout), { origin, userId: "u_aw1" });
-        assert.equal(existsSync(pendingPath), false);
+        assert.deepEqual(JSON.parse(waitRes.stdout), { origin, userId: "u_req_aw1" });
+        assert.equal(existsSync(pendingReqFile("req_aw1")), false);
 
-        // Step 4: Blocking login --no-browser --timeout cancels server request on timeout
-        approved = false;
+        // Step 4: Stale --wait for request A does NOT delete a newer --start request B's file
+        const startA = JSON.parse((await runBinStatus(cli.bin, ["login", "--start", "--origin", origin], env)).stdout);
+        statusDelayMs = 150;
+        const waitAPromise = runBinStatus(cli.bin, ["login", "--wait", "--origin", origin], env);
+        await new Promise((r) => setTimeout(r, 40));
+        statusDelayMs = 0;
+        const startB = JSON.parse((await runBinStatus(cli.bin, ["login", "--start", "--origin", origin], env)).stdout);
+        const waitARes = await waitAPromise;
+        assert.equal(waitARes.code, 1);
+        assert.equal(existsSync(pendingReqFile(startA.request)), false);
+        assert.equal(existsSync(pendingReqFile(startB.request)), true);
+        devices.get(startB.request).approved = true;
+        const waitBRes = await runBinStatus(cli.bin, ["login", "--wait", "--origin", origin], env);
+        assert.equal(waitBRes.code, 0);
+        assert.deepEqual(JSON.parse(waitBRes.stdout), { origin, userId: `u_${startB.request}` });
+        assert.equal(existsSync(pendingReqFile(startB.request)), false);
+
+        // Step 5: In-flight slow desktopStatus poll honors --timeout deadline and cancels blocking login
+        const beforeCancels = cancelledCount;
+        statusDelayMs = 800;
+        const t0 = Date.now();
         const cancelTimeoutRes = await runBinStatus(
           cli.bin,
-          ["login", "--no-browser", "--timeout", "0.05", "--origin", origin],
+          ["login", "--no-browser", "--timeout", "0.1", "--origin", origin],
           env,
         );
+        const elapsedMs = Date.now() - t0;
+        statusDelayMs = 0;
         assert.equal(cancelTimeoutRes.code, 1);
-        assert.equal(cancelledCount, 1);
+        assert.match(cancelTimeoutRes.stderr, /Timed out/);
+        assert.ok(elapsedMs < 650, `Expected timeout < 650ms, got ${elapsedMs}ms`);
+        assert.equal(cancelledCount, beforeCancels + 1);
 
-        // Step 5: Invalid flag combos fail closed
+        // Step 6: Invalid flag combos fail closed
         const badCombo = await runBinStatus(cli.bin, ["login", "--start", "--wait", "--origin", origin], env);
         assert.equal(badCombo.code, 1);
         assert.match(badCombo.stderr, /Cannot combine --start and --wait/);

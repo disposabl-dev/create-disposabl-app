@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
@@ -11,8 +12,13 @@ const configDir = (scheme, env = process.env) =>
   join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), scheme || "disposabl");
 const sessionFile = (origin, scheme, env = process.env) =>
   join(configDir(scheme, env), `session-${Buffer.from(origin).toString("hex")}.json`);
-const pendingLoginFile = (origin, scheme, env = process.env) =>
+const pendingLoginPointerFile = (origin, scheme, env = process.env) =>
   join(configDir(scheme, env), `pending-login-${Buffer.from(origin).toString("hex")}.json`);
+const pendingLoginRequestFile = (origin, requestId, scheme, env = process.env) => {
+  const originHex = Buffer.from(origin).toString("hex");
+  const reqHash = createHash("sha256").update(String(requestId)).digest("hex").slice(0, 16);
+  return join(configDir(scheme, env), `pending-login-${originHex}-${reqHash}.json`);
+};
 export const formatDeviceCode = (code) => {
   const cleaned = String(code || "")
     .replace(/[\s-]/g, "")
@@ -144,18 +150,30 @@ function saveSession(origin, data, scheme, env = process.env) {
   writeConfigJson(sessionFile(origin, scheme, env), data, scheme, env);
 }
 function savePendingLogin(origin, data, scheme, env = process.env) {
-  writeConfigJson(pendingLoginFile(origin, scheme, env), data, scheme, env);
+  writeConfigJson(pendingLoginRequestFile(origin, data.id, scheme, env), data, scheme, env);
+  writeConfigJson(pendingLoginPointerFile(origin, scheme, env), { id: data.id }, scheme, env);
 }
 function loadPendingLogin(origin, { scheme, env = process.env }) {
+  let pointer;
   try {
-    return JSON.parse(readFileSync(pendingLoginFile(origin, scheme, env), "utf8"));
+    pointer = JSON.parse(readFileSync(pendingLoginPointerFile(origin, scheme, env), "utf8"));
   } catch (e) {
     if (e.code === "ENOENT") return null;
     throw e;
   }
+  if (!pointer?.id || typeof pointer.id !== "string") return null;
+  try {
+    return JSON.parse(
+      readFileSync(pendingLoginRequestFile(origin, pointer.id, scheme, env), "utf8"),
+    );
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    throw Object.assign(e, { pendingRequestId: pointer.id });
+  }
 }
-function clearPendingLogin(origin, scheme, env = process.env) {
-  rmSync(pendingLoginFile(origin, scheme, env), { force: true });
+function clearPendingLoginRequest(origin, requestId, scheme, env = process.env) {
+  if (!requestId) return;
+  rmSync(pendingLoginRequestFile(origin, requestId, scheme, env), { force: true });
 }
 export function hasSession(origin, { scheme, env = process.env } = {}) {
   return existsSync(sessionFile(origin, scheme, env));
@@ -351,6 +369,23 @@ async function cancelDesktopDevice(origin, id, proof, cloudOrigin) {
   ).catch(() => {});
 }
 
+function combineSignals(signals) {
+  const active = signals.filter(Boolean);
+  if (active.length === 0) return undefined;
+  if (active.length === 1) return active[0];
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(active);
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  for (const s of active) {
+    if (s.aborted) {
+      controller.abort();
+      return controller.signal;
+    }
+    s.addEventListener("abort", onAbort, { once: true });
+  }
+  return controller.signal;
+}
+
 async function waitForDeviceApproval(origin, { id, proof, privateKey, expiresAt }, opts) {
   const {
     pollIntervalMs = 1500,
@@ -360,20 +395,36 @@ async function waitForDeviceApproval(origin, { id, proof, privateKey, expiresAt 
     cancelOnTimeout = true,
     bin = "disposabl",
   } = opts;
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  process.on("SIGINT", onAbort);
-  process.on("SIGTERM", onAbort);
-  if (signal?.aborted) controller.abort();
-  else signal?.addEventListener("abort", onAbort, { once: true });
+  const cancelController = new AbortController();
+  const deadlineController = new AbortController();
+  const onCancel = () => cancelController.abort();
+  process.on("SIGINT", onCancel);
+  process.on("SIGTERM", onCancel);
+  if (signal?.aborted) cancelController.abort();
+  else signal?.addEventListener("abort", onCancel, { once: true });
 
   const deadline =
     typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
       ? Math.min(expiresAt, Date.now() + timeoutMs)
       : expiresAt;
+  const initialRemaining = deadline - Date.now();
+  let deadlineTimer;
+  if (initialRemaining <= 0) {
+    deadlineController.abort();
+  } else {
+    deadlineTimer = setTimeout(
+      () => deadlineController.abort(),
+      Math.min(2_147_483_647, initialRemaining),
+    );
+  }
+  const pollSignal = combineSignals([cancelController.signal, deadlineController.signal]);
   let approved = false;
   try {
-    while (!controller.signal.aborted && Date.now() < deadline) {
+    while (
+      !cancelController.signal.aborted &&
+      !deadlineController.signal.aborted &&
+      Date.now() < deadline
+    ) {
       let st;
       try {
         st = await convexRpc(
@@ -383,13 +434,18 @@ async function waitForDeviceApproval(origin, { id, proof, privateKey, expiresAt 
           { request: id },
           undefined,
           cloudOrigin,
-          controller.signal,
+          pollSignal,
         );
       } catch (err) {
-        if (controller.signal.aborted) break;
+        if (cancelController.signal.aborted || deadlineController.signal.aborted) break;
         throw err;
       }
-      if (controller.signal.aborted) break;
+      if (
+        cancelController.signal.aborted ||
+        deadlineController.signal.aborted ||
+        Date.now() >= deadline
+      )
+        break;
       if (!st)
         throw Object.assign(new Error("Sign-in request expired. Try again."), { code: "EXPIRED" });
       if (st.approved) {
@@ -398,9 +454,9 @@ async function waitForDeviceApproval(origin, { id, proof, privateKey, expiresAt 
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
-      await abortableSleep(Math.min(pollIntervalMs, remaining), controller.signal);
+      await abortableSleep(Math.min(pollIntervalMs, remaining), pollSignal);
     }
-    if (controller.signal.aborted) {
+    if (cancelController.signal.aborted) {
       await cancelDesktopDevice(origin, id, proof, cloudOrigin);
       throw Object.assign(new Error("Login cancelled."), { code: "CANCELLED" });
     }
@@ -440,9 +496,10 @@ async function waitForDeviceApproval(origin, { id, proof, privateKey, expiresAt 
     if (rot.kind !== "rotated") throw new Error("Failed to establish session. Try again.");
     return saveWithCliKey(origin, { ...rot.tokens, userId: ap.userId }, opts);
   } finally {
-    process.removeListener("SIGINT", onAbort);
-    process.removeListener("SIGTERM", onAbort);
-    signal?.removeEventListener("abort", onAbort);
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+    process.removeListener("SIGINT", onCancel);
+    process.removeListener("SIGTERM", onCancel);
+    signal?.removeEventListener("abort", onCancel);
   }
 }
 
@@ -477,6 +534,9 @@ export async function startBrowserLogin(origin, opts = {}) {
     scheme,
     env,
   );
+  if (previous?.id && previous.id !== device.id) {
+    clearPendingLoginRequest(origin, previous.id, scheme, env);
+  }
   return {
     status: "pending",
     origin,
@@ -492,15 +552,15 @@ export async function waitBrowserLogin(origin, opts = {}) {
   let pending;
   try {
     pending = loadPendingLogin(origin, { scheme, env });
-  } catch {
-    clearPendingLogin(origin, scheme, env);
+  } catch (err) {
+    if (err?.pendingRequestId) clearPendingLoginRequest(origin, err.pendingRequestId, scheme, env);
     throw new Error(`Pending login state was corrupted. Run \`${bin} login --start\` again.`);
   }
   if (!pending?.id || !pending?.proof || !pending?.privateKeyPkcs8) {
     throw new Error(`No pending login found. Run \`${bin} login --start\` or \`${bin} login\`.`);
   }
   if (Date.now() >= Number(pending.expiresAt || 0)) {
-    clearPendingLogin(origin, scheme, env);
+    clearPendingLoginRequest(origin, pending.id, scheme, env);
     throw new Error(`Pending login expired. Run \`${bin} login --start\` or \`${bin} login\`.`);
   }
   const privateKey = await globalThis.crypto.subtle.importKey(
@@ -516,11 +576,11 @@ export async function waitBrowserLogin(origin, opts = {}) {
       { id: pending.id, proof: pending.proof, privateKey, expiresAt: pending.expiresAt },
       { ...opts, cancelOnTimeout: false },
     );
-    clearPendingLogin(origin, scheme, env);
+    clearPendingLoginRequest(origin, pending.id, scheme, env);
     return result;
   } catch (err) {
     if (err?.code === "EXPIRED" || err?.code === "CANCELLED") {
-      clearPendingLogin(origin, scheme, env);
+      clearPendingLoginRequest(origin, pending.id, scheme, env);
     }
     throw err;
   }

@@ -485,19 +485,36 @@ export async function runCli({
             "  --json                 Print machine-readable JSON status",
           ].join("\n"),
         );
-      const opts = parseSimpleFlags(tail.slice(1), { "--json": "boolean" });
-      let origin;
+      const wantsJson = tail.slice(1).some((t) => t === "--json" || t === "--json=true");
+      let opts;
+      try {
+        opts = parseSimpleFlags(tail.slice(1), { "--json": "boolean" });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (wantsJson) {
+          process.exitCode = 1;
+          return output({ signedIn: false, reason: "invalid_arguments", message });
+        }
+        throw err;
+      }
+      let origin, authOpts;
       try {
         origin = getOrigin();
+        authOpts = getAuthOpts(origin);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (opts["--json"]) {
           process.exitCode = 1;
-          return output({ signedIn: false, reason: "missing_origin", message });
+          return output({
+            signedIn: false,
+            ...(origin ? { origin } : {}),
+            reason:
+              origin || !/Missing API origin/i.test(message) ? "invalid_config" : "missing_origin",
+            message,
+          });
         }
         throw err;
       }
-      const authOpts = getAuthOpts(origin);
       const status = await loginStatus(origin, {
         ...authOpts,
         whoamiOp: findWhoamiOperation(m.operations),
