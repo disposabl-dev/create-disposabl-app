@@ -634,6 +634,8 @@ export function spawnCommandWithCapture(
     let timedOut = false;
     let aborted = false;
     let settled = false;
+    let exited = false;
+    let exitCode = null;
 
     const appendBounded = (cur, chunk) => {
       const next = cur + String(chunk);
@@ -646,24 +648,66 @@ export function spawnCommandWithCapture(
       stderr = appendBounded(stderr, d);
     });
 
-    const onAbort = () => {
-      aborted = true;
-      killTree(child);
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree(child);
-    }, timeoutMs);
-    timer.unref?.();
-
     let closeFallbackTimer = null;
     const cleanup = () => {
       clearTimeout(timer);
       if (closeFallbackTimer) clearTimeout(closeFallbackTimer);
       signal?.removeEventListener("abort", onAbort);
     };
+    const settle = (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolvePromise({ code: code ?? exitCode ?? 1, stdout, stderr, timedOut, aborted });
+    };
+    const terminateProcessGroup = (sig) => {
+      if (!child.pid) return;
+      if (IS_WIN) {
+        try {
+          spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        /* already gone */
+      }
+    };
+    const armCloseFallback = (delayMs) => {
+      if (settled || closeFallbackTimer) return;
+      closeFallbackTimer = setTimeout(() => {
+        terminateProcessGroup("SIGKILL");
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        settle(exitCode ?? 1);
+      }, delayMs);
+      closeFallbackTimer.unref?.();
+    };
+    const forceStop = () => {
+      killTree(child);
+      if (exited) {
+        terminateProcessGroup("SIGTERM");
+        armCloseFallback(300);
+      } else {
+        armCloseFallback(3500);
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      forceStop();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      forceStop();
+    }, timeoutMs);
+    timer.unref?.();
+
     child.once("error", (err) => {
       if (settled) return;
       settled = true;
@@ -671,20 +715,15 @@ export function spawnCommandWithCapture(
       rejectPromise(err);
     });
     child.once("exit", (code) => {
-      if (!timedOut && !aborted) return;
-      closeFallbackTimer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolvePromise({ code: code ?? 1, stdout, stderr, timedOut, aborted });
-      }, 4000);
-      closeFallbackTimer.unref?.();
+      exited = true;
+      exitCode = code ?? 1;
+      if (timedOut || aborted) {
+        terminateProcessGroup("SIGTERM");
+        armCloseFallback(300);
+      }
     });
     child.once("close", (code) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolvePromise({ code: code ?? 1, stdout, stderr, timedOut, aborted });
+      settle(code);
     });
   });
 }
@@ -2540,6 +2579,16 @@ export async function runCanvasSync(paths, opts = {}) {
       const needDevServer = webJobs.length > 0 || nativeJobs.length > 0;
       const onFrameCaptured =
         typeof opts.onFrameCaptured === "function" ? opts.onFrameCaptured : null;
+      let webOrMobileCaptured = 0;
+      const onWebOrMobileFrame = (ev) => {
+        webOrMobileCaptured += 1;
+        onFrameCaptured?.(ev);
+      };
+      let macosCaptured = 0;
+      const onMacosFrame = (ev) => {
+        macosCaptured += 1;
+        onFrameCaptured?.(ev);
+      };
 
       const webAndMobileLane = async () => {
         if (!needDevServer || opts.signal?.aborted) return;
@@ -2602,7 +2651,7 @@ export async function runCanvasSync(paths, opts = {}) {
                       warnings,
                       opts.signal,
                       convexUrl,
-                      { onFrameCaptured, semaphore: webSemaphore },
+                      { onFrameCaptured: onWebOrMobileFrame, semaphore: webSemaphore },
                     ),
               ),
             ),
@@ -2646,7 +2695,7 @@ export async function runCanvasSync(paths, opts = {}) {
                   warnings,
                   opts.signal,
                   {
-                    onFrameCaptured,
+                    onFrameCaptured: onWebOrMobileFrame,
                     withMobileLock: opts.withMobileLock,
                     slotScope: remoteConnected ? sandboxManager : LOCAL_SERVICE_SCOPE,
                   },
@@ -2670,7 +2719,7 @@ export async function runCanvasSync(paths, opts = {}) {
                       paths,
                       warnings,
                       opts.signal,
-                      { onFrameCaptured },
+                      { onFrameCaptured: onWebOrMobileFrame },
                     );
                   }
                 };
@@ -2697,7 +2746,7 @@ export async function runCanvasSync(paths, opts = {}) {
           captureMacosBatch(plan, macosJobs, paths, warnings, {
             convexUrl,
             forceRebuild: Boolean(opts.fresh),
-            onFrameCaptured,
+            onFrameCaptured: onMacosFrame,
             oneBin: opts.oneBin,
             runCommand: opts.runMacosCommand,
             platform: hostPlatform,
@@ -2713,7 +2762,7 @@ export async function runCanvasSync(paths, opts = {}) {
 
       const [webRes, macRes] = await Promise.allSettled([webAndMobileLane(), macosLane()]);
       if (webRes.status === "rejected" && !opts.signal?.aborted) {
-        if (macosJobs.length > 0) {
+        if (macosCaptured > 0) {
           warnings.push(
             `Web/mobile capture failed: ${webRes.reason instanceof Error ? webRes.reason.message : String(webRes.reason)}`,
           );
@@ -2722,7 +2771,7 @@ export async function runCanvasSync(paths, opts = {}) {
         }
       }
       if (macRes.status === "rejected" && !opts.signal?.aborted) {
-        if (needDevServer) {
+        if (webOrMobileCaptured > 0) {
           warnings.push(
             `macOS capture failed: ${macRes.reason instanceof Error ? macRes.reason.message : String(macRes.reason)}`,
           );
@@ -3398,12 +3447,7 @@ export async function runCanvasInteract(paths, opts = {}) {
     const interactConvexUrl =
       normalizeConvexUrl(interactDevEnv.VITE_CONVEX_URL || interactDevEnv.CONVEX_URL || "") || null;
     let sessionSnap = readSessionSnapshot(paths, sessionId, { convexUrl: interactConvexUrl });
-    const macosOnlyRequest =
-    Array.isArray(opts.targets) &&
-    opts.targets.length > 0 &&
-    opts.targets.every((t) => TARGET_SPECS[t]?.engine === "macos");
-
-  if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession && !macosOnlyRequest) {
+    if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession) {
       const auto = await ensureAutoSignedInSession(paths, dev.url, { appDir, env: interactDevEnv });
       if (auto.ok) {
         sessionSnap = auto.session;

@@ -789,7 +789,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     const promises = [];
 
     if (webTargets.length > 0) {
-      const webOpts = { ...cleanOpts, targets: webTargets };
+      const webSessionId = cleanOpts.sessionId ?? activeSessionId;
+      const webOpts = { ...cleanOpts, targets: webTargets, sessionId: webSessionId };
       const key = JSON.stringify({
         lane: "web",
         fresh: Boolean(webOpts.fresh),
@@ -797,7 +798,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         targets: webTargets,
         themes: webOpts.themes ?? null,
         orientations: webOpts.orientations ?? null,
-        sessionId: webOpts.sessionId ?? null,
+        sessionId: webSessionId,
       });
       promises.push(
         enqueueOnLane(webQueueState, {
@@ -810,7 +811,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     }
 
     if (macosTargets.length > 0) {
-      const macosOpts = { ...cleanOpts, targets: macosTargets };
+      const macosSessionId = cleanOpts.sessionId ?? DEFAULT_SESSION_ID;
+      const macosOpts = { ...cleanOpts, targets: macosTargets, sessionId: macosSessionId };
       const key = JSON.stringify({
         lane: "macos",
         fresh: Boolean(macosOpts.fresh),
@@ -818,7 +820,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         targets: macosTargets,
         themes: macosOpts.themes ?? null,
         orientations: macosOpts.orientations ?? null,
-        sessionId: macosOpts.sessionId ?? null,
+        sessionId: macosSessionId,
       });
       promises.push(
         enqueueOnLane(macosQueueState, {
@@ -852,10 +854,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       for (const [slotId, bucket] of bySlot.entries()) {
         const slotTargets = [...bucket.targets];
         const slotOrients = [...bucket.orientations];
+        const mobileSessionId = cleanOpts.sessionId ?? activeSessionId;
         const slotOpts = {
           ...cleanOpts,
           targets: slotTargets,
           orientations: slotOrients,
+          sessionId: mobileSessionId,
         };
         const key = JSON.stringify({
           lane: `mobile:${slotId}`,
@@ -864,7 +868,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           targets: slotTargets,
           themes: slotOpts.themes ?? null,
           orientations: slotOrients,
-          sessionId: slotOpts.sessionId ?? null,
+          sessionId: mobileSessionId,
         });
         promises.push(
           enqueueOnLane(getMobileQueueState(slotId), {
@@ -1231,8 +1235,16 @@ export async function startCanvasBoardServer(paths, opts = {}) {
               ? body.themes[0]
               : null;
         if (requestedTheme) activeTheme = requestedTheme;
-        if (body.sessionId === SIGNED_IN_SESSION_ID || body.sessionId === DEFAULT_SESSION_ID) {
-          activeSessionId = body.sessionId;
+        const explicitSessionId =
+          body.sessionId === SIGNED_IN_SESSION_ID || body.sessionId === DEFAULT_SESSION_ID
+            ? body.sessionId
+            : undefined;
+        const bodyTargets = Array.isArray(body.targets) ? body.targets : undefined;
+        const isMacosOnlyBody =
+          Boolean(bodyTargets?.length) &&
+          bodyTargets.every((t) => TARGET_SPECS[t]?.engine === "macos");
+        if (explicitSessionId && !isMacosOnlyBody) {
+          activeSessionId = explicitSessionId;
         }
         const snap = body.all
           ? await (async () => {
@@ -1242,7 +1254,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                 routes,
                 targets: ["web-desktop", "web-mobile"],
                 themes: Array.isArray(body.themes) ? body.themes : [targetTheme],
-                sessionId: activeSessionId,
+                sessionId: explicitSessionId ?? activeSessionId,
               });
               if (sandboxManager.getStatus().mobileUnlocked) {
                 prewarmAllMobile(targetTheme, viewTargetContext, null, {
@@ -1255,14 +1267,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           : await triggerSync({
               fresh: Boolean(body.fresh),
               routes,
-              targets: Array.isArray(body.targets) ? body.targets : undefined,
+              targets: bodyTargets,
               themes: Array.isArray(body.themes)
                 ? body.themes
                 : requestedTheme
                   ? [requestedTheme]
                   : undefined,
               orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
-              sessionId: activeSessionId,
+              sessionId: explicitSessionId,
             });
         return sendJson(res, 200, {
           ok: true,

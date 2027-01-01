@@ -2889,7 +2889,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       const paths = resolveCanvasPaths("deskstudio", dir);
       ensureCanvasDirs(paths);
 
-      // 1. On Ubuntu/Linux, explicit --target macos skips gracefully with warning and never invokes commands
       let linuxInvocations = 0;
       const linuxSnap = await runCanvasSync(paths, {
         targets: ["macos"],
@@ -2905,7 +2904,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(linuxSnap.targets.map((t) => t.id)).toEqual(["web-desktop", "web-mobile"]);
       expect(linuxSnap.warnings.some((w) => /Apple Silicon macOS host/i.test(w))).toBe(true);
 
-      // 2. On Apple Silicon macOS, builds .app once, caches build across light/dark, captures PNGs, and cleans up temp files
       const makePng = (w: number, h: number, marker: number) => {
         const b = Buffer.alloc(160, marker);
         Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(b, 0);
@@ -2970,11 +2968,9 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(homeDark?.pixelWidth).toBe(1920);
       expect(existsSync(homeDark.framePath)).toBe(true);
       expect(existsSync(settingsDark.framePath)).toBe(true);
-      // Temp test script and temp captures in .one/captures/macos must be cleaned up
       expect(existsSync(lastTestFile)).toBe(false);
       for (const f of lastCapturedFiles) expect(existsSync(f)).toBe(false);
 
-      // Switching to Light theme reuses the cached .app without rebuilding!
       const lightSnap = await runCanvasSync(paths, {
         targets: ["macos"],
         themes: ["light"],
@@ -2989,7 +2985,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           ?.frameFile,
       ).toBeTruthy();
 
-      // Comments pinned on macOS default to landscape orientation and export cleanly in prompts
       const macComment = addComment(paths, {
         route: "/settings",
         target: "macos",
@@ -3005,7 +3000,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(prompt).toContain("macos / dark / landscape");
       expect(prompt).toContain("Sidebar title clips inside macOS compact titlebar.");
 
-      // runCanvasInteract rejects interactive steps on macOS but allows steps: [] screenshot recapture
       await expect(
         runCanvasInteract(paths, {
           target: "macos",
@@ -3042,7 +3036,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(interactRes.target).toBe("macos");
       expect(existsSync(interactRes.framePath)).toBe(true);
 
-      // Server exposes macOS target on darwin/arm64 and marks /api/dev-server/ensure as static
       const srv = await startCanvasBoardServer(paths, {
         noSync: true,
         watch: false,
@@ -3064,15 +3057,13 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           headers: hdrs,
           body: JSON.stringify({ target: "macos" }),
         });
-        const ensureData = await ensureRes.json();
-        expect(ensureData).toMatchObject({
+        expect(await ensureRes.json()).toMatchObject({
           ok: true,
           liveKind: "static",
           interactive: false,
           liveUrl: null,
         });
 
-        // /api/view rejects live: true on macOS (non-interactive target)
         const viewLiveRes = await fetch(`${srv.url}/api/view`, {
           method: "POST",
           headers: hdrs,
@@ -3080,7 +3071,23 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         });
         expect(viewLiveRes.status).toBe(400);
 
-        // /api/sync with explicit signed-in on macOS skips with warning instead of silently returning signed-out
+        const viewSignedInRes = await fetch(`${srv.url}/api/view`, {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({ target: "web-desktop", sessionId: "signed-in" }),
+        });
+        expect(viewSignedInRes.status).toBe(200);
+
+        // Omitting sessionId on a macOS-only sync must not inherit Web's signed-in activeSessionId
+        const boardDefaultMacRes = await fetch(`${srv.url}/api/sync`, {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({ targets: ["macos"], themes: ["dark"], fresh: true }),
+        });
+        expect(boardDefaultMacRes.status).toBe(200);
+        const boardDefaultMacData = await boardDefaultMacRes.json();
+        expect(boardDefaultMacData.snapshot.warnings).toEqual([]);
+
         const boardSignedInRes = await fetch(`${srv.url}/api/sync`, {
           method: "POST",
           headers: hdrs,
@@ -3092,7 +3099,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           boardSignedInData.snapshot.warnings.some((w: string) => /Signed-out view only/i.test(w)),
         ).toBe(true);
 
-        // /api/interact rejects explicit signed-in on macOS with HTTP 400
         const interactSignedInRes = await fetch(`${srv.url}/api/interact`, {
           method: "POST",
           headers: hdrs,
@@ -3113,8 +3119,7 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
     }
   });
 
-  test("macOS PR review regressions: close-drain, per-job stderr isolation, build-meta invalidation, mixed-lane isolation, linux/windows route exclusion, root _desktop.ts", async () => {
-    // 1. spawnCommandWithCapture drains full stdout on close (never truncates large trailing JSON)
+  test("macOS capture edge cases: close-drain, leaked stdio timeout/abort, per-job stderr, build-meta invalidation, mixed-lane failures, root _desktop.ts", async () => {
     const bigJsonRes = await spawnCommandWithCapture(process.execPath, [
       "-e",
       `process.stdout.write("x".repeat(200000) + "\\n" + JSON.stringify({ target: "macos", passed: true, tests: [{ name: "job-0" }] }) + "\\n");`,
@@ -3125,7 +3130,24 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       passed: true,
     });
 
-    // 2. extractMacosJobRuntimeErrors isolates per-job stderr slices and never contaminates healthy jobs
+    // Direct child exits before timeout/abort while a background descendant keeps stdio open
+    const leakTimeoutRes = await spawnCommandWithCapture(
+      "sh",
+      ["-c", "sleep 30 & echo done; exit 0"],
+      { timeoutMs: 250 },
+    );
+    expect(leakTimeoutRes.timedOut).toBe(true);
+    expect(leakTimeoutRes.stdout).toContain("done");
+
+    const leakAc = new AbortController();
+    setTimeout(() => leakAc.abort(), 150);
+    const leakAbortRes = await spawnCommandWithCapture(
+      "sh",
+      ["-c", "sleep 30 & echo done; exit 0"],
+      { timeoutMs: 5000, signal: leakAc.signal },
+    );
+    expect(leakAbortRes.aborted).toBe(true);
+
     const marker = "__CANVAS_MACOS_JOB_abcd_";
     const multiStderr = [
       `${marker}0__`,
@@ -3141,7 +3163,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       "error: Route /broken crashed\nat BrokenView (broken.tsx:12:4)",
       null,
     ]);
-    // Without markers in a multi-job batch, never contaminate all healthy jobs
     expect(extractMacosJobRuntimeErrors("error: global boom", 2, marker)).toEqual([null, null]);
     expect(extractMacosJobRuntimeErrors("error: solo boom", 1, marker)).toEqual([
       "error: solo boom",
@@ -3154,13 +3175,11 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         join(dir, "disposabl.json"),
         JSON.stringify({ name: "RegApp", scheme: "regapp", platforms: ["web", "macos"] }),
       );
-      // Root _desktop.ts & _commands.ts (One's convention when routes.ts exists)
       writeFileSync(
         join(dir, "_desktop.ts"),
         `export default defineDesktop({ windows: { main: { route: '/', size: [1360, 880] } } })\n`,
       );
       writeFileSync(join(dir, "_commands.ts"), `export default defineCommands({})\n`);
-      // routes.ts with .linux.tsx / .windows.tsx routes + generated routes.d.ts mentioning them
       writeFileSync(
         join(dir, "routes.ts"),
         [
@@ -3179,7 +3198,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       writeFileSync(join(dir, "routes", "index.tsx"), "export default function Home() {}");
       writeFileSync(join(dir, "routes", "ok.tsx"), "export default function Ok() {}");
 
-      // Root _desktop.ts window size and fingerprint tracking
       expect(readDesktopWindowSize(dir)).toEqual({ width: 1360, height: 880 });
       const fp1 = buildSyncPlan(dir, { platform: "darwin", arch: "arm64", targets: ["macos"] }).appFingerprint;
       writeFileSync(
@@ -3189,7 +3207,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       const fp2 = buildSyncPlan(dir, { platform: "darwin", arch: "arm64", targets: ["macos"] }).appFingerprint;
       expect(fp2).not.toBe(fp1);
 
-      // .linux.tsx / .windows.tsx routes in routes.ts must not leak into any target
       const screens = discoverScreens(dir, dir, { platforms: ["web", "macos"] });
       expect(screens.map((s) => s.route)).toEqual(["/", "/ok"]);
 
@@ -3203,7 +3220,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         return b;
       };
 
-      // 3. Per-job stderr attribution in real captureMacosBatch + stale build-meta removal on failed rebuild
       let builds = 0;
       let failNextBuild = false;
       const runner = async (req: Record<string, any>) => {
@@ -3236,7 +3252,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         };
       };
 
-      // Mixed web-desktop + macos sync when web runtime startup FAILS: macOS MUST still run and capture!
       const failingWarmRuntime = {
         acquire: async () => {
           throw new Error("Simulated Chromium missing");
@@ -3259,18 +3274,20 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(okVar?.frameFile).toBeTruthy();
       expect(okVar?.runtimeError).toContain("error: boom on /ok");
 
-      // Failed fresh rebuild must invalidate .canvas-build-meta.json so next non-fresh sync rebuilds
+      // Both web startup and macOS build failing must still reject rather than exiting 0 with zero frames
       failNextBuild = true;
-      const failedFresh = await runCanvasSync(paths, {
-        targets: ["macos"],
-        themes: ["light"],
-        fresh: true,
-        platform: "darwin",
-        arch: "arm64",
-        runMacosCommand: runner,
-      });
+      await expect(
+        runCanvasSync(paths, {
+          targets: ["web-desktop", "macos"],
+          themes: ["light"],
+          fresh: true,
+          platform: "darwin",
+          arch: "arm64",
+          warmRuntime: failingWarmRuntime,
+          runMacosCommand: runner,
+        }),
+      ).rejects.toThrow(/Simulated Chromium missing/);
       expect(builds).toBe(2);
-      expect(failedFresh.warnings.some((w: string) => /compiler boom/.test(w))).toBe(true);
       expect(existsSync(join(paths.appRoot, "macos-build", ".canvas-build-meta.json"))).toBe(false);
 
       failNextBuild = false;
@@ -3287,7 +3304,6 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         recovered.screens.find((s) => s.route === "/")?.variants["macos:light:landscape"]?.frameFile,
       ).toBeTruthy();
 
-      // Explicit signed-in macOS direct sync & interact fail/skip cleanly without web auto-login
       const directSignedIn = await runCanvasSync(paths, {
         targets: ["macos"],
         themes: ["dark"],
