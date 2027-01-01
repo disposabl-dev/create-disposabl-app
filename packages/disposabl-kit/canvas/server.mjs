@@ -440,12 +440,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   };
 
   let mobileConcurrencyGate = null;
-  const sandboxManager = createSandboxManager({
-    onDisconnect: () => {
-      mobileConcurrencyGate?.reset();
-      releaseSandboxLease();
-    },
-  });
+  const sandboxManager =
+    opts.sandboxManager ??
+    createSandboxManager({
+      onDisconnect: () => {
+        mobileConcurrencyGate?.reset();
+        releaseSandboxLease();
+      },
+    });
   mobileConcurrencyGate = createMobileConcurrencyGate({
     defaultLimit: 2,
     ttlMs: 10_000,
@@ -485,6 +487,9 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   let closed = false;
   let activeTheme = "dark";
   let activeSessionId = DEFAULT_SESSION_ID;
+  let macosTargetEnabled = false;
+  let watchTimer = null;
+  let macosWatchTimer = null;
   const extraRoutes = new Set();
 
   // Independent web queue, macOS queue, + per-slot mobile locks/queues so web, macOS, and distinct
@@ -572,6 +577,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       arch: opts.arch,
     });
     lastSnapshot = snap;
+    macosTargetEnabled = snap.targets.some((t) => t.id === "macos");
     return snap;
   };
 
@@ -586,10 +592,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const isAnySyncing = () =>
     Boolean(webQueueState.active) ||
     Boolean(macosQueueState.active) ||
+    Boolean(macosWatchTimer && macosTargetEnabled) ||
     [...mobileQueueStates.values()].some((st) => Boolean(st.active));
 
   const getSyncingTargets = () => {
     const set = new Set([...webQueueState.activeTargets, ...macosQueueState.activeTargets]);
+    if (macosWatchTimer && macosTargetEnabled) set.add("macos");
     for (const q of webQueueState.queue) {
       for (const t of q.targets) set.add(t);
     }
@@ -893,15 +901,26 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     });
   };
 
-  const prewarmMacos = (theme = activeTheme, { fresh = false, routes = undefined } = {}) => {
+  const macosPrewarmThemes = (primary = activeTheme) => [
+    primary === "light" ? "light" : "dark",
+    primary === "light" ? "dark" : "light",
+  ];
+
+  const prewarmMacos = (
+    themesInput = macosPrewarmThemes(activeTheme),
+    { fresh = false, routes = undefined } = {},
+  ) => {
     if (closed) return;
     if (!currentSnapshot().targets.some((t) => t.id === "macos")) return;
+    const rawThemes = Array.isArray(themesInput) ? themesInput : [themesInput];
+    const themes = [...new Set(rawThemes.filter((t) => t === "light" || t === "dark"))];
+    if (!themes.length) return;
     void triggerSync({
       background: true,
       fresh,
       ...(routes ? { routes } : {}),
       targets: ["macos"],
-      themes: [theme],
+      themes,
       sessionId: DEFAULT_SESSION_ID,
     }).catch(() => {});
   };
@@ -1003,8 +1022,6 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
   // Watch app & backend source directories for automatic live recapture
   const watcherMap = new Map();
-  let watchTimer = null;
-  let macosWatchTimer = null;
   if (opts.watch !== false) {
     const routesTsPath = join(appDir, "routes.ts");
     const resolveWatchTargets = () => {
@@ -1020,6 +1037,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           join(appDir, "_commands.tsx"),
           join(appDir, "layout.tsx"),
           join(appDir, "one.config.ts"),
+          join(appDir, "disposabl.json"),
+          join(paths.worktreeRoot, "disposabl.json"),
           join(appDir, "components"),
           join(appDir, "web"),
           join(appDir, "lib"),
@@ -1037,6 +1056,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         watchTimer = null;
         if (closed) return;
         syncWatchers();
+        emitSseUpdate("state");
         const targets = ["web-desktop", "web-mobile"];
         void triggerSync({ targets, themes: [activeTheme], sessionId: activeSessionId }).catch(
           () => {},
@@ -1051,7 +1071,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         macosWatchTimer = setTimeout(() => {
           macosWatchTimer = null;
           if (closed) return;
-          prewarmMacos(activeTheme);
+          prewarmMacos(macosPrewarmThemes(activeTheme));
+          emitSseUpdate("sync", "macos");
         }, 1200);
         macosWatchTimer.unref();
       }
@@ -1074,7 +1095,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         try {
           const isDir = statSync(d).isDirectory();
           const w = watch(d, isDir ? { recursive: true } : undefined, (_ev, file) => {
-            if (file && /(node_modules|_generated|\.disposabl|routes\.d\.ts)/.test(String(file)))
+            if (
+              file &&
+              /(node_modules|_generated|\.disposabl|routes\.d\.ts|\.d\.swift\.ts$)/.test(
+                String(file),
+              )
+            )
               return;
             scheduleWatchSync();
           });
@@ -1246,6 +1272,43 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         if (explicitSessionId && !isMacosOnlyBody) {
           activeSessionId = explicitSessionId;
         }
+        if (body.background === true) {
+          const targetTheme = requestedTheme || activeTheme;
+          if (body.all || !bodyTargets) {
+            void triggerSync({
+              background: true,
+              fresh: Boolean(body.fresh),
+              routes,
+              targets: ["web-desktop", "web-mobile"],
+              themes: Array.isArray(body.themes) ? body.themes : [targetTheme],
+              sessionId: explicitSessionId ?? activeSessionId,
+            }).catch(() => {});
+            if (sandboxManager.getStatus().mobileUnlocked) {
+              prewarmAllMobile(targetTheme, viewTargetContext, null, {
+                fresh: Boolean(body.fresh),
+              });
+            }
+            prewarmMacos(
+              Array.isArray(body.themes) ? body.themes : macosPrewarmThemes(targetTheme),
+              { fresh: Boolean(body.fresh), routes },
+            );
+          } else {
+            void triggerSync({
+              background: true,
+              fresh: Boolean(body.fresh),
+              routes,
+              targets: bodyTargets,
+              themes: Array.isArray(body.themes)
+                ? body.themes
+                : requestedTheme
+                  ? [requestedTheme]
+                  : undefined,
+              orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
+              sessionId: explicitSessionId,
+            }).catch(() => {});
+          }
+          return sendJson(res, 202, { ok: true, queued: true });
+        }
         const snap = body.all
           ? await (async () => {
               const targetTheme = requestedTheme || activeTheme;
@@ -1261,7 +1324,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
                   fresh: Boolean(body.fresh),
                 });
               }
-              prewarmMacos(targetTheme, { fresh: Boolean(body.fresh), routes });
+              prewarmMacos(
+                Array.isArray(body.themes) ? body.themes : macosPrewarmThemes(targetTheme),
+                { fresh: Boolean(body.fresh), routes },
+              );
               return await webPromise;
             })()
           : await triggerSync({
@@ -1824,9 +1890,15 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     ...(authToken ? { authToken } : {}),
   });
 
-  // Startup: passively check if a Disposabl sandbox is ALREADY running (free, never boots),
-  // capture Web immediately, and automatically prewarm ALL unlocked mobile devices in the background.
+  // Startup: launch local Web and macOS background sync immediately (never blocked on cloud probes),
+  // and passively check if a Disposabl mobile sandbox is ALREADY running (free, never boots).
   if (!opts.noSync) {
+    prewarmMacos(macosPrewarmThemes(activeTheme));
+    void triggerSync({
+      background: true,
+      targets: ["web-desktop", "web-mobile"],
+      themes: [activeTheme],
+    }).catch(() => {});
     void (async () => {
       const localDevPort = opts.devPort || null;
       if (!sandboxManager.isLocalSandbox()) {
@@ -1838,12 +1910,6 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       if (sandboxManager.getStatus().mobileUnlocked) {
         prewarmAllMobile(activeTheme);
       }
-      prewarmMacos(activeTheme);
-      await triggerSync({
-        background: true,
-        targets: ["web-desktop", "web-mobile"],
-        themes: [activeTheme],
-      }).catch(() => {});
     })();
   }
 

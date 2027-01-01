@@ -3111,7 +3111,123 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           }),
         });
         expect(interactSignedInRes.status).toBe(400);
+
+        const bgSyncRes = await fetch(`${srv.url}/api/sync`, {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({ all: true, background: true }),
+        });
+        expect(bgSyncRes.status).toBe(202);
+        expect(await bgSyncRes.json()).toMatchObject({ ok: true, queued: true });
       } finally {
+        await srv.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("board startup prewarms both macOS themes immediately without waiting on cloud sandbox probe", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-macos-startup-"));
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ name: "LiveMac", scheme: "livemac", platforms: ["web", "macos"] }),
+      );
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default function Home() {}");
+
+      const paths = resolveCanvasPaths("livemac", dir);
+      ensureCanvasDirs(paths);
+
+      const makePng = (w: number, h: number, bVal: number) => {
+        const b = Buffer.alloc(160, bVal);
+        Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(b, 0);
+        b.writeUInt32BE(w, 16);
+        b.writeUInt32BE(h, 20);
+        return b;
+      };
+
+      let releaseSandboxProbe!: () => void;
+      const sandboxProbeGate = new Promise<void>((r) => {
+        releaseSandboxProbe = r;
+      });
+      const slowSandbox = {
+        isLocalSandbox: () => false,
+        getStatus: () => ({
+          localSandbox: false,
+          signedIn: false,
+          connected: false,
+          connecting: false,
+          sandboxRunning: false,
+          mobileUnlocked: false,
+          disconnectedReason: null,
+          error: null,
+          billingUrl: "https://example.test/billing",
+        }),
+        getBrowserUrl: () => null,
+        checkRunning: async () => {
+          await sandboxProbeGate;
+          return { connected: false, mobileUnlocked: false };
+        },
+        disconnect: () => {},
+      };
+
+      let resolveMacCaptured!: () => void;
+      const macCapturedDone = new Promise<void>((r) => {
+        resolveMacCaptured = r;
+      });
+      const seenThemes: string[] = [];
+      const mockRunner = async (req: Record<string, any>) => {
+        if (req.kind === "build") {
+          const outdir = req.args[req.args.indexOf("--outdir") + 1];
+          const appBundle = join(outdir, "macos", "LiveMac.app");
+          mkdirSync(appBundle, { recursive: true });
+          writeFileSync(join(outdir, "macos", "last-app"), "LiveMac.app\n");
+          return { code: 0, stdout: "", stderr: "", appPath: appBundle };
+        }
+        mkdirSync(req.capturesDir, { recursive: true });
+        const tests = req.jobs.map((entry: any, idx: number) => {
+          seenThemes.push(entry.job.theme);
+          const outPng = join(req.capturesDir, `${req.testPrefix}-${idx}.png`);
+          writeFileSync(outPng, makePng(2560, 1680, idx + 1));
+          return { name: `job-${idx}`, captures: [outPng] };
+        });
+        resolveMacCaptured();
+        return {
+          code: 0,
+          stdout: JSON.stringify({ target: "macos", passed: true, tests }),
+          stderr: "",
+        };
+      };
+
+      const srv = await startCanvasBoardServer(paths, {
+        noSync: false,
+        watch: false,
+        devUrl: "http://127.0.0.1:1",
+        platform: "darwin",
+        arch: "arm64",
+        sandboxManager: slowSandbox,
+        runMacosCommand: mockRunner,
+      });
+      try {
+        await Promise.race([
+          macCapturedDone,
+          new Promise((_, rej) => setTimeout(() => rej(new Error("macOS prewarm stalled on sandbox probe")), 3000)),
+        ]);
+        expect(seenThemes).toEqual(["dark", "light"]);
+        const hdrs = { "X-Canvas-Token": srv.authToken };
+        let homeVariants: Record<string, unknown> = {};
+        for (let i = 0; i < 20; i++) {
+          const st = await (await fetch(`${srv.url}/api/state`, { headers: hdrs })).json();
+          homeVariants = st.snapshot.screens.find((s: any) => s.route === "/")?.variants ?? {};
+          if (homeVariants["macos:dark:landscape"] && homeVariants["macos:light:landscape"]) break;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(homeVariants["macos:dark:landscape"]).toBeTruthy();
+        expect(homeVariants["macos:light:landscape"]).toBeTruthy();
+      } finally {
+        releaseSandboxProbe();
         await srv.close();
       }
     } finally {

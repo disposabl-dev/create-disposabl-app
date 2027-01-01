@@ -460,6 +460,7 @@ function CanvasApp() {
     y: number;
   } | null>(null);
   const screenCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastFramesRef = useRef<Record<string, VariantFrame>>({});
   const lastViewSeqRef = useRef(0);
   const getOrientation = useCallback(
     (targetId: string, orientations?: string[]) => {
@@ -2658,7 +2659,14 @@ function CanvasApp() {
                   <div className="inline-flex w-max flex-nowrap items-start gap-10">
                     {section.screens.map((screen) => {
                       const screenKey = `${secTarget.id}:${screen.id}`;
+                      const frameCacheKey = `${data?.snapshot.appId || ""}:${screenKey}:${secVk}`;
                       const frame = screen.variants[secVk];
+                      if (frame) {
+                        lastFramesRef.current[frameCacheKey] = frame;
+                      }
+                      const staleFrame =
+                        !frame && secSyncing ? lastFramesRef.current[frameCacheKey] : undefined;
+                      const displayFrame = frame ?? staleFrame;
                       const canLive = targetSupportsLive(secTarget);
                       const cardComments = (data?.comments ?? []).filter(
                         (c) =>
@@ -2675,10 +2683,13 @@ function CanvasApp() {
                         isMobileRemoteLive && liveCard?.streamActive && !liveCard?.streamFailed,
                       );
                       const defaults = defaultCardDimensions(secTarget.id, secOrient);
-                      const w = isLive && liveCard ? liveCard.width : frame?.viewportWidth || defaults.w;
-                      const viewportH = frame?.viewportHeight || defaults.h;
-                      const fullH = frame?.contentHeight || viewportH;
-                      const canExpand = Boolean(frame?.scrollable && fullH > viewportH);
+                      const w =
+                        isLive && liveCard
+                          ? liveCard.width
+                          : displayFrame?.viewportWidth || defaults.w;
+                      const viewportH = displayFrame?.viewportHeight || defaults.h;
+                      const fullH = displayFrame?.contentHeight || viewportH;
+                      const canExpand = Boolean(displayFrame?.scrollable && fullH > viewportH);
                       const isExpanded = canExpand && Boolean(expandedScreens[screenKey]);
                       const h = isLive && liveCard ? liveCard.height : isExpanded ? fullH : viewportH;
                       const hovered = hoverNode?.screenKey === screenKey ? hoverNode.node : null;
@@ -2868,7 +2879,7 @@ function CanvasApp() {
                             style={{ width: w, height: h }}
                             className={cn(
                               "relative overflow-hidden border border-border bg-card shadow-2xl",
-                              frame?.hasDeviceFrame
+                              displayFrame?.hasDeviceFrame
                                 ? "rounded-[36px] border-0 bg-transparent shadow-none"
                                 : "rounded-2xl",
                               !isLive &&
@@ -3182,18 +3193,27 @@ function CanvasApp() {
                                   />
                                 )}
                               </>
-                            ) : frame ? (
-                              <img
-                                src={`/api/objects/${encodeURIComponent(frame.frameFile)}`}
-                                alt={screen.label}
-                                draggable={false}
-                                decoding="async"
-                                className={
-                                  secTarget.engine !== "web"
-                                    ? "block h-full w-full object-contain"
-                                    : "block w-full"
-                                }
-                              />
+                            ) : displayFrame ? (
+                              <>
+                                <img
+                                  src={`/api/objects/${encodeURIComponent(displayFrame.frameFile)}`}
+                                  alt={screen.label}
+                                  draggable={false}
+                                  decoding="async"
+                                  className={cn(
+                                    secTarget.engine !== "web"
+                                      ? "block h-full w-full object-contain"
+                                      : "block w-full",
+                                    !frame && staleFrame && "opacity-75 transition-opacity",
+                                  )}
+                                />
+                                {!frame && staleFrame && (
+                                  <div className="pointer-events-none absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm backdrop-blur-md">
+                                    <Spinner size="sm" />
+                                    <span>Updating…</span>
+                                  </div>
+                                )}
+                              </>
                             ) : (
                               <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
                                 {isSectionLocked ? (

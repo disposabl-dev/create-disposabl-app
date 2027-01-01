@@ -8,6 +8,7 @@ import { sha256 } from "../scripts/_util";
 import {
   computeNativeDepsHash,
   detectNativeChanges,
+  getFilePlatformScope,
   NATIVE_BASELINE_REF_PREFIX,
   planRelease,
   type ProjectConfig,
@@ -384,6 +385,10 @@ describe("plan-release regressions & fixes", () => {
       });
       expect(dispatched.nativeRequired).toEqual(["macos"]);
       expect(dispatched.otaPlatforms).toEqual(["android", "ios"]);
+      expect(getFilePlatformScope("apps/app/_desktop.ts")).toBe("macos");
+      expect(getFilePlatformScope("apps/app/_commands.ts")).toBe("macos");
+      expect(getFilePlatformScope("apps/app/routes/_desktop.ts")).toBe("macos");
+      expect(getFilePlatformScope("apps/app/routes/_commands.ts")).toBe("macos");
     } finally {
       repo.cleanup();
     }
