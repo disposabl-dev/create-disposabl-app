@@ -903,6 +903,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   let lastSnapshot = null;
   let lastSyncedAt = null;
   let closed = false;
+  let sandboxUserDisconnectSeq = 0;
   let activeTheme =
     opts.initialTheme === "light" || opts.initialTheme === "dark"
       ? opts.initialTheme
@@ -2280,6 +2281,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }
 
       if (p === "/api/sandbox/disconnect" && method === "POST") {
+        sandboxUserDisconnectSeq += 1;
         for (const ctrl of activeStreamAborts) {
           ctrl.abort();
         }
@@ -2594,9 +2596,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       }).catch(() => {});
     }
     void (async () => {
+      const startupDisconnectSeq = sandboxUserDisconnectSeq;
       const localDevPort = opts.devPort || warmRuntime.getDevPort() || null;
       await sandboxManager.probeLocal?.().catch(() => false);
-      if (closed) return;
+      if (closed || sandboxUserDisconnectSeq !== startupDisconnectSeq) return;
       if (sandboxManager.isLocalSandbox()) {
         emitSseUpdate("sandbox", null, { immediate: true });
         prewarmAllMobile(activeTheme);
@@ -2605,7 +2608,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       const st = await sandboxManager
         .checkRunning({ localDevPort, getDevPort: ensureDevPort })
         .catch(() => null);
-      if (closed) return;
+      if (closed || sandboxUserDisconnectSeq !== startupDisconnectSeq) return;
       if (st?.connected) {
         holdSandboxLease();
         emitSseUpdate("sandbox", null, { immediate: true });
@@ -2618,7 +2621,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         return;
       }
       // Explicit opt-in auto-boot of a stopped cloud sandbox (strictly OFF by default!)
-      if (autoMobile && !closed) {
+      if (autoMobile && !closed && sandboxUserDisconnectSeq === startupDisconnectSeq) {
         const latestStatus = {
           ...sandboxManager.getStatus(),
           ...(st && typeof st === "object" ? st : {}),
@@ -2633,12 +2636,21 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         ) {
           const resolvedPort = await ensureDevPort().catch(() => null);
           const curStatus = sandboxManager.getStatus();
-          if (resolvedPort && !closed && !curStatus.connected && !curStatus.connecting) {
+          if (
+            resolvedPort &&
+            !closed &&
+            sandboxUserDisconnectSeq === startupDisconnectSeq &&
+            !curStatus.connected &&
+            !curStatus.connecting
+          ) {
             emitSseUpdate("sandbox", null, { immediate: true });
             const connectedSt = await sandboxManager
               .connect({ localDevPort: resolvedPort, allowLogin: false })
               .catch(() => null);
-            if (closed) return;
+            if (closed || sandboxUserDisconnectSeq !== startupDisconnectSeq) {
+              if (connectedSt?.connected) sandboxManager.disconnect();
+              return;
+            }
             if (connectedSt?.connected) holdSandboxLease();
             emitSseUpdate("sandbox", null, { immediate: true });
             if (sandboxManager.getStatus().mobileUnlocked) {

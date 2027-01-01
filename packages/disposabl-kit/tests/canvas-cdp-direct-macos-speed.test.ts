@@ -339,11 +339,50 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
     expect(sameDocRes.status()).toBe(200);
     expect(performance.now() - tSameDoc).toBeLessThan(500);
 
-    // Browser.close MUST actually transmit before closing the WebSocket
+    // storageState() MUST reject (never return empty cookies/origins) when browser disconnects mid-poll
+    const origSend = fakeWs.send.bind(fakeWs);
+    fakeWs.send = (raw: string) => {
+      const req = JSON.parse(raw);
+      if (req.method === "Storage.getCookies") {
+        // Simulate user closing the login window while Storage.getCookies is in flight
+        queueMicrotask(() => {
+          fakeWs.readyState = 3;
+          for (const fn of listeners.get("close") ?? []) fn({});
+        });
+        return;
+      }
+      origSend(raw);
+    };
+    await expect(ctx.storageState()).rejects.toThrow(/closed/i);
+
+    // Restore mock WS for Browser.close check
+    const closeListeners = new Map<string, Set<(ev: any) => void>>();
+    const closeSent: string[] = [];
+    const closeWs = {
+      readyState: 1,
+      addEventListener(ev: string, fn: (e: any) => void) {
+        if (!closeListeners.has(ev)) closeListeners.set(ev, new Set());
+        closeListeners.get(ev)!.add(fn);
+      },
+      send(raw: string) {
+        const req = JSON.parse(raw);
+        closeSent.push(req.method);
+        queueMicrotask(() => {
+          for (const fn of closeListeners.get("message") ?? []) {
+            fn({ data: JSON.stringify({ id: req.id, result: {} }) });
+          }
+        });
+      },
+      close() {
+        this.readyState = 3;
+      },
+    };
+    const closeBrowser = new CdpBrowser({ ws: closeWs, isHeadlessShell: true });
+    await closeBrowser.close();
+    expect(closeSent).toContain("Browser.close");
+
     await ctx.close();
-    sentCommands.length = 0;
     await shellBrowser.close();
-    expect(sentCommands.some((c) => c.method === "Browser.close")).toBe(true);
   });
 
   test(
@@ -367,6 +406,9 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           <label for="email-input">Email</label>
           <input id="email-input" placeholder="you@example.com" />
           <button id="submit-btn" onclick="document.getElementById('status').textContent = 'Saved: ' + document.getElementById('email-input').value">Save<span hidden>Save</span></button>
+          <button id="disabled-btn" disabled><span>Disabled Action</span></button>
+          <input id="readonly-in" readonly value="locked" />
+          <input id="disabled-in" disabled value="cant-type" />
           <div style="padding:10px"><span hidden>SecretOnly</span></div>
           <button class="dup-btn">Dup</button>
           <button class="dup-btn">Dup</button>
@@ -411,6 +453,23 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           // Strict locator (`first: false` / without `.first()`) rejects ambiguous matches
           await expect(page.locator(".dup-btn").click({ timeout: 1000 })).rejects.toThrow(
             /Strict mode violation/i,
+          );
+
+          // Disabled button click & readonly/disabled input fill must fail rather than reporting success
+          await expect(page.locator("#disabled-btn").first().click({ timeout: 250 })).rejects.toThrow(
+            /disabled/i,
+          );
+          await expect(page.getByText("Disabled Action").first().click({ timeout: 250 })).rejects.toThrow(
+            /disabled/i,
+          );
+          await expect(page.locator("#readonly-in").first().fill("new", { timeout: 250 })).rejects.toThrow(
+            /editable|read-only|disabled/i,
+          );
+          await expect(page.locator("#disabled-in").first().fill("new", { timeout: 250 })).rejects.toThrow(
+            /editable|read-only|disabled/i,
+          );
+          expect(await page.evaluate(() => (document.getElementById("readonly-in") as HTMLInputElement).value)).toBe(
+            "locked",
           );
           await ctx.close();
         } finally {
@@ -1105,6 +1164,63 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         expect(connectCallsZero).toBe(0);
       } finally {
         await srvZero.close();
+      }
+
+      // Explicit POST /api/sandbox/disconnect while startup auto-mobile is still pending MUST
+      // cancel startup auto-connect instead of being reversed once checkRunning/ensureDevPort settles.
+      let releaseSlowCheck!: () => void;
+      const slowCheckGate = new Promise<void>((r) => {
+        releaseSlowCheck = r;
+      });
+      let cancelledAutoConnectCalls = 0;
+      const disconnectCancelMgr = {
+        isLocalSandbox: () => false,
+        probeLocal: async () => false,
+        getStatus: () => ({
+          localSandbox: false,
+          signedIn: true,
+          connected: false,
+          connecting: false,
+          sandboxRunning: false,
+          mobileUnlocked: false,
+          credits: 250,
+          hasCredits: true,
+          billingUrl: "https://example.test/billing",
+        }),
+        getBrowserUrl: () => null,
+        checkRunning: async () => {
+          await slowCheckGate;
+          return {
+            signedIn: true,
+            connected: false,
+            mobileUnlocked: false,
+            credits: 250,
+            hasCredits: true,
+          };
+        },
+        connect: async () => {
+          cancelledAutoConnectCalls += 1;
+          return { connected: true, mobileUnlocked: true };
+        },
+        disconnect: () => {},
+      };
+      const srvDisc = await startCanvasBoardServer(proj2.paths, {
+        port: 0,
+        watch: false,
+        devPort: dummyDevPort,
+        autoMobile: true,
+        sandboxManager: disconnectCancelMgr,
+      });
+      try {
+        await fetch(`${srvDisc.url}/api/sandbox/disconnect`, {
+          method: "POST",
+          headers: { "X-Canvas-Token": srvDisc.authToken },
+        });
+        releaseSlowCheck();
+        await new Promise((r) => setTimeout(r, 120));
+        expect(cancelledAutoConnectCalls).toBe(0);
+      } finally {
+        await srvDisc.close();
       }
     } finally {
       rmSync(proj2.dir, { recursive: true, force: true });

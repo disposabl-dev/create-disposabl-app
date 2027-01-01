@@ -496,6 +496,34 @@ const LOCATOR_RESOLVER_FN = `function __resolveDisposablLocator(spec) {
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   };
+  const isDisabled = (el) => {
+    if (!el || !(el instanceof Element)) return true;
+    if ("disabled" in el && Boolean(el.disabled)) return true;
+    if (el.hasAttribute("disabled")) return true;
+    if (String(el.getAttribute("aria-disabled") || "").toLowerCase() === "true") return true;
+    if (el.closest('button[disabled], input[disabled], select[disabled], textarea[disabled], [aria-disabled="true"]')) {
+      return true;
+    }
+    const fieldset = el.closest("fieldset[disabled]");
+    if (fieldset) {
+      const legend = fieldset.querySelector(":scope > legend");
+      if (!legend || !legend.contains(el)) return true;
+    }
+    return false;
+  };
+  const isEditable = (el) => {
+    if (isDisabled(el)) return false;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      if (el.readOnly || el.hasAttribute("readonly")) return false;
+      if (String(el.getAttribute("aria-readonly") || "").toLowerCase() === "true") return false;
+      return true;
+    }
+    if (el.isContentEditable) {
+      if (String(el.getAttribute("aria-readonly") || "").toLowerCase() === "true") return false;
+      return true;
+    }
+    return false;
+  };
   const getAccessibleName = (el) => {
     const aria = el.getAttribute("aria-label");
     if (aria) return aria;
@@ -577,7 +605,15 @@ const LOCATOR_RESOLVER_FN = `function __resolveDisposablLocator(spec) {
     matches = allVisible.filter((el) => !allVisible.some((other) => other !== el && el.contains(other)));
   }
   const visible = matches.filter(isVisible);
-  return { total: matches.length, visibleCount: visible.length, target: visible[0] || matches[0] || null, visibleTarget: visible[0] || null };
+  const visibleTarget = visible[0] || null;
+  return {
+    total: matches.length,
+    visibleCount: visible.length,
+    target: visibleTarget || matches[0] || null,
+    visibleTarget,
+    targetDisabled: visibleTarget ? isDisabled(visibleTarget) : true,
+    targetEditable: visibleTarget ? isEditable(visibleTarget) : false,
+  };
 }`;
 
 export class CdpLocator {
@@ -597,22 +633,36 @@ export class CdpLocator {
 
   async _pollState(state, timeout) {
     const deadline = Date.now() + Math.max(100, Number(timeout) || 6000);
+    let lastRes = null;
     while (true) {
       const res = await this._page.evaluate(
-        `(spec => { ${LOCATOR_RESOLVER_FN} const r = __resolveDisposablLocator(spec); return { total: r.total, visibleCount: r.visibleCount }; })(${JSON.stringify(this._spec)})`,
+        `(spec => { ${LOCATOR_RESOLVER_FN} const r = __resolveDisposablLocator(spec); return { total: r.total, visibleCount: r.visibleCount, targetDisabled: r.targetDisabled, targetEditable: r.targetEditable }; })(${JSON.stringify(this._spec)})`,
       );
+      lastRes = res;
       const visibleCount = res?.visibleCount ?? 0;
       const isVis = visibleCount > 0;
-      if (state === "visible" && isVis) {
+      if ((state === "visible" || state === "enabled" || state === "editable") && isVis) {
         if (!this._firstOnly && visibleCount > 1) {
           throw new Error(
             `Strict mode violation: locator ${this._describe()} resolved to ${visibleCount} visible elements (pass first: true or narrow the locator).`,
           );
         }
-        return true;
+        if (state === "visible") return true;
+        if (state === "enabled" && !res.targetDisabled) return true;
+        if (state === "editable" && res.targetEditable) return true;
       }
       if (state === "hidden" && !isVis) return true;
       if (Date.now() >= deadline) {
+        if (state === "enabled" && (lastRes?.visibleCount ?? 0) > 0 && lastRes?.targetDisabled) {
+          throw new Error(
+            `Timed out waiting for locator ${this._describe()} to be enabled (element is disabled) (${timeout}ms).`,
+          );
+        }
+        if (state === "editable" && (lastRes?.visibleCount ?? 0) > 0 && !lastRes?.targetEditable) {
+          throw new Error(
+            `Timed out waiting for locator ${this._describe()} to be editable (element is disabled or read-only) (${timeout}ms).`,
+          );
+        }
         throw new Error(
           `Timed out waiting for locator ${this._describe()} to be ${state} (${timeout}ms).`,
         );
@@ -625,19 +675,23 @@ export class CdpLocator {
     await this._pollState(state, timeout);
   }
 
-  async _scrollAndBox(timeout) {
-    await this._pollState("visible", timeout);
+  async _scrollAndBox(timeout, { requireEnabled = false } = {}) {
+    await this._pollState(requireEnabled ? "enabled" : "visible", timeout);
     const box = await this._page.evaluate(
-      `(spec => {
+      `((spec, reqEnabled) => {
         ${LOCATOR_RESOLVER_FN}
         const r = __resolveDisposablLocator(spec);
         const el = r.visibleTarget;
         if (!el) return null;
+        if (reqEnabled && r.targetDisabled) return { blocked: "disabled" };
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         const rect = el.getBoundingClientRect();
         return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, width: rect.width, height: rect.height };
-      })(${JSON.stringify(this._spec)})`,
+      })(${JSON.stringify(this._spec)}, ${JSON.stringify(requireEnabled)})`,
     );
+    if (box?.blocked === "disabled") {
+      throw new Error(`Locator ${this._describe()} became disabled before click.`);
+    }
     if (!box || box.width <= 0 || box.height <= 0) {
       throw new Error(`Locator ${this._describe()} is not visible for pointer action.`);
     }
@@ -645,7 +699,7 @@ export class CdpLocator {
   }
 
   async click({ timeout = 6000 } = {}) {
-    const box = await this._scrollAndBox(timeout);
+    const box = await this._scrollAndBox(timeout, { requireEnabled: true });
     await this._page._send("Input.dispatchMouseEvent", {
       type: "mouseMoved",
       x: box.x,
@@ -668,7 +722,7 @@ export class CdpLocator {
   }
 
   async hover({ timeout = 6000 } = {}) {
-    const box = await this._scrollAndBox(timeout);
+    const box = await this._scrollAndBox(timeout, { requireEnabled: false });
     await this._page._send("Input.dispatchMouseEvent", {
       type: "mouseMoved",
       x: box.x,
@@ -677,7 +731,7 @@ export class CdpLocator {
   }
 
   async fill(value, { timeout = 6000 } = {}) {
-    await this._pollState("visible", timeout);
+    await this._pollState("editable", timeout);
     const text = String(value ?? "");
     const mode = await this._page.evaluate(
       `((spec, val) => {
@@ -685,6 +739,7 @@ export class CdpLocator {
         const r = __resolveDisposablLocator(spec);
         const el = r.visibleTarget;
         if (!el) return "missing";
+        if (!r.targetEditable) return "not-editable";
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
         if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
@@ -707,6 +762,9 @@ export class CdpLocator {
     );
     if (mode === "missing") {
       throw new Error(`Locator ${this._describe()} not found for fill().`);
+    }
+    if (mode === "not-editable") {
+      throw new Error(`Locator ${this._describe()} is disabled or read-only for fill().`);
     }
     if (mode === "contenteditable") {
       await this._page._send("Input.insertText", { text });
@@ -1295,6 +1353,7 @@ export class CdpContext {
     this._browserContextId = browserContextId;
     this._opts = opts;
     this._pages = new Set();
+    this._hadPages = false;
     this._closed = false;
   }
 
@@ -1318,6 +1377,7 @@ export class CdpContext {
       deviceScaleFactor: dpr,
     });
     this._pages.add(page);
+    this._hadPages = true;
 
     try {
       const setupCalls = [
@@ -1370,26 +1430,37 @@ export class CdpContext {
   }
 
   async storageState() {
-    if (this._closed) return { cookies: [], origins: [] };
+    if (this._closed || !this._browser.isConnected()) {
+      throw new Error("CDP context or browser is closed.");
+    }
+    if (this._hadPages && this._pages.size === 0) {
+      throw new Error("All pages in CDP context are closed.");
+    }
     let cookies = [];
     try {
       const res = await this._browser.send("Storage.getCookies", {
         browserContextId: this._browserContextId,
       });
       if (Array.isArray(res?.cookies)) cookies = res.cookies;
-    } catch {
+    } catch (err) {
+      // Never swallow browser/context disconnect errors — callers like captureSessionLogin
+      // rely on rejection to preserve the last good snapshot when the user closes the window.
+      if (this._closed || !this._browser.isConnected()) throw err;
       const firstPage = this._pages.values().next().value;
-      if (firstPage) {
-        const res = await firstPage._send("Network.getAllCookies").catch(() => null);
-        if (Array.isArray(res?.cookies)) cookies = res.cookies;
-      }
+      if (!firstPage || firstPage._closed) throw err;
+      const res = await firstPage._send("Network.getAllCookies");
+      if (Array.isArray(res?.cookies)) cookies = res.cookies;
     }
 
+    if (this._closed || !this._browser.isConnected()) {
+      throw new Error("CDP context or browser closed during storageState().");
+    }
     const originMap = new Map();
     for (const page of [...this._pages]) {
       if (page._closed) continue;
-      const snap = await page
-        .evaluate(
+      let snap = null;
+      try {
+        snap = await page.evaluate(
           `(() => {
             try {
               const origin = window.location.origin;
@@ -1404,11 +1475,17 @@ export class CdpContext {
               return null;
             }
           })()`,
-        )
-        .catch(() => null);
+        );
+      } catch (err) {
+        if (this._closed || !this._browser.isConnected() || page._closed) throw err;
+        snap = null;
+      }
       if (snap?.origin && Array.isArray(snap.localStorage)) {
         originMap.set(snap.origin, snap);
       }
+    }
+    if (this._closed || !this._browser.isConnected()) {
+      throw new Error("CDP context or browser closed during storageState().");
     }
     return {
       cookies,
