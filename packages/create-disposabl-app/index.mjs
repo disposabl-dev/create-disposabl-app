@@ -16,8 +16,8 @@ import { createInterface } from 'node:readline/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const usage = `Usage: create-disposabl-app [directory] [--name "My App"] [--id com.owner.myapp] [--icon ./logo.png] [--platforms web,android,ios,macos,api] [--features authentication,payments,billing,notifications]
-Web is always included. Add Markdown files to docs/ or blog/ to enable /docs and /blog automatically. Use --features none to disable all optional features.`
+const usage = `Usage: create-disposabl-app [directory] [--name "My App"] [--id com.owner.myapp] [--icon ./logo.png] [--platforms web,android,ios,macos,api] [--features authentication,payments,billing,notifications,analytics]
+Web is always included. Add Markdown files to docs/ or blog/ to enable /docs and /blog automatically. Analytics is omitted by default unless requested (and can be enabled after launch). Use --features none to disable all optional features.`
 
 const PACKAGE_ID_RE = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*){1,7}$/
 const RESERVED_APP_SLUGS = new Set(['disposabl', 'disposabl-app'])
@@ -212,7 +212,7 @@ try {
     try {
       values.platforms = await rl.question('Platforms (web,android,ios,macos,api) [all]: ')
       values.features = await rl.question(
-        'Features (authentication,payments,billing,notifications or none) [authentication]: ',
+        'Features (authentication,payments,billing,notifications,analytics or none) [authentication]: ',
       )
     } finally {
       rl.close()
@@ -222,7 +222,7 @@ try {
   const platforms = choose(values.platforms, ['web', 'android', 'ios', 'macos', 'api'])
   const features = choose(
     values.features,
-    ['authentication', 'payments', 'billing', 'notifications'],
+    ['authentication', 'payments', 'billing', 'notifications', 'analytics'],
     true,
   )
   mkdirSync(target, { recursive: true })

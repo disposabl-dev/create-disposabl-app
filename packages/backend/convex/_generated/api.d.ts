@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as analytics from "../analytics.js";
 import type * as auth from "../auth.js";
 import type * as features from "../features.js";
 import type * as feedback from "../feedback.js";
@@ -29,6 +30,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  analytics: typeof analytics;
   auth: typeof auth;
   features: typeof features;
   feedback: typeof feedback;
@@ -82,4 +84,5 @@ export declare const components: {
   macosHosting: import("@convex-dev/static-hosting/_generated/component.js").ComponentApi<"macosHosting">;
   otaHosting: import("@convex-dev/static-hosting/_generated/component.js").ComponentApi<"otaHosting">;
   files: import("@disposabl/kit/server/files/_generated/component.js").ComponentApi<"files">;
+  posthog: import("@posthog/convex/_generated/component.js").ComponentApi<"posthog">;
 };
