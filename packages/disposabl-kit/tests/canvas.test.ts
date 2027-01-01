@@ -2170,7 +2170,7 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           const ongoingSims = seen.filter((r) => r.path === "/api/sim");
           expect(seen.some((r) => r.path === "/api/load")).toBe(false);
           expect(ongoingSims.some((r) => (r.body?.args as string[])?.[0] === "canvas-route")).toBe(false);
-          expect(ongoingSims.some((r) => JSON.stringify(r.body?.args) === JSON.stringify(["do", "tap", "10", "20"]))).toBe(true);
+          expect(seen.find((r) => r.path === "/api/sim/batch")?.body?.commands).toEqual([["do", "tap", "10", "20"]]);
         }
 
         // 1b. When /health explicitly confirms currentRoute, currentTheme, and currentPosture match, skip all 3!

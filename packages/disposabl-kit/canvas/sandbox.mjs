@@ -1,3 +1,4 @@
+import { LOOPBACK_HOSTS } from "./loopback.mjs";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
@@ -10,7 +11,6 @@ const DEFAULT_API_ORIGIN = "https://www.disposabl.dev";
 const DEFAULT_CLOUD_ORIGIN = "https://patient-giraffe-483.convex.cloud";
 const BILLING_URL = "https://www.disposabl.dev/pricing";
 const MAX_TUNNEL_RESPONSE_BYTES = 50 * 1024 * 1024;
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const SANDBOX_DAEMON_PATH = "/run/peachd/daemon.json";
 
 export function formatUrlHost(host) {
@@ -1066,27 +1066,6 @@ export function createSandboxManager(callbacks = {}) {
     return headers;
   };
 
-  const normalizeReportedRoute = (raw) => {
-    if (typeof raw !== "string" || !raw.trim()) return null;
-    try {
-      return normalizeRoutePath(raw);
-    } catch {
-      return null;
-    }
-  };
-
-  const extractCapturedFrame = (cap, slotId) => {
-    const list = Array.isArray(cap?.files)
-      ? cap.files
-      : Array.isArray(cap?.frames)
-        ? cap.frames
-        : [];
-    const hit = list.find((f) => f?.id === slotId || f?.slot === slotId) || list[0];
-    const b64 = hit?.dataBase64 || hit?.base64;
-    if (!b64) throw new Error(`Sandbox did not return a frame for ${slotId}.`);
-    return Buffer.from(b64, "base64");
-  };
-
   const remoteGet = async (path, timeoutMs = 8_000, signal = null) => {
     if (!state.connected || !state.hostOrigin || signal?.aborted) return null;
     const url = `${state.hostOrigin}${path}${state.authMode === "boat_cookie" ? state.query : ""}`;
@@ -1124,7 +1103,70 @@ export function createSandboxManager(callbacks = {}) {
     return res;
   };
 
-  const applyRemoteCanvasAuth = async ({
+  const {
+    ensureSlotReady: ensureRemoteSlotReady,
+    dispatchLiveInput: dispatchRemoteLiveInput,
+    captureFrameWithDiagnostics: captureRemoteFrameWithDiagnostics,
+    interact: interactRemote,
+  } = createSimulatorClient({
+    post: remotePost,
+    getHealth: (signal) => remoteGet("/health", 6_000, signal),
+    getPort: () => state.tunnelPort,
+    lastSlotSession,
+    service: "Mobile sandbox daemon",
+  });
+
+  const captureRemoteFrame = async (opts) => {
+    const { png } = await captureRemoteFrameWithDiagnostics(opts);
+    return png;
+  };
+
+  return {
+    isLocalSandbox: () => state.localSandbox,
+    probeLocal,
+    getStatus,
+    getBrowserUrl,
+    getTunnelPort: () => state.tunnelPort,
+    getHealth: () => remoteGet("/health", 5_000),
+    checkBalance,
+    checkRunning,
+    connect,
+    disconnect,
+    markDisconnected,
+    ensureRemoteSlotReady,
+    openRemoteStream,
+    dispatchRemoteLiveInput,
+    captureRemoteFrame,
+    captureRemoteFrameWithDiagnostics,
+    interactRemote,
+  };
+}
+
+
+// Share the simulator protocol, never the auth cache, across daemon connections.
+export function createSimulatorClient({ post, getHealth, getPort, lastSlotSession = new Map(), service }) {
+  const normalizeReportedRoute = (raw) => {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    try {
+      return normalizeRoutePath(raw);
+    } catch {
+      return null;
+    }
+  };
+
+  const extractCapturedFrame = (cap, slotId) => {
+    const list = Array.isArray(cap?.files)
+      ? cap.files
+      : Array.isArray(cap?.frames)
+        ? cap.frames
+        : [];
+    const hit = list.find((f) => f?.id === slotId || f?.slot === slotId) || list[0];
+    const b64 = hit?.dataBase64 || hit?.base64;
+    if (!b64) throw new Error(`${service} did not return a frame for ${slotId}.`);
+    return Buffer.from(b64, "base64");
+  };
+
+  const applyCanvasAuth = async ({
     slotId,
     sessionId = "signed-out",
     sessionTag = null,
@@ -1145,7 +1187,7 @@ export function createSandboxManager(callbacks = {}) {
         prevTag === effectiveTag;
       if (alreadyMatching) return;
       try {
-        await remotePost(
+        await post(
           "/api/canvas-auth",
           {
             id: slotId,
@@ -1160,7 +1202,7 @@ export function createSandboxManager(callbacks = {}) {
       } catch (err) {
         if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
           throw new Error(
-            "Mobile sandbox daemon does not expose /api/canvas-auth for Signed-in sessions yet.",
+            `${service} does not expose /api/canvas-auth for Signed-in sessions yet.`,
           );
         }
         throw err;
@@ -1174,7 +1216,7 @@ export function createSandboxManager(callbacks = {}) {
       lastSlotSession.set(slotId, "signed-out");
       return;
     }
-    const clearRes = await remotePost(
+    const clearRes = await post(
       "/api/canvas-auth",
       {
         id: slotId,
@@ -1193,7 +1235,8 @@ export function createSandboxManager(callbacks = {}) {
     lastSlotSession.set(slotId, "signed-out");
   };
 
-  const ensureRemoteSlotReady = async ({
+  const ensureSlotReady = async ({
+    port,
     slotId,
     theme,
     posture,
@@ -1207,7 +1250,7 @@ export function createSandboxManager(callbacks = {}) {
     health: providedHealth = null,
     signal = null,
   }) => {
-    throwIfAborted(signal);
+    signal?.throwIfAborted();
     let alreadyLoaded = false;
     let slotPosture = null;
     let slotTheme = null;
@@ -1217,8 +1260,8 @@ export function createSandboxManager(callbacks = {}) {
     let health = providedHealth;
     if (preserveSession) {
       if (!health) {
-        health = await remoteGet("/health", 6_000, signal);
-        throwIfAborted(signal);
+        health = await getHealth(signal);
+        signal?.throwIfAborted();
       }
       const item = Array.isArray(health?.items)
         ? health.items.find((it) => it?.id === slotId)
@@ -1227,7 +1270,7 @@ export function createSandboxManager(callbacks = {}) {
         item &&
         item.status === "ready" &&
         item.simId &&
-        String(item.appTarget || "") === String(state.tunnelPort)
+        String(item.appTarget || "") === String(getPort(port))
       ) {
         alreadyLoaded = true;
         slotPosture = item.currentPosture ?? item.posture ?? null;
@@ -1239,34 +1282,34 @@ export function createSandboxManager(callbacks = {}) {
       }
     }
     if (!alreadyLoaded) {
-      await remotePost(
+      await post(
         "/api/load",
-        { target: String(state.tunnelPort), slots: [slotId], appName },
+        { target: String(getPort(port)), slots: [slotId], appName },
         60_000,
         { signal },
       );
       lastSlotSession.delete(slotId);
     }
-    throwIfAborted(signal);
+    signal?.throwIfAborted();
     if (posture && (!alreadyLoaded || slotPosture !== posture)) {
-      await remotePost(
+      await post(
         "/api/sim",
         { id: slotId, args: ["device", "posture", posture], skipCapture: true },
         15_000,
         { signal },
       );
     }
-    throwIfAborted(signal);
+    signal?.throwIfAborted();
     if (theme && (!alreadyLoaded || slotTheme !== theme)) {
-      await remotePost(
+      await post(
         "/api/sim",
         { id: slotId, args: ["settings", "--theme", theme], skipCapture: true },
         15_000,
         { signal },
       );
     }
-    throwIfAborted(signal);
-    await applyRemoteCanvasAuth({
+    signal?.throwIfAborted();
+    await applyCanvasAuth({
       slotId,
       sessionId,
       sessionTag,
@@ -1276,7 +1319,7 @@ export function createSandboxManager(callbacks = {}) {
       slotSessionTag,
       signal,
     });
-    throwIfAborted(signal);
+    signal?.throwIfAborted();
     const cleanRoute = route ? normalizeRoutePath(route) : "/";
     const shouldNavigate = navigateRoute
       ? slotRoute !== cleanRoute
@@ -1284,7 +1327,7 @@ export function createSandboxManager(callbacks = {}) {
         ? (cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute
         : !alreadyLoaded && cleanRoute !== "/";
     if (shouldNavigate) {
-      const navRes = await remotePost(
+      const navRes = await post(
         "/api/sim",
         { id: slotId, args: ["canvas-route", cleanRoute], skipCapture: true },
         20_000,
@@ -1299,33 +1342,10 @@ export function createSandboxManager(callbacks = {}) {
     return { alreadyLoaded, health };
   };
 
-  const captureRemoteFrameWithDiagnostics = async ({
-    slotId,
-    theme,
-    posture,
-    appName,
-    route = "/",
-    sessionId = "signed-out",
-    sessionTag = null,
-    tokens = null,
-    preserveSession = false,
-    navigateRoute = false,
-  }) => {
-    await ensureRemoteSlotReady({
-      slotId,
-      theme,
-      posture,
-      appName,
-      route,
-      sessionId,
-      sessionTag,
-      tokens,
-      preserveSession,
-      navigateRoute,
-    });
+  const capture = async (slotId) => {
     const [cap, errRes] = await Promise.all([
-      remotePost("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
-      remotePost(
+      post("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
+      post(
         "/api/sim",
         { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
         12_000,
@@ -1338,13 +1358,12 @@ export function createSandboxManager(callbacks = {}) {
     };
   };
 
-  const captureRemoteFrame = async (opts) => {
-    const { png } = await captureRemoteFrameWithDiagnostics(opts);
-    return png;
+  const captureFrameWithDiagnostics = async (opts) => {
+    await ensureSlotReady(opts);
+    return capture(opts.slotId);
   };
 
-  const dispatchRemoteLiveInput = async ({ slotId, steps = [] }) => {
-    const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
+  const dispatchLiveInput = async ({ slotId, steps = [], mapped = steps.map((step) => ({ step, cmd: mapMobileSimStep(step) })) }) => {
     const stepResults = [];
     let usedMode = "batch";
     let pending = [];
@@ -1356,7 +1375,7 @@ export function createSandboxManager(callbacks = {}) {
       const commands = chunk.map((c) => c.cmd);
       if (usedMode === "batch") {
         try {
-          const res = await remotePost(
+          const res = await post(
             "/api/sim/batch",
             {
               id: slotId,
@@ -1372,7 +1391,7 @@ export function createSandboxManager(callbacks = {}) {
           if (results) {
             for (let i = 0; i < chunk.length; i++) {
               const r = results[i];
-              const ok = r?.ok !== false;
+              const ok = Boolean(r) && r.ok !== false;
               stepResults.push({
                 action: chunk[i].step.action,
                 ok,
@@ -1401,7 +1420,7 @@ export function createSandboxManager(callbacks = {}) {
         }
       }
       for (const c of chunk) {
-        const res = await remotePost(
+        const res = await post(
           "/api/sim",
           { id: slotId, args: c.cmd, skipCapture: true },
           15_000,
@@ -1441,88 +1460,12 @@ export function createSandboxManager(callbacks = {}) {
     };
   };
 
-  const interactRemote = async ({
-    slotId,
-    theme,
-    posture,
-    appName,
-    route = "/",
-    sessionId = "signed-out",
-    sessionTag = null,
-    tokens = null,
-    navigateRoute = false,
-    steps = [],
-    preserveSession = false,
-  }) => {
-    const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-    await ensureRemoteSlotReady({
-      slotId,
-      theme,
-      posture,
-      appName,
-      route,
-      sessionId,
-      sessionTag,
-      tokens,
-      preserveSession,
-      navigateRoute,
-    });
-    const stepResults = [];
-    for (const { step, cmd } of mapped) {
-      if (!Array.isArray(cmd) && typeof cmd?.waitMs === "number") {
-        await new Promise((r) => setTimeout(r, cmd.waitMs));
-        stepResults.push({ action: step.action, ok: true });
-        continue;
-      }
-      const res = await remotePost(
-        "/api/sim",
-        { id: slotId, args: cmd, skipCapture: true },
-        25_000,
-        { allowSoftFailure: true },
-      );
-      const ok = res?.ok !== false;
-      const output =
-        typeof res?.output === "string"
-          ? res.output
-          : typeof res?.error === "string"
-            ? res.error
-            : "";
-      stepResults.push({ action: step.action, ok, output });
-      if (!ok) break;
-    }
-    const [cap, errRes] = await Promise.all([
-      remotePost("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
-      remotePost(
-        "/api/sim",
-        { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
-        15_000,
-        { allowSoftFailure: true },
-      ).catch(() => null),
-    ]);
-    return {
-      png: extractCapturedFrame(cap, slotId),
-      stepResults,
-      errors: typeof errRes?.output === "string" ? errRes.output.trim() : "",
-    };
+  const interact = async ({ steps = [], ...opts }) => {
+    const mapped = steps.map((step) => ({ step, cmd: mapMobileSimStep(step) }));
+    await ensureSlotReady(opts);
+    const { stepResults } = await dispatchLiveInput({ slotId: opts.slotId, mapped });
+    return { ...await capture(opts.slotId), stepResults };
   };
 
-  return {
-    isLocalSandbox: () => state.localSandbox,
-    probeLocal,
-    getStatus,
-    getBrowserUrl,
-    getTunnelPort: () => state.tunnelPort,
-    getHealth: () => remoteGet("/health", 5_000),
-    checkBalance,
-    checkRunning,
-    connect,
-    disconnect,
-    markDisconnected,
-    ensureRemoteSlotReady,
-    openRemoteStream,
-    dispatchRemoteLiveInput,
-    captureRemoteFrame,
-    captureRemoteFrameWithDiagnostics,
-    interactRemote,
-  };
+  return { ensureSlotReady, dispatchLiveInput, captureFrameWithDiagnostics, interact };
 }

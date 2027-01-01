@@ -1,3 +1,7 @@
+import { LOOPBACK_HOSTS } from "./loopback.mjs";
+import { killProcessGroup } from "./process.mjs";
+import { parseEnvFile } from "../scripts/env.mjs";
+import { navigateViaCanvasBridge } from "./navigation.mjs";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
@@ -27,6 +31,7 @@ import {
   createSandboxManager,
   formatUrlHost,
   isSandboxEnvironment,
+  createSimulatorClient,
   mapMobileSimStep,
   probeLocalPeachRuntime,
   readLocalPeachDaemon,
@@ -55,7 +60,6 @@ const execFileAsync = promisify(execFile);
 const HOME = os.homedir();
 const PEACH_HOME = join(HOME, ".peach");
 const IS_WIN = process.platform === "win32";
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const AUTH_REDIRECT_RE = /^\/(sign-in|signin|login|log-in|get-started|auth)(\/|$)/i;
 
 export function isLoopbackHttpUrl(rawUrl) {
@@ -77,27 +81,6 @@ export function computeWorkerCount(
   const byMem = Math.max(1, Math.floor((totalMem / 1024 ** 3 - 2.5) / 1.1));
   const byCpu = Math.max(1, Math.floor(cpus * 0.75));
   return Math.max(1, Math.min(6, byMem, byCpu));
-}
-
-function parseEnvFile(filePath) {
-  if (!existsSync(filePath)) return {};
-  const out = {};
-  for (const raw of readFileSync(filePath, "utf8").split(/\r?\n/)) {
-    const line = raw.trim().replace(/^export\s+/, "");
-    if (!line || line.startsWith("#")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    let val = line.slice(eq + 1).trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1);
-    } else {
-      const hashIdx = val.indexOf(" #");
-      if (hashIdx >= 0) val = val.slice(0, hashIdx).trim();
-    }
-    if (key) out[key] = val;
-  }
-  return out;
 }
 
 function safeRealpath(dir) {
@@ -167,11 +150,6 @@ const RESTRICTED_CONVEX_ENV_KEYS = [
   "CONVEX_SELF_HOSTED_ADMIN_KEY",
 ];
 
-function isLoopbackUrlHost(hostname) {
-  const host = String(hostname || "").toLowerCase();
-  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
-}
-
 function isUrlMatchingDevDeployment(rawUrl, deployment, kind) {
   const trimmed = String(rawUrl || "").trim();
   const match = /^(dev|local):([a-zA-Z0-9._-]+)$/.exec(String(deployment || "").trim());
@@ -186,7 +164,7 @@ function isUrlMatchingDevDeployment(rawUrl, deployment, kind) {
   if (mode === "local") {
     return (
       (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      isLoopbackUrlHost(parsed.hostname)
+      LOOPBACK_HOSTS.has(parsed.hostname)
     );
   }
   const suffix = kind === "site" ? ".convex.site" : ".convex.cloud";
@@ -628,7 +606,7 @@ export function spawnCommandWithCapture(
       closeFallbackTimer.unref?.();
     };
     const forceStop = () => {
-      killTree(child);
+      killProcessGroup(child, 2500);
       if (exited) {
         terminateProcessGroup("SIGTERM");
         armCloseFallback(300);
@@ -1290,33 +1268,6 @@ async function waitForHttp(url, timeoutMs = 45_000, getAbort = null) {
   return { ok: false, reason: "timeout" };
 }
 
-function killTree(child) {
-  if (!child || child.exitCode !== null) return;
-  if (IS_WIN) {
-    try {
-      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-    } catch {
-      child.kill();
-    }
-    return;
-  }
-  try {
-    process.kill(-child.pid, "SIGTERM");
-  } catch {
-    child.kill("SIGTERM");
-  }
-  const t = setTimeout(() => {
-    if (child.exitCode === null) {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
-    }
-  }, 2500);
-  t.unref();
-}
-
 async function resolveOrStartDevServer(appDir, worktreeRoot, opts = {}) {
   const signal = opts.signal ?? null;
   if (signal?.aborted) throw new Error("Capture aborted.");
@@ -1384,7 +1335,7 @@ async function resolveOrStartDevServer(appDir, worktreeRoot, opts = {}) {
     signal?.aborted ? "aborted" : exited !== null ? `exited (${exited})` : null,
   );
   if (!chk.ok || exited !== null) {
-    killTree(child);
+    killProcessGroup(child, 2500);
     throw new Error(`Failed starting \`one dev --port ${port}\` (${chk.reason}). ${logs.trim()}`);
   }
   return {
@@ -1393,7 +1344,7 @@ async function resolveOrStartDevServer(appDir, worktreeRoot, opts = {}) {
     isLoopback: true,
     owned: true,
     alive: () => exited === null && !child.killed,
-    stop: () => killTree(child),
+    stop: () => killProcessGroup(child, 2500),
   };
 }
 
@@ -1618,7 +1569,6 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
   };
 }
 
-const FREEZE_CSS = `*,*::before,*::after{animation-duration:0.001ms!important;transition-duration:0.001ms!important;scroll-behavior:auto!important}`;
 
 const POSTURE_ORDER = { closed: 0, open: 1, laptop: 2, book: 3, tent: 4 };
 const LOADED_SLOT_TTL_MS = 10 * 60 * 1000;
@@ -1666,15 +1616,6 @@ export function createSemaphore(limit) {
       else active = Math.max(0, active - 1);
     },
   };
-}
-
-function normalizeReportedRoute(raw) {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  try {
-    return normalizeRoutePath(raw);
-  } catch {
-    return null;
-  }
 }
 
 /** Extracts visible element boxes + One's native `data-one-source` (`file:line`) for DevTools comment pinning. */
@@ -2151,7 +2092,6 @@ export async function captureWebGroup(
                   );
                 continue;
               }
-              await page.addStyleTag({ content: FREEZE_CSS }).catch(() => {});
               if (job.sessionId !== DEFAULT_SESSION_ID) {
                 await waitForSignedInPageSettle(page, {
                   signal,
@@ -2647,6 +2587,17 @@ export async function captureLocalPeachBatch(
       }
     };
     const navigateLocalPeachRoute = async (route) => {
+      const result = await navigateViaCanvasBridge({
+        route,
+        evalTenantJs: async (expr) => {
+          try {
+            return { ok: true, value: await readJs(expr) };
+          } catch {
+            return { ok: false };
+          }
+        },
+      });
+      if (result.supported) return;
       if (!cachedRouterModuleId) {
         const platform = first.target === "android" ? "android" : "ios";
         const res = await fetch(
@@ -2707,36 +2658,36 @@ export async function captureLocalPeachBatch(
       }
       await runPeach(["settings", "--theme", job.theme, ...suffix], 6000);
       await page.waitForTimeout(150);
-      const tmp = join(
-        paths.appRoot,
-        `.peach-${process.pid}-${randomBytes(4).toString("hex")}.png`,
-      );
-      try {
-        await runPeach(["screenshot", "--output", tmp, ...suffix], 12_000);
-        if (!existsSync(tmp)) {
-          warnings.push(`No screenshot returned for ${job.variantKey}. Retry with Refresh.`);
-          continue;
+      let png = await page.screenshot({ type: "png" }).catch(() => null);
+      if (!png || png.byteLength < 1000) {
+        const tmp = join(paths.appRoot, `.peach-${process.pid}-${randomBytes(4).toString("hex")}.png`);
+        try {
+          await runPeach(["screenshot", "--output", tmp, ...suffix], 12_000);
+          if (!existsSync(tmp)) {
+            warnings.push(`No screenshot returned for ${job.variantKey}. Retry with Refresh.`);
+            continue;
+          }
+          png = readFileSync(tmp);
+        } finally {
+          rmSync(tmp, { force: true });
         }
-        const png = readFileSync(tmp);
-        if (png.byteLength < 1000) continue;
-        const errOut = await runPeach(["get", "errors", "5", ...suffix], 6000);
-        const dims = computeMobileCardDimensions(png, vp);
-        const frameBlob = writeObjectBlob(paths, png, "png");
-        const entry = {
-          frameHash: frameBlob.hash,
-          frameFile: frameBlob.fileName,
-          nodesFile: null,
-          ...dims,
-          scrollable: false,
-          hasDeviceFrame: false,
-          runtimeError: normalizeRuntimeError(errOut?.stdout || ""),
-        };
-        writeCacheEntry(paths, job.inputHash, entry);
-        onFrameCaptured?.({ job, entry });
-        results.push({ job, entry });
-      } finally {
-        rmSync(tmp, { force: true });
       }
+      if (png.byteLength < 1000) continue;
+      const errOut = await runPeach(["get", "errors", "5", ...suffix], 6000);
+      const dims = computeMobileCardDimensions(png, vp);
+      const frameBlob = writeObjectBlob(paths, png, "png");
+      const entry = {
+        frameHash: frameBlob.hash,
+        frameFile: frameBlob.fileName,
+        nodesFile: null,
+        ...dims,
+        scrollable: false,
+        hasDeviceFrame: false,
+        runtimeError: normalizeRuntimeError(errOut?.stdout || ""),
+      };
+      writeCacheEntry(paths, job.inputHash, entry);
+      onFrameCaptured?.({ job, entry });
+      results.push({ job, entry });
     }
   } finally {
     await peachControlServer?.close().catch(() => {});
@@ -3902,345 +3853,16 @@ async function postLocalCanvas(
   return data;
 }
 
-const localSlotSessionMap = new Map();
-
-async function applyLocalCanvasAuth({
-  slotId,
-  sessionId = DEFAULT_SESSION_ID,
-  sessionTag = null,
-  tokens = null,
-  alreadyLoaded = false,
-  slotSessionId = null,
-  slotSessionTag = null,
-  signal = null,
-}) {
-  const wantSignedIn = sessionId === SIGNED_IN_SESSION_ID;
-  const effectiveTag = wantSignedIn ? sessionTag || SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
-  const prevTag = localSlotSessionMap.get(slotId) ?? null;
-  if (wantSignedIn) {
-    const alreadyMatching =
-      alreadyLoaded &&
-      slotSessionId === SIGNED_IN_SESSION_ID &&
-      (!sessionTag || slotSessionTag === sessionTag) &&
-      prevTag === effectiveTag;
-    if (alreadyMatching) return;
-    try {
-      await postLocalCanvas(
-        "/api/canvas-auth",
-        {
-          id: slotId,
-          sessionId: SIGNED_IN_SESSION_ID,
-          sessionTag: effectiveTag,
-          tokens: tokens ?? null,
-        },
-        20_000,
-        { signal },
-      );
-      localSlotSessionMap.set(slotId, effectiveTag);
-    } catch (err) {
-      if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
-        throw new Error(
-          "Local Disposabl Canvas simulator service (:7670) does not expose /api/canvas-auth for Signed-in sessions yet.",
-        );
-      }
-      throw err;
-    }
-    return;
-  }
-
-  const needsClear =
-    slotSessionId === SIGNED_IN_SESSION_ID ||
-    (prevTag !== null && prevTag !== DEFAULT_SESSION_ID);
-  if (!needsClear) {
-    localSlotSessionMap.set(slotId, DEFAULT_SESSION_ID);
-    return;
-  }
-  const clearRes = await postLocalCanvas(
-    "/api/canvas-auth",
-    {
-      id: slotId,
-      sessionId: DEFAULT_SESSION_ID,
-      sessionTag: DEFAULT_SESSION_ID,
-      tokens: null,
-    },
-    15_000,
-    { signal },
-  );
-  if (clearRes?.ok === false) {
-    throw new Error(
-      clearRes?.error || clearRes?.output || `Failed clearing Signed-in session on ${slotId}.`,
-    );
-  }
-  localSlotSessionMap.set(slotId, DEFAULT_SESSION_ID);
-}
-
-export async function ensureLocalSlotReady({
-  port,
-  slotId,
-  theme,
-  posture,
-  appName,
-  route = "/",
-  sessionId = DEFAULT_SESSION_ID,
-  sessionTag = null,
-  tokens = null,
-  navigateRoute = false,
-  preserveSession = false,
-  health: providedHealth = null,
-  signal = null,
-}) {
-  throwIfAborted(signal);
-  let alreadyLoaded = false;
-  let slotPosture = null;
-  let slotTheme = null;
-  let slotRoute = null;
-  let slotSessionId = null;
-  let slotSessionTag = null;
-  let health = providedHealth;
-  if (preserveSession) {
-    if (!health) {
-      health = await getLocalCanvasHealth(4000, signal);
-      throwIfAborted(signal);
-    }
-    const item = Array.isArray(health?.items) ? health.items.find((it) => it?.id === slotId) : null;
-    if (
-      item &&
-      item.status === "ready" &&
-      item.simId &&
-      String(item.appTarget || "") === String(port)
-    ) {
-      alreadyLoaded = true;
-      slotPosture = item.currentPosture ?? item.posture ?? null;
-      slotTheme = item.currentTheme ?? null;
-      slotRoute = normalizeReportedRoute(item.currentRoute);
-      slotSessionId = typeof item.currentSessionId === "string" ? item.currentSessionId : null;
-      slotSessionTag = typeof item.currentSessionTag === "string" ? item.currentSessionTag : null;
-    }
-  }
-  if (!alreadyLoaded) {
-    await postLocalCanvas("/api/load", { target: String(port), slots: [slotId], appName }, 60_000, {
-      signal,
-    });
-    localSlotSessionMap.delete(slotId);
-  }
-  throwIfAborted(signal);
-  if (posture && (!alreadyLoaded || slotPosture !== posture)) {
-    await postLocalCanvas(
-      "/api/sim",
-      { id: slotId, args: ["device", "posture", posture], skipCapture: true },
-      15_000,
-      { signal },
-    );
-  }
-  throwIfAborted(signal);
-  if (theme && (!alreadyLoaded || slotTheme !== theme)) {
-    await postLocalCanvas(
-      "/api/sim",
-      { id: slotId, args: ["settings", "--theme", theme], skipCapture: true },
-      15_000,
-      { signal },
-    );
-  }
-  throwIfAborted(signal);
-  await applyLocalCanvasAuth({
-    slotId,
-    sessionId,
-    sessionTag,
-    tokens,
-    alreadyLoaded,
-    slotSessionId,
-    slotSessionTag,
-    signal,
-  });
-  throwIfAborted(signal);
-  const cleanRoute = route ? normalizeRoutePath(route) : "/";
-  const shouldNavigate = navigateRoute
-    ? slotRoute !== cleanRoute
-    : !preserveSession
-      ? (cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute
-      : !alreadyLoaded && cleanRoute !== "/";
-  if (shouldNavigate) {
-    const navRes = await postLocalCanvas(
-      "/api/sim",
-      { id: slotId, args: ["canvas-route", cleanRoute], skipCapture: true },
-      20_000,
-      { allowSoftFailure: true, signal },
-    );
-    if (navRes?.ok === false && cleanRoute !== "/") {
-      throw new Error(
-        navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
-      );
-    }
-  }
-  return { alreadyLoaded, health };
-}
-
-export async function dispatchLocalLiveInput({ slotId, steps = [] }) {
-  const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-  const stepResults = [];
-  let usedMode = "batch";
-  let pending = [];
-
-  const flushBatch = async () => {
-    if (pending.length === 0) return true;
-    const chunk = pending;
-    pending = [];
-    const commands = chunk.map((c) => c.cmd);
-    if (usedMode === "batch") {
-      try {
-        const res = await postLocalCanvas(
-          "/api/sim/batch",
-          {
-            id: slotId,
-            commands,
-            skipCapture: true,
-            capture: false,
-            includeErrors: false,
-          },
-          15_000,
-          { allowSoftFailure: true },
-        );
-        const results = Array.isArray(res?.results) ? res.results : null;
-        if (results) {
-          for (let i = 0; i < chunk.length; i++) {
-            const r = results[i];
-            const ok = r?.ok !== false;
-            stepResults.push({
-              action: chunk[i].step.action,
-              ok,
-              output:
-                typeof r?.output === "string"
-                  ? r.output
-                  : typeof r?.error === "string"
-                    ? r.error
-                    : "",
-            });
-            if (!ok) return false;
-          }
-          return res?.ok !== false;
-        }
-        const ok = res?.ok !== false;
-        for (const c of chunk) stepResults.push({ action: c.step.action, ok });
-        return ok;
-      } catch (err) {
-        if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
-          usedMode = "sequential";
-        } else {
-          throw err;
-        }
-      }
-    }
-    for (const c of chunk) {
-      const res = await postLocalCanvas(
-        "/api/sim",
-        { id: slotId, args: c.cmd, skipCapture: true },
-        15_000,
-        { allowSoftFailure: true },
-      );
-      const ok = res?.ok !== false;
-      stepResults.push({
-        action: c.step.action,
-        ok,
-        output:
-          typeof res?.output === "string"
-            ? res.output
-            : typeof res?.error === "string"
-              ? res.error
-              : "",
-      });
-      if (!ok) return false;
-    }
-    return true;
-  };
-
-  for (const entry of mapped) {
-    if (!Array.isArray(entry.cmd) && typeof entry.cmd?.waitMs === "number") {
-      const ok = await flushBatch();
-      if (!ok) break;
-      await new Promise((r) => setTimeout(r, entry.cmd.waitMs));
-      stepResults.push({ action: entry.step.action, ok: true });
-      continue;
-    }
-    pending.push(entry);
-  }
-  if (pending.length > 0) await flushBatch();
-  return {
-    ok: stepResults.every((r) => r.ok !== false),
-    stepResults,
-    mode: usedMode,
-  };
-}
-
-export async function runLocalCanvasServiceInteract({
-  port,
-  slotId,
-  theme,
-  posture,
-  appName,
-  route = "/",
-  sessionId = DEFAULT_SESSION_ID,
-  sessionTag = null,
-  tokens = null,
-  navigateRoute = false,
-  steps,
-  preserveSession = false,
-}) {
-  const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-  await ensureLocalSlotReady({
-    port,
-    slotId,
-    theme,
-    posture,
-    appName,
-    route,
-    sessionId,
-    sessionTag,
-    tokens,
-    navigateRoute,
-    preserveSession,
-  });
-  const stepResults = [];
-  for (const { step, cmd } of mapped) {
-    if (!Array.isArray(cmd) && typeof cmd?.waitMs === "number") {
-      await new Promise((r) => setTimeout(r, cmd.waitMs));
-      stepResults.push({ action: step.action, ok: true });
-      continue;
-    }
-    const res = await postLocalCanvas(
-      "/api/sim",
-      { id: slotId, args: cmd, skipCapture: true },
-      25_000,
-      { allowSoftFailure: true },
-    );
-    const ok = res?.ok !== false;
-    const output =
-      typeof res?.output === "string"
-        ? res.output
-        : typeof res?.error === "string"
-          ? res.error
-          : "";
-    stepResults.push({ action: step.action, ok, output });
-    if (!ok) break;
-  }
-  const [cap, errRes] = await Promise.all([
-    postLocalCanvas("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
-    postLocalCanvas(
-      "/api/sim",
-      { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
-      15_000,
-      { allowSoftFailure: true },
-    ).catch(() => null),
-  ]);
-  const list = Array.isArray(cap?.files) ? cap.files : Array.isArray(cap?.frames) ? cap.frames : [];
-  const hit = list.find((f) => f?.id === slotId || f?.slot === slotId) || list[0];
-  const b64 = hit?.dataBase64 || hit?.base64;
-  if (!b64) throw new Error(`Local Canvas service did not return a frame for ${slotId}.`);
-  return {
-    png: Buffer.from(b64, "base64"),
-    stepResults,
-    errors: typeof errRes?.output === "string" ? errRes.output.trim() : "",
-  };
-}
+export const {
+  ensureSlotReady: ensureLocalSlotReady,
+  dispatchLiveInput: dispatchLocalLiveInput,
+  interact: runLocalCanvasServiceInteract,
+} = createSimulatorClient({
+  post: postLocalCanvas,
+  getHealth: (signal) => getLocalCanvasHealth(4000, signal),
+  getPort: (port) => port,
+  service: "Local Disposabl Canvas simulator service (:7670)",
+});
 
 /**
  * Controls and tests a changed screen on Disposabl Canvas (Web or connected Mobile simulator),

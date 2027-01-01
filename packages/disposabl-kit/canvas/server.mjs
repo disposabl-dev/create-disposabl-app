@@ -1,3 +1,4 @@
+import { LOOPBACK_HOSTS } from "./loopback.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync, watch } from "node:fs";
@@ -55,7 +56,6 @@ const CANVAS_DIR = dirname(fileURLToPath(import.meta.url));
 const KIT_DIR = dirname(CANVAS_DIR);
 const BUILD_SCRIPT = join(KIT_DIR, "scripts", "build-canvas-ui.ts");
 const SAFE_FILE_RE = /^[a-f0-9]{16,64}\.(png|json)$/;
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 class HttpError extends Error {
   constructor(status, message) {

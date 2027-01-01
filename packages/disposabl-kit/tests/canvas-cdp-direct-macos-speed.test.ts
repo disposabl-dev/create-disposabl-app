@@ -459,6 +459,20 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           const page = await ctx.newPage();
           await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "load" });
 
+          await page.bringToFront();
+          await page.setViewportSize({ width: 720, height: 480 });
+          expect(await page.evaluate("window.innerWidth")).toBe(720);
+          const jpeg = await page.screenshot({ type: "jpeg", quality: 80 });
+          expect(jpeg.subarray(0, 2).toString("hex")).toBe("ffd8");
+          const stream = await ctx.newCDPSession(page);
+          const frame = new Promise((resolve) => stream.on("Page.screencastFrame", resolve));
+          await stream.send("Page.startScreencast", { format: "jpeg" });
+          expect(await frame).toMatchObject({ data: expect.any(String) });
+          await stream.send("Page.stopScreencast");
+          await stream.detach();
+          await expect(stream.send("Page.enable")).rejects.toThrow(/detached/);
+          await page.setViewportSize({ width: 800, height: 600 });
+
           // Same-document hash navigation resolves promptly on live Chromium
           const tHash = performance.now();
           await page.goto(`http://127.0.0.1:${port}/#details`, { timeout: 2000 });

@@ -1,3 +1,4 @@
+import { parseEnvFile } from "../scripts/env.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -83,28 +84,9 @@ export function siteToCloudOrigin(origin, cloudOrigin) {
   throw new Error("Use an API key for custom domains.");
 }
 
-const readEnvFile = (f) =>
-  !existsSync(f)
-    ? {}
-    : Object.fromEntries(
-        readFileSync(f, "utf8")
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter((l) => l && !l.startsWith("#") && l.includes("="))
-          .map((l) => {
-            const i = l.indexOf("=");
-            return [
-              l.slice(0, i).trim(),
-              l
-                .slice(i + 1)
-                .trim()
-                .replace(/^(['"])(.*)\1$/, "$2"),
-            ];
-          }),
-      );
 const workspaceUrls = (pkgDir, env) => {
-  const r = readEnvFile(join(pkgDir, "../../.env.local")),
-    b = readEnvFile(join(pkgDir, "../../packages/backend/.env.local"));
+  const r = parseEnvFile(join(pkgDir, "../../.env.local")),
+    b = parseEnvFile(join(pkgDir, "../../packages/backend/.env.local"));
   return {
     site: env.CONVEX_SITE_URL || r.CONVEX_SITE_URL || b.CONVEX_SITE_URL,
     cloud:
@@ -188,10 +170,7 @@ export function loadSession(origin, { scheme, bin = "disposabl", env = process.e
 }
 export async function convexRpc(origin, type, path, args, accessToken, cloudOrigin, signal) {
   const timeoutSignal = AbortSignal.timeout(30_000);
-  const combinedSignal =
-    signal && typeof AbortSignal.any === "function"
-      ? AbortSignal.any([timeoutSignal, signal])
-      : signal || timeoutSignal;
+  const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
   const res = await fetch(new URL(`/api/${type}`, siteToCloudOrigin(origin, cloudOrigin)), {
     method: "POST",
     headers: {
@@ -369,23 +348,6 @@ async function cancelDesktopDevice(origin, id, proof, cloudOrigin) {
   ).catch(() => {});
 }
 
-function combineSignals(signals) {
-  const active = signals.filter(Boolean);
-  if (active.length === 0) return undefined;
-  if (active.length === 1) return active[0];
-  if (typeof AbortSignal.any === "function") return AbortSignal.any(active);
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  for (const s of active) {
-    if (s.aborted) {
-      controller.abort();
-      return controller.signal;
-    }
-    s.addEventListener("abort", onAbort, { once: true });
-  }
-  return controller.signal;
-}
-
 async function waitForDeviceApproval(origin, { id, proof, privateKey, expiresAt }, opts) {
   const {
     pollIntervalMs = 1500,
@@ -417,7 +379,7 @@ async function waitForDeviceApproval(origin, { id, proof, privateKey, expiresAt 
       Math.min(2_147_483_647, initialRemaining),
     );
   }
-  const pollSignal = combineSignals([cancelController.signal, deadlineController.signal]);
+  const pollSignal = AbortSignal.any([cancelController.signal, deadlineController.signal]);
   let approved = false;
   try {
     while (
