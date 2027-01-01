@@ -209,6 +209,68 @@ function humanizeRoute(route) {
 const WEB_ONLY_ROUTE_RE =
   /^\/(?:changelog(?:-full)?|legal|openapi|docs|blog|sign-in|get-started|mcp-consent)(?:[/?#]|$)/i;
 
+function normalizeExcludePattern(raw) {
+  if (typeof raw !== "string") return null;
+  let pat = raw.trim();
+  if (!pat) return null;
+  if (!pat.startsWith("/")) pat = `/${pat}`;
+  pat = pat.replace(/\/+/g, "/");
+  if (pat.length > 1) pat = pat.replace(/\/+$/, "");
+  return pat;
+}
+
+function globToRegExp(pattern) {
+  if (pattern.endsWith("/**") && !pattern.slice(0, -3).includes("*") && !pattern.includes("?")) {
+    const prefix = pattern.slice(0, -3).replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`^${prefix}/.+$`);
+  }
+  if (pattern.endsWith("/*") && !pattern.slice(0, -2).includes("*") && !pattern.includes("?")) {
+    const prefix = pattern.slice(0, -2).replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`^${prefix}/.+$`);
+  }
+  let out = "^";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        out += ".*";
+        i++;
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  out += "$";
+  return new RegExp(out);
+}
+
+export function matchesCanvasExclude(route, patterns) {
+  if (!Array.isArray(patterns) || patterns.length === 0) return false;
+  const routePath =
+    String(route || "/")
+      .split(/[?#]/)[0]
+      .replace(/\/+/g, "/")
+      .replace(/\/+$/, "") || "/";
+  for (const raw of patterns) {
+    const pat = normalizeExcludePattern(raw);
+    if (!pat) continue;
+    if (pat.includes("*") || pat.includes("?")) {
+      if (globToRegExp(pat).test(routePath)) return true;
+    } else if (pat === "/") {
+      if (routePath === "/") return true;
+    } else if (routePath === pat || routePath.startsWith(`${pat}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function scanRouteDir(rootDir, prefix = "", out = []) {
   if (!existsSync(rootDir)) return out;
   for (const entry of readdirSync(rootDir, { withFileTypes: true }).sort((a, b) =>
@@ -625,8 +687,6 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
     "/login",
     "/signup",
     "/sign-up",
-    "/device",
-    "/connect",
   ]);
   const routesDts = join(appDir, "routes.d.ts");
   if (existsSync(routesDts)) {
@@ -691,10 +751,26 @@ export function discoverScreens(worktreeRoot, appDir, config = {}) {
   }
 
   // Respect optional explicit canvas.routes list in disposabl.json (e.g. concrete sample [id] URLs)
+  const explicitCanvasRoutes = new Set();
   if (Array.isArray(config?.canvas?.routes)) {
     for (const r of config.canvas.routes) {
       if (typeof r === "string" && r.startsWith("/")) {
+        try {
+          explicitCanvasRoutes.add(normalizeRoutePath(r));
+        } catch {
+          /* ignore invalid route */
+        }
         add(r, null, { web: true, native: !WEB_ONLY_ROUTE_RE.test(r), keepQuery: true });
+      }
+    }
+  }
+
+  // Filter out routes matching `canvas.exclude` patterns in disposabl.json (unless explicitly pinned in `canvas.routes`)
+  const excludePatterns = Array.isArray(config?.canvas?.exclude) ? config.canvas.exclude : [];
+  if (excludePatterns.length > 0) {
+    for (const route of [...byRoute.keys()]) {
+      if (!explicitCanvasRoutes.has(route) && matchesCanvasExclude(route, excludePatterns)) {
+        byRoute.delete(route);
       }
     }
   }

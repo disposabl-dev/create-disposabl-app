@@ -86,6 +86,7 @@ type CommentItem = {
 };
 type SandboxState = {
   localSandbox: boolean;
+  localMode?: "canvas-service" | "peach-daemon" | null;
   signedIn: boolean;
   connected: boolean;
   connecting: boolean;
@@ -325,6 +326,44 @@ function CommentIcon() {
   );
 }
 
+function CopyIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="7" y="7" width="9.5" height="9.5" rx="2" />
+      <path d="M13 7V5.5A2 2 0 0 0 11 3.5H5.5A2 2 0 0 0 3.5 5.5V11A2 2 0 0 0 5.5 13H7" />
+    </svg>
+  );
+}
+
+function SearchIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="9" cy="9" r="5.5" />
+      <path d="m13.2 13.2 3.3 3.3" />
+    </svg>
+  );
+}
+
 function defaultOrientationFor(targetId: string, orientations?: string[]) {
   if (orientations && orientations.length > 0) return orientations[0];
   if (targetId === "web-desktop" || targetId === "macos") return "landscape";
@@ -375,6 +414,9 @@ function CanvasApp() {
   const [sessionId, setSessionId] = useState("signed-out");
   const [tool, setTool] = useState<"browse" | "comment">("browse");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [jumpOpen, setJumpOpen] = useState(false);
+  const [jumpQuery, setJumpQuery] = useState("");
+  const [jumpIndex, setJumpIndex] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sandboxModalOpen, setSandboxModalOpen] = useState(false);
   const [pendingMobileTarget, setPendingMobileTarget] = useState<string | null>(null);
@@ -382,6 +424,7 @@ function CanvasApp() {
   const [appIconFailed, setAppIconFailed] = useState(false);
   const [liveCard, setLiveCard] = useState<{
     sessionId: number;
+    authSessionId?: string;
     screenKey: string;
     screenId: string;
     route: string;
@@ -442,6 +485,9 @@ function CanvasApp() {
   const [toast, setToast] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedCommentId, setCopiedCommentId] = useState<string | null>(null);
+  const pendingFocusRef = useRef<{ route: string; screenId: string; target: string } | null>(null);
+  const jumpListItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const dragRef = useRef<{
     sx: number;
     sy: number;
@@ -736,7 +782,7 @@ function CanvasApp() {
     async (
       screen: ScreenInfo,
       frame: VariantFrame | null,
-      overrides?: { target?: string; orientation?: string; theme?: Theme },
+      overrides?: { target?: string; orientation?: string; theme?: Theme; sessionId?: string },
     ) => {
       const tgt =
         overrides?.target ?? (target === "all" ? orderedAllTargets[0]?.id || "web-desktop" : target);
@@ -749,11 +795,17 @@ function CanvasApp() {
         return false;
       }
       const isPeach = tgtInfo?.engine === "peach";
+      const effectiveAuthSession = isPeach ? "signed-out" : (overrides?.sessionId ?? sessionId);
       const fallback = defaultCardDimensions(tgt, orient);
 
-      // Optimistically enter live mode immediately for unlocked mobile simulators with
-      // the cached PNG visible underneath and the MJPEG stream layered on top — zero wait!
-      if (isPeach && data?.sandbox?.mobileUnlocked) {
+      // Optimistically enter live mode immediately for unlocked mobile simulators backed by
+      // cloud sandbox or local :7670 stream service (skip when using direct local Peach bridge
+      // without :7670 so we open the Peach iframe cleanly instead of hitting 404 /api/live/stream).
+      if (
+        isPeach &&
+        data?.sandbox?.mobileUnlocked &&
+        data?.sandbox?.localMode !== "peach-daemon"
+      ) {
         const nextSessionId = ++liveSessionSeqRef.current;
         const streamQs = new URLSearchParams({
           target: tgt,
@@ -768,6 +820,7 @@ function CanvasApp() {
         mobilePointerRef.current = null;
         setLiveCard({
           sessionId: nextSessionId,
+          authSessionId: "signed-out",
           screenKey,
           screenId: screen.id,
           route: screen.route,
@@ -839,13 +892,15 @@ function CanvasApp() {
         return true;
       }
 
-      // Optimistically open web live iframe immediately if devUrl is already known
-      if (!isPeach && data?.devUrl) {
+      // Optimistically open signed-out web live iframe immediately if devUrl is already known;
+      // signed-in web live iframes always go through /api/dev-server/ensure for auth bootstrap.
+      if (!isPeach && effectiveAuthSession !== "signed-in" && data?.devUrl) {
         const nextSessionId = ++liveSessionSeqRef.current;
         const optimisticUrl = `${data.devUrl.replace(/\/+$/, "")}${screen.route}`;
         setHoverNode(null);
         setLiveCard({
           sessionId: nextSessionId,
+          authSessionId: "signed-out",
           screenKey,
           screenId: screen.id,
           route: screen.route,
@@ -861,7 +916,12 @@ function CanvasApp() {
           "/api/dev-server/ensure",
           {
             method: "POST",
-            body: JSON.stringify({ target: tgt, orientation: orient }),
+            body: JSON.stringify({
+              target: tgt,
+              orientation: orient,
+              sessionId: "signed-out",
+              route: screen.route,
+            }),
           },
         )
           .then((res) => {
@@ -887,7 +947,12 @@ function CanvasApp() {
           "/api/dev-server/ensure",
           {
             method: "POST",
-            body: JSON.stringify({ target: tgt, orientation: orient }),
+            body: JSON.stringify({
+              target: tgt,
+              orientation: orient,
+              sessionId: effectiveAuthSession,
+              route: screen.route,
+            }),
           },
         );
         if (res.liveKind === "remote-sandbox") {
@@ -909,6 +974,7 @@ function CanvasApp() {
           mobilePointerRef.current = null;
           setLiveCard({
             sessionId: nextSessionId,
+            authSessionId: "signed-out",
             screenKey,
             screenId: screen.id,
             route: screen.route,
@@ -957,6 +1023,7 @@ function CanvasApp() {
         setHoverNode(null);
         setLiveCard({
           sessionId: nextSessionId,
+          authSessionId: effectiveAuthSession,
           screenKey,
           screenId: screen.id,
           route: screen.route,
@@ -974,7 +1041,7 @@ function CanvasApp() {
         return false;
       }
     },
-    [target, orderedAllTargets, getOrientation, theme, data, showToast, exitLiveCard],
+    [target, orderedAllTargets, getOrientation, theme, sessionId, data, showToast, exitLiveCard],
   );
 
   const loadState = useCallback(async () => {
@@ -1081,6 +1148,7 @@ function CanvasApp() {
           target: focusTarget,
           orientation: liveOrient,
           theme: pending.theme,
+          sessionId: effectiveSess,
         });
       }
     }
@@ -1273,18 +1341,34 @@ function CanvasApp() {
     [mobileBusy, liveCard, preloadFrameFile, showToast],
   );
 
-  // Exit live card whenever target filter, theme, or its orientation changes so coordinates/posture/theme never go stale
+  // Exit live card whenever target filter, theme, orientation, or web auth session changes
   useEffect(() => {
     if (!liveCard) return;
     const curOrient = getOrientation(liveCard.target);
+    const liveTargetInfo = data?.snapshot.targets.find((t) => t.id === liveCard.target);
+    const expectedAuthSession = liveTargetInfo?.engine !== "web" ? "signed-out" : sessionId;
     if (
       (target !== "all" && liveCard.target !== target) ||
       liveCard.theme !== theme ||
-      liveCard.orientation !== curOrient
+      liveCard.orientation !== curOrient ||
+      (liveCard.authSessionId && liveCard.authSessionId !== expectedAuthSession)
     ) {
       exitLiveCard();
     }
-  }, [liveCard, target, theme, getOrientation, exitLiveCard]);
+  }, [liveCard, data, target, theme, sessionId, getOrientation, exitLiveCard]);
+
+  // Process deferred focus requests after platform/theme/orientation switches mount the target card
+  useEffect(() => {
+    const req = pendingFocusRef.current;
+    if (!req || !data) return;
+    if (target !== "all" && target !== req.target) return;
+    const raf = requestAnimationFrame(() => {
+      focusScreen(req.route, data.snapshot.screens, req.target) ||
+        focusScreen(req.screenId, data.snapshot.screens, req.target);
+      if (pendingFocusRef.current === req) pendingFocusRef.current = null;
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [data, target, theme, orientationsByTarget, sessionId, focusScreen]);
 
   const effectiveSessionId = activeTargetInfo?.engine !== "web" ? "signed-out" : sessionId;
 
@@ -1494,11 +1578,27 @@ function CanvasApp() {
     };
   }, [zoomAt]);
 
-  // Keyboard shortcuts (Esc dismisses in priority order; V/C switches tools; Cmd/Ctrl +/-/0 zooms)
+  // Keyboard shortcuts (Esc dismisses in priority order; Cmd/Ctrl+K opens screen jump; V/C switches tools; Cmd/Ctrl +/-/0 zooms)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setJumpOpen((open) => {
+          const next = !open;
+          if (next) {
+            setJumpQuery("");
+            setJumpIndex(0);
+          }
+          return next;
+        });
+        return;
+      }
       if (e.key === "Escape") {
         if (e.defaultPrevented) return;
+        if (jumpOpen) {
+          setJumpOpen(false);
+          return;
+        }
         if (composer) {
           setComposer(null);
           return;
@@ -1552,6 +1652,7 @@ function CanvasApp() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    jumpOpen,
     composer,
     editingId,
     sandboxModalOpen,
@@ -1720,6 +1821,68 @@ function CanvasApp() {
     }
   }, [showToast]);
 
+  const handleCopySingleComment = useCallback(
+    async (commentId: string) => {
+      try {
+        const { prompt } = await api<{ prompt: string }>(
+          `/api/comments/prompt?id=${encodeURIComponent(commentId)}`,
+        );
+        await navigator.clipboard.writeText(prompt);
+        setCopiedCommentId(commentId);
+        setTimeout(() => setCopiedCommentId((cur) => (cur === commentId ? null : cur)), 1800);
+      } catch {
+        showToast("Could not copy comment to clipboard");
+      }
+    },
+    [showToast],
+  );
+
+  const handleJumpToComment = useCallback(
+    (c: CommentItem) => {
+      exitLiveCard();
+      const tgtInfo = data?.snapshot.targets.find((t) => t.id === c.target);
+      if (tgtInfo?.engine === "peach" && tgtInfo.locked) {
+        setTheme(c.theme);
+        if (tgtInfo.orientations.includes(c.orientation)) {
+          setTargetOrientation(tgtInfo.id, c.orientation);
+        }
+        setPendingMobileTarget(tgtInfo.id);
+        setSandboxModalOpen(true);
+        return;
+      }
+      const nextTarget = tgtInfo ? tgtInfo.id : target === "all" ? orderedAllTargets[0]?.id || "web-desktop" : target;
+      setTarget(nextTarget);
+      setTheme(c.theme);
+      if (!tgtInfo || tgtInfo.orientations.includes(c.orientation)) {
+        setTargetOrientation(nextTarget, c.orientation);
+      }
+      if (!tgtInfo || tgtInfo.engine === "web") {
+        const wantSess = c.sessionId === "signed-in" ? "signed-in" : "signed-out";
+        setSessionId(wantSess);
+        if (wantSess === "signed-in" && !signedInSessionInfo?.hasSession && !signingIn) {
+          void handleAutoSignIn();
+        }
+      }
+      pendingFocusRef.current = { route: c.route, screenId: c.screenId, target: nextTarget };
+      if (nextTarget === target) {
+        if (focusScreen(c.route, undefined, nextTarget) || focusScreen(c.screenId, undefined, nextTarget)) {
+          pendingFocusRef.current = null;
+        }
+      }
+    },
+    [
+      exitLiveCard,
+      data,
+      target,
+      orderedAllTargets,
+      setTargetOrientation,
+      signedInSessionInfo,
+      signingIn,
+      handleAutoSignIn,
+      focusScreen,
+    ],
+  );
+
   // Full Agent ↔ User browser bridge
   useEffect(() => {
     const resolvedTarget =
@@ -1785,6 +1948,7 @@ function CanvasApp() {
           target: resolvedTarget,
           orientation: resolvedOrient,
           theme,
+          sessionId: resolvedSession,
         });
       },
       exitLive: () => exitLiveCard(),
@@ -1844,6 +2008,7 @@ function CanvasApp() {
                 target: nextTgt,
                 orientation: nextOrient,
                 theme: nextTheme,
+                sessionId: nextSess,
               });
             }
           }
@@ -1868,6 +2033,62 @@ function CanvasApp() {
   const openComments = useMemo(
     () => (data?.comments ?? []).filter((c) => c.status !== "resolved"),
     [data],
+  );
+  const jumpItems = useMemo(() => {
+    const q = jumpQuery.trim().toLowerCase();
+    const out: {
+      key: string;
+      screen: ScreenInfo;
+      targetId: string;
+      targetLabel: string;
+      openCount: number;
+    }[] = [];
+    for (const sec of boardSections) {
+      for (const s of sec.screens) {
+        const openCount = openComments.filter(
+          (c) =>
+            c.screenId === s.id &&
+            c.target === sec.targetInfo.id &&
+            c.theme === theme &&
+            c.orientation === sec.orientation &&
+            c.sessionId === sec.sessionId,
+        ).length;
+        if (
+          !q ||
+          s.route.toLowerCase().includes(q) ||
+          s.label.toLowerCase().includes(q) ||
+          sec.targetInfo.label.toLowerCase().includes(q) ||
+          sec.targetInfo.shortLabel.toLowerCase().includes(q)
+        ) {
+          out.push({
+            key: `${sec.targetInfo.id}:${s.id}`,
+            screen: s,
+            targetId: sec.targetInfo.id,
+            targetLabel: sec.targetInfo.shortLabel,
+            openCount,
+          });
+        }
+      }
+    }
+    return out;
+  }, [boardSections, jumpQuery, openComments, theme]);
+
+  useEffect(() => {
+    setJumpIndex((idx) => (jumpItems.length === 0 ? 0 : Math.min(idx, jumpItems.length - 1)));
+  }, [jumpItems.length]);
+
+  useEffect(() => {
+    if (!jumpOpen) return;
+    jumpListItemRefs.current[jumpIndex]?.scrollIntoView({ block: "nearest" });
+  }, [jumpOpen, jumpIndex]);
+
+  const handleSelectJumpItem = useCallback(
+    (item: { screen: ScreenInfo; targetId: string }) => {
+      setJumpOpen(false);
+      setJumpQuery("");
+      focusScreen(item.screen.route, undefined, item.targetId);
+    },
+    [focusScreen],
   );
   const sb = data?.sandbox;
   const isRedSandbox = Boolean(sb && !sb.mobileUnlocked && sb.disconnectedReason);
@@ -1989,6 +2210,20 @@ function CanvasApp() {
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            size="sm"
+            variant={jumpOpen ? "secondary" : "ghost"}
+            aria-label="Jump to screen"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setJumpQuery("");
+              setJumpIndex(0);
+              setJumpOpen((o) => !o);
+            }}
+            className="h-8 w-8 p-0"
+          >
+            <SearchIcon />
+          </Button>
           <Button
             size="sm"
             variant="ghost"
@@ -2398,8 +2633,26 @@ function CanvasApp() {
           )}
         </div>
 
-        {/* Right Island: Comments Drawer + Refresh */}
+        {/* Right Island: Screen Jump + Comments Drawer + Refresh */}
         <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-border bg-card/90 p-1 shadow-md backdrop-blur-md">
+          <Button
+            size="sm"
+            variant={jumpOpen ? "secondary" : "ghost"}
+            aria-label="Jump to screen (⌘K)"
+            data-tip="Jump to screen (⌘K)"
+            onClick={() => {
+              setJumpQuery("");
+              setJumpIndex(0);
+              setJumpOpen((o) => !o);
+            }}
+            className="h-8 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <SearchIcon size={13} />
+            <span>Screens</span>
+            <kbd className="rounded border border-border bg-secondary/70 px-1 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">
+              ⌘K
+            </kbd>
+          </Button>
           <Button
             size="sm"
             variant={drawerOpen ? "secondary" : "ghost"}
@@ -2837,6 +3090,7 @@ function CanvasApp() {
                                         void openLiveForScreen(screen, frame, {
                                           target: secTarget.id,
                                           orientation: secOrient,
+                                          sessionId: secSession,
                                         })
                                       }
                                     >
@@ -2930,6 +3184,7 @@ function CanvasApp() {
                                 void openLiveForScreen(screen, frame ?? null, {
                                   target: secTarget.id,
                                   orientation: secOrient,
+                                  sessionId: secSession,
                                 });
                               }
                             }}
@@ -3403,20 +3658,134 @@ function CanvasApp() {
               variant="default"
               id="dock-copy-btn"
               onClick={() => void handleCopyPrompt()}
-              className="h-8 whitespace-nowrap px-2.5 text-xs sm:px-3"
+              className="h-8 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:px-3"
             >
-              {copied
-                ? "Copied ✓"
-                : `Copy ${openComments.length}`}
+              <CopyIcon size={13} />
+              {copied ? "Copied ✓" : `Copy prompt (${openComments.length})`}
             </Button>
           </>
         )}
       </div>
 
+      {/* Quick Screen Jump Palette (⌘K) */}
+      {jumpOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-background/30 backdrop-blur-[1px]"
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={() => setJumpOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-label="Jump to screen"
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="fixed inset-x-2 top-15 z-50 mx-auto flex max-w-md flex-col overflow-hidden rounded-2xl border border-border bg-card/98 shadow-2xl backdrop-blur-md sm:top-16"
+          >
+            <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+              <SearchIcon size={14} />
+              <Input
+                autoFocus
+                value={jumpQuery}
+                onValueChange={(val) => {
+                  setJumpQuery(val);
+                  setJumpIndex(0);
+                }}
+                placeholder="Jump to screen or route…"
+                aria-label="Filter screens by route or name"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setJumpOpen(false);
+                    return;
+                  }
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    if (jumpItems.length > 0) {
+                      setJumpIndex((i) => (i + 1) % jumpItems.length);
+                    }
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    if (jumpItems.length > 0) {
+                      setJumpIndex((i) => (i - 1 + jumpItems.length) % jumpItems.length);
+                    }
+                    return;
+                  }
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    const picked = jumpItems[jumpIndex];
+                    if (picked) handleSelectJumpItem(picked);
+                  }
+                }}
+                className="h-8 flex-1 border-0 bg-transparent px-0 text-xs shadow-none focus-visible:ring-0"
+              />
+              <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                {jumpItems.length}
+              </span>
+            </div>
+            <div role="listbox" aria-label="Matching screens" className="max-h-72 overflow-y-auto p-1.5">
+              {jumpItems.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">
+                  No screens match “{jumpQuery}”.
+                </p>
+              ) : (
+                jumpItems.map((item, idx) => (
+                  <button
+                    key={item.key}
+                    ref={(el) => {
+                      jumpListItemRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === jumpIndex}
+                    onMouseEnter={() => setJumpIndex(idx)}
+                    onClick={() => handleSelectJumpItem(item)}
+                    className={cn(
+                      "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 px-2.5 py-2 text-left text-xs transition-colors",
+                      idx === jumpIndex
+                        ? "bg-accent text-accent-foreground"
+                        : "bg-transparent text-foreground hover:bg-accent/60",
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-medium">{item.screen.label}</span>
+                      <span className="truncate font-mono text-[11px] text-muted-foreground">
+                        {item.screen.route}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {item.openCount > 0 && (
+                        <Badge variant="default" className="px-1.5 py-0 text-[10px]">
+                          {item.openCount}
+                        </Badge>
+                      )}
+                      {target === "all" && (
+                        <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                          {item.targetLabel}
+                        </Badge>
+                      )}
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
       {/* Comments Drawer */}
       {drawerOpen && (
-        <aside className="fixed inset-x-2 top-15 bottom-16 z-40 flex flex-col overflow-hidden rounded-2xl border border-border bg-card/95 shadow-2xl backdrop-blur-md sm:left-auto sm:top-16 sm:right-4 sm:bottom-20 sm:w-88">
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <aside
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="fixed inset-x-2 top-15 bottom-16 z-40 flex flex-col overflow-hidden rounded-2xl border border-border bg-card/95 shadow-2xl backdrop-blur-md sm:left-auto sm:top-16 sm:right-4 sm:bottom-20 sm:w-88"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
             <span className="text-sm font-semibold">Comments ({openComments.length} open)</span>
             <Button
               size="sm"
@@ -3436,21 +3805,61 @@ function CanvasApp() {
             {(data?.comments ?? []).map((c) => (
               <div
                 key={c.id}
+                onClick={(e) => {
+                  if (editingId === c.id) return;
+                  if ((e.target as HTMLElement).closest("button,textarea,input,a")) return;
+                  handleJumpToComment(c);
+                }}
                 className={cn(
-                  "rounded-xl border border-border bg-background/70 p-3 text-xs",
+                  "cursor-pointer rounded-xl border border-border bg-background/70 p-3 text-xs transition-colors hover:border-primary/40",
                   c.status === "resolved" && "opacity-55",
                 )}
               >
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 truncate">
-                    <span className="font-mono font-medium text-foreground">{c.route}</span>
+                <div className="mb-1.5 flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleJumpToComment(c);
+                      }}
+                      className="max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left font-mono font-medium text-foreground hover:underline"
+                    >
+                      {c.route}
+                    </button>
+                    <Badge variant="outline" className="px-1.5 py-0 text-[10px] capitalize">
+                      {c.theme}
+                    </Badge>
+                    {c.sessionId === "signed-in" && (
+                      <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                        signed-in
+                      </Badge>
+                    )}
                     {c.author === "agent" && (
-                      <Badge variant="secondary" className="text-[10px]">
+                      <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
                         Agent
                       </Badge>
                     )}
                   </div>
-                  <span className="text-[10px] text-muted-foreground">{c.target}</span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <span className="text-[10px] text-muted-foreground">{c.target}</span>
+                    <button
+                      type="button"
+                      aria-label={`Copy prompt for ${c.route}`}
+                      data-tip={copiedCommentId === c.id ? "Copied ✓" : "Copy prompt"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleCopySingleComment(c.id);
+                      }}
+                      className="grid h-6 w-6 cursor-pointer place-items-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      {copiedCommentId === c.id ? (
+                        <span className="text-[11px] font-semibold text-emerald-500">✓</span>
+                      ) : (
+                        <CopyIcon size={12} />
+                      )}
+                    </button>
+                  </div>
                 </div>
                 {(c.sourceLocation || c.label || c.interactionState) && (
                   <div className="mb-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
@@ -3465,7 +3874,7 @@ function CanvasApp() {
                   </div>
                 )}
                 {editingId === c.id ? (
-                  <div className="space-y-2">
+                  <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
                     <Textarea
                       value={editingBody}
                       onValueChange={setEditingBody}
@@ -3517,7 +3926,8 @@ function CanvasApp() {
                 ) : (
                   <p
                     className="m-0 whitespace-pre-wrap text-foreground"
-                    onDoubleClick={() => {
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
                       setEditingId(c.id);
                       setEditingBody(c.body);
                     }}
@@ -3529,7 +3939,8 @@ function CanvasApp() {
                   <button
                     type="button"
                     className="cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setEditingId(c.id);
                       setEditingBody(c.body);
                     }}
@@ -3539,25 +3950,27 @@ function CanvasApp() {
                   <button
                     type="button"
                     className="cursor-pointer border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
-                    onClick={() =>
+                    onClick={(e) => {
+                      e.stopPropagation();
                       void api(`/api/comments/${c.id}`, {
                         method: "PATCH",
                         body: JSON.stringify({
                           status: c.status === "resolved" ? "open" : "resolved",
                         }),
-                      }).then(() => loadState())
-                    }
+                      }).then(() => loadState());
+                    }}
                   >
                     {c.status === "resolved" ? "Reopen" : "Resolve"}
                   </button>
                   <button
                     type="button"
                     className="ml-auto cursor-pointer border-0 bg-transparent p-0 text-destructive hover:opacity-80"
-                    onClick={() =>
+                    onClick={(e) => {
+                      e.stopPropagation();
                       void api(`/api/comments/${c.id}`, { method: "DELETE" }).then(() =>
                         loadState(),
-                      )
-                    }
+                      );
+                    }}
                   >
                     Delete
                   </button>
@@ -3565,6 +3978,20 @@ function CanvasApp() {
               </div>
             ))}
           </div>
+          {openComments.length > 0 && (
+            <div className="border-t border-border bg-card/95 p-3">
+              <Button
+                size="sm"
+                variant="default"
+                id="drawer-copy-prompt-btn"
+                onClick={() => void handleCopyPrompt()}
+                className="h-9 w-full justify-center gap-1.5 text-xs"
+              >
+                <CopyIcon size={13} />
+                {copied ? "Copied prompt ✓" : `Copy prompt (${openComments.length})`}
+              </Button>
+            </div>
+          )}
         </aside>
       )}
 

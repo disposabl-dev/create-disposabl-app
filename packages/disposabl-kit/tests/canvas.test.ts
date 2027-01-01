@@ -9,9 +9,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  attachConvexWsAuthTracker,
   buildConvexAuthStorageState,
   buildLiveSnapshot,
   captureSandboxBatch,
@@ -24,8 +26,10 @@ import {
   extractMacosJobRuntimeErrors,
   extractMacosRuntimeError,
   isDevConvexDeployment,
+  isPeachBridgeAlive,
   parseOneTestJsonOutput,
   prepareCommandInvocation,
+  readPeachBridgeMeta,
   remapLoopbackStorageState,
   resolveInteractiveTargetUrl,
   runCanvasInteract,
@@ -33,6 +37,7 @@ import {
   runLocalCanvasServiceInteract,
   spawnCommandWithCapture,
   validateWebInteractSteps,
+  waitForSignedInPageSettle,
 } from "../canvas/capture.mjs";
 import {
   canReuseBoard,
@@ -46,6 +51,7 @@ import {
   extractAppThemeCss,
   findAppDir,
   isMacosHostSupported,
+  matchesCanvasExclude,
   normalizeRoutePath,
   readDesktopWindowSize,
   resolveEnabledTargets,
@@ -56,10 +62,16 @@ import {
   createSandboxManager,
   isSandboxEnvironment,
   mapMobileSimStep,
+  probeLocalPeachRuntime,
+  readLocalPeachDaemon,
   resolveSandboxTunnelPort,
 } from "../canvas/sandbox.mjs";
 import { openHttpUrl } from "../cli/auth.mjs";
-import { createMobileConcurrencyGate, startCanvasBoardServer } from "../canvas/server.mjs";
+import {
+  createLiveWebAuthProxy,
+  createMobileConcurrencyGate,
+  startCanvasBoardServer,
+} from "../canvas/server.mjs";
 import {
   addComment,
   clearSignedInSession,
@@ -98,6 +110,10 @@ describe("@disposabl/kit slim canvas", () => {
       expect(builtHtml).toContain("credits available");
       expect(builtHtml).toContain("Refresh credit balance");
       expect(builtHtml).toContain("Type into simulator");
+      expect(builtHtml).toContain("Copy prompt (");
+      expect(builtHtml).toContain("drawer-copy-prompt-btn");
+      expect(builtHtml).toContain("Jump to screen");
+      expect(builtHtml).toContain("Copy prompt for ");
       mkdirSync(join(dir, "routes"), { recursive: true });
       mkdirSync(join(dir, "styles"), { recursive: true });
       writeFileSync(
@@ -324,6 +340,7 @@ export default [
         noSync: true,
         watch: false,
         devPort: 4355,
+        sandboxManager: createSandboxManager({ localSandbox: false }),
       });
       try {
         // Loopback instance always mints a per-instance token and protects instance.json with 0o600
@@ -2317,6 +2334,7 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           noSync: true,
           watch: false,
           devPort: localApp.port,
+          sandboxManager: createSandboxManager({ localSandbox: false }),
         });
         try {
           const authHdr = { "X-Canvas-Token": srv.authToken, "Content-Type": "application/json" };
@@ -3498,6 +3516,650 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
           runMacosCommand: runner,
         }),
       ).rejects.toThrow(/Unsupported session "signed-in" for macOS/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("signed-in capture waits for Convex WebSocket auth settle without slowing signed-out captures", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-signed-in-settle-"));
+    try {
+      const paths = resolveCanvasPaths("signed-in-settle", dir);
+      ensureCanvasDirs(paths);
+      const fakePng = Buffer.from(
+        "89504e470d0a1a0a0000000d4948445200000010000000100806000000",
+        "hex",
+      );
+      const saved = saveSignedInSession(
+        paths,
+        buildConvexAuthStorageState("http://127.0.0.1:4320", "https://dev-app.convex.cloud", {
+          accessToken: "jwt-token-123",
+          refreshToken: "refresh-token-456",
+        }),
+        { source: "convex-mint", userId: "u_1", convexUrl: "https://dev-app.convex.cloud" },
+      );
+
+      // Build a minimal EventEmitter-like fake page that emits a Vite HMR WS (must be ignored)
+      // and a Convex sync WS that authenticates after 60ms.
+      const makeEventTarget = () => {
+        const map = new Map<string, Set<(...args: unknown[]) => void>>();
+        return {
+          on(ev: string, fn: (...args: unknown[]) => void) {
+            if (!map.has(ev)) map.set(ev, new Set());
+            map.get(ev)!.add(fn);
+          },
+          off(ev: string, fn: (...args: unknown[]) => void) {
+            map.get(ev)?.delete(fn);
+          },
+          emit(ev: string, ...args: unknown[]) {
+            for (const fn of [...(map.get(ev) || [])]) fn(...args);
+          },
+        };
+      };
+
+      let wsAuthCompletedBeforeScreenshot = false;
+      let signedInAuthDone = false;
+      let signedOutEvalCalls = 0;
+      const fakeBrowser = {
+        newContext: async () => ({
+          newPage: async () => {
+            const pageEvents = makeEventTarget();
+            return {
+              on: pageEvents.on,
+              off: pageEvents.off,
+              goto: async (url: string) => {
+                if (url.endsWith("/dashboard")) {
+                  signedInAuthDone = false;
+                  // Emit non-Convex Vite HMR WS (should be ignored)
+                  const hmrWs = Object.assign(makeEventTarget(), {
+                    url: () => "ws://127.0.0.1:4320/",
+                  });
+                  pageEvents.emit("websocket", hmrWs);
+                  // Emit Convex sync WS whose Transition arrives 70ms after load
+                  const convexWs = Object.assign(makeEventTarget(), {
+                    url: () => "wss://dev-app.convex.cloud/api/1.52.0/sync",
+                  });
+                  pageEvents.emit("websocket", convexWs);
+                  setTimeout(() => {
+                    convexWs.emit("framesent", {
+                      payload: JSON.stringify({ type: "Authenticate", tokenType: "User" }),
+                    });
+                  }, 20);
+                  setTimeout(() => {
+                    signedInAuthDone = true;
+                    convexWs.emit("framereceived", {
+                      payload: JSON.stringify({ type: "Transition", modifications: [] }),
+                    });
+                  }, 70);
+                }
+                return { status: () => 200 };
+              },
+              waitForLoadState: async () => {},
+              addStyleTag: async () => {},
+              evaluate: async (fnOrSrc: unknown, arg?: { wsDone?: boolean }) => {
+                if (typeof fnOrSrc === "string") return { docHeight: 900, nodes: [] };
+                if (arg && typeof arg === "object" && "wsDone" in arg) {
+                  // Signed-in settle evaluate call should observe wsDone: true after Convex Transition
+                  expect(arg.wsDone).toBe(true);
+                  return undefined;
+                }
+                signedOutEvalCalls += 1;
+                return undefined;
+              },
+              url: () => "http://127.0.0.1:4320/dashboard",
+              screenshot: async () => {
+                wsAuthCompletedBeforeScreenshot = signedInAuthDone;
+                return fakePng;
+              },
+              close: async () => {},
+            };
+          },
+          close: async () => {},
+        }),
+      };
+
+      const warns: string[] = [];
+      const signedInRes = await captureWebGroup(
+        fakeBrowser,
+        "http://127.0.0.1:4320",
+        [
+          {
+            target: "web-desktop",
+            theme: "dark",
+            orientation: "landscape",
+            route: "/dashboard",
+            sessionId: "signed-in",
+            sessionFingerprint: saved.fingerprint,
+            variantKey: "web-desktop:dark:landscape@signed-in",
+            inputHash: "signed-in-hash-1",
+            viewport: { width: 1440, height: 900, dpr: 1 },
+          },
+        ],
+        paths,
+        1,
+        warns,
+        null,
+        "https://dev-app.convex.cloud",
+        { signedInSettleMs: 1200, signedInQuietMs: 60 },
+      );
+      expect(warns).toEqual([]);
+      expect(signedInRes).toHaveLength(1);
+      expect(wsAuthCompletedBeforeScreenshot).toBe(true);
+
+      // Signed-out capture uses the fast path without invoking signed-in settle wait
+      const signedOutRes = await captureWebGroup(
+        fakeBrowser,
+        "http://127.0.0.1:4320",
+        [
+          {
+            target: "web-desktop",
+            theme: "dark",
+            orientation: "landscape",
+            route: "/",
+            sessionId: "signed-out",
+            sessionFingerprint: "signed-out",
+            variantKey: "web-desktop:dark:landscape",
+            inputHash: "signed-out-hash-1",
+            viewport: { width: 1440, height: 900, dpr: 1 },
+          },
+        ],
+        paths,
+        1,
+        warns,
+        null,
+        "https://dev-app.convex.cloud",
+      );
+      expect(signedOutRes).toHaveLength(1);
+      expect(signedOutEvalCalls).toBe(1);
+
+      // AbortSignal cancels waitForSignedInPageSettle promptly
+      const abortCtrl = new AbortController();
+      const fakePage = {
+        evaluate: () => new Promise(() => {}),
+        waitForLoadState: () => new Promise(() => {}),
+      };
+      const tracker = attachConvexWsAuthTracker(fakePage);
+      setTimeout(() => abortCtrl.abort(), 30);
+      const t0 = Date.now();
+      await waitForSignedInPageSettle(fakePage, {
+        signal: abortCtrl.signal,
+        wsTracker: tracker,
+        maxWaitMs: 2500,
+        quietMs: 200,
+      });
+      tracker.detach();
+      expect(Date.now() - t0).toBeLessThan(800);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("live web iframe auth bootstrap proxy hydrates signed-in localStorage/cookies via single-use token", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-live-auth-proxy-"));
+    const upstream = http.createServer((req, res) => {
+      if (req.url === "/redirect-me") {
+        res.writeHead(302, { Location: `http://${req.headers.host}/dashboard` });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "X-Frame-Options": "SAMEORIGIN",
+      });
+      res.end(`<h1>Rendered ${req.url}</h1>`);
+    });
+    await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+    const upAddr = upstream.address();
+    const upPort = typeof upAddr === "object" && upAddr ? upAddr.port : 0;
+
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(join(dir, "disposabl.json"), JSON.stringify({ name: "LiveAuthApp", platforms: ["web"] }));
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;");
+      const paths = resolveCanvasPaths("live-auth-app", dir);
+      ensureCanvasDirs(paths);
+
+      saveSignedInSession(paths, {
+        cookies: [
+          { name: "session_id", value: "abc123", domain: "127.0.0.1", path: "/", httpOnly: true },
+          { name: "third_party", value: "secret", domain: "evil.example", path: "/" },
+        ],
+        origins: [
+          {
+            origin: `http://127.0.0.1:${upPort}`,
+            localStorage: [
+              { name: "__convexAuthJWT_devapp", value: "jwt-live-1" },
+              { name: "__convexAuthRefreshToken_devapp", value: "ref-live-1" },
+            ],
+          },
+        ],
+      });
+
+      const srv = await startCanvasBoardServer(paths, {
+        port: 0,
+        noSync: true,
+        watch: false,
+        devPort: upPort,
+        sandboxManager: createSandboxManager({ localSandbox: false }),
+      });
+      try {
+        const authHeaders = {
+          "Content-Type": "application/json",
+          "X-Canvas-Token": srv.authToken,
+        };
+        const ensureRes = await fetch(`${srv.url}/api/dev-server/ensure`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            target: "web-desktop",
+            orientation: "landscape",
+            sessionId: "signed-in",
+            route: "/dashboard",
+          }),
+        });
+        expect(ensureRes.status).toBe(200);
+        const ensureData = await ensureRes.json();
+        expect(ensureData.liveKind).toBe("web-auth-bootstrap");
+        expect(ensureData.interactive).toBe(true);
+        expect(ensureData.liveUrl).toContain("/__canvas_auth_bootstrap?token=");
+
+        // First fetch consumes the single-use bootstrap token and injects minted session
+        const bootRes = await fetch(ensureData.liveUrl);
+        expect(bootRes.status).toBe(200);
+        expect(bootRes.headers.get("cache-control")).toBe("no-store");
+        const setCookieHdr = bootRes.headers.get("set-cookie") || "";
+        expect(setCookieHdr).toContain("session_id=abc123");
+        expect(setCookieHdr).toContain("HttpOnly");
+        expect(setCookieHdr).not.toContain("third_party");
+        const bootHtml = await bootRes.text();
+        expect(bootHtml).toContain("window.localStorage.clear()");
+        expect(bootHtml).toContain("__convexAuthJWT_devapp");
+        expect(bootHtml).toContain("jwt-live-1");
+        expect(bootHtml).toContain('window.location.replace("/dashboard")');
+
+        // Reusing the same bootstrap URL is rejected (single-use)
+        const replayRes = await fetch(ensureData.liveUrl);
+        expect(replayRes.status).toBe(401);
+
+        // Proxied requests hit upstream dev server, strip X-Frame-Options, and rewrite redirects
+        const proxyOrigin = new URL(ensureData.liveUrl).origin;
+        const pageRes = await fetch(`${proxyOrigin}/dashboard`);
+        expect(pageRes.status).toBe(200);
+        expect(pageRes.headers.get("x-frame-options")).toBeNull();
+        expect(await pageRes.text()).toContain("Rendered /dashboard");
+
+        const redirRes = await fetch(`${proxyOrigin}/redirect-me`, { redirect: "manual" });
+        expect(redirRes.status).toBe(302);
+        expect(redirRes.headers.get("location")).toBe(`${proxyOrigin}/dashboard`);
+
+        // Signed-out live request returns direct devUrl without auth bootstrap
+        const outRes = await fetch(`${srv.url}/api/dev-server/ensure`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            target: "web-desktop",
+            orientation: "landscape",
+            sessionId: "signed-out",
+            route: "/dashboard",
+          }),
+        });
+        const outData = await outRes.json();
+        expect(outData.liveKind).toBe("web");
+        expect(outData.liveUrl).toBe(`http://127.0.0.1:${upPort}`);
+
+        // Refuses non-loopback devUrl in createLiveWebAuthProxy
+        const proxy = createLiveWebAuthProxy();
+        try {
+          await expect(
+            proxy.createBootstrapUrl({
+              devUrl: "https://preview.example.com",
+              route: "/dashboard",
+              storageState: { cookies: [], origins: [] },
+            }),
+          ).rejects.toThrow(/non-loopback/i);
+        } finally {
+          await proxy.close();
+        }
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      await new Promise<void>((r) => upstream.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("detects local macOS ~/.peach/daemon.json cleanly, verifies reachability, and preserves cloud fallback", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-local-peach-"));
+    const seenAuthHeaders: string[] = [];
+    const mockPeach = http.createServer((req, res) => {
+      seenAuthHeaders.push(String(req.headers.authorization || ""));
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end("<html>peach-ok</html>");
+    });
+    const mockCanvasSvc = http.createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, apiSim: true, maxActive: 3 }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await Promise.all([
+      new Promise<void>((r) => mockPeach.listen(0, "127.0.0.1", () => r())),
+      new Promise<void>((r) => mockCanvasSvc.listen(0, "127.0.0.1", () => r())),
+    ]);
+    const peachPort = (mockPeach.address() as { port: number }).port;
+    const canvasSvcPort = (mockCanvasSvc.address() as { port: number }).port;
+
+    try {
+      const daemonPath = join(dir, "daemon.json");
+      const transportDir = join(dir, "fetch-transport");
+      mkdirSync(transportDir, { recursive: true });
+      writeFileSync(
+        daemonPath,
+        JSON.stringify({
+          schema: 1,
+          pid: process.pid,
+          platform: "darwin",
+          host: "127.0.0.1",
+          bridgePort: peachPort,
+          activeRuntime: "0.1.4191",
+          token: "local-peach-secret",
+        }),
+      );
+      writeFileSync(
+        join(transportDir, `${peachPort}.json`),
+        JSON.stringify({ port: 9876, spki: "abcSPKI==" }),
+      );
+
+      // Synchronous daemon parsing & isSandboxEnvironment
+      const daemon = readLocalPeachDaemon({ daemonPaths: [daemonPath] });
+      expect(daemon).not.toBeNull();
+      expect(daemon?.source).toBe("local-peach");
+      expect(daemon?.host).toBe("127.0.0.1");
+      expect(daemon?.port).toBe(peachPort);
+      expect(daemon?.token).toBe("local-peach-secret");
+      expect(isSandboxEnvironment({ daemonPaths: [daemonPath] })).toBe(true);
+
+      // readPeachBridgeMeta + isPeachBridgeAlive respect host, port, token & fetch-transport
+      const meta = readPeachBridgeMeta({ daemonPaths: [daemonPath], peachHome: dir });
+      expect(meta?.bridgePort).toBe(peachPort);
+      expect(meta?.token).toBe("local-peach-secret");
+      expect(meta?.fetchProxyOrigin).toBe("https://127.0.0.1:9876");
+      expect(meta?.spki).toBe("abcSPKI==");
+      expect(await isPeachBridgeAlive(meta)).toBe(true);
+      expect(seenAuthHeaders.at(-1)).toBe("Bearer local-peach-secret");
+
+      // probeLocalPeachRuntime verifies healthy local Peach daemon (with canvas service disabled)
+      const peachProbe = await probeLocalPeachRuntime({
+        daemonPaths: [daemonPath],
+        checkCanvasService: false,
+      });
+      expect(peachProbe.available).toBe(true);
+      expect(peachProbe.mode).toBe("peach-daemon");
+      expect(peachProbe.port).toBe(peachPort);
+
+      // probeLocalPeachRuntime prefers healthy local Canvas runtime (:7670) when running
+      const svcProbe = await probeLocalPeachRuntime({
+        daemonPaths: [daemonPath],
+        canvasServiceUrl: `http://127.0.0.1:${canvasSvcPort}`,
+      });
+      expect(svcProbe.available).toBe(true);
+      expect(svcProbe.mode).toBe("canvas-service");
+      expect(svcProbe.port).toBe(canvasSvcPort);
+
+      // Stale daemon.json (dead PID) and non-loopback host are ignored cleanly
+      const stalePath = join(dir, "stale-daemon.json");
+      writeFileSync(
+        stalePath,
+        JSON.stringify({ pid: 99999999, bridgePort: peachPort, host: "127.0.0.1" }),
+      );
+      expect(readLocalPeachDaemon({ daemonPaths: [stalePath] })).toBeNull();
+      expect(isSandboxEnvironment({ daemonPaths: [stalePath] })).toBe(false);
+
+      const remoteHostPath = join(dir, "remote-host-daemon.json");
+      writeFileSync(
+        remoteHostPath,
+        JSON.stringify({ pid: process.pid, bridgePort: peachPort, host: "192.168.1.44" }),
+      );
+      expect(readLocalPeachDaemon({ daemonPaths: [remoteHostPath] })).toBeNull();
+
+      // Unreachable port returns available: false even if pid check is skipped
+      const deadPortPath = join(dir, "dead-port-daemon.json");
+      writeFileSync(deadPortPath, JSON.stringify({ bridgePort: 1, host: "127.0.0.1" }));
+      const deadProbe = await probeLocalPeachRuntime({
+        daemonPaths: [deadPortPath],
+        checkCanvasService: false,
+        timeoutMs: 300,
+      });
+      expect(deadProbe.available).toBe(false);
+
+      // createSandboxManager unlocks mobile locally when local Peach is reachable without calling cloud API,
+      // and falls back to cloud sandbox API when local Peach is unavailable.
+      let cloudCalls = 0;
+      let localAvailable = true;
+      const mgr = createSandboxManager({
+        hasSession: () => true,
+        probeLocal: async () =>
+          localAvailable
+            ? { available: true, mode: "peach-daemon", host: "127.0.0.1", port: peachPort }
+            : { available: false, mode: null },
+        callApi: async (path: string) => {
+          cloudCalls += 1;
+          if (path === "/api/canvas/status") return { running: false };
+          return { credits: 50, plan: "pro" };
+        },
+      });
+      const localSt = await mgr.checkRunning({ localDevPort: 4320 });
+      expect(localSt.localSandbox).toBe(true);
+      expect(localSt.localMode).toBe("peach-daemon");
+      expect(localSt.mobileUnlocked).toBe(true);
+      expect(cloudCalls).toBe(0);
+
+      // When local Peach stops, checkRunning falls back to cloud sandbox API seamlessly
+      localAvailable = false;
+      const cloudSt = await mgr.checkRunning({ localDevPort: 4320 });
+      expect(cloudSt.localSandbox).toBe(false);
+      expect(cloudSt.mobileUnlocked).toBe(false);
+      expect(cloudCalls).toBeGreaterThan(0);
+    } finally {
+      await Promise.all([
+        new Promise<void>((r) => mockPeach.close(() => r())),
+        new Promise<void>((r) => mockCanvasSvc.close(() => r())),
+      ]);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("formatCommentsPrompt includes Position coordinates when selector/sourceLocation is missing and appends resolve footer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-prompt-coords-"));
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(join(dir, "disposabl.json"), JSON.stringify({ name: "PromptApp", platforms: ["web", "ios"] }));
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;");
+      const paths = resolveCanvasPaths("prompt-app", dir);
+      ensureCanvasDirs(paths);
+
+      const cIos = addComment(paths, {
+        route: "/",
+        target: "ios",
+        theme: "dark",
+        orientation: "portrait",
+        xPct: 0.42,
+        yPct: 0.78,
+        body: "Bottom tab bar overlaps safe area",
+        author: "user",
+      });
+      const cLiveWeb = addComment(paths, {
+        route: "/settings",
+        target: "web-desktop",
+        theme: "light",
+        sessionId: "signed-in",
+        sourceLocation: "apps/app/routes/settings.tsx",
+        selector: null,
+        interactionState: "Menu open",
+        xPct: 0.3,
+        yPct: 0.6,
+        body: "Dropdown clips right edge",
+        author: "user",
+      });
+      const cSelectorOnly = addComment(paths, {
+        route: "/pricing",
+        target: "web-mobile",
+        theme: "dark",
+        sourceLocation: null,
+        selector: "button.upgrade",
+        xPct: 0.25,
+        yPct: 0.8,
+        body: "Increase tap target",
+        author: "user",
+      });
+      const cFull = addComment(paths, {
+        route: "/",
+        target: "web-desktop",
+        theme: "dark",
+        sourceLocation: "apps/app/routes/index.tsx:18",
+        selector: "h1.hero",
+        label: "Welcome",
+        xPct: 0.5,
+        yPct: 0.2,
+        body: "Tighten letter spacing",
+        author: "user",
+      });
+
+      const prompt = formatCommentsPrompt([cIos, cLiveWeb, cSelectorOnly, cFull], {
+        appName: "PromptApp",
+      });
+      expect(prompt).toContain("Position: (42%, 78%)");
+      expect(prompt).toContain("Position: (30%, 60%)");
+      expect(prompt).toContain("Position: (25%, 80%)");
+      // Comment with both sourceLocation and selector omits redundant Position
+      const fullLine = prompt.split("\n").find((l) => l.includes("apps/app/routes/index.tsx:18"));
+      expect(fullLine).toBeDefined();
+      expect(fullLine).not.toContain("Position:");
+      // Concise 1-line resolve footer always appended
+      expect(prompt).toContain('bunx disposabl-kit canvas comments resolve <id> --note "..."');
+
+      // Single-comment prompt endpoint works via /api/comments/prompt?id=<id>
+      const srv = await startCanvasBoardServer(paths, {
+        port: 0,
+        noSync: true,
+        watch: false,
+        sandboxManager: createSandboxManager({ localSandbox: false }),
+      });
+      try {
+        const singleRes = await fetch(`${srv.url}/api/comments/prompt?id=${cIos.id}`, {
+          headers: { "X-Canvas-Token": srv.authToken },
+        });
+        expect(singleRes.status).toBe(200);
+        const singleData = await singleRes.json();
+        expect(singleData.prompt).toContain(cIos.id);
+        expect(singleData.prompt).toContain("Position: (42%, 78%)");
+        expect(singleData.prompt).not.toContain(cFull.id);
+
+        const missingRes = await fetch(`${srv.url}/api/comments/prompt?id=c_nonexistent`, {
+          headers: { "X-Canvas-Token": srv.authToken },
+        });
+        expect(missingRes.status).toBe(404);
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("planner discovers /connect and /device routes and filters canvas.exclude glob/prefix patterns cleanly", () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-planner-exclude-"));
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;");
+      writeFileSync(
+        join(dir, "routes.d.ts"),
+        `declare module 'one' {
+  export namespace OneRouter {
+    export interface __routes {
+      StaticRoutes:
+        | \`/\`
+        | \`/connect\`
+        | \`/device\`
+        | \`/login\`
+        | \`/privacy\`
+        | \`/download\`
+        | \`/download/mac\`
+        | \`/downloads\`
+        | \`/docs/getting-started\`
+        | \`/docs/agent\`
+        | \`/docs/agent/intro\`
+        | \`/docs/agent/guides/setup\`
+        | \`/legal/privacy\`
+        | \`/legal/terms-of-use\`
+      DynamicRoutes: never
+    }
+  }
+}
+`,
+      );
+
+      // Without exclusions: /connect and /device are discovered (not treated as aliases),
+      // while real redirect aliases (/login, /privacy) remain filtered.
+      const unfiltered = discoverScreens(dir, dir, {}).map((s) => s.route);
+      expect(unfiltered).toContain("/connect");
+      expect(unfiltered).toContain("/device");
+      expect(unfiltered).not.toContain("/login");
+      expect(unfiltered).not.toContain("/privacy");
+
+      // matchesCanvasExclude handles glob and segment-prefix patterns without inverse collisions
+      const patterns = ["/docs/agent/*", "/download", "/legal/**"];
+      expect(matchesCanvasExclude("/docs/agent/intro", patterns)).toBe(true);
+      expect(matchesCanvasExclude("/docs/agent/guides/setup", patterns)).toBe(true);
+      expect(matchesCanvasExclude("/docs/agent", patterns)).toBe(false);
+      expect(matchesCanvasExclude("/download", patterns)).toBe(true);
+      expect(matchesCanvasExclude("/download/mac", patterns)).toBe(true);
+      expect(matchesCanvasExclude("/downloads", patterns)).toBe(false);
+      expect(matchesCanvasExclude("/legal/privacy", patterns)).toBe(true);
+      expect(matchesCanvasExclude("/docs/getting-started", patterns)).toBe(false);
+
+      // discoverScreens applies canvas.exclude while preserving explicit canvas.routes
+      const filtered = discoverScreens(dir, dir, {
+        canvas: {
+          exclude: patterns,
+          routes: ["/docs/agent/pinned"],
+        },
+      }).map((s) => s.route);
+      expect(filtered).toContain("/");
+      expect(filtered).toContain("/connect");
+      expect(filtered).toContain("/device");
+      expect(filtered).toContain("/downloads");
+      expect(filtered).toContain("/docs/getting-started");
+      expect(filtered).toContain("/docs/agent");
+      expect(filtered).toContain("/docs/agent/pinned");
+      expect(filtered).not.toContain("/download");
+      expect(filtered).not.toContain("/download/mac");
+      expect(filtered).not.toContain("/docs/agent/intro");
+      expect(filtered).not.toContain("/docs/agent/guides/setup");
+      expect(filtered).not.toContain("/legal/privacy");
+      expect(filtered).not.toContain("/legal/terms-of-use");
+
+      // Explicit buildSyncPlan --route still works even when excluded in disposabl.json
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ name: "ExcludeApp", platforms: ["web"], canvas: { exclude: patterns } }),
+      );
+      const explicitPlan = buildSyncPlan(dir, {
+        invocationDir: dir,
+        targets: ["web-desktop"],
+        routes: ["/download"],
+      });
+      expect(explicitPlan.screens.map((s) => s.route)).toEqual(["/download"]);
+
+      // Excluding everything still falls back safely to ["/"]
+      const allExcluded = discoverScreens(dir, dir, {
+        canvas: { exclude: ["/", "/*"] },
+      }).map((s) => s.route);
+      expect(allExcluded).toEqual(["/"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

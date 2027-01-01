@@ -543,6 +543,14 @@ export function formatCommentsPrompt(comments, { appName = "App", openOnly = tru
   items.forEach((c, i) => {
     const loc = c.sourceLocation || c.sourceFile || c.route;
     const elem = [c.label ? `"${c.label}"` : null, c.selector].filter(Boolean).join(" · ");
+    const includePos = !c.selector || !c.sourceLocation;
+    const xPct = Number.isFinite(Number(c.xPct))
+      ? Math.round(Math.max(0, Math.min(1, Number(c.xPct))) * 100)
+      : 50;
+    const yPct = Number.isFinite(Number(c.yPct))
+      ? Math.round(Math.max(0, Math.min(1, Number(c.yPct))) * 100)
+      : 50;
+    const posPart = includePos ? ` | Position: (${xPct}%, ${yPct}%)` : "";
     const ctx = [
       c.target,
       c.theme,
@@ -555,11 +563,15 @@ export function formatCommentsPrompt(comments, { appName = "App", openOnly = tru
       `${i + 1}. [${c.id}] ${c.route} (${ctx}${c.author === "agent" ? ", by agent" : ""})`,
     );
     lines.push(
-      `   Source: ${loc}${elem ? ` | Element: ${elem}` : ""}${c.interactionState ? ` | State: ${c.interactionState}` : ""}`,
+      `   Source: ${loc}${elem ? ` | Element: ${elem}` : ""}${posPart}${c.interactionState ? ` | State: ${c.interactionState}` : ""}`,
     );
     lines.push(`   Feedback: ${c.body}`);
     if (c.resolutionNote) lines.push(`   Note: ${c.resolutionNote}`);
   });
+  lines.push("");
+  lines.push(
+    'Resolve each fixed comment via: bunx disposabl-kit canvas comments resolve <id> --note "..."',
+  );
   return lines.join("\n");
 }
 
