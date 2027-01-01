@@ -100,29 +100,34 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
     }
   });
 
-  test("switches next-steps CLI commands to npx -y @disposabl/cli when bun is not installed", () => {
-    const { root, cliEntry } = createPackedHarness();
-    try {
-      const nodeBin = execFileSync("which", ["node"], { encoding: "utf8" }).trim();
-      const noBunPath = createNoBunPath(root);
-      const stdout = execFileSync(nodeBin, [cliEntry, "orbit-notes", "--platforms", "web,ios"], {
-        cwd: root,
-        encoding: "utf8",
-        env: { ...process.env, PATH: noBunPath, CI: "1" },
-      });
+  test.skipIf(process.platform === "win32")(
+    "switches next-steps CLI commands to npx -y @disposabl/cli when bun is not installed",
+    () => {
+      const { root, cliEntry } = createPackedHarness();
+      try {
+        const nodeBin = execFileSync("which", ["node"], { encoding: "utf8" }).trim();
+        const noBunPath = createNoBunPath(root);
+        const stdout = execFileSync(nodeBin, [cliEntry, "orbit-notes", "--platforms", "web,ios"], {
+          cwd: root,
+          encoding: "utf8",
+          env: { ...process.env, PATH: noBunPath, CI: "1" },
+        });
 
-      expect(stdout).toContain("curl -fsSL https://bun.sh/install | bash");
-      expect(stdout).toContain("Check Disposabl auth: `npx -y @disposabl/cli whoami --no-update`");
-      expect(stdout).toContain("npx -y @disposabl/cli login");
-      expect(stdout).toContain(
-        "npx -y @disposabl/cli apps create --name 'Orbit Notes' --platforms web,ios --no-update",
-      );
-      expect(stdout).toContain("npx disposabl");
-      expect(stdout).not.toContain("bunx disposabl");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+        expect(stdout).toContain("curl -fsSL https://bun.sh/install | bash");
+        expect(stdout).toContain(
+          "Check Disposabl auth: `npx -y @disposabl/cli whoami --no-update`",
+        );
+        expect(stdout).toContain("npx -y @disposabl/cli login");
+        expect(stdout).toContain(
+          "npx -y @disposabl/cli apps create --name 'Orbit Notes' --platforms web,ios --no-update",
+        );
+        expect(stdout).toContain("npx disposabl");
+        expect(stdout).not.toContain("bunx disposabl");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("rejects reserved Disposabl / disposabl-app names case-insensitively before creating files, with --allow-reserved-name override", () => {
     const { root, cliEntry } = createPackedHarness();
