@@ -122,6 +122,67 @@ function buildTree(operations) {
   return root;
 }
 
+const BUILTIN_SUBCOMMANDS = {
+  login: new Set(["status"]),
+  keys: new Set(["create", "list", "revoke"]),
+  telemetry: new Set(["status", "on", "off", "enable", "disable"]),
+};
+
+function customCommandSubcommands(cmd) {
+  if (!cmd || typeof cmd !== "object") return null;
+  if (Array.isArray(cmd.subcommands)) {
+    return new Set(cmd.subcommands.filter((s) => typeof s === "string" && /^[a-z][a-z0-9-]*$/.test(s)));
+  }
+  if (cmd.subcommands instanceof Set) {
+    return new Set([...cmd.subcommands].filter((s) => typeof s === "string" && /^[a-z][a-z0-9-]*$/.test(s)));
+  }
+  if (typeof cmd.usage === "string") {
+    const match = cmd.usage.match(/\[([a-z][a-z0-9-]*(?:\|[a-z][a-z0-9-]*)+)\]/);
+    if (match) return new Set(match[1].split("|"));
+  }
+  return null;
+}
+
+/**
+ * Derive a safe, low-cardinality telemetry command name from parsed CLI flags.
+ * Only emits recognized built-in, custom, or manifest operation command words—never
+ * inline flags (`--email=...`), flag values, or arbitrary positional user arguments.
+ */
+export function resolveTelemetryCommandName(flags, manifest, customCommands = {}) {
+  if (flags?.version) return "version";
+  if (flags?.help || !Array.isArray(flags?.rest) || !flags.rest.length) return "help";
+  const [first, second] = flags.rest;
+  if (typeof first !== "string" || !first || first.startsWith("-")) return "unknown";
+
+  if (customCommands && Object.prototype.hasOwnProperty.call(customCommands, first)) {
+    const subs = customCommandSubcommands(customCommands[first]);
+    if (typeof second === "string" && !second.startsWith("-") && subs?.has(second)) {
+      return `${first} ${second}`;
+    }
+    return first;
+  }
+
+  if (BUILTIN_COMMANDS.has(first)) {
+    const subs = BUILTIN_SUBCOMMANDS[first];
+    if (typeof second === "string" && !second.startsWith("-") && subs?.has(second)) {
+      return `${first} ${second}`;
+    }
+    return first;
+  }
+
+  const tree = buildTree(Array.isArray(manifest?.operations) ? manifest.operations : []);
+  let node = tree;
+  const matched = [];
+  for (const token of flags.rest) {
+    if (typeof token !== "string" || !token || token.startsWith("-")) break;
+    const key = node.children.has(token) ? token : node.aliases.get(token);
+    if (!key) break;
+    matched.push(key);
+    node = node.children.get(key);
+  }
+  return matched.length ? matched.join(" ") : "unknown";
+}
+
 export const isStringUnion = (s) => {
   const b = Array.isArray(s?.anyOf) ? s.anyOf : Array.isArray(s?.oneOf) ? s.oneOf : null;
   return Boolean(b?.length && b.every((x) => x?.type === "string"));

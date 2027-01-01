@@ -3,7 +3,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createCliAnalytics, readSavedSessionUserId } from "./analytics.mjs";
 import { resolveCloudOrigin, resolveOrigin } from "./auth.mjs";
-import { extractGlobalFlags, loadManifest, runCli } from "./commands.mjs";
+import {
+  extractGlobalFlags,
+  loadManifest,
+  resolveTelemetryCommandName,
+  runCli,
+} from "./commands.mjs";
 import { maybeSelfUpdate } from "./update.mjs";
 
 export * from "./analytics.mjs";
@@ -78,10 +83,20 @@ export async function runCliMain(entryUrl, options = {}) {
     env,
   });
 
-  const savedUserId = readSavedSessionUserId(origin, manifest.scheme || manifest.bin, env);
-  if (!skipDiscovery && savedUserId && analytics.enabled) {
-    analytics.identify(savedUserId);
+  const resolvedScheme = manifest.scheme || manifest.bin;
+  const savedUserId = readSavedSessionUserId(origin, resolvedScheme, env);
+  if (!skipDiscovery) {
+    if (savedUserId && analytics.enabled) {
+      analytics.identify(savedUserId);
+    } else if (!savedUserId) {
+      analytics.resetIdentity();
+    }
   }
+  const resetIfSignedOut = () => {
+    if (!skipDiscovery && !readSavedSessionUserId(origin, resolvedScheme, env)) {
+      analytics.resetIdentity();
+    }
+  };
 
   const startedAt = Date.now();
   let commandName = "help";
@@ -104,11 +119,7 @@ export async function runCliMain(entryUrl, options = {}) {
   let span = null;
   try {
     const flags = extractGlobalFlags(argv);
-    commandName = flags.version
-      ? "version"
-      : flags.help || !flags.rest.length
-        ? "help"
-        : flags.rest.slice(0, 2).join(" ");
+    commandName = resolveTelemetryCommandName(flags, manifest, options.commands);
     const shouldTrackCommand =
       analytics.enabled &&
       commandName !== "help" &&
@@ -132,6 +143,7 @@ export async function runCliMain(entryUrl, options = {}) {
       if (u.updated) process.exit(u.exitCode ?? 0);
     }
     await runCli({ ...options, manifest, pkg, pkgDir, entryPath: resolvedEntry, argv, env });
+    resetIfSignedOut();
     if (shouldTrackCommand) {
       const durationMs = Date.now() - startedAt;
       const exitCode = typeof process.exitCode === "number" ? process.exitCode : 0;
@@ -151,6 +163,7 @@ export async function runCliMain(entryUrl, options = {}) {
     span?.end();
   } catch (err) {
     const durationMs = Date.now() - startedAt;
+    resetIfSignedOut();
     if (analytics.enabled) {
       analytics.capture("cli_command_failed", {
         cli_command: commandName,

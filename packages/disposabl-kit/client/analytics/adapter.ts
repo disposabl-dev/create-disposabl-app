@@ -641,8 +641,8 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       unsubAppState = One.AppState.subscribe((state) => {
         if (destroyed) return;
         currentAppState = state === "background" ? "background" : "foreground";
-        recordBreadcrumb("lifecycle", `AppState -> ${state}`);
         if (isOptedOut) return;
+        recordBreadcrumb("lifecycle", `AppState -> ${state}`);
         if (state === "active") {
           client.capture("Application Became Active");
           void client.reloadFeatureFlagsAsync().catch(() => {});
@@ -691,6 +691,7 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       message: string,
       data?: Record<string, unknown>,
     ) {
+      if (destroyed || isOptedOut) return;
       recordBreadcrumb(category, message, data);
     },
     getFeatureFlag(key) {

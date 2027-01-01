@@ -116,7 +116,9 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       capture_performance: { web_vitals: true, network_timing: true },
       capture_heatmaps: true,
       enable_heatmaps: true,
-      capture_dead_clicks: true,
+      capture_dead_clicks: {
+        css_selector_ignorelist: [".ph-no-capture", "[data-ph-mask]", "[data-ph-block]"],
+      },
       capture_webmcp: true,
       disable_session_recording: !enableReplay,
       enable_recording_console_log: enableConsole,
@@ -124,7 +126,32 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
         maskAllInputs: true,
         maskTextSelector: "[data-ph-mask]",
         blockSelector:
-          "[data-ph-block], img[data-ph-mask], video[data-ph-mask], canvas[data-ph-mask], [data-ph-mask] img, [data-ph-mask] video, [data-ph-mask] canvas",
+          '[data-ph-block], input[type="file"], img[data-ph-mask], video[data-ph-mask], canvas[data-ph-mask], [data-ph-mask] img, [data-ph-mask] video, [data-ph-mask] canvas',
+        maskAttributeFn: (key, value, el) => {
+          if (
+            !value ||
+            !el ||
+            typeof el.closest !== "function" ||
+            !el.closest("[data-ph-mask], [data-ph-block]")
+          ) {
+            return value;
+          }
+          const lower = key.toLowerCase();
+          if (
+            lower === "aria-label" ||
+            lower === "title" ||
+            lower === "alt" ||
+            lower === "placeholder" ||
+            lower === "href" ||
+            lower === "src" ||
+            lower === "srcset" ||
+            lower === "rr_src" ||
+            lower === "rr_dataurl"
+          ) {
+            return "*".repeat(Math.min(value.length, 16));
+          }
+          return value;
+        },
         recordCrossOriginIframes: false,
       },
       disable_surveys: false,
@@ -384,8 +411,8 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       });
     },
     addBreadcrumb(category: AnalyticsBreadcrumb["category"], message: string, data?: Record<string, unknown>) {
-      recordBreadcrumb(category, message, data);
       if (destroyed || isOptedOut) return;
+      recordBreadcrumb(category, message, data);
       try {
         instance.addExceptionStep(`[${category}] ${message}`, data);
       } catch {
