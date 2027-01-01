@@ -172,22 +172,24 @@ function ConvexAnalyticsIdentitySync({
   return null;
 }
 
-function AnalyticsRouteTracker({ client }: { client: AnalyticsClient }) {
+function AnalyticsRouteTracker({
+  client,
+  optedOut,
+}: {
+  client: AnalyticsClient;
+  optedOut: boolean;
+}) {
   const pathname = usePathname();
-  const prevPathRef = useRef<string | null>(null);
+  const prevRef = useRef<{ client: AnalyticsClient; path: string } | null>(null);
 
   useEffect(() => {
     const cleanPath = pathname || "/";
-    if (prevPathRef.current === cleanPath) return;
-    prevPathRef.current = cleanPath;
+    if (prevRef.current?.client === client && prevRef.current.path === cleanPath) return;
+    if (optedOut || client.optedOut) return;
+    prevRef.current = { client, path: cleanPath };
     client.addBreadcrumb("navigation", `Route -> ${cleanPath}`);
-    // On web, posthog-js captures $pageview automatically via history_change.
-    // On native platforms, explicitly record $screen events.
-    const platform = (One as unknown as { platform?: string })?.platform;
-    if (platform && platform !== "web") {
-      client.screen(cleanPath);
-    }
-  }, [client, pathname]);
+    client.screen(cleanPath);
+  }, [client, optedOut, pathname]);
 
   return null;
 }
@@ -377,7 +379,9 @@ export function AnalyticsProvider({
       {convexAvailable && accountQuery && distinctId === undefined && (
         <ConvexAnalyticsIdentitySync client={client} optedOut={optedOut} accountQuery={accountQuery} />
       )}
-      {isClient && client.enabled && <AnalyticsRouteTracker client={client} />}
+      {isClient && client.enabled && (
+        <AnalyticsRouteTracker client={client} optedOut={optedOut} />
+      )}
       {content}
     </AnalyticsContext.Provider>
   );
