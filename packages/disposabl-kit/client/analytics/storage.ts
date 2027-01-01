@@ -10,6 +10,11 @@ export type KeyValueStorage = {
 };
 
 const memoryStore = new Map<string, string>();
+/**
+ * Tracks keys whose most recent write/remove failed against persistent storage (e.g. quota full
+ * or private browsing read-only storage). `null` represents a remembered deletion.
+ */
+const failedWriteOverrides = new Map<string, string | null>();
 const optOutListeners = new Set<() => void>();
 
 function getOneStorage(): KeyValueStorage | null {
@@ -41,6 +46,9 @@ function getWebStorage(): KeyValueStorage | null {
 export function createSafeStorage(): KeyValueStorage {
   return {
     getItem(key: string) {
+      if (failedWriteOverrides.has(key)) {
+        return failedWriteOverrides.get(key) ?? null;
+      }
       const store = getOneStorage() ?? getWebStorage();
       if (store) {
         try {
@@ -57,10 +65,14 @@ export function createSafeStorage(): KeyValueStorage {
       if (store) {
         try {
           store.setItem(key, value);
+          failedWriteOverrides.delete(key);
+          return;
         } catch {
-          /* keep in memory */
+          failedWriteOverrides.set(key, value);
+          return;
         }
       }
+      failedWriteOverrides.delete(key);
     },
     removeItem(key: string) {
       memoryStore.delete(key);
@@ -68,10 +80,14 @@ export function createSafeStorage(): KeyValueStorage {
       if (store) {
         try {
           store.removeItem(key);
+          failedWriteOverrides.delete(key);
+          return;
         } catch {
-          /* already removed from memory */
+          failedWriteOverrides.set(key, null);
+          return;
         }
       }
+      failedWriteOverrides.delete(key);
     },
   };
 }

@@ -279,7 +279,7 @@ describe("server analytics config, install, and AI LLM tracking", () => {
     });
   });
 
-  test("createAnalytics short-circuits cleanly when disabled", async () => {
+  test("createAnalytics evaluates POSTHOG_PROJECT_TOKEN dynamically on warm isolates", async () => {
     let scheduled = 0;
     const fakeCtx = {
       scheduler: {
@@ -289,20 +289,36 @@ describe("server analytics config, install, and AI LLM tracking", () => {
       },
     };
     const fakeComponent = { lib: { capture: "capture" } };
-    const disabled = createAnalytics(fakeComponent as never, {});
-    expect(disabled.enabled).toBe(false);
-    await disabled.captureAiGeneration(fakeCtx as never, {
+    const mutableEnv: { POSTHOG_PROJECT_TOKEN?: string } = {};
+    const inst = createAnalytics(fakeComponent as never, mutableEnv);
+    expect(inst.enabled).toBe(false);
+    await inst.captureAiGeneration(fakeCtx as never, {
       distinctId: "user_1",
       traceId: "trace_1",
       model: "openai/gpt-5",
     });
-    await disabled.captureAiSpan(fakeCtx as never, {
+    expect(scheduled).toBe(0);
+
+    // Turning analytics ON via live env var update takes effect immediately without isolate reload
+    mutableEnv.POSTHOG_PROJECT_TOKEN = "phc_live_toggle";
+    expect(inst.enabled).toBe(true);
+    await inst.captureAiGeneration(fakeCtx as never, {
+      distinctId: "user_1",
+      traceId: "trace_1",
+      model: "openai/gpt-5",
+    });
+    expect(scheduled).toBe(1);
+
+    // Turning analytics OFF stops scheduling immediately
+    mutableEnv.POSTHOG_PROJECT_TOKEN = undefined;
+    expect(inst.enabled).toBe(false);
+    await inst.captureAiSpan(fakeCtx as never, {
       distinctId: "user_1",
       traceId: "trace_1",
       spanId: "span_1",
       spanName: "tool",
     });
-    expect(scheduled).toBe(0);
+    expect(scheduled).toBe(1);
   });
 });
 
@@ -403,11 +419,45 @@ describe("CLI analytics opt-out & safe initialization", () => {
       });
       expect(cli.enabled).toBe(true);
       await cli.shutdown(50);
-      expect(getCliTelemetryStatus({ scheme: "myapp", bin: "myapp", env })).toMatchObject({
+      expect(getCliTelemetryStatus({ scheme: "myapp", bin: "myapp", cloudOrigin: "https://app.convex.cloud", env })).toMatchObject({
         enabled: true,
         configured: true,
         host: "https://eu.i.posthog.com",
       });
+      // A different deployment origin does NOT reuse app.convex.cloud's cached token
+      expect(
+        getCliTelemetryStatus({ scheme: "myapp", bin: "myapp", cloudOrigin: "https://other.convex.cloud", env }),
+      ).toMatchObject({
+        enabled: false,
+        configured: false,
+      });
+
+      // Concurrent telemetry off is never clobbered by an in-flight remote config response
+      let resolveDelayed!: (res: Response) => void;
+      const delayedFetch = (() =>
+        new Promise<Response>((r) => {
+          resolveDelayed = r;
+        })) as unknown as typeof fetch;
+      const raceCli = createCliAnalytics({
+        scheme: "myapp",
+        bin: "myapp",
+        version: "1.2.3",
+        cloudOrigin: "https://third.convex.cloud",
+        env,
+        fetchImpl: delayedFetch,
+      });
+      setCliTelemetryOptOut("myapp", true, env);
+      resolveDelayed(
+        new Response(
+          JSON.stringify({
+            status: "success",
+            value: { enabled: true, projectToken: "phc_third", host: "https://us.i.posthog.com" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+      await raceCli.shutdown(50);
+      expect(isCliTelemetryOptedOut(env, null, "myapp")).toBe(true);
     } finally {
       rmSync(tmpHome, { recursive: true, force: true });
     }

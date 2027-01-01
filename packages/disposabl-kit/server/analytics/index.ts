@@ -126,19 +126,71 @@ export function buildAiGenerationProperties(event: AiGenerationEvent): Record<st
 }
 
 export class DisposablAnalytics extends PostHog {
-  readonly enabled: boolean;
+  private readonly _env: Pick<AnalyticsEnvValues, "POSTHOG_PROJECT_TOKEN">;
+  private readonly _explicitDisabled: boolean;
 
   constructor(
     component: PostHogComponent,
     env: Pick<AnalyticsEnvValues, "POSTHOG_PROJECT_TOKEN">,
     options?: Omit<PostHogOptions, "disabled"> & { disabled?: boolean },
   ) {
-    const enabled = Boolean((env.POSTHOG_PROJECT_TOKEN ?? "").trim()) && options?.disabled !== true;
     super(component, {
       ...options,
-      disabled: !enabled,
+      disabled: false,
     });
-    this.enabled = enabled;
+    this._env = env;
+    this._explicitDisabled = options?.disabled === true;
+  }
+
+  get enabled(): boolean {
+    return !this._explicitDisabled && Boolean((this._env.POSTHOG_PROJECT_TOKEN ?? "").trim());
+  }
+
+  override async capture(
+    ctx: SchedulerCtx,
+    args: Parameters<PostHog["capture"]>[1],
+  ): Promise<void> {
+    if (!this.enabled) return;
+    await super.capture(ctx, args);
+  }
+
+  override async identify(
+    ctx: SchedulerCtx,
+    args: Parameters<PostHog["identify"]>[1],
+  ): Promise<void> {
+    if (!this.enabled) return;
+    await super.identify(ctx, args);
+  }
+
+  override async groupIdentify(
+    ctx: SchedulerCtx,
+    args: Parameters<PostHog["groupIdentify"]>[1],
+  ): Promise<void> {
+    if (!this.enabled) return;
+    await super.groupIdentify(ctx, args);
+  }
+
+  override async alias(
+    ctx: SchedulerCtx,
+    args: Parameters<PostHog["alias"]>[1],
+  ): Promise<void> {
+    if (!this.enabled) return;
+    await super.alias(ctx, args);
+  }
+
+  override async captureException(
+    ctx: SchedulerCtx,
+    args: Parameters<PostHog["captureException"]>[1],
+  ): Promise<void> {
+    if (!this.enabled) return;
+    await super.captureException(ctx, args);
+  }
+
+  override async reloadFeatureFlags(
+    ctx: Parameters<PostHog["reloadFeatureFlags"]>[0],
+  ): ReturnType<PostHog["reloadFeatureFlags"]> {
+    if (!this.enabled) return { status: "skipped", reason: "disabled" };
+    return super.reloadFeatureFlags(ctx);
   }
 
   /**
