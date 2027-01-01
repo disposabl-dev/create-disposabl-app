@@ -25,6 +25,7 @@ import {
   runCanvasSync,
 } from "../canvas/capture.mjs";
 import {
+  buildMultiLaunchMacosTestScript,
   buildSingleLaunchMacosTestScript,
   createCanvasControlServer,
   createMacosDriver,
@@ -478,6 +479,11 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
         "dev.example.myapp.desktop",
       );
       expect((prodMac.options as any).router).toBeUndefined();
+      expect(
+        (prodMac.options as any).nativeCompiler?.define?.[
+          "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV"
+        ],
+      ).toBe(JSON.stringify("0"));
 
       process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV = "1";
       const canvasMac = resolveApp(manifest);
@@ -486,6 +492,11 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
         "dev.example.myapp.desktop.canvas-dev",
       );
       expect((canvasMac.options as any).router?.linking?.exclude).toContain("/__canvas");
+      expect(
+        (canvasMac.options as any).nativeCompiler?.define?.[
+          "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV"
+        ],
+      ).toBe(JSON.stringify("1"));
     } finally {
       if (prevCanvas === undefined) delete process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV;
       else process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV = prevCanvas;
@@ -662,9 +673,10 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
       });
       expect(buildCount).toBe(2);
 
-      // LRU keep-2 eviction across 3 distinct macosFingerprint hashes
-      await buildMacosApp(dir, dir, paths, {
+      // LRU keep-2 eviction respects active capture leases (never deletes an in-use build!)
+      const leasedA = await buildMacosApp(dir, dir, paths, {
         macosFingerprint: "fp-a",
+        holdLease: true,
         runCommand: mockRunner,
       });
       await buildMacosApp(dir, dir, paths, {
@@ -675,10 +687,30 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
         macosFingerprint: "fp-c",
         runCommand: mockRunner,
       });
+      // fp-a is still leased so it MUST survive eviction alongside fp-b and fp-c
+      expect(existsSync(leasedA.appPath)).toBe(true);
+      leasedA.releaseLease?.();
+      // Once lease is released, a subsequent build evicts down to 2 builds cleanly
+      await buildMacosApp(dir, dir, paths, {
+        macosFingerprint: "fp-d",
+        runCommand: mockRunner,
+      });
       const remainingDirs = readdirSync(paths.macosBuildsDir, { withFileTypes: true }).filter(
         (d) => d.isDirectory() && !d.name.startsWith("."),
       );
       expect(remainingDirs.length).toBe(2);
+
+      // Multi-launch fallback script when dev bridge / scheme is unavailable
+      const fallbackScript = buildMultiLaunchMacosTestScript({
+        runnable: [
+          { job: { theme: "dark", sessionId: "signed-out" }, cleanRoute: "/" },
+          { job: { theme: "light", sessionId: "signed-out" }, cleanRoute: "/" },
+        ],
+        testPrefix: "canvas-macos-fallback",
+        stderrMarkerPrefix: "__FB_",
+      });
+      expect(fallbackScript.match(/\bawait open\(/g)?.length).toBe(2);
+      expect(fallbackScript).not.toContain("deliverCanvasControl");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1007,7 +1039,7 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
         ],
         define: {
           "process.env.NODE_ENV": JSON.stringify("production"),
-          "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV": "undefined",
+          "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV": JSON.stringify("0"),
         },
       });
       expect(res.success).toBe(true);

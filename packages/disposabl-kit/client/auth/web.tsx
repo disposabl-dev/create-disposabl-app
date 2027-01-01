@@ -220,7 +220,10 @@ export function WebAuthProvider({
       return typeof req === "string" && req ? req : null;
     }, [pathname, params]),
   );
-  const canvasIframe = process.env.NODE_ENV === "development" && isCanvasDevIframe();
+  const [latchedCanvasIframe] = useState(() =>
+    process.env.NODE_ENV === "development" ? isCanvasDevIframe() : false,
+  );
+  const canvasIframe = process.env.NODE_ENV === "development" && latchedCanvasIframe;
   const storage = useMemo(
       () => (device ? desktopStorage() : canvasIframe ? new InMemoryStorage() : undefined),
       [device, canvasIframe],

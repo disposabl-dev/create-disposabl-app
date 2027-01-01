@@ -1003,9 +1003,63 @@ function CanvasApp() {
       }
 
       try {
-        const res = await api<{ liveKind: string; interactive: boolean; liveUrl: string | null }>(
-          "/api/dev-server/ensure",
-          {
+        // For web targets where devUrl wasn't cached yet (initial open or after 5m idle stop),
+        // ensure the dev server first so loopback Convex sessions can still open via `#__canvas_live`
+        // + `WebCanvasAuthBridge` instead of bypassing `#__canvas_live` through the cookie proxy.
+        let res = await api<{
+          devUrl?: string | null;
+          liveKind: string;
+          interactive: boolean;
+          liveUrl: string | null;
+        }>("/api/dev-server/ensure", {
+          method: "POST",
+          body: JSON.stringify({
+            target: tgt,
+            orientation: orient,
+            sessionId: !isPeach ? "signed-out" : effectiveAuthSession,
+            route: screen.route,
+          }),
+        });
+        if (liveSessionSeqRef.current !== nextSessionId) return false;
+        if (!isPeach && effectiveAuthSession === "signed-in") {
+          const resolvedDevUrl = res.devUrl || res.liveUrl;
+          let useLiveBridge = false;
+          if (resolvedDevUrl && isLoopbackUrl(resolvedDevUrl)) {
+            try {
+              const tokRes = await api<{
+                hasSession?: boolean;
+                tokens?: { accessToken: string; refreshToken: string } | null;
+              }>("/api/session/tokens?auto=1");
+              if (liveSessionSeqRef.current !== nextSessionId) return false;
+              useLiveBridge = Boolean(tokRes.hasSession && tokRes.tokens);
+            } catch {
+              useLiveBridge = false;
+            }
+          }
+          if (useLiveBridge && resolvedDevUrl) {
+            setHoverNode(null);
+            setLiveCard({
+              sessionId: nextSessionId,
+              authSessionId: effectiveAuthSession,
+              screenKey,
+              screenId: screen.id,
+              route: screen.route,
+              target: tgt,
+              theme: th,
+              orientation: orient,
+              kind: "iframe",
+              url: appendCanvasLiveHash(resolvedDevUrl, screen.route),
+              width: frame?.viewportWidth || fallback.w,
+              height: frame?.viewportHeight || fallback.h,
+            });
+            return true;
+          }
+          res = await api<{
+            devUrl?: string | null;
+            liveKind: string;
+            interactive: boolean;
+            liveUrl: string | null;
+          }>("/api/dev-server/ensure", {
             method: "POST",
             body: JSON.stringify({
               target: tgt,
@@ -1013,9 +1067,9 @@ function CanvasApp() {
               sessionId: effectiveAuthSession,
               route: screen.route,
             }),
-          },
-        );
-        if (liveSessionSeqRef.current !== nextSessionId) return false;
+          });
+          if (liveSessionSeqRef.current !== nextSessionId) return false;
+        }
         if (res.liveKind === "remote-sandbox") {
           const streamQs = new URLSearchParams({
             target: tgt,

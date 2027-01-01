@@ -15,7 +15,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { createMacosDriver } from "./macos-driver.mjs";
+import { createCanvasControlServer, createMacosDriver } from "./macos-driver.mjs";
 import {
   buildSyncPlan,
   findAppDir,
@@ -770,6 +770,66 @@ function resolveBuiltMacosAppPath(macosBuildDir) {
 }
 
 const KEEP_MACOS_BUILDS = 2;
+const MACOS_BUILD_LOCK_STALE_MS = 240_000;
+const MACOS_USE_LEASE_STALE_MS = 10 * 60_000;
+
+function isPidAliveLocal(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function acquireMacosBuildLease(buildsRoot, buildHash) {
+  mkdirSync(buildsRoot, { recursive: true });
+  const leasePath = join(
+    buildsRoot,
+    `.use-${buildHash}-${process.pid}-${randomBytes(4).toString("hex")}.lock`,
+  );
+  writeFileSync(leasePath, `${process.pid}\n`, { mode: 0o600 });
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    rmSync(leasePath, { force: true });
+  };
+}
+
+function isMacosBuildHashInUse(buildsRoot, buildHash) {
+  const now = Date.now();
+  const buildLock = join(buildsRoot, `.build-${buildHash}.lock`);
+  if (existsSync(buildLock)) {
+    try {
+      if (now - statSync(buildLock).mtimeMs < MACOS_BUILD_LOCK_STALE_MS) return true;
+    } catch {
+      /* ignore race */
+    }
+  }
+  const prefix = `.use-${buildHash}-`;
+  try {
+    for (const name of readdirSync(buildsRoot)) {
+      if (!name.startsWith(prefix) || !name.endsWith(".lock")) continue;
+      const full = join(buildsRoot, name);
+      try {
+        const st = statSync(full);
+        const pid = Number(readFileSync(full, "utf8").trim());
+        if (now - st.mtimeMs >= MACOS_USE_LEASE_STALE_MS || (pid > 0 && !isPidAliveLocal(pid))) {
+          rmSync(full, { force: true });
+          continue;
+        }
+        return true;
+      } catch {
+        /* ignore race */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
 
 export function isSafeForCanvasDevBuild(devEnv) {
   if (!devEnv || typeof devEnv !== "object") return true;
@@ -831,9 +891,10 @@ function evictOldMacosBuilds(buildsRoot, keepHash, keepCount = KEEP_MACOS_BUILDS
       keepSet.add(item.name);
     }
     for (const item of entries) {
-      if (!keepSet.has(item.name)) {
-        rmSync(item.full, { recursive: true, force: true });
-      }
+      if (keepSet.has(item.name)) continue;
+      // Never delete an in-progress build or a build actively leased by another worktree's capture!
+      if (isMacosBuildHashInUse(buildsRoot, item.name)) continue;
+      rmSync(item.full, { recursive: true, force: true });
     }
   } catch {
     /* ignore cache eviction errors */
@@ -872,6 +933,8 @@ export async function buildMacosApp(appDir, worktreeRoot, paths, opts = {}) {
   };
 
   if (!opts.forceRebuild) {
+    // Acquire optional usage lease BEFORE re-checking cached meta so eviction cannot race
+    const lease = opts.holdLease ? acquireMacosBuildLease(macosBuildsRoot, macosBuildHash) : null;
     const cachedMeta = readCachedMeta();
     if (cachedMeta) {
       try {
@@ -884,8 +947,15 @@ export async function buildMacosApp(appDir, worktreeRoot, paths, opts = {}) {
       } catch {
         /* non-fatal touch error */
       }
-      return { appPath: cachedMeta.appPath, cached: true, buildHash: macosBuildHash, canvasDev };
+      return {
+        appPath: cachedMeta.appPath,
+        cached: true,
+        buildHash: macosBuildHash,
+        canvasDev,
+        releaseLease: lease,
+      };
     }
+    lease?.();
   }
 
   mkdirSync(macosBuildsRoot, { recursive: true });
@@ -893,6 +963,9 @@ export async function buildMacosApp(appDir, worktreeRoot, paths, opts = {}) {
     join(macosBuildsRoot, `.build-${macosBuildHash}.lock`),
     async () => {
       if (!opts.forceRebuild) {
+        const lease = opts.holdLease
+          ? acquireMacosBuildLease(macosBuildsRoot, macosBuildHash)
+          : null;
         const postLockMeta = readCachedMeta();
         if (postLockMeta) {
           return {
@@ -900,8 +973,10 @@ export async function buildMacosApp(appDir, worktreeRoot, paths, opts = {}) {
             cached: true,
             buildHash: macosBuildHash,
             canvasDev,
+            releaseLease: lease,
           };
         }
+        lease?.();
       }
 
       const oneBin = opts.oneBin || resolveExecutable("one", [appDir, worktreeRoot]);
@@ -974,10 +1049,11 @@ export async function buildMacosApp(appDir, worktreeRoot, paths, opts = {}) {
         ) + "\n",
       );
       renameSync(tmpMeta, metaPath);
+      const lease = opts.holdLease ? acquireMacosBuildLease(macosBuildsRoot, macosBuildHash) : null;
       evictOldMacosBuilds(macosBuildsRoot, macosBuildHash, opts.keepBuilds ?? KEEP_MACOS_BUILDS);
-      return { appPath, cached: false, buildHash: macosBuildHash, canvasDev };
+      return { appPath, cached: false, buildHash: macosBuildHash, canvasDev, releaseLease: lease };
     },
-    { timeoutMs: 210_000, staleMs: 240_000 },
+    { timeoutMs: 210_000, staleMs: MACOS_BUILD_LOCK_STALE_MS },
   );
 }
 
@@ -1051,17 +1127,24 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
 
   let appPath;
   let canvasDev = false;
+  let releaseBuildLease = null;
   try {
-    ({ appPath, canvasDev } = await buildMacosApp(plan.appDir, paths.worktreeRoot, paths, {
-      appFingerprint: plan.appFingerprint,
-      macosFingerprint: plan.macosFingerprint ?? plan.appFingerprint,
-      convexUrl: opts.convexUrl ?? null,
-      forceRebuild: Boolean(opts.forceRebuild),
-      oneBin,
-      runCommand: opts.runCommand,
-      env: opts.env,
-      signal: opts.signal ?? null,
-    }));
+    ({ appPath, canvasDev, releaseLease: releaseBuildLease } = await buildMacosApp(
+      plan.appDir,
+      paths.worktreeRoot,
+      paths,
+      {
+        appFingerprint: plan.appFingerprint,
+        macosFingerprint: plan.macosFingerprint ?? plan.appFingerprint,
+        convexUrl: opts.convexUrl ?? null,
+        forceRebuild: Boolean(opts.forceRebuild),
+        holdLease: true,
+        oneBin,
+        runCommand: opts.runCommand,
+        env: opts.env,
+        signal: opts.signal ?? null,
+      },
+    ));
   } catch (err) {
     if (!opts.signal?.aborted) {
       warnings.push(
@@ -1071,7 +1154,10 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
     return [];
   }
 
-  if (opts.signal?.aborted) return [];
+  if (opts.signal?.aborted) {
+    releaseBuildLease?.();
+    return [];
+  }
 
   const filteredRunnable = runnable.filter(({ job, cleanRoute }) => {
     if (job.sessionId === SIGNED_IN_SESSION_ID && !canvasDev) {
@@ -1082,7 +1168,10 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
     }
     return true;
   });
-  if (!filteredRunnable.length) return [];
+  if (!filteredRunnable.length) {
+    releaseBuildLease?.();
+    return [];
+  }
 
   const env = {
     ...loadWorktreeDevEnv(paths.worktreeRoot, plan.appDir, opts.env),
@@ -1135,6 +1224,7 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
     }
   } finally {
     await driver.close().catch(() => {});
+    releaseBuildLease?.();
   }
   return results;
 }
@@ -2459,6 +2549,7 @@ async function captureLocalPeachBatch(
     }).catch(() => null);
   };
   const results = [];
+  let peachControlServer = null;
   try {
     const qs = new URLSearchParams({
       device: first.device,
@@ -2506,25 +2597,35 @@ async function captureLocalPeachBatch(
           "Native app does not expose __disposablCanvasBridge (upgrade @disposabl/kit and ensure dev mode).",
         );
       }
-      if (targetSessionId === SIGNED_IN_SESSION_ID) {
-        if (!resolvedTokens) throw new Error("Missing Convex tokens for Signed-in mobile capture.");
-        const expr = `globalThis.__disposablCanvasBridge.setSession(${JSON.stringify({
-          accessToken: resolvedTokens.accessToken,
-          refreshToken: resolvedTokens.refreshToken,
-        })}).then(() => true)`;
-        await readJs(expr);
-        for (let attempt = 0; attempt < 15 && !signal?.aborted; attempt++) {
-          const st = await readJs("globalThis.__disposablCanvasBridge.getState()").catch(() => null);
-          if (st && st.isAuthenticated === true && !st.isLoading) return;
-          await page.waitForTimeout(250);
-        }
-      } else {
-        await readJs("globalThis.__disposablCanvasBridge.clearSession().then(() => true)");
-        for (let attempt = 0; attempt < 10 && !signal?.aborted; attempt++) {
-          const st = await readJs("globalThis.__disposablCanvasBridge.getState()").catch(() => null);
-          if (st && st.isAuthenticated === false && !st.isLoading) return;
-          await page.waitForTimeout(200);
-        }
+      if (targetSessionId === SIGNED_IN_SESSION_ID && !resolvedTokens) {
+        throw new Error("Missing Convex tokens for Signed-in mobile capture.");
+      }
+      // Deliver tokens over single-use loopback control server so ZERO tokens ever appear in argv/ps/logs.
+      if (!peachControlServer) {
+        peachControlServer = await createCanvasControlServer();
+      }
+      const handoff = peachControlServer.registerHandoff(
+        {
+          sessionId: targetSessionId,
+          tokens:
+            targetSessionId === SIGNED_IN_SESSION_ID
+              ? {
+                  accessToken: resolvedTokens.accessToken,
+                  refreshToken: resolvedTokens.refreshToken,
+                }
+              : null,
+        },
+        { ttlMs: 20_000 },
+      );
+      const handoffUrl = handoff.urlForScheme("peach-canvas");
+      await readJs(
+        `(void globalThis.__disposablCanvasBridge.applyHandoff(${JSON.stringify(handoffUrl)}),true)`,
+      );
+      const ack = await handoff.waitForAck(10_000, signal);
+      if (!ack?.ok) {
+        throw new Error(
+          ack?.error || `Local Peach Canvas auth handoff failed for session "${targetSessionId}".`,
+        );
       }
     };
     const navigateLocalPeachRoute = async (route) => {
@@ -2620,6 +2721,7 @@ async function captureLocalPeachBatch(
       }
     }
   } finally {
+    await peachControlServer?.close().catch(() => {});
     signal?.removeEventListener("abort", onAbort);
     await ctx.close().catch(() => {});
   }
@@ -3822,22 +3924,21 @@ async function applyLocalCanvasAuth({
     localSlotSessionMap.set(slotId, DEFAULT_SESSION_ID);
     return;
   }
-  try {
-    await postLocalCanvas(
-      "/api/canvas-auth",
-      {
-        id: slotId,
-        sessionId: DEFAULT_SESSION_ID,
-        sessionTag: DEFAULT_SESSION_ID,
-        tokens: null,
-      },
-      15_000,
-      { allowSoftFailure: true, signal },
+  const clearRes = await postLocalCanvas(
+    "/api/canvas-auth",
+    {
+      id: slotId,
+      sessionId: DEFAULT_SESSION_ID,
+      sessionTag: DEFAULT_SESSION_ID,
+      tokens: null,
+    },
+    15_000,
+    { signal },
+  );
+  if (clearRes?.ok === false) {
+    throw new Error(
+      clearRes?.error || clearRes?.output || `Failed clearing Signed-in session on ${slotId}.`,
     );
-  } catch (err) {
-    if (err?.status !== 404 && err?.status !== 405 && err?.status !== 501) {
-      throw err;
-    }
   }
   localSlotSessionMap.set(slotId, DEFAULT_SESSION_ID);
 }
@@ -4448,12 +4549,16 @@ export async function runCanvasInteract(paths, opts = {}) {
     const interactConvexUrl =
       normalizeConvexUrl(interactDevEnv.VITE_CONVEX_URL || interactDevEnv.CONVEX_URL || "") || null;
     let sessionSnap = readSessionSnapshot(paths, sessionId, { convexUrl: interactConvexUrl });
-    if (sessionId !== DEFAULT_SESSION_ID && !sessionSnap.hasSession) {
-      const auto = await ensureAutoSignedInSession(paths, dev.url, { appDir, env: interactDevEnv });
-      if (auto.ok) {
-        sessionSnap = auto.session;
+    if (sessionId !== DEFAULT_SESSION_ID) {
+      const fresh = await ensureFreshCanvasTokens(paths, interactConvexUrl, {
+        appDir,
+        env: interactDevEnv,
+        devUrl: dev.url,
+      });
+      if (fresh.ok) {
+        sessionSnap = fresh.session;
       } else {
-        throw new Error(auto.reason);
+        throw new Error(fresh.reason);
       }
     }
     const storageState = remapLoopbackStorageState(sessionSnap.storageState, dev.url);

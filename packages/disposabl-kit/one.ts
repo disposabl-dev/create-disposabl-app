@@ -107,6 +107,11 @@ export function resolveApp(
       ...(canvasDev
         ? { router: { linking: { exclude: ["/__canvas", "/__canvas/control"] as string[] } } }
         : {}),
+      nativeCompiler: {
+        define: {
+          "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV": JSON.stringify(canvasDev ? "1" : "0"),
+        } as Record<string, string>,
+      },
       web: { defaultRenderMode: "ssg", linkPrefetch: "intent", skewProtection: true },
       build: { securityScan: { level: "error" } },
       native:

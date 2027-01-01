@@ -1139,22 +1139,21 @@ export function createSandboxManager(callbacks = {}) {
       lastSlotSession.set(slotId, "signed-out");
       return;
     }
-    try {
-      await remotePost(
-        "/api/canvas-auth",
-        {
-          id: slotId,
-          sessionId: "signed-out",
-          sessionTag: "signed-out",
-          tokens: null,
-        },
-        15_000,
-        { allowSoftFailure: true, signal },
+    const clearRes = await remotePost(
+      "/api/canvas-auth",
+      {
+        id: slotId,
+        sessionId: "signed-out",
+        sessionTag: "signed-out",
+        tokens: null,
+      },
+      15_000,
+      { signal },
+    );
+    if (clearRes?.ok === false) {
+      throw new Error(
+        clearRes?.error || clearRes?.output || `Failed clearing Signed-in session on ${slotId}.`,
       );
-    } catch (err) {
-      if (err?.status !== 404 && err?.status !== 405 && err?.status !== 501) {
-        throw err;
-      }
     }
     lastSlotSession.set(slotId, "signed-out");
   };

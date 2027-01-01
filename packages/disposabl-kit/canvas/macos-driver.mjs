@@ -417,6 +417,31 @@ export function buildSingleLaunchMacosTestScript({
 }
 
 /**
+ * Fallback multi-launch `one/test` script used when the Canvas dev bridge is unavailable
+ * (non-dev Convex deployment or no custom URL scheme in `disposabl.json`).
+ */
+export function buildMultiLaunchMacosTestScript({ runnable, testPrefix, stderrMarkerPrefix }) {
+  const lines = [
+    'import { open, test } from "one/test";',
+    "",
+    ...runnable.map(({ job, cleanRoute }, idx) => {
+      const testName = `job-${idx}`;
+      const shotName = `${testPrefix}-${idx}`;
+      return [
+        `test(${JSON.stringify(testName)}, async () => {`,
+        `  process.stderr.write(${JSON.stringify(`\n${stderrMarkerPrefix}${idx}__\n`)});`,
+        `  const app = await open({ path: ${JSON.stringify(cleanRoute)}, appearance: ${JSON.stringify(job.theme)} });`,
+        `  await app.clock.settle({ timeoutMs: 5000 }).catch(() => app.clock.advance(400));`,
+        `  await app.screenshot(${JSON.stringify(shotName)});`,
+        `});`,
+      ].join("\n");
+    }),
+    "",
+  ];
+  return lines.join("\n");
+}
+
+/**
  * Default macOS Canvas driver built on `one/test`.
  * Implements the `MacosDriver` adapter contract (`ensureAppRunning`, `applyState`, `interact`,
  * `screenshot`, `extractNodes`, `close`, plus `runBatch`) using 1 single app launch per batch.
@@ -495,30 +520,35 @@ export function createOneTestMacosDriver({
     signal = null,
   }) => {
     if (!runnable.length || signal?.aborted) return [];
+    const canUseWarmControl = Boolean(canvasDev && effectiveScheme);
+    const activeRunnable = canUseWarmControl
+      ? runnable
+      : runnable.filter(({ job, cleanRoute }) => {
+          if (job.sessionId === SIGNED_IN_SESSION_ID) {
+            warnings.push(
+              `Skipped macOS signed-in capture for ${cleanRoute}: requires Canvas dev bridge and "scheme" in disposabl.json.`,
+            );
+            return false;
+          }
+          return true;
+        });
+    if (!activeRunnable.length) return [];
+
     const runId = randomBytes(4).toString("hex");
     const testPrefix = `canvas-macos-${runId}`;
     const stderrMarkerPrefix = `__CANVAS_MACOS_JOB_${runId}_`;
     const tmpTestFile = join(paths.appRoot, `.${testPrefix}-${process.pid}.one.test.ts`);
     const capturesDir = join(appDir, ".one", "captures", "macos");
 
-    // Determine whether any job needs an in-process control handoff (signed-in or multi-job switch)
-    const needsControl = runnable.some(
-      ({ job }, idx) => job.sessionId === SIGNED_IN_SESSION_ID || idx > 0,
-    );
     let controlServer = null;
-    const handoffs = new Array(runnable.length).fill(null);
-    if (needsControl) {
-      if (!effectiveScheme) {
-        warnings.push(
-          'macOS warm switching and signed-in capture require "scheme" in disposabl.json.',
-        );
-        return [];
-      }
+    const handoffs = new Array(activeRunnable.length).fill(null);
+    let script;
+    if (canUseWarmControl) {
       controlServer = await createCanvasControlServer();
-      for (let idx = 0; idx < runnable.length; idx++) {
-        const { job, cleanRoute } = runnable[idx];
-        const needsHandoff = idx > 0 || job.sessionId === SIGNED_IN_SESSION_ID;
-        if (!needsHandoff) continue;
+      // Always deliver a control handoff (including job 0) when Canvas dev bridge is active
+      // so explicit theme, session, and route always override any persisted macOS state.
+      for (let idx = 0; idx < activeRunnable.length; idx++) {
+        const { job, cleanRoute } = activeRunnable[idx];
         handoffs[idx] = controlServer.registerHandoff(
           {
             sessionId: job.sessionId,
@@ -526,20 +556,25 @@ export function createOneTestMacosDriver({
             theme: job.theme,
             route: cleanRoute,
           },
-          { ttlMs: Math.max(60_000, runnable.length * 15_000) },
+          { ttlMs: Math.max(60_000, activeRunnable.length * 15_000) },
         );
       }
+      script = buildSingleLaunchMacosTestScript({
+        runnable: activeRunnable,
+        handoffs,
+        appPath,
+        effectiveScheme,
+        controlPort: controlServer.port,
+        testPrefix,
+        stderrMarkerPrefix,
+      });
+    } else {
+      script = buildMultiLaunchMacosTestScript({
+        runnable: activeRunnable,
+        testPrefix,
+        stderrMarkerPrefix,
+      });
     }
-
-    const script = buildSingleLaunchMacosTestScript({
-      runnable,
-      handoffs,
-      appPath,
-      effectiveScheme: effectiveScheme || "app",
-      controlPort: controlServer?.port ?? 0,
-      testPrefix,
-      stderrMarkerPrefix,
-    });
     writeFileSync(tmpTestFile, script, "utf8");
 
     const createdCaptureFiles = new Set();
@@ -557,7 +592,12 @@ export function createOneTestMacosDriver({
         ...(effectiveScheme ? ["--scheme", effectiveScheme] : []),
         "--json",
       ];
-      const timeoutMs = Math.max(45_000, 25_000 + runnable.length * 8_000);
+      const timeoutMs = Math.max(
+        45_000,
+        canUseWarmControl
+          ? 25_000 + activeRunnable.length * 8_000
+          : activeRunnable.length * 15_000,
+      );
       const res =
         typeof runCommand === "function"
           ? await runCommand({
@@ -568,10 +608,11 @@ export function createOneTestMacosDriver({
               env,
               appPath,
               testFile: tmpTestFile,
-              jobs: runnable,
+              jobs: activeRunnable,
               testPrefix,
               stderrMarkerPrefix,
               capturesDir,
+              warmControl: canUseWarmControl,
               controlPort: controlServer?.port ?? null,
               handoffs: handoffs.map((h) =>
                 h ? { nonce: h.nonce, port: h.port, url: h.urlForScheme(effectiveScheme || "app") } : null,
@@ -606,7 +647,7 @@ export function createOneTestMacosDriver({
 
       const jobRuntimeErrors = extractMacosJobRuntimeErrors(
         res?.stderr || "",
-        runnable.length,
+        activeRunnable.length,
         stderrMarkerPrefix,
       );
       const byName = new Map();
@@ -621,9 +662,9 @@ export function createOneTestMacosDriver({
       }
       const batchTest = byName.get("canvas-batch") ?? parsed.tests[0] ?? null;
 
-      for (let idx = 0; idx < runnable.length; idx++) {
+      for (let idx = 0; idx < activeRunnable.length; idx++) {
         if (signal?.aborted) break;
-        const { job, cleanRoute } = runnable[idx];
+        const { job, cleanRoute } = activeRunnable[idx];
         const expectedName = `${testPrefix}-${idx}.png`;
         const expectedFile = join(capturesDir, expectedName);
         const perJobTest = byName.get(`job-${idx}`);

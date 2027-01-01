@@ -129,29 +129,53 @@ function NativeCanvasControlBridgeImpl({
   }, [isAuthenticated, isLoading, pathname, appScheme.value]);
 
   useEffect(() => {
+    const clearPersistedMacosScheme = () => {
+      if (One.platform !== "macos") return;
+      try {
+        One.Storage?.removeItem?.("disposabl.macos.scheme");
+      } catch {
+        /* ignore outside storage context */
+      }
+    };
+
     const waitForCondition = async (
       predicate: (state: CanvasBridgeState) => boolean,
       timeoutMs = 6000,
+      label = "state settle",
     ) => {
       if (!predicate(stateRef.current)) {
-        await new Promise<void>((resolve) => {
+        await new Promise<void>((resolve, reject) => {
           let settled = false;
-          const done = () => {
+          const finish = (err?: Error) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
             waitersRef.current.delete(check);
-            resolve();
+            if (err) reject(err);
+            else resolve();
           };
           const check = () => {
-            if (predicate(stateRef.current)) done();
+            if (predicate(stateRef.current)) finish();
           };
-          const timer = setTimeout(done, timeoutMs);
+          const timer = setTimeout(
+            () =>
+              finish(
+                new Error(
+                  `Timed out waiting for Canvas ${label} (state=${JSON.stringify(stateRef.current)}).`,
+                ),
+              ),
+            timeoutMs,
+          );
           waitersRef.current.add(check);
           check();
         });
       }
       await waitTwoAnimationFrames();
+      if (!predicate(stateRef.current)) {
+        throw new Error(
+          `Canvas ${label} drifted before paint (state=${JSON.stringify(stateRef.current)}).`,
+        );
+      }
       return { ...stateRef.current };
     };
 
@@ -179,10 +203,18 @@ function NativeCanvasControlBridgeImpl({
         tokens.refreshToken.length > 0;
       if (valid) {
         await applySession({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
-        return waitForCondition((s) => !s.isLoading && s.isAuthenticated === true, 6000);
+        return waitForCondition(
+          (s) => !s.isLoading && s.isAuthenticated === true,
+          6000,
+          "authenticated session",
+        );
       }
       await applySession(null);
-      return waitForCondition((s) => !s.isLoading && s.isAuthenticated === false, 4000);
+      return waitForCondition(
+        (s) => !s.isLoading && s.isAuthenticated === false,
+        4000,
+        "signed-out session",
+      );
     };
 
     const applyRoute = async (route: string): Promise<CanvasBridgeState> => {
@@ -193,7 +225,7 @@ function NativeCanvasControlBridgeImpl({
       if (stateRef.current.pathname !== expected) {
         await actionsRef.current.router.replace(route as never);
       }
-      return waitForCondition((s) => s.pathname === expected, 4000);
+      return waitForCondition((s) => s.pathname === expected, 4000, `route ${expected}`);
     };
 
     const applyTheme = async (theme: SchemeSetting): Promise<CanvasBridgeState> => {
@@ -201,7 +233,12 @@ function NativeCanvasControlBridgeImpl({
         return { ...stateRef.current };
       }
       actionsRef.current.appScheme.set(theme);
-      return waitForCondition((s) => theme === "system" || s.theme === theme, 2000);
+      clearPersistedMacosScheme();
+      return waitForCondition(
+        (s) => theme === "system" || s.theme === theme,
+        2000,
+        `theme ${theme}`,
+      );
     };
 
     const applyHandoff = async (rawUrl: string): Promise<CanvasBridgeState> => {
@@ -223,6 +260,7 @@ function NativeCanvasControlBridgeImpl({
 
         if (payload.theme === "light" || payload.theme === "dark") {
           actionsRef.current.appScheme.set(payload.theme);
+          clearPersistedMacosScheme();
         }
 
         let expectedAuth: boolean | null = null;
@@ -266,6 +304,7 @@ function NativeCanvasControlBridgeImpl({
             (expectedPath === null || s.pathname === expectedPath) &&
             (expectedTheme === null || s.theme === expectedTheme),
           8000,
+          `handoff (auth=${String(expectedAuth)}, route=${expectedPath ?? "*"}, theme=${expectedTheme ?? "*"})`,
         );
         ackOk = true;
       } catch (err) {
@@ -284,6 +323,9 @@ function NativeCanvasControlBridgeImpl({
         } catch {
           /* ignore unreachable control server on teardown */
         }
+      }
+      if (!ackOk) {
+        throw new Error(ackError || "Canvas control handoff failed.");
       }
       return { ...stateRef.current };
     };
