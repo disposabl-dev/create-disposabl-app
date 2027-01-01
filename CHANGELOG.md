@@ -4,6 +4,15 @@
 
 ## 2027-01-01
 
+### One-click desktop and CLI sign-in approval from any device
+Platforms: Web, Mac, CLI
+
+Approving a desktop app or command-line sign-in now takes a single click from any browser or phone without manually typing an eight-character code.
+
+- Includes the verification code in desktop and command-line sign-in links so opening the link on your computer, phone, or another device pre-fills approval and preserves it across Google or Apple sign-in redirects.
+- Keeps older desktop and command-line clients working smoothly with a fallback prompt when a sign-in link does not include a code.
+- Adds a login status command with scriptable output and non-blocking sign-in options for remote shells and automated workflows.
+
 ### Native builds stay green before first-time TestFlight and Google Play setup
 Platforms: iOS, Android
 

@@ -6,12 +6,15 @@ import {
   keysRpc,
   loginBrowser,
   loginPassword,
+  loginStatus,
   logout,
   resolveApiKey,
   resolveCloudOrigin,
   resolveOrigin,
   rotateCliApiKey,
   sessionToken,
+  startBrowserLogin,
+  waitBrowserLogin,
 } from "./auth.mjs";
 import { runExplicitUpdate } from "./update.mjs";
 
@@ -154,7 +157,7 @@ const formatRootHelp = (m, pkg, tree, cmds, pwAuth) => {
     "",
     "Built-in commands:",
     ...custom,
-    `  login                  Sign in via browser or --${pwAuth === "email" ? "email <email>" : "username <name>"}`,
+    `  login [status]         Sign in via browser, --${pwAuth === "email" ? "email <email>" : "username <name>"}, or check status`,
     "  logout                 Revoke the saved CLI session",
     "  whoami                 Show the currently signed-in account",
     "  keys <action>          Manage personal API keys (create, list, revoke)",
@@ -380,14 +383,47 @@ export function parseSimpleFlags(tokens, allowed) {
       name = eq > 0 ? t.slice(0, eq) : t,
       spec = allowed[name];
     if (!spec) throw new Error(`Unknown option "${name}".`);
-    if (spec === "boolean") out[name] = eq > 0 ? t.slice(eq + 1) !== "false" : true;
-    else {
+    if (spec === "boolean") {
+      if (eq > 0) {
+        const raw = t.slice(eq + 1);
+        if (raw !== "true" && raw !== "false")
+          throw new Error(`Invalid boolean for ${name}: "${raw}". Use true or false.`);
+        out[name] = raw === "true";
+      } else {
+        out[name] = true;
+      }
+    } else {
       const v = eq > 0 ? t.slice(eq + 1) : tokens[++i];
       if (v === undefined) throw new Error(`Option ${name} requires a value.`);
       out[name] = v;
     }
   }
   return out;
+}
+
+function extractAccountLabel(account) {
+  if (!account || typeof account !== "object") return "";
+  const candidate =
+    account.label ||
+    account.email ||
+    account.username ||
+    account.name ||
+    account.user?.label ||
+    account.user?.email ||
+    account.user?.username ||
+    account.user?.name ||
+    account.userId ||
+    account.id;
+  return typeof candidate === "string" ? candidate.trim() : "";
+}
+
+function parseTimeoutMs(raw) {
+  if (raw === undefined) return undefined;
+  const trimmed = String(raw).trim();
+  const secs = Number(trimmed);
+  if (!trimmed || !Number.isFinite(secs) || secs <= 0)
+    throw new Error(`Invalid value for --timeout: "${raw}". Expected positive seconds.`);
+  return Math.round(secs * 1000);
 }
 
 export async function runCli({
@@ -437,25 +473,109 @@ export async function runCli({
   }
   if (first === "login") {
     const byEmail = passwordAuth === "email";
+    if (tail[0] === "status") {
+      if (showHelp)
+        return console.log(
+          [
+            `Usage: ${m.bin} login status [--json]`,
+            "",
+            "Check whether the CLI is currently signed in (exits 0 when signed in, 1 when signed out).",
+            "",
+            "Options:",
+            "  --json                 Print machine-readable JSON status",
+          ].join("\n"),
+        );
+      const opts = parseSimpleFlags(tail.slice(1), { "--json": "boolean" });
+      let origin;
+      try {
+        origin = getOrigin();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (opts["--json"]) {
+          process.exitCode = 1;
+          return output({ signedIn: false, reason: "missing_origin", message });
+        }
+        throw err;
+      }
+      const authOpts = getAuthOpts(origin);
+      const status = await loginStatus(origin, {
+        ...authOpts,
+        whoamiOp: findWhoamiOperation(m.operations),
+        callOp: callOperation,
+      });
+      if (!status.signedIn) process.exitCode = 1;
+      if (opts["--json"]) return output(status);
+      if (status.signedIn) {
+        const label = extractAccountLabel(status.account);
+        const suffix = status.authMethod === "apiKey" ? " (via API key)" : "";
+        return console.log(`Signed in to ${status.origin}${label ? ` as ${label}` : ""}${suffix}.`);
+      }
+      return console.log(status.message);
+    }
     if (showHelp)
       return console.log(
-        `Usage: ${m.bin} login [--${byEmail ? "email <email>" : "username <name>"}] [--no-browser]\n\nSign in via your browser (default) or with --${byEmail ? "email" : "username"} and a password.`,
+        [
+          `Usage: ${m.bin} login [options]`,
+          `       ${m.bin} login status [--json]`,
+          "",
+          `Sign in via a one-click approval link on any device (default) or with --${byEmail ? "email" : "username"} and a password.`,
+          "",
+          "Subcommands:",
+          "  status [--json]        Check whether the CLI is currently signed in",
+          "",
+          "Options:",
+          `  --${(byEmail ? "email <email>" : "username <name>").padEnd(20)} Sign in with a password`,
+          "  --no-browser           Print the approval link without opening a local browser",
+          "  --start                Start a login request and print the one-click URL as JSON",
+          "  --wait                 Wait for a pending --start login to be approved",
+          "  --timeout <seconds>    Limit how long to wait for approval",
+        ].join("\n"),
+      );
+    if (tail[0] && !tail[0].startsWith("-"))
+      throw new Error(
+        `Unknown login subcommand "${tail[0]}". Use \`${m.bin} login status\` or run \`${m.bin} login --help\`.`,
       );
     const opts = parseSimpleFlags(tail, {
       ...(byEmail ? { "--email": "string" } : {}),
       "--username": "string",
       "--no-browser": "boolean",
+      "--start": "boolean",
+      "--wait": "boolean",
+      "--timeout": "string",
     });
-    const id = byEmail ? opts["--email"] || opts["--username"] : opts["--username"],
-      origin = getOrigin(),
+    const id = byEmail ? opts["--email"] || opts["--username"] : opts["--username"];
+    if (opts["--start"] && opts["--wait"]) throw new Error("Cannot combine --start and --wait.");
+    if ((opts["--start"] || opts["--wait"]) && id)
+      throw new Error("Cannot combine --start or --wait with password login.");
+    if (opts["--start"] && opts["--timeout"] !== undefined)
+      throw new Error("Cannot combine --start with --timeout.");
+    if (id && opts["--timeout"] !== undefined)
+      throw new Error("Cannot combine --timeout with password login.");
+    const timeoutMs = parseTimeoutMs(opts["--timeout"]);
+    const origin = getOrigin(),
       authOpts = getAuthOpts(origin);
+    if (id) {
+      return output(
+        await loginPassword(origin, id, {
+          ...authOpts,
+          passwordField: byEmail ? "email" : "username",
+        }),
+      );
+    }
+    if (opts["--start"]) return output(await startBrowserLogin(origin, authOpts));
+    if (opts["--wait"])
+      return output(
+        await waitBrowserLogin(origin, {
+          ...authOpts,
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        }),
+      );
     return output(
-      id
-        ? await loginPassword(origin, id, {
-            ...authOpts,
-            passwordField: byEmail ? "email" : "username",
-          })
-        : await loginBrowser(origin, { ...authOpts, openBrowser: !opts["--no-browser"] }),
+      await loginBrowser(origin, {
+        ...authOpts,
+        openBrowser: !opts["--no-browser"],
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      }),
     );
   }
   if (first === "logout" || first === "whoami" || first === "update") {

@@ -13,6 +13,7 @@ import { useCurrent, useDerive } from "one/values";
 import {
   createContext,
   useContext,
+  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -33,24 +34,51 @@ import {
   type SocialAuthApi,
 } from "./client";
 import { sealSession } from "./transfer";
+import {
+  normalizeDeviceCode,
+  readStoredDeviceCode,
+  writeStoredDeviceCode,
+} from "./ui/DeviceCodeInput";
 
 function desktopStorage() {
   const memory = new InMemoryStorage();
   let refresh: string | null = null;
+  const getSessionStorage = () => {
+    if (typeof window === "undefined") return memory;
+    try {
+      return window.sessionStorage ?? memory;
+    } catch {
+      return memory;
+    }
+  };
   const store = (key: string) =>
     key.startsWith(JWT_STORAGE_KEY) || key.startsWith(REFRESH_TOKEN_STORAGE_KEY)
       ? memory
-      : window.sessionStorage;
+      : getSessionStorage();
   return {
     token: () => refresh,
-    getItem: (k: string) => store(k).getItem(k),
+    getItem(k: string) {
+      try {
+        return store(k).getItem(k);
+      } catch {
+        return memory.getItem(k);
+      }
+    },
     setItem(k: string, v: string) {
       if (k.startsWith(REFRESH_TOKEN_STORAGE_KEY)) refresh = v;
-      store(k).setItem(k, v);
+      try {
+        store(k).setItem(k, v);
+      } catch {
+        memory.setItem(k, v);
+      }
     },
     removeItem(k: string) {
       if (k.startsWith(REFRESH_TOKEN_STORAGE_KEY)) refresh = null;
-      store(k).removeItem(k);
+      try {
+        store(k).removeItem(k);
+      } catch {
+        memory.removeItem(k);
+      }
     },
   };
 }
@@ -162,20 +190,52 @@ export function useDesktopApproval({
   api,
   request,
   token,
+  initialCode,
 }: {
   api: DesktopApprovalApi;
   request: string;
   token: () => string | null;
+  initialCode?: string | null;
 }) {
   const status = useQuery(api.desktopStatus, { request }),
     { isAuthenticated, isLoading } = useConvexAuth();
   const account = useQuery(api.account, isAuthenticated ? {} : "skip"),
     approve = useMutation(api.approveDesktop),
     { signOut } = useAuthActions();
-  const [code, setCode] = useState(""),
+  const rawInitialCode = initialCode?.trim() ?? "";
+  const normalizedUrlCode = normalizeDeviceCode(rawInitialCode);
+  const invalidCode = Boolean(rawInitialCode) && !normalizedUrlCode;
+  const [storedCode, setStoredCode] = useState(() => readStoredDeviceCode(request));
+  const prefilledCode = invalidCode ? "" : normalizedUrlCode || storedCode;
+  const hasPrefilledCode = Boolean(prefilledCode);
+  const [code, setCode] = useState(prefilledCode),
     [error, setError] = useState<string>(),
     [pending, setPending] = useState(false);
-  const ready = !!account && !pending && /^[A-F0-9]{8}$/.test(code);
+
+  useEffect(() => {
+    if (normalizedUrlCode) {
+      writeStoredDeviceCode(request, normalizedUrlCode);
+      setStoredCode(normalizedUrlCode);
+      setCode(normalizedUrlCode);
+    } else if (invalidCode) {
+      setStoredCode("");
+      setCode("");
+    } else {
+      const saved = readStoredDeviceCode(request);
+      setStoredCode(saved);
+      setCode(saved);
+    }
+    setError(undefined);
+  }, [request, normalizedUrlCode, invalidCode]);
+
+  const loading = status === undefined || isLoading;
+  const expired = !status || status.approved;
+
+  useEffect(() => {
+    if (!loading && expired) writeStoredDeviceCode(request, undefined);
+  }, [loading, expired, request]);
+
+  const ready = !!account && !pending && !invalidCode && /^[A-F0-9]{8}$/.test(code);
   useCancel(
     isAuthenticated && status && !status.approved
       ? (close) => {
@@ -199,6 +259,7 @@ export function useDesktopApproval({
         sealed: await sealSession(status.publicKey, refresh),
       });
       if (result === "approved") {
+        writeStoredDeviceCode(request, undefined);
         const client =
           typeof window !== "undefined"
             ? new URLSearchParams(window.location.search).get("client")
@@ -208,21 +269,28 @@ export function useDesktopApproval({
         );
         return;
       }
+      if (result === "expired" || hasPrefilledCode) writeStoredDeviceCode(request, undefined);
       setError(
-        result === "incorrect" ? "Check the code on your computer." : "This request expired.",
+        result === "incorrect"
+          ? hasPrefilledCode
+            ? "This sign-in link has an invalid code. Start sign-in again."
+            : "Check the code shown in your app or terminal."
+          : "This request has expired. Start sign-in again.",
       );
     } catch {
-      setError("Couldn’t authorize this computer. Try again.");
+      setError("Couldn’t authorize this device. Try again.");
     }
     setPending(false);
   }
   return {
-    loading: status === undefined || isLoading,
-    expired: !status || status.approved,
+    loading,
+    expired,
     isAuthenticated,
     account,
     code,
-    setCode: (v: string) => setCode(v.replace(/\s/g, "").toUpperCase()),
+    hasPrefilledCode,
+    invalidCode,
+    setCode: (v: string) => setCode(v.replace(/[\s-]/g, "").toUpperCase()),
     error,
     pending,
     ready,

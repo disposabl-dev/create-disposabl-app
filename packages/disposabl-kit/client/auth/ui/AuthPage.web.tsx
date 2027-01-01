@@ -21,6 +21,7 @@ import {
   createReturnToHelpers,
   DEVICE_CODE_LENGTH,
   DeviceCodeInput,
+  formatDeviceCode,
   sanitizeReturnTo,
 } from "./DeviceCodeInput";
 import { LoadingBox } from "./shared";
@@ -126,22 +127,28 @@ function WebSignInSection({
 export function DesktopApprovalSection({
   api,
   request,
+  code,
   token,
   isCli = false,
   renderSignInSection,
 }: {
   api: DesktopApprovalApi & SocialAuthApi;
   request: string;
+  code?: string | null;
   token: () => string | null;
   isCli?: boolean;
   renderSignInSection?: (props: SignInSectionRenderProps) => ReactNode;
 }) {
-  const approval = useDesktopApproval({ api, request, token });
+  const approval = useDesktopApproval({ api, request, token, initialCode: code });
   const [chars, setChars] = useState<string[]>(() => Array<string>(DEVICE_CODE_LENGTH).fill(""));
   const [mode, setMode] = useState<Mode>("sign-in");
   const codeLabel = isCli ? "Code shown in your terminal" : "Code shown in the desktop app";
 
-  if (approval.loading) return <LoadingBox label="Loading desktop sign-in" />;
+  useEffect(() => {
+    setChars(Array<string>(DEVICE_CODE_LENGTH).fill(""));
+  }, [request]);
+
+  if (approval.loading) return <LoadingBox label="Loading sign-in request" />;
   if (approval.expired) {
     return (
       <p role="status" className="m-0 text-center text-sm text-muted-foreground">
@@ -149,6 +156,15 @@ export function DesktopApprovalSection({
           ? "This sign-in request has ended. Run login again in your terminal."
           : "This request has ended. Start again from the desktop app."}
       </p>
+    );
+  }
+  if (approval.invalidCode) {
+    return (
+      <AuthAlert>
+        {isCli
+          ? "This sign-in link has an invalid code. Run login again in your terminal."
+          : "This sign-in link has an invalid code. Start again from the desktop app."}
+      </AuthAlert>
     );
   }
   if (!approval.isAuthenticated) {
@@ -166,12 +182,59 @@ export function DesktopApprovalSection({
       </div>
     );
   }
+  if (approval.hasPrefilledCode) {
+    const formattedCode = formatDeviceCode(approval.code);
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col items-center gap-2 text-center">
+          {approval.account?.label && (
+            <Badge variant="secondary" className="max-w-full">
+              <span className="truncate">{approval.account.label}</span>
+            </Badge>
+          )}
+          <p className="m-0 text-sm leading-relaxed text-muted-foreground">
+            {isCli
+              ? "Approve sign-in for this CLI session. Only approve a terminal you trust."
+              : "Approve sign-in for the desktop app. Only approve a computer you trust."}
+          </p>
+        </div>
+        {formattedCode && (
+          <div className="flex flex-col items-center gap-1 rounded-xl bg-muted/50 px-4 py-3 text-center">
+            <span className="text-xs text-muted-foreground">Confirmation code</span>
+            <span
+              data-testid="device-confirmation-code"
+              className="font-mono text-lg font-semibold tracking-[0.2em] text-foreground tabular-nums"
+            >
+              {formattedCode}
+            </span>
+          </div>
+        )}
+        {approval.error && <AuthAlert>{approval.error}</AuthAlert>}
+        <Form className="gap-3" onFormSubmit={() => void approval.submit()}>
+          <FormSubmit
+            size="lg"
+            className="w-full"
+            disabled={!approval.ready}
+            aria-busy={approval.pending}
+          >
+            {approval.pending ? "Authorizing…" : `Approve ${isCli ? "CLI" : "desktop"} sign-in`}
+          </FormSubmit>
+        </Form>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col items-center gap-1.5 text-center">
-        {approval.account?.label && <Badge variant="secondary">{approval.account.label}</Badge>}
+        {approval.account?.label && (
+          <Badge variant="secondary" className="max-w-full">
+            <span className="truncate">{approval.account.label}</span>
+          </Badge>
+        )}
         <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-          Only approve a {isCli ? "terminal" : "computer"} you trust.
+          {isCli
+            ? "This link didn’t include a code. Enter the code shown in your terminal, or update the CLI for one-click approval."
+            : "This link didn’t include a code. Enter the code shown in the desktop app, or update the app for one-click approval."}
         </p>
       </div>
       <Form className="gap-3.5" onFormSubmit={() => void approval.submit()}>
@@ -188,7 +251,12 @@ export function DesktopApprovalSection({
           />
         </Field>
         {approval.error && <AuthAlert>{approval.error}</AuthAlert>}
-        <FormSubmit size="lg" className="w-full" disabled={!approval.ready}>
+        <FormSubmit
+          size="lg"
+          className="w-full"
+          disabled={!approval.ready}
+          aria-busy={approval.pending}
+        >
           {approval.pending ? "Authorizing…" : `Authorize ${isCli ? "CLI" : "desktop"}`}
         </FormSubmit>
       </Form>
@@ -407,8 +475,10 @@ export function AuthPage({
     })
   ) : isDevice && request && connection.storage ? (
     <DesktopApprovalSection
+      key={request}
       api={connection.api}
       request={request}
+      code={params?.get("code")}
       token={connection.storage.token}
       isCli={isCli}
       renderSignInSection={renderSignInSection}

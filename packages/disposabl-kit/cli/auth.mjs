@@ -11,6 +11,21 @@ const configDir = (scheme, env = process.env) =>
   join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), scheme || "disposabl");
 const sessionFile = (origin, scheme, env = process.env) =>
   join(configDir(scheme, env), `session-${Buffer.from(origin).toString("hex")}.json`);
+const pendingLoginFile = (origin, scheme, env = process.env) =>
+  join(configDir(scheme, env), `pending-login-${Buffer.from(origin).toString("hex")}.json`);
+export const formatDeviceCode = (code) => {
+  const cleaned = String(code || "")
+    .replace(/[\s-]/g, "")
+    .toUpperCase();
+  return cleaned.length > 4 ? `${cleaned.slice(0, 4)}-${cleaned.slice(4)}` : cleaned;
+};
+export function buildDeviceLoginUrl(origin, requestId, code, client = "cli") {
+  const url = new URL("/device", origin);
+  url.searchParams.set("request", requestId);
+  if (code) url.searchParams.set("code", code);
+  if (client) url.searchParams.set("client", client);
+  return url;
+}
 export const envPrefix = (bin) =>
   String(bin || "disposabl")
     .toUpperCase()
@@ -119,12 +134,31 @@ export function resolveOrigin({ flagOrigin, manifest, pkg, pkgDir, env = process
   );
 }
 
-function saveSession(origin, data, scheme, env = process.env) {
+function writeConfigJson(target, data, scheme, env = process.env) {
   mkdirSync(configDir(scheme, env), { recursive: true, mode: 0o700 });
-  const target = sessionFile(origin, scheme, env),
-    tmp = `${target}.${process.pid}.${Date.now()}`;
+  const tmp = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
   writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
   renameSync(tmp, target);
+}
+function saveSession(origin, data, scheme, env = process.env) {
+  writeConfigJson(sessionFile(origin, scheme, env), data, scheme, env);
+}
+function savePendingLogin(origin, data, scheme, env = process.env) {
+  writeConfigJson(pendingLoginFile(origin, scheme, env), data, scheme, env);
+}
+function loadPendingLogin(origin, { scheme, env = process.env }) {
+  try {
+    return JSON.parse(readFileSync(pendingLoginFile(origin, scheme, env), "utf8"));
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  }
+}
+function clearPendingLogin(origin, scheme, env = process.env) {
+  rmSync(pendingLoginFile(origin, scheme, env), { force: true });
+}
+export function hasSession(origin, { scheme, env = process.env } = {}) {
+  return existsSync(sessionFile(origin, scheme, env));
 }
 export function loadSession(origin, { scheme, bin = "disposabl", env = process.env }) {
   try {
@@ -134,7 +168,12 @@ export function loadSession(origin, { scheme, bin = "disposabl", env = process.e
     throw new Error(`Not signed in. Run \`${bin} login\`.`);
   }
 }
-export async function convexRpc(origin, type, path, args, accessToken, cloudOrigin) {
+export async function convexRpc(origin, type, path, args, accessToken, cloudOrigin, signal) {
+  const timeoutSignal = AbortSignal.timeout(30_000);
+  const combinedSignal =
+    signal && typeof AbortSignal.any === "function"
+      ? AbortSignal.any([timeoutSignal, signal])
+      : signal || timeoutSignal;
   const res = await fetch(new URL(`/api/${type}`, siteToCloudOrigin(origin, cloudOrigin)), {
     method: "POST",
     headers: {
@@ -142,7 +181,7 @@ export async function convexRpc(origin, type, path, args, accessToken, cloudOrig
       ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
     },
     body: JSON.stringify({ path, format: "convex_encoded_json", args: [args] }),
-    signal: AbortSignal.timeout(30_000),
+    signal: combinedSignal,
     redirect: "error",
   });
   const body = await res.json().catch(() => null);
@@ -261,14 +300,31 @@ export function openHttpUrl(rawUrl) {
   }
 }
 
-export async function loginBrowser(origin, opts) {
-  const { openBrowser = true, pollIntervalMs = 1500, cloudOrigin, signal } = opts;
-  const { publicKey, privateKey } = await globalThis.crypto.subtle.generateKey(
+function abortableSleep(ms, signal) {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function generateDeviceKeyPair(extractable) {
+  return globalThis.crypto.subtle.generateKey(
     { ...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
-    false,
+    extractable,
     ["encrypt", "decrypt"],
   );
-  const device = await convexRpc(
+}
+
+async function requestDesktopDevice(origin, publicKey, cloudOrigin) {
+  return convexRpc(
     origin,
     "mutation",
     "auth:startDesktop",
@@ -282,54 +338,94 @@ export async function loginBrowser(origin, opts) {
     undefined,
     cloudOrigin,
   );
-  const url = new URL("/device", origin);
-  url.searchParams.set("request", device.id);
-  url.searchParams.set("client", "cli");
-  process.stderr.write(
-    `Open this URL to sign in:\n  ${url.href}\nCode: ${device.code.slice(0, 4)}-${device.code.slice(4)}\n`,
-  );
-  if (openBrowser) openHttpUrl(url.href);
-  let cancelled = false;
-  const onSig = () => {
-    cancelled = true;
-  };
-  process.on("SIGINT", onSig);
-  process.on("SIGTERM", onSig);
-  signal?.addEventListener("abort", onSig, { once: true });
+}
+
+async function cancelDesktopDevice(origin, id, proof, cloudOrigin) {
+  await convexRpc(
+    origin,
+    "mutation",
+    "auth:takeDesktop",
+    { id, proof, cancel: true },
+    undefined,
+    cloudOrigin,
+  ).catch(() => {});
+}
+
+async function waitForDeviceApproval(origin, { id, proof, privateKey, expiresAt }, opts) {
+  const {
+    pollIntervalMs = 1500,
+    cloudOrigin,
+    signal,
+    timeoutMs,
+    cancelOnTimeout = true,
+    bin = "disposabl",
+  } = opts;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  process.on("SIGINT", onAbort);
+  process.on("SIGTERM", onAbort);
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+
+  const deadline =
+    typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(expiresAt, Date.now() + timeoutMs)
+      : expiresAt;
+  let approved = false;
   try {
-    while (!cancelled && !signal?.aborted && Date.now() < device.expiresAt) {
-      const st = await convexRpc(
-        origin,
-        "query",
-        "auth:desktopStatus",
-        { request: device.id },
-        undefined,
-        cloudOrigin,
-      );
-      if (!st) throw new Error("Sign-in request expired. Try again.");
-      if (st.approved) break;
-      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    while (!controller.signal.aborted && Date.now() < deadline) {
+      let st;
+      try {
+        st = await convexRpc(
+          origin,
+          "query",
+          "auth:desktopStatus",
+          { request: id },
+          undefined,
+          cloudOrigin,
+          controller.signal,
+        );
+      } catch (err) {
+        if (controller.signal.aborted) break;
+        throw err;
+      }
+      if (controller.signal.aborted) break;
+      if (!st)
+        throw Object.assign(new Error("Sign-in request expired. Try again."), { code: "EXPIRED" });
+      if (st.approved) {
+        approved = true;
+        break;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await abortableSleep(Math.min(pollIntervalMs, remaining), controller.signal);
     }
-    if (cancelled || signal?.aborted) {
-      await convexRpc(
-        origin,
-        "mutation",
-        "auth:takeDesktop",
-        { id: device.id, proof: device.proof, cancel: true },
-        undefined,
-        cloudOrigin,
-      ).catch(() => {});
-      throw new Error("Login cancelled.");
+    if (controller.signal.aborted) {
+      await cancelDesktopDevice(origin, id, proof, cloudOrigin);
+      throw Object.assign(new Error("Login cancelled."), { code: "CANCELLED" });
+    }
+    if (!approved) {
+      if (Date.now() >= expiresAt) {
+        throw Object.assign(
+          new Error(`Sign-in request expired. Run \`${bin} login\` to try again.`),
+          { code: "EXPIRED" },
+        );
+      }
+      if (cancelOnTimeout) await cancelDesktopDevice(origin, id, proof, cloudOrigin);
+      throw Object.assign(new Error("Timed out waiting for sign-in approval."), {
+        code: "TIMEOUT",
+      });
     }
     const ap = await convexRpc(
       origin,
       "mutation",
       "auth:takeDesktop",
-      { id: device.id, proof: device.proof, cancel: false },
+      { id, proof, cancel: false },
       undefined,
       cloudOrigin,
     );
-    if (!ap) throw new Error("Sign-in request expired. Try again.");
+    if (!ap)
+      throw Object.assign(new Error("Sign-in request expired. Try again."), { code: "EXPIRED" });
     const rt = new TextDecoder().decode(
       await globalThis.crypto.subtle.decrypt(RSA, privateKey, decodeBytes(ap.sealed)),
     );
@@ -344,19 +440,202 @@ export async function loginBrowser(origin, opts) {
     if (rot.kind !== "rotated") throw new Error("Failed to establish session. Try again.");
     return saveWithCliKey(origin, { ...rot.tokens, userId: ap.userId }, opts);
   } finally {
-    process.removeListener("SIGINT", onSig);
-    process.removeListener("SIGTERM", onSig);
-    signal?.removeEventListener("abort", onSig);
+    process.removeListener("SIGINT", onAbort);
+    process.removeListener("SIGTERM", onAbort);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+export async function startBrowserLogin(origin, opts = {}) {
+  const { scheme, env = process.env, cloudOrigin } = opts;
+  const previous = (() => {
+    try {
+      return loadPendingLogin(origin, { scheme, env });
+    } catch {
+      return null;
+    }
+  })();
+  if (previous?.id && previous?.proof && Date.now() < Number(previous.expiresAt || 0)) {
+    await cancelDesktopDevice(origin, previous.id, previous.proof, cloudOrigin);
+  }
+  const { publicKey, privateKey } = await generateDeviceKeyPair(true);
+  const device = await requestDesktopDevice(origin, publicKey, cloudOrigin);
+  const url = buildDeviceLoginUrl(origin, device.id, device.code, "cli");
+  const privateKeyPkcs8 = Buffer.from(
+    await globalThis.crypto.subtle.exportKey("pkcs8", privateKey),
+  ).toString("base64");
+  savePendingLogin(
+    origin,
+    {
+      id: device.id,
+      proof: device.proof,
+      code: device.code,
+      url: url.href,
+      expiresAt: device.expiresAt,
+      privateKeyPkcs8,
+    },
+    scheme,
+    env,
+  );
+  return {
+    status: "pending",
+    origin,
+    request: device.id,
+    code: formatDeviceCode(device.code),
+    url: url.href,
+    expiresAt: device.expiresAt,
+  };
+}
+
+export async function waitBrowserLogin(origin, opts = {}) {
+  const { scheme, bin = "disposabl", env = process.env } = opts;
+  let pending;
+  try {
+    pending = loadPendingLogin(origin, { scheme, env });
+  } catch {
+    clearPendingLogin(origin, scheme, env);
+    throw new Error(`Pending login state was corrupted. Run \`${bin} login --start\` again.`);
+  }
+  if (!pending?.id || !pending?.proof || !pending?.privateKeyPkcs8) {
+    throw new Error(`No pending login found. Run \`${bin} login --start\` or \`${bin} login\`.`);
+  }
+  if (Date.now() >= Number(pending.expiresAt || 0)) {
+    clearPendingLogin(origin, scheme, env);
+    throw new Error(`Pending login expired. Run \`${bin} login --start\` or \`${bin} login\`.`);
+  }
+  const privateKey = await globalThis.crypto.subtle.importKey(
+    "pkcs8",
+    Buffer.from(pending.privateKeyPkcs8, "base64"),
+    RSA,
+    false,
+    ["decrypt"],
+  );
+  try {
+    const result = await waitForDeviceApproval(
+      origin,
+      { id: pending.id, proof: pending.proof, privateKey, expiresAt: pending.expiresAt },
+      { ...opts, cancelOnTimeout: false },
+    );
+    clearPendingLogin(origin, scheme, env);
+    return result;
+  } catch (err) {
+    if (err?.code === "EXPIRED" || err?.code === "CANCELLED") {
+      clearPendingLogin(origin, scheme, env);
+    }
+    throw err;
+  }
+}
+
+export async function loginBrowser(origin, opts = {}) {
+  const { openBrowser = true, cloudOrigin } = opts;
+  const { publicKey, privateKey } = await generateDeviceKeyPair(false);
+  const device = await requestDesktopDevice(origin, publicKey, cloudOrigin);
+  const url = buildDeviceLoginUrl(origin, device.id, device.code, "cli");
+  process.stderr.write(
+    `Open this link on any device to approve sign-in:\n  ${url.href}\nCode: ${formatDeviceCode(device.code)}\n`,
+  );
+  if (openBrowser) openHttpUrl(url.href);
+  return waitForDeviceApproval(
+    origin,
+    { id: device.id, proof: device.proof, privateKey, expiresAt: device.expiresAt },
+    { ...opts, cancelOnTimeout: true },
+  );
+}
+
+export async function loginStatus(origin, opts = {}) {
+  const { scheme, bin = "disposabl", env = process.env, cloudOrigin, whoamiOp, callOp } = opts;
+  const apiKey = envApiKey(bin, env);
+  if (apiKey && whoamiOp && callOp) {
+    try {
+      const account = await callOp(origin, whoamiOp, {}, opts);
+      if (account !== null && account !== undefined) {
+        return { signedIn: true, origin, authMethod: "apiKey", account };
+      }
+      return {
+        signedIn: false,
+        origin,
+        authMethod: "apiKey",
+        reason: "invalid_api_key",
+        message: `API key is not valid for ${origin}.`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isAuthFailure = /401|403|unauthor|invalid.*key|forbidden/i.test(msg);
+      return {
+        signedIn: false,
+        origin,
+        authMethod: "apiKey",
+        reason: isAuthFailure ? "invalid_api_key" : "error",
+        message: msg,
+      };
+    }
+  }
+  if (!hasSession(origin, { scheme, env })) {
+    return {
+      signedIn: false,
+      origin,
+      reason: "not_signed_in",
+      message: `Not signed in to ${origin}. Run \`${bin} login\`.`,
+    };
+  }
+  try {
+    const account =
+      whoamiOp && callOp
+        ? await callOp(origin, whoamiOp, {}, opts)
+        : await convexRpc(
+            origin,
+            "query",
+            "auth:account",
+            {},
+            await sessionToken(origin, opts),
+            cloudOrigin,
+          );
+    if (account !== null && account !== undefined) {
+      return { signedIn: true, origin, authMethod: "session", account };
+    }
+    return {
+      signedIn: false,
+      origin,
+      reason: "session_expired",
+      message: `Session is no longer valid for ${origin}. Run \`${bin} login\`.`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const isSessionError = /session|not signed in|401|403|unauthor/i.test(msg);
+    const isCorrupt =
+      err?.code === "INVALID_SESSION" ||
+      err instanceof SyntaxError ||
+      /Unexpected token|JSON|corrupted/i.test(msg);
+    return {
+      signedIn: false,
+      origin,
+      reason: isCorrupt ? "invalid_session" : isSessionError ? "session_expired" : "error",
+      message: isCorrupt ? `Saved session for ${origin} is corrupted. Run \`${bin} login\`.` : msg,
+    };
   }
 }
 
 export async function sessionToken(origin, o) {
   const s = loadSession(origin, o);
-  if (
-    JSON.parse(Buffer.from(s.accessToken.split(".")[1], "base64url").toString("utf8")).exp * 1000 >
-    Date.now() + 5_000
-  )
+  const parts = typeof s?.accessToken === "string" ? s.accessToken.split(".") : [];
+  if (parts.length !== 3) {
+    throw Object.assign(
+      new Error(`Saved session for ${origin} is corrupted. Run \`${o.bin || "disposabl"} login\`.`),
+      { code: "INVALID_SESSION" },
+    );
+  }
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+  } catch {
+    throw Object.assign(
+      new Error(`Saved session for ${origin} is corrupted. Run \`${o.bin || "disposabl"} login\`.`),
+      { code: "INVALID_SESSION" },
+    );
+  }
+  if (typeof payload?.exp === "number" && payload.exp * 1000 > Date.now() + 5_000)
     return s.accessToken;
+  if (!s.refreshToken) throw new Error(`Session expired. Run \`${o.bin || "disposabl"} login\`.`);
   const r = await convexRpc(
     origin,
     "mutation",
