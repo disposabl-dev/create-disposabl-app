@@ -428,7 +428,7 @@ function extractBootstrapLocalStorage(storageState, targetOrigin) {
     .map((entry) => [entry.name, entry.value]);
 }
 
-function buildBootstrapSetCookies(storageState) {
+function extractBootstrapCookies(storageState) {
   const cookies = Array.isArray(storageState?.cookies) ? storageState.cookies : [];
   const out = [];
   for (const c of cookies) {
@@ -444,28 +444,83 @@ function buildBootstrapSetCookies(storageState) {
       typeof c.path === "string" && c.path.startsWith("/") && !/[\r\n;]/.test(c.path)
         ? c.path
         : "/";
-    const attrs = [`${c.name}=${val}`, `Path=${cookiePath}`, "SameSite=Lax"];
-    if (c.httpOnly) attrs.push("HttpOnly");
-    out.push(attrs.join("; "));
+    out.push({ name: c.name.trim(), value: val, path: cookiePath });
   }
   return out;
 }
 
+function cookiePathMatches(reqPath, cookiePath) {
+  const p = String(reqPath || "/").split("?")[0] || "/";
+  const cp = cookiePath === "/" ? "/" : String(cookiePath || "/").replace(/\/+$/, "");
+  if (cp === "/") return true;
+  return p === cp || p.startsWith(`${cp}/`);
+}
+
+function applySetCookieHeadersToJar(jar, rawSetCookies) {
+  const list = Array.isArray(rawSetCookies)
+    ? rawSetCookies
+    : typeof rawSetCookies === "string"
+      ? [rawSetCookies]
+      : [];
+  for (const header of list) {
+    const parts = String(header || "").split(";");
+    const pair = parts.shift() || "";
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name || /[\r\n;=]/.test(name) || /[\r\n;]/.test(value)) continue;
+    let cookiePath = "/";
+    let expired = false;
+    for (const attr of parts) {
+      const aEq = attr.indexOf("=");
+      const k = (aEq >= 0 ? attr.slice(0, aEq) : attr).trim().toLowerCase();
+      const v = aEq >= 0 ? attr.slice(aEq + 1).trim() : "";
+      if (k === "path" && v.startsWith("/") && !/[\r\n;]/.test(v)) {
+        cookiePath = v;
+      } else if (k === "max-age") {
+        const secs = Number(v);
+        if (Number.isFinite(secs) && secs <= 0) expired = true;
+      } else if (k === "expires") {
+        const ts = Date.parse(v);
+        if (Number.isFinite(ts) && ts <= Date.now()) expired = true;
+      }
+    }
+    const key = `${name}\0${cookiePath}`;
+    if (expired) jar.delete(key);
+    else jar.set(key, { name, value, path: cookiePath });
+  }
+}
+
+function serializeJarCookieHeader(jar, reqPath) {
+  const pairs = [];
+  for (const entry of jar.values()) {
+    if (cookiePathMatches(reqPath, entry.path)) {
+      pairs.push(`${entry.name}=${entry.value}`);
+    }
+  }
+  return pairs.join("; ");
+}
+
 /**
  * Dedicated loopback-only HTTP + WebSocket proxy for signed-in Live web iframes.
- * Keeps Canvas's own origin & X-Canvas-Token isolated from app JS while hydrating
- * the minted dev Canvas session into the iframe's origin via a single-use bootstrap token.
+ * Keeps Canvas's own origin & X-Canvas-Token isolated from app JS, keeps saved
+ * session cookies server-side in a proxy-scoped jar (never writing host-wide
+ * cookies onto 127.0.0.1), and hydrates minted localStorage via a single-use token.
  */
 export function createLiveWebAuthProxy() {
   let proxyServer = null;
   let proxyPort = null;
   let upstreamOrigin = null;
-  let upstreamHost = "127.0.0.1";
+  let upstreamConnectHost = "127.0.0.1";
+  let upstreamHostHeader = null;
   let upstreamPort = null;
   let startPromise = null;
+  let generation = 0;
   let closed = false;
   const pendingBootstraps = new Map();
   const activeSockets = new Set();
+  const cookieJar = new Map();
 
   const pruneExpired = () => {
     const now = Date.now();
@@ -486,10 +541,39 @@ export function createLiveWebAuthProxy() {
     return null;
   };
 
+  const loadCookiesIntoJar = (storageState) => {
+    cookieJar.clear();
+    for (const c of extractBootstrapCookies(storageState)) {
+      cookieJar.set(`${c.name}\0${c.path}`, c);
+    }
+  };
+
+  const teardownServer = async () => {
+    generation += 1;
+    pendingBootstraps.clear();
+    cookieJar.clear();
+    for (const s of activeSockets) {
+      try {
+        s.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
+    activeSockets.clear();
+    const srv = proxyServer;
+    proxyServer = null;
+    proxyPort = null;
+    if (srv) {
+      srv.closeAllConnections?.();
+      await new Promise((r) => srv.close(() => r()));
+    }
+  };
+
   const ensureStarted = async () => {
     if (closed) throw new Error("Live auth proxy closed.");
     if (proxyServer && proxyPort) return proxyPort;
     if (startPromise) return startPromise;
+    const myGen = generation;
     startPromise = (async () => {
       const srv = http.createServer((req, res) => {
         const host = String(req.headers.host || "").trim();
@@ -513,8 +597,8 @@ export function createLiveWebAuthProxy() {
             res.end("Invalid or expired Canvas auth bootstrap token.");
             return;
           }
+          loadCookiesIntoJar(entry.storageState);
           const items = extractBootstrapLocalStorage(entry.storageState, upstreamOrigin || "");
-          const setCookies = buildBootstrapSetCookies(entry.storageState);
           const html = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"></head>
 <body><script>
@@ -528,27 +612,30 @@ export function createLiveWebAuthProxy() {
 })();
 </script></body></html>`;
           const buf = Buffer.from(html, "utf8");
-          const headers = {
+          res.writeHead(200, {
             "Content-Type": "text/html; charset=utf-8",
             "Content-Length": buf.byteLength,
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
-          };
-          if (setCookies.length > 0) headers["Set-Cookie"] = setCookies;
-          res.writeHead(200, headers);
+          });
           res.end(buf);
           return;
         }
 
-        if (!upstreamOrigin || !upstreamPort) {
+        if (!upstreamOrigin || !upstreamPort || !upstreamHostHeader) {
           res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
           res.end("Upstream dev server unavailable.");
           return;
         }
 
         const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
-        const fwdHeaders = { ...req.headers, host: `${upstreamHost}:${upstreamPort}` };
+        const fwdHeaders = { ...req.headers, host: upstreamHostHeader };
+        // Keep browser cookies on 127.0.0.1 (including Canvas's own auth cookie) isolated
+        // from upstream; inject only the proxy's dedicated signed-in cookie jar.
+        const jarCookie = serializeJarCookieHeader(cookieJar, req.url || "/");
+        if (jarCookie) fwdHeaders.cookie = jarCookie;
+        else delete fwdHeaders.cookie;
         if (typeof fwdHeaders.origin === "string" && fwdHeaders.origin === proxyOrigin) {
           fwdHeaders.origin = upstreamOrigin;
         }
@@ -558,7 +645,7 @@ export function createLiveWebAuthProxy() {
 
         const upReq = http.request(
           {
-            hostname: upstreamHost,
+            hostname: upstreamConnectHost,
             port: upstreamPort,
             method: req.method || "GET",
             path: req.url || "/",
@@ -566,6 +653,10 @@ export function createLiveWebAuthProxy() {
           },
           (upRes) => {
             const outHeaders = { ...upRes.headers };
+            if (outHeaders["set-cookie"]) {
+              applySetCookieHeadersToJar(cookieJar, outHeaders["set-cookie"]);
+              delete outHeaders["set-cookie"];
+            }
             delete outHeaders["x-frame-options"];
             if (typeof outHeaders.location === "string" && outHeaders.location.startsWith(upstreamOrigin)) {
               outHeaders.location = proxyOrigin + outHeaders.location.slice(upstreamOrigin.length);
@@ -588,22 +679,25 @@ export function createLiveWebAuthProxy() {
         const hostName = host.startsWith("[")
           ? host.slice(0, host.indexOf("]") + 1)
           : host.split(":")[0];
-        if (!host || !LOOPBACK_HOSTS.has(hostName) || !upstreamPort || closed) {
+        if (!host || !LOOPBACK_HOSTS.has(hostName) || !upstreamPort || !upstreamHostHeader || closed) {
           socket.destroy();
           return;
         }
         activeSockets.add(socket);
-        const upstream = net.connect(upstreamPort, upstreamHost, () => {
+        const upstream = net.connect(upstreamPort, upstreamConnectHost, () => {
           const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+          const jarCookie = serializeJarCookieHeader(cookieJar, req.url || "/");
           const lines = [`${req.method || "GET"} ${req.url || "/"} HTTP/1.1`];
           for (let i = 0; i < req.rawHeaders.length; i += 2) {
             const k = req.rawHeaders[i];
             let v = req.rawHeaders[i + 1];
             const lower = k.toLowerCase();
-            if (lower === "host") v = `${upstreamHost}:${upstreamPort}`;
+            if (lower === "cookie") continue;
+            if (lower === "host") v = upstreamHostHeader;
             else if (lower === "origin" && v === proxyOrigin) v = upstreamOrigin;
             lines.push(`${k}: ${v}`);
           }
+          if (jarCookie) lines.push(`Cookie: ${jarCookie}`);
           upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
           if (head && head.byteLength > 0) upstream.write(head);
           upstream.pipe(socket);
@@ -632,6 +726,11 @@ export function createLiveWebAuthProxy() {
         srv.once("error", rejectListen);
         srv.listen(0, "127.0.0.1", resolveListen);
       });
+      if (closed || myGen !== generation) {
+        srv.closeAllConnections?.();
+        await new Promise((r) => srv.close(() => r()));
+        throw new Error("Live auth proxy reset during startup.");
+      }
       const addr = srv.address();
       proxyServer = srv;
       proxyPort = typeof addr === "object" && addr ? addr.port : null;
@@ -655,7 +754,11 @@ export function createLiveWebAuthProxy() {
       }
       const nextRoute = normalizeRoutePath(route || "/");
       upstreamOrigin = parsed.origin;
-      upstreamHost = parsed.hostname === "localhost" ? "127.0.0.1" : parsed.hostname;
+      upstreamConnectHost =
+        parsed.hostname === "localhost"
+          ? "127.0.0.1"
+          : parsed.hostname.replace(/^\[|\]$/g, "");
+      upstreamHostHeader = parsed.host;
       upstreamPort = Number(parsed.port || 80);
       const port = await ensureStarted();
       pruneExpired();
@@ -675,24 +778,12 @@ export function createLiveWebAuthProxy() {
     clearPending() {
       pendingBootstraps.clear();
     },
+    async reset() {
+      await teardownServer();
+    },
     async close() {
       closed = true;
-      pendingBootstraps.clear();
-      for (const s of activeSockets) {
-        try {
-          s.destroy();
-        } catch {
-          /* ignore */
-        }
-      }
-      activeSockets.clear();
-      const srv = proxyServer;
-      proxyServer = null;
-      proxyPort = null;
-      if (srv) {
-        srv.closeAllConnections?.();
-        await new Promise((r) => srv.close(() => r()));
-      }
+      await teardownServer();
     },
   };
 }
@@ -2213,6 +2304,9 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             code: auto.code,
           });
         }
+        if (body.force || auto.provisioned) {
+          await liveWebAuthProxy.reset().catch(() => {});
+        }
         return sendJson(res, 200, {
           ok: true,
           method: "auto",
@@ -2228,7 +2322,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
       if (p === "/api/session" && method === "DELETE") {
         clearSignedInSession(paths);
-        liveWebAuthProxy.clearPending();
+        await liveWebAuthProxy.reset().catch(() => {});
+        emitSseUpdate("session");
         return sendJson(res, 200, { ok: true });
       }
 

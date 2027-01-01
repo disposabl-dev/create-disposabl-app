@@ -60,6 +60,7 @@ import {
 import {
   buildRemotePreviewAuth,
   createSandboxManager,
+  formatUrlHost,
   isSandboxEnvironment,
   mapMobileSimStep,
   probeLocalPeachRuntime,
@@ -3575,22 +3576,72 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
                     url: () => "ws://127.0.0.1:4320/",
                   });
                   pageEvents.emit("websocket", hmrWs);
-                  // Emit Convex sync WS whose Transition arrives 70ms after load
+                  // Emit a second unrelated Convex WS whose Transition must NOT settle socket 1's auth
+                  const otherWs = Object.assign(makeEventTarget(), {
+                    url: () => "wss://other.convex.cloud/api/1.52.0/sync",
+                  });
+                  pageEvents.emit("websocket", otherWs);
+                  // Emit Convex sync WS whose pre-auth Transition (identity 0) arrives BEFORE
+                  // the authenticated Transition (identity 1) at 90ms after load.
                   const convexWs = Object.assign(makeEventTarget(), {
                     url: () => "wss://dev-app.convex.cloud/api/1.52.0/sync",
                   });
                   pageEvents.emit("websocket", convexWs);
                   setTimeout(() => {
                     convexWs.emit("framesent", {
-                      payload: JSON.stringify({ type: "Authenticate", tokenType: "User" }),
+                      payload: JSON.stringify({
+                        type: "Authenticate",
+                        tokenType: "User",
+                        baseVersion: 0,
+                      }),
+                    });
+                    // Pre-auth transition (identity 0 < 1) must NOT settle early
+                    convexWs.emit("framereceived", {
+                      payload: JSON.stringify({
+                        type: "Transition",
+                        startVersion: { identity: 0 },
+                        endVersion: { identity: 0 },
+                        modifications: [],
+                      }),
+                    });
+                    // Transition on unauthenticated sibling socket must NOT settle early
+                    otherWs.emit("framereceived", {
+                      payload: JSON.stringify({
+                        type: "Transition",
+                        startVersion: { identity: 0 },
+                        endVersion: { identity: 1 },
+                        modifications: [],
+                      }),
                     });
                   }, 20);
                   setTimeout(() => {
                     signedInAuthDone = true;
-                    convexWs.emit("framereceived", {
-                      payload: JSON.stringify({ type: "Transition", modifications: [] }),
+                    const fullTransition = JSON.stringify({
+                      type: "Transition",
+                      startVersion: { identity: 0 },
+                      endVersion: { identity: 1 },
+                      modifications: [],
                     });
-                  }, 70);
+                    const mid = Math.floor(fullTransition.length / 2);
+                    convexWs.emit("framereceived", {
+                      payload: JSON.stringify({
+                        type: "TransitionChunk",
+                        transitionId: "tx-1",
+                        partNumber: 0,
+                        totalParts: 2,
+                        chunk: fullTransition.slice(0, mid),
+                      }),
+                    });
+                    convexWs.emit("framereceived", {
+                      payload: JSON.stringify({
+                        type: "TransitionChunk",
+                        transitionId: "tx-1",
+                        partNumber: 1,
+                        totalParts: 2,
+                        chunk: fullTransition.slice(mid),
+                      }),
+                    });
+                  }, 90);
                 }
                 return { status: () => 200 };
               },
@@ -3694,12 +3745,22 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
     }
   });
 
-  test("live web iframe auth bootstrap proxy hydrates signed-in localStorage/cookies via single-use token", async () => {
+  test("live web iframe auth bootstrap proxy hydrates signed-in localStorage and isolates cookies server-side", async () => {
     const dir = mkdtempSync(join(tmpdir(), "canvas-live-auth-proxy-"));
+    const upstreamCookiesSeen: string[] = [];
     const upstream = http.createServer((req, res) => {
+      upstreamCookiesSeen.push(String(req.headers.cookie || ""));
       if (req.url === "/redirect-me") {
         res.writeHead(302, { Location: `http://${req.headers.host}/dashboard` });
         res.end();
+        return;
+      }
+      if (req.url === "/set-extra-cookie") {
+        res.writeHead(200, {
+          "Content-Type": "text/plain",
+          "Set-Cookie": "extra_sid=xyz; Path=/; HttpOnly",
+        });
+        res.end("cookie-set");
         return;
       }
       res.writeHead(200, {
@@ -3763,14 +3824,12 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         expect(ensureData.interactive).toBe(true);
         expect(ensureData.liveUrl).toContain("/__canvas_auth_bootstrap?token=");
 
-        // First fetch consumes the single-use bootstrap token and injects minted session
+        // First fetch consumes the single-use bootstrap token, keeps cookies server-side
+        // (NEVER writing host-wide Set-Cookie onto 127.0.0.1), and injects minted localStorage.
         const bootRes = await fetch(ensureData.liveUrl);
         expect(bootRes.status).toBe(200);
         expect(bootRes.headers.get("cache-control")).toBe("no-store");
-        const setCookieHdr = bootRes.headers.get("set-cookie") || "";
-        expect(setCookieHdr).toContain("session_id=abc123");
-        expect(setCookieHdr).toContain("HttpOnly");
-        expect(setCookieHdr).not.toContain("third_party");
+        expect(bootRes.headers.get("set-cookie")).toBeNull();
         const bootHtml = await bootRes.text();
         expect(bootHtml).toContain("window.localStorage.clear()");
         expect(bootHtml).toContain("__convexAuthJWT_devapp");
@@ -3781,16 +3840,35 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         const replayRes = await fetch(ensureData.liveUrl);
         expect(replayRes.status).toBe(401);
 
-        // Proxied requests hit upstream dev server, strip X-Frame-Options, and rewrite redirects
+        // Proxied requests inject only the server-side cookie jar (isolating browser 127.0.0.1
+        // cookies like canvas_token_* from upstream) and strip upstream Set-Cookie from browser.
         const proxyOrigin = new URL(ensureData.liveUrl).origin;
-        const pageRes = await fetch(`${proxyOrigin}/dashboard`);
+        const pageRes = await fetch(`${proxyOrigin}/dashboard`, {
+          headers: { Cookie: `canvas_token_${srv.port}=secret-canvas-tok` },
+        });
         expect(pageRes.status).toBe(200);
         expect(pageRes.headers.get("x-frame-options")).toBeNull();
         expect(await pageRes.text()).toContain("Rendered /dashboard");
+        expect(upstreamCookiesSeen.at(-1)).toBe("session_id=abc123");
+
+        const setExtraRes = await fetch(`${proxyOrigin}/set-extra-cookie`);
+        expect(setExtraRes.status).toBe(200);
+        expect(setExtraRes.headers.get("set-cookie")).toBeNull();
+        await fetch(`${proxyOrigin}/dashboard`);
+        expect(upstreamCookiesSeen.at(-1)).toContain("session_id=abc123");
+        expect(upstreamCookiesSeen.at(-1)).toContain("extra_sid=xyz");
 
         const redirRes = await fetch(`${proxyOrigin}/redirect-me`, { redirect: "manual" });
         expect(redirRes.status).toBe(302);
         expect(redirRes.headers.get("location")).toBe(`${proxyOrigin}/dashboard`);
+
+        // Clearing the Canvas session tears down the active signed-in proxy immediately
+        const delRes = await fetch(`${srv.url}/api/session`, {
+          method: "DELETE",
+          headers: { "X-Canvas-Token": srv.authToken },
+        });
+        expect(delRes.status).toBe(200);
+        await expect(fetch(`${proxyOrigin}/dashboard`)).rejects.toThrow();
 
         // Signed-out live request returns direct devUrl without auth bootstrap
         const outRes = await fetch(`${srv.url}/api/dev-server/ensure`, {
@@ -3807,8 +3885,13 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         expect(outData.liveKind).toBe("web");
         expect(outData.liveUrl).toBe(`http://127.0.0.1:${upPort}`);
 
-        // Refuses non-loopback devUrl in createLiveWebAuthProxy
+        // Refuses non-loopback devUrl and proxies IPv6 [::1] cleanly
         const proxy = createLiveWebAuthProxy();
+        const ipv6Upstream = http.createServer((req, res) => {
+          res.writeHead(200, { "Content-Type": "text/plain" });
+          res.end(`ipv6:${req.headers.host}:${req.url}`);
+        });
+        let ipv6Listening = false;
         try {
           await expect(
             proxy.createBootstrapUrl({
@@ -3817,8 +3900,29 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
               storageState: { cookies: [], origins: [] },
             }),
           ).rejects.toThrow(/non-loopback/i);
+          await new Promise<void>((resolveListen, rejectListen) => {
+            ipv6Upstream.once("error", rejectListen);
+            ipv6Upstream.listen(0, "::1", () => {
+              ipv6Listening = true;
+              resolveListen();
+            });
+          }).catch(() => {});
+          if (ipv6Listening) {
+            const v6Port = (ipv6Upstream.address() as { port: number }).port;
+            const v6Boot = await proxy.createBootstrapUrl({
+              devUrl: `http://[::1]:${v6Port}`,
+              route: "/hello",
+              storageState: { cookies: [], origins: [] },
+            });
+            expect((await fetch(v6Boot)).status).toBe(200);
+            const v6ProxyOrigin = new URL(v6Boot).origin;
+            const v6Res = await fetch(`${v6ProxyOrigin}/hello`);
+            expect(v6Res.status).toBe(200);
+            expect(await v6Res.text()).toBe(`ipv6:[::1]:${v6Port}:/hello`);
+          }
         } finally {
           await proxy.close();
+          if (ipv6Listening) await new Promise<void>((r) => ipv6Upstream.close(() => r()));
         }
       } finally {
         await srv.close();
@@ -3936,12 +4040,37 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       });
       expect(deadProbe.available).toBe(false);
 
+      // Unbracketed IPv6 "::1" in daemon.json formats cleanly with brackets in URLs
+      expect(formatUrlHost("::1")).toBe("[::1]");
+      expect(formatUrlHost("[::1]")).toBe("[::1]");
+      expect(formatUrlHost("127.0.0.1")).toBe("127.0.0.1");
+      const v6DaemonPath = join(dir, "v6-daemon.json");
+      writeFileSync(
+        v6DaemonPath,
+        JSON.stringify({ pid: process.pid, host: "::1", bridgePort: peachPort }),
+      );
+      const v6Meta = readPeachBridgeMeta({ daemonPaths: [v6DaemonPath], peachHome: dir });
+      expect(v6Meta?.runtimeHost).toBe(`http://[::1]:${peachPort}`);
+      let capturedUrl = "";
+      const v6Probe = await probeLocalPeachRuntime({
+        daemonPaths: [v6DaemonPath],
+        checkCanvasService: false,
+        fetchImpl: async (u: string) => {
+          capturedUrl = u;
+          return new Response("ok", { status: 200 });
+        },
+      });
+      expect(v6Probe.available).toBe(true);
+      expect(capturedUrl).toBe(`http://[::1]:${peachPort}/`);
+
       // createSandboxManager unlocks mobile locally when local Peach is reachable without calling cloud API,
-      // and falls back to cloud sandbox API when local Peach is unavailable.
+      // fires onDisconnect when local Peach drops, and falls back to cloud sandbox API cleanly.
       let cloudCalls = 0;
       let localAvailable = true;
+      const disconnectReasons: string[] = [];
       const mgr = createSandboxManager({
         hasSession: () => true,
+        onDisconnect: (reason: string) => disconnectReasons.push(reason),
         probeLocal: async () =>
           localAvailable
             ? { available: true, mode: "peach-daemon", host: "127.0.0.1", port: peachPort }
@@ -3958,11 +4087,12 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       expect(localSt.mobileUnlocked).toBe(true);
       expect(cloudCalls).toBe(0);
 
-      // When local Peach stops, checkRunning falls back to cloud sandbox API seamlessly
+      // When local Peach stops, checkRunning fires onDisconnect and falls back to cloud sandbox API
       localAvailable = false;
       const cloudSt = await mgr.checkRunning({ localDevPort: 4320 });
       expect(cloudSt.localSandbox).toBe(false);
       expect(cloudSt.mobileUnlocked).toBe(false);
+      expect(disconnectReasons).toContain("stopped");
       expect(cloudCalls).toBeGreaterThan(0);
     } finally {
       await Promise.all([
@@ -4103,11 +4233,23 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
 `,
       );
 
-      // Without exclusions: /connect and /device are discovered (not treated as aliases),
+      // Without exclusions: /connect and /device are discovered (not treated as aliases)
+      // and classified as web-only (never scheduled on native mobile or macOS),
       // while real redirect aliases (/login, /privacy) remain filtered.
-      const unfiltered = discoverScreens(dir, dir, {}).map((s) => s.route);
+      const unfilteredScreens = discoverScreens(dir, dir, {});
+      const unfiltered = unfilteredScreens.map((s) => s.route);
       expect(unfiltered).toContain("/connect");
       expect(unfiltered).toContain("/device");
+      expect(unfilteredScreens.find((s) => s.route === "/connect")).toMatchObject({
+        web: true,
+        native: false,
+        macos: false,
+      });
+      expect(unfilteredScreens.find((s) => s.route === "/device")).toMatchObject({
+        web: true,
+        native: false,
+        macos: false,
+      });
       expect(unfiltered).not.toContain("/login");
       expect(unfiltered).not.toContain("/privacy");
 

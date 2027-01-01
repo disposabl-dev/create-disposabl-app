@@ -23,6 +23,7 @@ import {
 } from "./planner.mjs";
 import {
   createSandboxManager,
+  formatUrlHost,
   isSandboxEnvironment,
   mapMobileSimStep,
   probeLocalPeachRuntime,
@@ -1100,7 +1101,7 @@ export function readPeachBridgeMeta(opts = {}) {
     token: daemon.token,
     runtimeHost: rt
       ? `http://${Buffer.from(rt, "utf8").toString("hex")}.runtime.localhost:${bridgePort}`
-      : `http://${host}:${bridgePort}`,
+      : `http://${formatUrlHost(host)}:${bridgePort}`,
     fetchProxyOrigin: tPort ? `https://127.0.0.1:${tPort}` : null,
     spki: transport?.spki ? String(transport.spki) : null,
   };
@@ -1111,7 +1112,7 @@ export async function isPeachBridgeAlive(meta, opts = {}) {
   const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : fetch;
   try {
     const headers = meta.token ? { Authorization: `Bearer ${meta.token}` } : undefined;
-    const res = await fetchImpl(`http://${meta.host || "127.0.0.1"}:${meta.bridgePort}/`, {
+    const res = await fetchImpl(`http://${formatUrlHost(meta.host || "127.0.0.1")}:${meta.bridgePort}/`, {
       headers,
       signal: AbortSignal.timeout(1000),
     });
@@ -1513,12 +1514,19 @@ const EXTRACT_NODES_SCRIPT = `(() => {
 })()`;
 
 const CONVEX_SYNC_WS_RE = /(?:^wss?:\/\/[^/]*\.convex\.cloud\/api\/.*\/sync|\/api\/[0-9.]+\/sync(?:\?|$))/i;
-const CONVEX_AUTH_FRAME_RE = /"type"\s*:\s*"Authenticate"/;
-const CONVEX_SETTLE_FRAME_RE = /"type"\s*:\s*"(?:Transition|AuthError|FatalError|IdentityVersion)"/;
+
+function parseWsJson(payload) {
+  if (typeof payload !== "string" || !payload.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(payload);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 export function attachConvexWsAuthTracker(page) {
   let hasConvexWs = false;
-  let authSent = false;
   let settled = false;
   const openResolvers = [];
   const settleResolvers = [];
@@ -1537,40 +1545,76 @@ export function attachConvexWsAuthTracker(page) {
 
   const onWebSocket = (ws) => {
     const wsUrl = typeof ws?.url === "function" ? String(ws.url() || "") : "";
+    // Track auth version & chunk reassembly strictly per socket so pre-auth
+    // transitions or unrelated sockets never prematurely mark auth settled.
     let isConvex = CONVEX_SYNC_WS_RE.test(wsUrl);
+    let targetIdentityVersion = 0;
+    let chunkBuf = null;
     if (isConvex) markOpened();
 
+    const inspectTransition = (msg) => {
+      const endId = msg?.endVersion?.identity;
+      if (typeof endId === "number" && endId >= targetIdentityVersion) {
+        markSettled();
+      }
+    };
+
     const onFrameSent = (ev) => {
-      const payload = typeof ev?.payload === "string" ? ev.payload : "";
-      if (CONVEX_AUTH_FRAME_RE.test(payload)) {
-        isConvex = true;
-        authSent = true;
-        markOpened();
-      }
+      const msg = parseWsJson(ev?.payload);
+      if (!msg || msg.type !== "Authenticate") return;
+      isConvex = true;
+      markOpened();
+      if (msg.tokenType === "None") return;
+      const baseVer =
+        typeof msg.baseVersion === "number" && Number.isInteger(msg.baseVersion) && msg.baseVersion >= 0
+          ? msg.baseVersion
+          : 0;
+      targetIdentityVersion = Math.max(targetIdentityVersion, baseVer + 1);
     };
+
     const onFrameReceived = (ev) => {
-      if (!isConvex) return;
-      const payload = typeof ev?.payload === "string" ? ev.payload : "";
-      if (authSent) {
-        if (!payload || CONVEX_SETTLE_FRAME_RE.test(payload) || !/"type"\s*:\s*"Ping"/.test(payload)) {
-          markSettled();
+      if (!isConvex || targetIdentityVersion <= 0) return;
+      const msg = parseWsJson(ev?.payload);
+      if (!msg) return;
+      if (msg.type === "Transition") {
+        inspectTransition(msg);
+      } else if (msg.type === "TransitionChunk") {
+        const part = Number(msg.partNumber);
+        const total = Number(msg.totalParts);
+        if (!Number.isInteger(part) || !Number.isInteger(total) || total <= 0 || part < 0 || part >= total) {
+          chunkBuf = null;
+          return;
         }
+        if (!chunkBuf || chunkBuf.transitionId !== msg.transitionId || chunkBuf.totalParts !== total) {
+          chunkBuf = part === 0 ? { transitionId: msg.transitionId, totalParts: total, chunks: [] } : null;
+        }
+        if (!chunkBuf || part !== chunkBuf.chunks.length) {
+          chunkBuf = null;
+          return;
+        }
+        chunkBuf.chunks.push(String(msg.chunk ?? ""));
+        if (chunkBuf.chunks.length === total) {
+          const assembled = parseWsJson(chunkBuf.chunks.join(""));
+          chunkBuf = null;
+          if (assembled?.type === "Transition") inspectTransition(assembled);
+        }
+      } else if (msg.type === "FatalError") {
+        markSettled();
       }
     };
-    const onDone = () => {
-      if (isConvex && authSent) markSettled();
+
+    const onSocketError = () => {
+      if (isConvex && targetIdentityVersion > 0) markSettled();
     };
 
     if (typeof ws?.on === "function") {
       ws.on("framesent", onFrameSent);
       ws.on("framereceived", onFrameReceived);
-      ws.on("close", onDone);
-      ws.on("socketerror", onDone);
+      ws.on("socketerror", onSocketError);
       detachFns.push(() => {
         ws.off?.("framesent", onFrameSent);
         ws.off?.("framereceived", onFrameReceived);
-        ws.off?.("close", onDone);
-        ws.off?.("socketerror", onDone);
+        ws.off?.("socketerror", onSocketError);
       });
     }
   };
@@ -3606,13 +3650,21 @@ export async function runCanvasInteract(paths, opts = {}) {
     const posture = target === "ios-duo" ? orientation : null;
     let sandboxManager = opts.sandboxManager ?? null;
     let ephemeralSandbox = false;
-    const localSandbox = sandboxManager
-      ? sandboxManager.isLocalSandbox()
-      : Boolean((await probeLocalPeachRuntime().catch(() => null))?.available);
+    // Select mobile interact backend by capability: `:7670` local Canvas simulator service
+    // is required for local step interaction. A standalone local Peach bridge (`:7668` only)
+    // must not block cloud sandbox attach or explicit `--connect`.
+    const localCanvasSvcReady = await localCanvasAvailable();
+    const explicitLocalOnly = Boolean(
+      sandboxManager &&
+        sandboxManager.isLocalSandbox() &&
+        sandboxManager.getStatus().localMode !== "peach-daemon",
+    );
+    const useLocalCanvasSvc = localCanvasSvcReady && (!sandboxManager || sandboxManager.isLocalSandbox());
 
     const executeMobile = async () => {
       let dev = null;
       let warmRelease = null;
+      let remoteManager = sandboxManager;
       try {
         if (opts.warmRuntime) {
           ({ dev, release: warmRelease } = await opts.warmRuntime.acquire(
@@ -3629,33 +3681,34 @@ export async function runCanvasInteract(paths, opts = {}) {
           dev = await resolveOrStartDevServer(appDir, paths.worktreeRoot, opts);
         }
 
-        if (!localSandbox && (!sandboxManager || !sandboxManager.getStatus().connected)) {
-          if (!sandboxManager) {
-            sandboxManager = createSandboxManager({ localSandbox: false });
-            ephemeralSandbox = true;
-          }
-          const st = opts.connectSandbox
-            ? await sandboxManager.connect({ localDevPort: dev.port, allowLogin: false })
-            : await sandboxManager.checkRunning({ localDevPort: dev.port });
-          if (!st?.connected) {
-            throw new Error(
-              "Mobile sandbox is not connected. Start it with `disposabl canvas start` or pass `--connect`.",
-            );
+        if (!useLocalCanvasSvc && explicitLocalOnly) {
+          throw new Error(
+            "Local Disposabl Canvas simulator service (:7670) is not running. Start it or use `disposabl-canvas` directly.",
+          );
+        }
+
+        if (!useLocalCanvasSvc) {
+          const alreadyConnectedRemote = Boolean(
+            remoteManager && !remoteManager.isLocalSandbox() && remoteManager.getStatus().connected,
+          );
+          if (!alreadyConnectedRemote) {
+            if (!remoteManager || remoteManager.isLocalSandbox()) {
+              remoteManager = createSandboxManager({ localSandbox: false });
+              ephemeralSandbox = true;
+            }
+            const st = opts.connectSandbox
+              ? await remoteManager.connect({ localDevPort: dev.port, allowLogin: false })
+              : await remoteManager.checkRunning({ localDevPort: dev.port });
+            if (!st?.connected) {
+              throw new Error(
+                "Mobile simulator interaction requires either the local Disposabl Canvas service (:7670) or a connected cloud mobile sandbox (`disposabl canvas start` or `--connect`).",
+              );
+            }
           }
         }
 
         let out;
-        if (localSandbox) {
-          const alive = await fetch("http://127.0.0.1:7670/health", {
-            signal: AbortSignal.timeout(1500),
-          })
-            .then((r) => r.ok)
-            .catch(() => false);
-          if (!alive) {
-            throw new Error(
-              "Local Disposabl Canvas simulator service (:7670) is not running. Start it or use `disposabl-canvas` directly.",
-            );
-          }
+        if (useLocalCanvasSvc) {
           out = await runLocalCanvasServiceInteract({
             port: dev.port,
             slotId,
@@ -3668,7 +3721,7 @@ export async function runCanvasInteract(paths, opts = {}) {
             preserveSession: Boolean(opts.preserveSession),
           });
         } else {
-          out = await sandboxManager.interactRemote({
+          out = await remoteManager.interactRemote({
             slotId,
             theme,
             posture,
@@ -3728,7 +3781,7 @@ export async function runCanvasInteract(paths, opts = {}) {
       } finally {
         warmRelease?.();
         if (!opts.warmRuntime) dev?.stop();
-        if (ephemeralSandbox) sandboxManager?.disconnect();
+        if (ephemeralSandbox) remoteManager?.disconnect();
       }
     };
 

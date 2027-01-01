@@ -207,7 +207,7 @@ function humanizeRoute(route) {
 }
 
 const WEB_ONLY_ROUTE_RE =
-  /^\/(?:changelog(?:-full)?|legal|openapi|docs|blog|sign-in|get-started|mcp-consent)(?:[/?#]|$)/i;
+  /^\/(?:changelog(?:-full)?|legal|openapi|docs|blog|sign-in|get-started|mcp-consent|connect|device)(?:[/?#]|$)/i;
 
 function normalizeExcludePattern(raw) {
   if (typeof raw !== "string") return null;
@@ -523,6 +523,8 @@ function parseRoutesTsConfig(routesTsTxt) {
       markRouteFlag("/signup", { web: true });
       markRouteFlag("/get-started", { web: true });
       markRouteFlag("/sign-in", { web: true });
+      markRouteFlag("/connect", { web: true });
+      markRouteFlag("/device", { web: true });
     }
     if (/\b(?:changelogPaths|getWebPaths)\b/.test(expr)) {
       markRouteFlag("/changelog", { web: true });

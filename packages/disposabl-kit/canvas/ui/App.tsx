@@ -486,7 +486,12 @@ function CanvasApp() {
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copiedCommentId, setCopiedCommentId] = useState<string | null>(null);
-  const pendingFocusRef = useRef<{ route: string; screenId: string; target: string } | null>(null);
+  const pendingFocusRef = useRef<{
+    route: string;
+    screenId: string;
+    target: string;
+    orientation?: string;
+  } | null>(null);
   const jumpListItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const dragRef = useRef<{
     sx: number;
@@ -797,6 +802,9 @@ function CanvasApp() {
       const isPeach = tgtInfo?.engine === "peach";
       const effectiveAuthSession = isPeach ? "signed-out" : (overrides?.sessionId ?? sessionId);
       const fallback = defaultCardDimensions(tgt, orient);
+      // Reserve sequence upfront before any async /api/dev-server/ensure await so a slow
+      // earlier request can never supersede a newer Live selection or Exit Live action.
+      const nextSessionId = ++liveSessionSeqRef.current;
 
       // Optimistically enter live mode immediately for unlocked mobile simulators backed by
       // cloud sandbox or local :7670 stream service (skip when using direct local Peach bridge
@@ -806,7 +814,6 @@ function CanvasApp() {
         data?.sandbox?.mobileUnlocked &&
         data?.sandbox?.localMode !== "peach-daemon"
       ) {
-        const nextSessionId = ++liveSessionSeqRef.current;
         const streamQs = new URLSearchParams({
           target: tgt,
           orientation: orient,
@@ -895,7 +902,6 @@ function CanvasApp() {
       // Optimistically open signed-out web live iframe immediately if devUrl is already known;
       // signed-in web live iframes always go through /api/dev-server/ensure for auth bootstrap.
       if (!isPeach && effectiveAuthSession !== "signed-in" && data?.devUrl) {
-        const nextSessionId = ++liveSessionSeqRef.current;
         const optimisticUrl = `${data.devUrl.replace(/\/+$/, "")}${screen.route}`;
         setHoverNode(null);
         setLiveCard({
@@ -955,8 +961,8 @@ function CanvasApp() {
             }),
           },
         );
+        if (liveSessionSeqRef.current !== nextSessionId) return false;
         if (res.liveKind === "remote-sandbox") {
-          const nextSessionId = ++liveSessionSeqRef.current;
           const streamQs = new URLSearchParams({
             target: tgt,
             orientation: orient,
@@ -1015,7 +1021,6 @@ function CanvasApp() {
           showToast("Interactive mode unavailable for this platform.");
           return false;
         }
-        const nextSessionId = ++liveSessionSeqRef.current;
         const liveUrl =
           res.liveKind === "web"
             ? `${res.liveUrl.replace(/\/+$/, "")}${screen.route}`
@@ -1037,7 +1042,9 @@ function CanvasApp() {
         });
         return true;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Failed starting live preview");
+        if (liveSessionSeqRef.current === nextSessionId) {
+          showToast(err instanceof Error ? err.message : "Failed starting live preview");
+        }
         return false;
       }
     },
@@ -1341,16 +1348,20 @@ function CanvasApp() {
     [mobileBusy, liveCard, preloadFrameFile, showToast],
   );
 
-  // Exit live card whenever target filter, theme, orientation, or web auth session changes
+  // Exit live card whenever target filter, theme, orientation, or web auth session changes (or signed-in session is cleared)
   useEffect(() => {
     if (!liveCard) return;
     const curOrient = getOrientation(liveCard.target);
     const liveTargetInfo = data?.snapshot.targets.find((t) => t.id === liveCard.target);
     const expectedAuthSession = liveTargetInfo?.engine !== "web" ? "signed-out" : sessionId;
+    const signedInCleared =
+      liveCard.authSessionId === "signed-in" &&
+      data?.snapshot.sessions.find((s) => s.id === "signed-in")?.hasSession === false;
     if (
       (target !== "all" && liveCard.target !== target) ||
       liveCard.theme !== theme ||
       liveCard.orientation !== curOrient ||
+      signedInCleared ||
       (liveCard.authSessionId && liveCard.authSessionId !== expectedAuthSession)
     ) {
       exitLiveCard();
@@ -1362,13 +1373,14 @@ function CanvasApp() {
     const req = pendingFocusRef.current;
     if (!req || !data) return;
     if (target !== "all" && target !== req.target) return;
+    if (req.orientation && getOrientation(req.target) !== req.orientation) return;
     const raf = requestAnimationFrame(() => {
       focusScreen(req.route, data.snapshot.screens, req.target) ||
         focusScreen(req.screenId, data.snapshot.screens, req.target);
       if (pendingFocusRef.current === req) pendingFocusRef.current = null;
     });
     return () => cancelAnimationFrame(raf);
-  }, [data, target, theme, orientationsByTarget, sessionId, focusScreen]);
+  }, [data, target, theme, orientationsByTarget, sessionId, getOrientation, focusScreen]);
 
   const effectiveSessionId = activeTargetInfo?.engine !== "web" ? "signed-out" : sessionId;
 
@@ -1851,10 +1863,16 @@ function CanvasApp() {
         return;
       }
       const nextTarget = tgtInfo ? tgtInfo.id : target === "all" ? orderedAllTargets[0]?.id || "web-desktop" : target;
+      const validOrientation =
+        c.orientation && (!tgtInfo || tgtInfo.orientations.includes(c.orientation))
+          ? c.orientation
+          : undefined;
+      const sameOrientation =
+        !validOrientation || validOrientation === getOrientation(nextTarget, tgtInfo?.orientations);
       setTarget(nextTarget);
       setTheme(c.theme);
-      if (!tgtInfo || tgtInfo.orientations.includes(c.orientation)) {
-        setTargetOrientation(nextTarget, c.orientation);
+      if (validOrientation) {
+        setTargetOrientation(nextTarget, validOrientation);
       }
       if (!tgtInfo || tgtInfo.engine === "web") {
         const wantSess = c.sessionId === "signed-in" ? "signed-in" : "signed-out";
@@ -1863,8 +1881,13 @@ function CanvasApp() {
           void handleAutoSignIn();
         }
       }
-      pendingFocusRef.current = { route: c.route, screenId: c.screenId, target: nextTarget };
-      if (nextTarget === target) {
+      pendingFocusRef.current = {
+        route: c.route,
+        screenId: c.screenId,
+        target: nextTarget,
+        orientation: validOrientation,
+      };
+      if (nextTarget === target && sameOrientation) {
         if (focusScreen(c.route, undefined, nextTarget) || focusScreen(c.screenId, undefined, nextTarget)) {
           pendingFocusRef.current = null;
         }
@@ -1875,6 +1898,7 @@ function CanvasApp() {
       data,
       target,
       orderedAllTargets,
+      getOrientation,
       setTargetOrientation,
       signedInSessionInfo,
       signingIn,
@@ -3667,116 +3691,105 @@ function CanvasApp() {
         )}
       </div>
 
-      {/* Quick Screen Jump Palette (⌘K) */}
-      {jumpOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-40 bg-background/30 backdrop-blur-[1px]"
-            onPointerDown={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={() => setJumpOpen(false)}
-            aria-hidden="true"
-          />
-          <div
-            role="dialog"
-            aria-label="Jump to screen"
-            onPointerDown={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            className="fixed inset-x-2 top-15 z-50 mx-auto flex max-w-md flex-col overflow-hidden rounded-2xl border border-border bg-card/98 shadow-2xl backdrop-blur-md sm:top-16"
-          >
-            <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-              <SearchIcon size={14} />
-              <Input
-                autoFocus
-                value={jumpQuery}
-                onValueChange={(val) => {
-                  setJumpQuery(val);
-                  setJumpIndex(0);
-                }}
-                placeholder="Jump to screen or route…"
-                aria-label="Filter screens by route or name"
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setJumpOpen(false);
-                    return;
-                  }
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    if (jumpItems.length > 0) {
-                      setJumpIndex((i) => (i + 1) % jumpItems.length);
-                    }
-                    return;
-                  }
-                  if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    if (jumpItems.length > 0) {
-                      setJumpIndex((i) => (i - 1 + jumpItems.length) % jumpItems.length);
-                    }
-                    return;
-                  }
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    const picked = jumpItems[jumpIndex];
-                    if (picked) handleSelectJumpItem(picked);
-                  }
-                }}
-                className="h-8 flex-1 border-0 bg-transparent px-0 text-xs shadow-none focus-visible:ring-0"
-              />
-              <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                {jumpItems.length}
-              </span>
-            </div>
-            <div role="listbox" aria-label="Matching screens" className="max-h-72 overflow-y-auto p-1.5">
-              {jumpItems.length === 0 ? (
-                <p className="py-6 text-center text-xs text-muted-foreground">
-                  No screens match “{jumpQuery}”.
-                </p>
-              ) : (
-                jumpItems.map((item, idx) => (
-                  <button
-                    key={item.key}
-                    ref={(el) => {
-                      jumpListItemRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === jumpIndex}
-                    onMouseEnter={() => setJumpIndex(idx)}
-                    onClick={() => handleSelectJumpItem(item)}
-                    className={cn(
-                      "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 px-2.5 py-2 text-left text-xs transition-colors",
-                      idx === jumpIndex
-                        ? "bg-accent text-accent-foreground"
-                        : "bg-transparent text-foreground hover:bg-accent/60",
-                    )}
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate font-medium">{item.screen.label}</span>
-                      <span className="truncate font-mono text-[11px] text-muted-foreground">
-                        {item.screen.route}
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {item.openCount > 0 && (
-                        <Badge variant="default" className="px-1.5 py-0 text-[10px]">
-                          {item.openCount}
-                        </Badge>
-                      )}
-                      {target === "all" && (
-                        <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                          {item.targetLabel}
-                        </Badge>
-                      )}
-                    </div>
-                  </button>
-                ))
-              )}
-            </div>
+      {/* Quick Screen Jump Palette (⌘K) — uses Dialog primitive for aria-modal, focus trap & focus restore */}
+      <Dialog open={jumpOpen} onOpenChange={setJumpOpen}>
+        <DialogContent
+          showCloseButton={false}
+          onKeyDown={(e) => {
+            const targetEl = e.target as HTMLElement | null;
+            const inInput = targetEl?.tagName === "INPUT";
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              if (jumpItems.length > 0) {
+                const nextIdx = (jumpIndex + 1) % jumpItems.length;
+                setJumpIndex(nextIdx);
+                if (!inInput) jumpListItemRefs.current[nextIdx]?.focus();
+              }
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              if (jumpItems.length > 0) {
+                const nextIdx = (jumpIndex - 1 + jumpItems.length) % jumpItems.length;
+                setJumpIndex(nextIdx);
+                if (!inInput) jumpListItemRefs.current[nextIdx]?.focus();
+              }
+            } else if (e.key === "Enter" && inInput) {
+              e.preventDefault();
+              const picked = jumpItems[jumpIndex];
+              if (picked) handleSelectJumpItem(picked);
+            }
+          }}
+          className="gap-0 overflow-hidden p-0 sm:max-w-md"
+        >
+          <DialogHeader className="sr-only">
+            <DialogTitle>Jump to screen</DialogTitle>
+            <DialogDescription>Filter and jump to any screen on the canvas</DialogDescription>
+          </DialogHeader>
+          <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+            <SearchIcon size={14} />
+            <Input
+              autoFocus
+              value={jumpQuery}
+              onValueChange={(val) => {
+                setJumpQuery(val);
+                setJumpIndex(0);
+              }}
+              placeholder="Jump to screen or route…"
+              aria-label="Filter screens by route or name"
+              className="h-8 flex-1 border-0 bg-transparent px-0 text-xs shadow-none focus-visible:ring-0"
+            />
+            <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+              {jumpItems.length}
+            </span>
           </div>
-        </>
-      )}
+          <div role="listbox" aria-label="Matching screens" className="max-h-72 overflow-y-auto p-1.5">
+            {jumpItems.length === 0 ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                No screens match “{jumpQuery}”.
+              </p>
+            ) : (
+              jumpItems.map((item, idx) => (
+                <button
+                  key={item.key}
+                  ref={(el) => {
+                    jumpListItemRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === jumpIndex}
+                  onMouseEnter={() => setJumpIndex(idx)}
+                  onFocus={() => setJumpIndex(idx)}
+                  onClick={() => handleSelectJumpItem(item)}
+                  className={cn(
+                    "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 px-2.5 py-2 text-left text-xs transition-colors",
+                    idx === jumpIndex
+                      ? "bg-accent text-accent-foreground"
+                      : "bg-transparent text-foreground hover:bg-accent/60",
+                  )}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate font-medium">{item.screen.label}</span>
+                    <span className="truncate font-mono text-[11px] text-muted-foreground">
+                      {item.screen.route}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {item.openCount > 0 && (
+                      <Badge variant="default" className="px-1.5 py-0 text-[10px]">
+                        {item.openCount}
+                      </Badge>
+                    )}
+                    {target === "all" && (
+                      <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                        {item.targetLabel}
+                      </Badge>
+                    )}
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Comments Drawer */}
       {drawerOpen && (

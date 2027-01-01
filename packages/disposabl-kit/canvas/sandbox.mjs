@@ -13,6 +13,11 @@ const MAX_TUNNEL_RESPONSE_BYTES = 50 * 1024 * 1024;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const SANDBOX_DAEMON_PATH = "/run/peachd/daemon.json";
 
+export function formatUrlHost(host) {
+  const h = String(host || "127.0.0.1").trim();
+  return h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+}
+
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -125,7 +130,7 @@ export async function probeLocalPeachRuntime(opts = {}) {
   if (daemon) {
     try {
       const headers = daemon.token ? { Authorization: `Bearer ${daemon.token}` } : undefined;
-      const res = await fetchImpl(`http://${daemon.host}:${daemon.port}/`, {
+      const res = await fetchImpl(`http://${formatUrlHost(daemon.host)}:${daemon.port}/`, {
         headers,
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -561,6 +566,10 @@ export function createSandboxManager(callbacks = {}) {
     if (explicitLocalSandbox) return state.localSandbox;
     const probed = await runLocalProbe().catch(() => null);
     if (probed?.available) {
+      if (!state.localSandbox) {
+        connectGen += 1;
+        closeTunnel();
+      }
       state = {
         ...state,
         localSandbox: true,
@@ -571,10 +580,21 @@ export function createSandboxManager(callbacks = {}) {
         sandboxRunning: true,
         disconnectedReason: null,
         error: null,
+        browserUrl: null,
+        canvasUrl: null,
+        hostOrigin: null,
+        query: "",
+        authMode: null,
+        cookie: null,
+        token: null,
+        tunnelPort: null,
       };
       return true;
     }
     if (state.localSandbox && !existsSync(SANDBOX_DAEMON_PATH)) {
+      const wasConnected = state.connected;
+      connectGen += 1;
+      closeTunnel();
       state = {
         ...state,
         localSandbox: false,
@@ -582,6 +602,7 @@ export function createSandboxManager(callbacks = {}) {
         connected: false,
         sandboxRunning: false,
       };
+      if (wasConnected) callbacks.onDisconnect?.("stopped");
       return false;
     }
     return state.localSandbox;
