@@ -562,6 +562,18 @@ export function createSandboxManager(callbacks = {}) {
   let loginController = null;
   let balanceCache = null;
   const lastSlotSession = new Map();
+  let lastEmittedKey = `${state.localSandbox}|${state.connected}|${state.connecting}|${state.sandboxRunning}|${state.disconnectedReason ?? ""}`;
+
+  const notifyStateChange = () => {
+    const nextKey = `${state.localSandbox}|${state.connected}|${state.connecting}|${state.sandboxRunning}|${state.disconnectedReason ?? ""}`;
+    if (nextKey === lastEmittedKey) return;
+    lastEmittedKey = nextKey;
+    try {
+      callbacks.onStateChange?.(getStatus());
+    } catch {
+      /* isolate state listener errors */
+    }
+  };
 
   const probeLocal = async () => {
     if (explicitLocalSandbox) return state.localSandbox;
@@ -590,6 +602,7 @@ export function createSandboxManager(callbacks = {}) {
         token: null,
         tunnelPort: null,
       };
+      notifyStateChange();
       return true;
     }
     if (state.localSandbox && !existsSync(SANDBOX_DAEMON_PATH)) {
@@ -603,6 +616,7 @@ export function createSandboxManager(callbacks = {}) {
         connected: false,
         sandboxRunning: false,
       };
+      notifyStateChange();
       if (wasConnected) callbacks.onDisconnect?.("stopped");
       return false;
     }
@@ -747,6 +761,7 @@ export function createSandboxManager(callbacks = {}) {
       tunnelPort: null,
     };
     if (wasConnected) callbacks.onDisconnect?.(reason);
+    notifyStateChange();
     if (!state.localSandbox && reason && reason !== "credits" && checkHasSession()) {
       void checkBalance({ force: true })
         .then((st) => {
@@ -838,14 +853,16 @@ export function createSandboxManager(callbacks = {}) {
       token: auth.token || null,
       tunnelPort,
     };
+    notifyStateChange();
     return getStatus();
   };
 
   /**
    * Read-only status probe (`POST /api/canvas/status` — never boots or bills).
-   * If a sandbox is ALREADY running and `localDevPort` is given, attaches automatically for free!
+   * If a sandbox is ALREADY running and `localDevPort` (or lazy `getDevPort()`) resolves,
+   * attaches automatically for free!
    */
-  const checkRunning = async ({ localDevPort = null } = {}) => {
+  const checkRunning = async ({ localDevPort = null, getDevPort = null } = {}) => {
     if (!explicitLocalSandbox) {
       if (await probeLocal()) return getStatus();
     } else if (state.localSandbox) {
@@ -854,6 +871,7 @@ export function createSandboxManager(callbacks = {}) {
     if (!checkHasSession()) {
       balanceCache = null;
       state = { ...state, signedIn: false, sandboxRunning: false };
+      notifyStateChange();
       return getStatus();
     }
     try {
@@ -863,19 +881,27 @@ export function createSandboxManager(callbacks = {}) {
       ]);
       const isRunning = Boolean(info?.running);
       state = { ...state, signedIn: true, sandboxRunning: isRunning };
-      if (isRunning && localDevPort && !state.connected) {
-        const myGen = ++connectGen;
-        const hasAttachCreds = Boolean(
-          (info.canvasUrl || info.url) &&
-          (info.previewToken || info.token || info.authMode === "boat_cookie"),
-        );
-        const attachInfo = hasAttachCreds
-          ? info
-          : info.canvasReady !== false
-            ? await apiCall("/api/canvas/start", {}, 45_000)
-            : null;
-        if (attachInfo && connectGen === myGen) {
-          return await attachToRemote(attachInfo, localDevPort, myGen);
+      notifyStateChange();
+      if (isRunning && !state.connected) {
+        const resolvedDevPort =
+          localDevPort ||
+          (typeof getDevPort === "function"
+            ? await Promise.resolve(getDevPort()).catch(() => null)
+            : null);
+        if (resolvedDevPort && !state.connected) {
+          const myGen = ++connectGen;
+          const hasAttachCreds = Boolean(
+            (info.canvasUrl || info.url) &&
+            (info.previewToken || info.token || info.authMode === "boat_cookie"),
+          );
+          const attachInfo = hasAttachCreds
+            ? info
+            : info.canvasReady !== false
+              ? await apiCall("/api/canvas/start", {}, 45_000)
+              : null;
+          if (attachInfo && connectGen === myGen) {
+            return await attachToRemote(attachInfo, resolvedDevPort, myGen);
+          }
         }
       }
       if (!isRunning && state.connected) {
@@ -906,6 +932,7 @@ export function createSandboxManager(callbacks = {}) {
       throw new Error("Local dev server port is required to connect mobile sandbox.");
     const myGen = ++connectGen;
     state = { ...state, connecting: true, error: null };
+    notifyStateChange();
     try {
       if (!checkHasSession()) {
         if (!allowLogin)

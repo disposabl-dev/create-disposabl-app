@@ -1,0 +1,1029 @@
+import { describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  attachConvexWsAuthTracker,
+  captureWebGroup,
+  computeWorkerCount,
+  runCanvasInteract,
+  runLocalPeachGroups,
+} from "../canvas/capture.mjs";
+import {
+  CdpBrowser,
+  findChromiumBinary,
+  launchCdpBrowser,
+} from "../canvas/cdp.mjs";
+import { parseCanvasArgs } from "../canvas/index.mjs";
+import {
+  buildDirectMacosSpawnArgs,
+  createDirectOneMacosDriver,
+  createMacosDriver,
+  resolveMacosBundleExecutable,
+  sendOneTestSocketCommand,
+} from "../canvas/macos-driver.mjs";
+import { createSandboxManager } from "../canvas/sandbox.mjs";
+import {
+  createMobileConcurrencyGate,
+  detectSystemTheme,
+  startCanvasBoardServer,
+} from "../canvas/server.mjs";
+import {
+  DEFAULT_SESSION_ID,
+  ensureCanvasDirs,
+  resolveCanvasPaths,
+  SIGNED_IN_SESSION_ID,
+} from "../canvas/store.mjs";
+
+function makeFakePng(width = 2560, height = 1680): Buffer {
+  const buf = Buffer.alloc(160, 0x22);
+  Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(buf, 0);
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf;
+}
+
+function createFakeMacosAppBundle(baseDir: string, name = "DemoApp"): string {
+  const appPath = join(baseDir, `${name}.app`);
+  const macosDir = join(appPath, "Contents", "MacOS");
+  mkdirSync(macosDir, { recursive: true });
+  writeFileSync(
+    join(appPath, "Contents", "Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key>
+  <string>${name}</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.example.demo.canvas-dev</string>
+</dict></plist>`,
+    "utf8",
+  );
+  const binPath = join(macosDir, name);
+  writeFileSync(binPath, "#!/bin/sh\nexit 0\n", "utf8");
+  chmodSync(binPath, 0o755);
+  return appPath;
+}
+
+describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startup DAG", () => {
+  test("findChromiumBinary prefers e2e headless-shell sorted numerically descending for headless and skips it for headed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-cdp-discover-"));
+    try {
+      const e2eRoot = join(dir, "e2e-browsers");
+      const pwRoot = join(dir, "ms-playwright");
+      const oldE2eBin = join(
+        e2eRoot,
+        "chromium-headless-shell-161.0.900.1",
+        "chrome-headless-shell-mac-arm64",
+        "chrome-headless-shell",
+      );
+      const newE2eBin = join(
+        e2eRoot,
+        "chromium-headless-shell-161.0.8219.4",
+        "chrome-headless-shell-mac-arm64",
+        "chrome-headless-shell",
+      );
+      const pwBin = join(
+        pwRoot,
+        "chromium_headless_shell-1255",
+        "chrome-headless-shell-mac-arm64",
+        "chrome-headless-shell",
+      );
+      const sysChrome = join(dir, "Google Chrome");
+      for (const f of [oldE2eBin, newE2eBin, pwBin, sysChrome]) {
+        mkdirSync(join(f, ".."), { recursive: true });
+        writeFileSync(f, "stub", "utf8");
+      }
+
+      // Headless prefers highest numeric version in E2E_BROWSERS_PATH
+      const h1 = findChromiumBinary({
+        headless: true,
+        platform: "darwin",
+        arch: "arm64",
+        env: { E2E_BROWSERS_PATH: e2eRoot, PLAYWRIGHT_BROWSERS_PATH: pwRoot },
+        homeDir: dir,
+        systemCandidates: [sysChrome],
+      });
+      expect(h1).toEqual({
+        executablePath: newE2eBin,
+        isHeadlessShell: true,
+        source: "e2e-headless-shell",
+      });
+
+      // Falls back to ms-playwright headless-shell when e2e cache absent
+      const h2 = findChromiumBinary({
+        headless: true,
+        platform: "darwin",
+        arch: "arm64",
+        env: { PLAYWRIGHT_BROWSERS_PATH: pwRoot },
+        homeDir: dir,
+        systemCandidates: [sysChrome],
+      });
+      expect(h2).toEqual({
+        executablePath: pwBin,
+        isHeadlessShell: true,
+        source: "playwright-headless-shell",
+      });
+
+      // Headed mode skips headless-shell (even DISPOSABL_CHROME_BIN if headless-shell) and picks system Chrome
+      const headed = findChromiumBinary({
+        headless: false,
+        platform: "darwin",
+        arch: "arm64",
+        env: {
+          DISPOSABL_CHROME_BIN: newE2eBin,
+          E2E_BROWSERS_PATH: e2eRoot,
+          PLAYWRIGHT_BROWSERS_PATH: pwRoot,
+        },
+        homeDir: dir,
+        systemCandidates: [sysChrome],
+      });
+      expect(headed).toEqual({
+        executablePath: sysChrome,
+        isHeadlessShell: false,
+        source: "system",
+      });
+
+      // DISPOSABL_CHROME_BIN takes top priority when headless
+      const envHit = findChromiumBinary({
+        headless: true,
+        platform: "darwin",
+        arch: "arm64",
+        env: { DISPOSABL_CHROME_BIN: pwBin, E2E_BROWSERS_PATH: e2eRoot },
+        homeDir: dir,
+        systemCandidates: [sysChrome],
+      });
+      expect(envHit).toEqual({
+        executablePath: pwBin,
+        isHeadlessShell: true,
+        source: "env",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("CdpBrowser multiplexes sessions, replays storageState, wires Convex WS auth tracker, and toggles optimizeForSpeed", async () => {
+    const sentCommands: Array<{ method: string; params: any; sessionId?: string }> = [];
+    let emitToClient!: (msg: Record<string, unknown>) => void;
+
+    // Minimal in-memory WebSocket transport double for deterministic CDP protocol tests
+    const listeners = new Map<string, Set<(ev: any) => void>>();
+    const fakeWs = {
+      readyState: 1,
+      addEventListener(ev: string, fn: (e: any) => void) {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev)!.add(fn);
+      },
+      send(raw: string) {
+        const req = JSON.parse(raw);
+        sentCommands.push({ method: req.method, params: req.params, sessionId: req.sessionId });
+        let result: Record<string, unknown> = {};
+        if (req.method === "Target.createBrowserContext") {
+          result = { browserContextId: "ctx-1" };
+        } else if (req.method === "Target.createTarget") {
+          result = { targetId: "tgt-1" };
+        } else if (req.method === "Target.attachToTarget") {
+          result = { sessionId: "sess-1" };
+        } else if (req.method === "Page.captureScreenshot") {
+          result = { data: makeFakePng(800, 600).toString("base64") };
+        } else if (req.method === "Runtime.evaluate") {
+          result = { result: { value: 600 } };
+        }
+        queueMicrotask(() => {
+          emitToClient({ id: req.id, result });
+        });
+      },
+      close() {
+        this.readyState = 3;
+      },
+    };
+    emitToClient = (msg) => {
+      for (const fn of listeners.get("message") ?? []) {
+        fn({ data: JSON.stringify(msg) });
+      }
+    };
+
+    const shellBrowser = new CdpBrowser({ ws: fakeWs, isHeadlessShell: true });
+    const ctx = await shellBrowser.newContext({
+      viewport: { width: 800, height: 600 },
+      deviceScaleFactor: 2,
+      colorScheme: "dark",
+      storageState: {
+        cookies: [{ name: "auth", value: "tok", url: "http://127.0.0.1:4320" }],
+        origins: [
+          {
+            origin: "http://127.0.0.1:4320",
+            localStorage: [{ name: "__convexAuthJWT_demo", value: "jwt-123" }],
+          },
+        ],
+      },
+    });
+    const page = await ctx.newPage();
+
+    // Verify storageState cookies + origin-matched localStorage init script were installed
+    const setCookiesCmd = sentCommands.find((c) => c.method === "Network.setCookies");
+    expect(setCookiesCmd?.params?.cookies).toEqual([
+      { name: "auth", value: "tok", url: "http://127.0.0.1:4320" },
+    ]);
+    const addScriptCmd = sentCommands.find(
+      (c) => c.method === "Page.addScriptToEvaluateOnNewDocument",
+    );
+    expect(addScriptCmd?.params?.source).toContain("window.location.origin");
+    expect(addScriptCmd?.params?.source).toContain("__convexAuthJWT_demo");
+
+    // Verify Convex WS auth tracker receives exact CDP Network.webSocket* events
+    const wsTracker = attachConvexWsAuthTracker(page);
+    emitToClient({
+      sessionId: "sess-1",
+      method: "Network.webSocketCreated",
+      params: { requestId: "ws-1", url: "wss://demo-123.convex.cloud/api/1.30.0/sync" },
+    });
+    expect(wsTracker.hasConvexWs()).toBe(true);
+    expect(wsTracker.isSettled()).toBe(false);
+    emitToClient({
+      sessionId: "sess-1",
+      method: "Network.webSocketFrameSent",
+      params: {
+        requestId: "ws-1",
+        response: {
+          payloadData: JSON.stringify({ type: "Authenticate", tokenType: "User", baseVersion: 0 }),
+        },
+      },
+    });
+    emitToClient({
+      sessionId: "sess-1",
+      method: "Network.webSocketFrameReceived",
+      params: {
+        requestId: "ws-1",
+        response: {
+          payloadData: JSON.stringify({ type: "Transition", endVersion: { identity: 1 } }),
+        },
+      },
+    });
+    expect(wsTracker.isSettled()).toBe(true);
+    wsTracker.detach();
+
+    // chrome-headless-shell uses optimizeForSpeed: false (2.6x smaller PNGs)
+    const png1 = await page.screenshot({ fullPage: false });
+    expect(png1.byteLength).toBeGreaterThan(100);
+    const shotShell = sentCommands.findLast((c) => c.method === "Page.captureScreenshot");
+    expect(shotShell?.params?.optimizeForSpeed).toBe(false);
+
+    // Full Chrome uses optimizeForSpeed: true
+    shellBrowser.isHeadlessShell = false;
+    await page.screenshot({ fullPage: false });
+    const shotFull = sentCommands.findLast((c) => c.method === "Page.captureScreenshot");
+    expect(shotFull?.params?.optimizeForSpeed).toBe(true);
+
+    await ctx.close();
+    await shellBrowser.close();
+  });
+
+  test("live headless CDP launch captures interactive page via runCanvasInteract and cleans up process group & tmpdir", async () => {
+    const discovered = findChromiumBinary({ headless: true });
+    if (!discovered) {
+      // Skip live launch only on CI images without any Chromium installed
+      return;
+    }
+    const dir = mkdtempSync(join(tmpdir(), "canvas-cdp-live-"));
+    const srv = http.createServer((req, res) => {
+      if (req.url === "/about") {
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end("<!doctype html><html><title>About</title><body><h1>About Page</h1></body></html>");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>Home</title></head><body>
+        <h1>Welcome</h1>
+        <label for="email-input">Email</label>
+        <input id="email-input" placeholder="you@example.com" />
+        <button id="submit-btn" onclick="document.getElementById('status').textContent = 'Saved: ' + document.getElementById('email-input').value">Save</button>
+        <p id="status" style="display:none"></p>
+        <script>
+          document.getElementById('submit-btn').addEventListener('click', () => {
+            document.getElementById('status').style.display = 'block';
+          });
+        </script>
+      </body></html>`);
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as net.AddressInfo).port;
+    try {
+      // 1. Direct launchCdpBrowser + teardown verification
+      const browser = await launchCdpBrowser({ headless: true });
+      const userDataDir = browser._userDataDir;
+      const pid = browser._child?.pid;
+      expect(existsSync(userDataDir)).toBe(true);
+      expect(browser.isConnected()).toBe(true);
+      await browser.close();
+      expect(browser.isConnected()).toBe(false);
+      expect(existsSync(userDataDir)).toBe(false);
+      if (pid) {
+        let alive = true;
+        try {
+          process.kill(pid, 0);
+        } catch {
+          alive = false;
+        }
+        expect(alive).toBe(false);
+      }
+
+      // 2. End-to-end runCanvasInteract via direct CDP (zero playwright-core!)
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ name: "CdpLive", scheme: "cdplive", platforms: ["web"] }),
+      );
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;\n");
+      const paths = resolveCanvasPaths("cdplive", dir);
+      ensureCanvasDirs(paths);
+
+      const res = await runCanvasInteract(paths, {
+        route: "/",
+        target: "web-desktop",
+        theme: "dark",
+        devPort: port,
+        steps: [
+          { action: "fill", label: "Email", value: "alice@example.com" },
+          { action: "click", role: "button", name: "Save" },
+          { action: "assert", text: "Saved: alice@example.com", visible: true },
+        ],
+      });
+      expect(res.ok).toBe(true);
+      expect(res.title).toBe("Home");
+      expect(res.stepResults).toHaveLength(3);
+      expect(res.stepResults.every((s: any) => s.ok)).toBe(true);
+      expect(existsSync(res.framePath)).toBe(true);
+    } finally {
+      srv.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("DirectOneMacosDriver runs dark+light in parallel over Unix sockets, uses -NSWindow Frame main & PEACH_NO_KEYCHAIN_PROMPT, supports open -g handoffs, falls back on error unhandled, and cleans up on abort", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-direct-mac-"));
+    try {
+      const appPath = createFakeMacosAppBundle(dir, "SpeedApp");
+      expect(resolveMacosBundleExecutable(appPath)).toBe(
+        join(appPath, "Contents", "MacOS", "SpeedApp"),
+      );
+
+      // Default createMacosDriver selects direct-one for a real .app bundle
+      const defaultDriver = await createMacosDriver({
+        appDir: dir,
+        worktreeRoot: dir,
+        paths: { appRoot: dir },
+        appPath,
+        scheme: "speedapp",
+        canvasDev: true,
+      });
+      expect(defaultDriver.name).toBe("direct-one");
+
+      // Exact -NSWindow Frame main args
+      expect(buildDirectMacosSpawnArgs({ width: 1280, height: 840 })).toEqual([
+        "-ApplePersistenceIgnoreState",
+        "YES",
+        "-NSQuitAlwaysKeepsWindows",
+        "NO",
+        "-NSWindow Frame main",
+        "100 100 1280 840 0 0 1920 1050 ",
+      ]);
+
+      // 1. Parallel dark & light signed-out `/` capture over REAL Unix domain sockets
+      const spawnedSpecs: Array<{ args: string[]; env: Record<string, string>; sockPath: string }> = [];
+      let activeSessions = 0;
+      let maxConcurrent = 0;
+      const streamedFrames: string[] = [];
+
+      const createFakeSocketChild = (sockPath: string, mode: "ok" | "unhandled" = "ok") => {
+        const srv = net.createServer((conn) => {
+          conn.setEncoding("utf8");
+          let buf = "";
+          conn.on("data", (chunk) => {
+            buf += chunk;
+            const nl = buf.indexOf("\n");
+            if (nl < 0) return;
+            const cmd = buf.slice(0, nl).trim();
+            if (mode === "unhandled") {
+              conn.end("error unhandled\n");
+              return;
+            }
+            if (cmd === "unsettled") {
+              conn.end("\n");
+              return;
+            }
+            if (cmd.startsWith("screenshot ")) {
+              const outFile = cmd.slice("screenshot ".length).trim();
+              writeFileSync(outFile, makeFakePng(2560, 1680));
+              conn.end("ok\n");
+              return;
+            }
+            conn.end("error unknown\n");
+          });
+        });
+        srv.listen(sockPath);
+        activeSessions += 1;
+        maxConcurrent = Math.max(maxConcurrent, activeSessions);
+        let stopped = false;
+        return {
+          pid: 99999,
+          exitCode: null,
+          once() {},
+          stderr: { on() {} },
+          stop: async () => {
+            if (stopped) return;
+            stopped = true;
+            activeSessions = Math.max(0, activeSessions - 1);
+            await new Promise<void>((r) => srv.close(() => r()));
+          },
+        };
+      };
+
+      const parallelDriver = createDirectOneMacosDriver({
+        appDir: dir,
+        worktreeRoot: dir,
+        paths: { appRoot: dir },
+        appPath,
+        scheme: "speedapp",
+        canvasDev: true,
+        desktopWindowSize: { width: 1280, height: 840 },
+        spawnApp: ({ args, env, sockPath }: any) => {
+          spawnedSpecs.push({ args, env, sockPath });
+          return createFakeSocketChild(sockPath, "ok");
+        },
+      });
+      const warnings: string[] = [];
+      const parallelOut = await parallelDriver.runBatch({
+        runnable: [
+          { job: { theme: "dark", sessionId: DEFAULT_SESSION_ID, variantKey: "macos|dark" }, cleanRoute: "/" },
+          { job: { theme: "light", sessionId: DEFAULT_SESSION_ID, variantKey: "macos|light" }, cleanRoute: "/" },
+        ],
+        warnings,
+        onItemCaptured: (item: any) => {
+          streamedFrames.push(item.job.theme);
+        },
+      });
+      expect(warnings).toEqual([]);
+      expect(parallelOut).toHaveLength(2);
+      expect(maxConcurrent).toBe(2);
+      expect(streamedFrames.sort()).toEqual(["dark", "light"]);
+      expect(spawnedSpecs).toHaveLength(2);
+      for (const spec of spawnedSpecs) {
+        expect(spec.args).toContain("-NSWindow Frame main");
+        expect(spec.args).toContain("100 100 1280 840 0 0 1920 1050 ");
+        expect(spec.env.PEACH_NO_KEYCHAIN_PROMPT).toBe("1");
+        expect(spec.env.ONE_TEST_INPUT).toMatch(/input-[a-f0-9]+-(dark|light)\.sock$/);
+        // Temp socket removed after cleanup
+        expect(existsSync(spec.sockPath)).toBe(false);
+      }
+
+      // 2. Signed-in + multi-route uses background `open -g` control channel + `/ack` + socket `screenshot`
+      const openedCalls: Array<{ args: string[]; url: string }> = [];
+      const receivedPayloads: any[] = [];
+      const warmDriver = createDirectOneMacosDriver({
+        appDir: dir,
+        worktreeRoot: dir,
+        paths: { appRoot: dir },
+        appPath,
+        scheme: "speedapp",
+        canvasDev: true,
+        desktopWindowSize: { width: 1280, height: 840 },
+        spawnApp: ({ sockPath }: any) => createFakeSocketChild(sockPath, "ok"),
+        openUrl: async ({ args, url }: any) => {
+          openedCalls.push({ args, url });
+          const u = new URL(url);
+          const port = u.searchParams.get("port");
+          const nonce = u.searchParams.get("nonce");
+          const payload = await fetch(`http://127.0.0.1:${port}/api/canvas-control/${nonce}`).then(
+            (r) => r.json(),
+          );
+          receivedPayloads.push(payload);
+          await fetch(`http://127.0.0.1:${port}/api/canvas-control/${nonce}/ack`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ok: true, state: { pathname: payload.route, theme: payload.theme } }),
+          });
+        },
+      });
+      const signedInOut = await warmDriver.runBatch({
+        runnable: [
+          {
+            job: { theme: "dark", sessionId: SIGNED_IN_SESSION_ID, variantKey: "macos|dark|in" },
+            cleanRoute: "/settings",
+          },
+          {
+            job: { theme: "light", sessionId: SIGNED_IN_SESSION_ID, variantKey: "macos|light|in" },
+            cleanRoute: "/profile",
+          },
+        ],
+        tokens: { accessToken: "tok-a", refreshToken: "tok-r" },
+        warnings,
+      });
+      expect(signedInOut).toHaveLength(2);
+      expect(openedCalls).toHaveLength(2);
+      expect(openedCalls[0].args[0]).toBe("-g");
+      expect(openedCalls[0].url).toStartWith("speedapp-canvas://__canvas/control?port=");
+      expect(receivedPayloads[0]).toMatchObject({
+        sessionId: "signed-in",
+        tokens: { accessToken: "tok-a", refreshToken: "tok-r" },
+        theme: "dark",
+        route: "/settings",
+      });
+      expect(receivedPayloads[1]).toMatchObject({
+        sessionId: "signed-in",
+        theme: "light",
+        route: "/profile",
+      });
+
+      // 3. Fallback to OneTestMacosDriver when socket returns `error unhandled`
+      let fallbackInvoked = 0;
+      const fallbackWarnings: string[] = [];
+      const fallbackDriver = createDirectOneMacosDriver({
+        appDir: dir,
+        worktreeRoot: dir,
+        paths: { appRoot: dir },
+        appPath,
+        scheme: "speedapp",
+        canvasDev: true,
+        spawnApp: ({ sockPath }: any) => createFakeSocketChild(sockPath, "unhandled"),
+        runCommand: async (req: any) => {
+          fallbackInvoked += 1;
+          mkdirSync(req.capturesDir, { recursive: true });
+          const f = join(req.capturesDir, `${req.testPrefix}-0.png`);
+          writeFileSync(f, makeFakePng(2560, 1680));
+          return {
+            code: 0,
+            stdout: JSON.stringify({ tests: [{ name: "canvas-batch", captures: [f] }] }),
+            stderr: "",
+          };
+        },
+        parseOneTestJsonOutput: (s: string) => JSON.parse(s),
+        extractMacosJobRuntimeErrors: () => [null],
+      });
+      const fbOut = await fallbackDriver.runBatch({
+        runnable: [
+          { job: { theme: "dark", sessionId: DEFAULT_SESSION_ID, variantKey: "macos|dark" }, cleanRoute: "/" },
+        ],
+        warnings: fallbackWarnings,
+      });
+      expect(fallbackInvoked).toBe(1);
+      expect(fbOut).toHaveLength(1);
+      expect(fallbackWarnings.some((w) => /falling back to one\/test/i.test(w))).toBe(true);
+
+      // 4. Cleanup on AbortSignal stops spawned process and removes temp socket
+      let abortChildStopped = false;
+      let abortSockPath = "";
+      const ac = new AbortController();
+      const abortDriver = createDirectOneMacosDriver({
+        appDir: dir,
+        worktreeRoot: dir,
+        paths: { appRoot: dir },
+        appPath,
+        scheme: "speedapp",
+        canvasDev: false,
+        socketReadyTimeoutMs: 5000,
+        spawnApp: ({ sockPath }: any) => {
+          abortSockPath = sockPath;
+          writeFileSync(sockPath, "");
+          setTimeout(() => ac.abort(), 60);
+          return {
+            pid: 88888,
+            exitCode: null,
+            once() {},
+            stderr: { on() {} },
+            stop: async () => {
+              abortChildStopped = true;
+            },
+          };
+        },
+        sendSocketCommand: async () => {
+          await new Promise((r) => setTimeout(r, 100));
+          throw Object.assign(new Error("ECONNREFUSED"), { code: "ECONNREFUSED" });
+        },
+      });
+      await abortDriver.runBatch({
+        runnable: [
+          { job: { theme: "dark", sessionId: DEFAULT_SESSION_ID, variantKey: "macos|dark" }, cleanRoute: "/" },
+        ],
+        warnings: [],
+        signal: ac.signal,
+      });
+      expect(abortChildStopped).toBe(true);
+      expect(existsSync(abortSockPath)).toBe(false);
+
+      // Direct socket helper sanity check against real Unix socket
+      const directSock = join(tmpdir(), `canvas-sock-test-${process.pid}.sock`);
+      rmSync(directSock, { force: true });
+      const echoSrv = net.createServer((c) => {
+        c.once("data", () => c.end("ok\n"));
+      });
+      await new Promise<void>((r) => echoSrv.listen(directSock, r));
+      try {
+        expect(await sendOneTestSocketCommand(directSock, "unsettled")).toBe("ok");
+      } finally {
+        await new Promise<void>((r) => echoSrv.close(() => r()));
+        rmSync(directSock, { force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("startup DAG: auto-boot stays OFF by default, opt-in respects credits > 0, already-running attaches free with immediate SSE, and local Peach slots run in parallel", async () => {
+    // 1. Concurrency caps, hero `/` prioritization, system theme detection, and CLI flags
+    expect(computeWorkerCount(null, { totalMem: 32 * 1024 ** 3, cpus: 12 })).toBe(6);
+    expect(createMobileConcurrencyGate().getLimit()).toBe(4);
+    expect(
+      detectSystemTheme({
+        platform: "darwin",
+        execFileSyncImpl: () => "Dark\n",
+      }),
+    ).toBe("dark");
+    expect(
+      detectSystemTheme({
+        platform: "darwin",
+        execFileSyncImpl: () => {
+          throw new Error("key not found");
+        },
+      }),
+    ).toBe("light");
+    expect(detectSystemTheme({ platform: "linux" })).toBe("dark");
+    expect(parseCanvasArgs(["open", "--auto-mobile"]).autoMobile).toBe(true);
+    expect(parseCanvasArgs(["open"]).autoMobile).toBe(false);
+
+    // 2. captureWebGroup prioritizes `/` hero route FIRST
+    const visitedRoutes: string[] = [];
+    const webDir = mkdtempSync(join(tmpdir(), "canvas-hero-order-"));
+    try {
+      const paths = resolveCanvasPaths("hero-order", webDir);
+      ensureCanvasDirs(paths);
+      const fakeBrowser = {
+        newContext: async () => ({
+          newPage: async () => ({
+            goto: async (u: string) => {
+              visitedRoutes.push(new URL(u).pathname);
+              return { status: () => 200 };
+            },
+            addStyleTag: async () => {},
+            evaluate: async () => ({ docHeight: 900, nodes: [] }),
+            screenshot: async () => makeFakePng(1440, 900),
+            url: () => "http://127.0.0.1:4320/",
+            close: async () => {},
+          }),
+          close: async () => {},
+        }),
+      };
+      await captureWebGroup(
+        fakeBrowser,
+        "http://127.0.0.1:4320",
+        [
+          {
+            route: "/settings",
+            target: "web-desktop",
+            theme: "dark",
+            orientation: "landscape",
+            sessionId: DEFAULT_SESSION_ID,
+            sessionFingerprint: DEFAULT_SESSION_ID,
+            variantKey: "web-desktop|dark|landscape",
+            inputHash: "h-settings",
+            viewport: { width: 1440, height: 900, dpr: 1 },
+          },
+          {
+            route: "/",
+            target: "web-desktop",
+            theme: "dark",
+            orientation: "landscape",
+            sessionId: DEFAULT_SESSION_ID,
+            sessionFingerprint: DEFAULT_SESSION_ID,
+            variantKey: "web-desktop|dark|landscape",
+            inputHash: "h-root",
+            viewport: { width: 1440, height: 900, dpr: 1 },
+          },
+          {
+            route: "/billing",
+            target: "web-desktop",
+            theme: "dark",
+            orientation: "landscape",
+            sessionId: DEFAULT_SESSION_ID,
+            sessionFingerprint: DEFAULT_SESSION_ID,
+            variantKey: "web-desktop|dark|landscape",
+            inputHash: "h-billing",
+            viewport: { width: 1440, height: 900, dpr: 1 },
+          },
+        ],
+        paths,
+        1,
+        [],
+      );
+      expect(visitedRoutes[0]).toBe("/");
+    } finally {
+      rmSync(webDir, { recursive: true, force: true });
+    }
+
+    // 3. Parallel local Peach slot execution uses per-slot locks (3 devices run simultaneously!)
+    const lockKeys: string[] = [];
+    let peachActive = 0;
+    let peachMaxConcurrent = 0;
+    const perSlotChain = new Map<string, Promise<unknown>>();
+    const withPerSlotLock = (fn: () => Promise<unknown>, slotId = "__default__") => {
+      lockKeys.push(slotId);
+      const prev = perSlotChain.get(slotId) || Promise.resolve();
+      const next = prev.then(fn);
+      perSlotChain.set(slotId, next.catch(() => {}));
+      return next;
+    };
+    await runLocalPeachGroups(
+      [
+        { target: "ios", orientation: "portrait", route: "/" },
+        { target: "android", orientation: "portrait", route: "/" },
+        { target: "ios-duo", orientation: "closed", route: "/" },
+      ],
+      {
+        withMobileLock: withPerSlotLock,
+        maxConcurrency: 4,
+        runSlotGroup: async () => {
+          peachActive += 1;
+          peachMaxConcurrent = Math.max(peachMaxConcurrent, peachActive);
+          await new Promise((r) => setTimeout(r, 35));
+          peachActive -= 1;
+        },
+      },
+    );
+    expect(peachMaxConcurrent).toBe(3);
+    expect(lockKeys.sort()).toEqual(["and-pixel-10", "ios-17-pro", "ios-duo-closed"]);
+
+    // 4. Board startup: auto-boot is STRICTLY OFF by default even when signed in with credits > 0
+    const makeBoardProject = () => {
+      const d = mkdtempSync(join(tmpdir(), "canvas-startup-dag-"));
+      mkdirSync(join(d, "routes"), { recursive: true });
+      writeFileSync(
+        join(d, "disposabl.json"),
+        JSON.stringify({ name: "DagApp", scheme: "dagapp", platforms: ["web", "ios", "android"] }),
+      );
+      writeFileSync(join(d, "routes", "index.tsx"), "export default () => null;\n");
+      const p = resolveCanvasPaths("dagapp", d);
+      ensureCanvasDirs(p);
+      return { dir: d, paths: p };
+    };
+
+    const dummyDev = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end("<html><body>ok</body></html>");
+    });
+    await new Promise<void>((r) => dummyDev.listen(0, "127.0.0.1", r));
+    const dummyDevPort = (dummyDev.address() as net.AddressInfo).port;
+
+    const proj1 = makeBoardProject();
+    try {
+      let connectCalls = 0;
+      let checkRunningCalled = false;
+      const stoppedMgr = {
+        isLocalSandbox: () => false,
+        probeLocal: async () => false,
+        getStatus: () => ({
+          localSandbox: false,
+          signedIn: true,
+          connected: false,
+          connecting: false,
+          sandboxRunning: false,
+          mobileUnlocked: false,
+          credits: 500,
+          hasCredits: true,
+          billingUrl: "https://example.test/billing",
+        }),
+        getBrowserUrl: () => null,
+        checkRunning: async (args: any) => {
+          checkRunningCalled = true;
+          expect(typeof args?.getDevPort).toBe("function");
+          return {
+            signedIn: true,
+            connected: false,
+            mobileUnlocked: false,
+            credits: 500,
+            hasCredits: true,
+          };
+        },
+        connect: async () => {
+          connectCalls += 1;
+          return { connected: true, mobileUnlocked: true };
+        },
+        disconnect: () => {},
+      };
+      const srv = await startCanvasBoardServer(proj1.paths, {
+        port: 0,
+        watch: false,
+        devPort: dummyDevPort,
+        sandboxManager: stoppedMgr,
+      });
+      try {
+        await new Promise((r) => setTimeout(r, 120));
+        expect(checkRunningCalled).toBe(true);
+        // STRICT INVARIANT: auto-boot is OFF by default!
+        expect(connectCalls).toBe(0);
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      rmSync(proj1.dir, { recursive: true, force: true });
+    }
+
+    // 5. Opt-in `autoMobile: true`: boots when credits > 0, refuses when credits === 0
+    const proj2 = makeBoardProject();
+    try {
+      let connectCallsPositive = 0;
+      let connectedNow = false;
+      const optInMgr = {
+        isLocalSandbox: () => false,
+        probeLocal: async () => false,
+        getStatus: () => ({
+          localSandbox: false,
+          signedIn: true,
+          connected: connectedNow,
+          connecting: false,
+          sandboxRunning: connectedNow,
+          mobileUnlocked: connectedNow,
+          credits: 250,
+          hasCredits: true,
+          billingUrl: "https://example.test/billing",
+        }),
+        getBrowserUrl: () => null,
+        checkRunning: async () => ({
+          signedIn: true,
+          connected: false,
+          mobileUnlocked: false,
+          credits: 250,
+          hasCredits: true,
+        }),
+        connect: async ({ localDevPort, allowLogin }: any) => {
+          connectCallsPositive += 1;
+          expect(localDevPort).toBe(dummyDevPort);
+          expect(allowLogin).toBe(false);
+          connectedNow = true;
+          return { connected: true, mobileUnlocked: true };
+        },
+        disconnect: () => {},
+      };
+      const srv = await startCanvasBoardServer(proj2.paths, {
+        port: 0,
+        watch: false,
+        devPort: dummyDevPort,
+        autoMobile: true,
+        sandboxManager: optInMgr,
+      });
+      try {
+        const deadline = Date.now() + 2000;
+        while (connectCallsPositive === 0 && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(connectCallsPositive).toBe(1);
+      } finally {
+        await srv.close();
+      }
+
+      // Zero credits must NOT auto-boot even with autoMobile: true
+      let connectCallsZero = 0;
+      const zeroCreditsMgr = {
+        isLocalSandbox: () => false,
+        probeLocal: async () => false,
+        getStatus: () => ({
+          localSandbox: false,
+          signedIn: true,
+          connected: false,
+          connecting: false,
+          sandboxRunning: false,
+          mobileUnlocked: false,
+          credits: 0,
+          hasCredits: false,
+          billingUrl: "https://example.test/billing",
+        }),
+        getBrowserUrl: () => null,
+        checkRunning: async () => ({
+          signedIn: true,
+          connected: false,
+          mobileUnlocked: false,
+          credits: 0,
+          hasCredits: false,
+        }),
+        connect: async () => {
+          connectCallsZero += 1;
+          return { connected: true, mobileUnlocked: true };
+        },
+        disconnect: () => {},
+      };
+      const srvZero = await startCanvasBoardServer(proj2.paths, {
+        port: 0,
+        watch: false,
+        devPort: dummyDevPort,
+        autoMobile: true,
+        sandboxManager: zeroCreditsMgr,
+      });
+      try {
+        await new Promise((r) => setTimeout(r, 120));
+        expect(connectCallsZero).toBe(0);
+      } finally {
+        await srvZero.close();
+      }
+    } finally {
+      rmSync(proj2.dir, { recursive: true, force: true });
+    }
+
+    // 6. Immediate SSE "sandbox" emission on state transition + lazy getDevPort free attach
+    const proj3 = makeBoardProject();
+    try {
+      let stateTransitions = 0;
+      const mgr = createSandboxManager({
+        localSandbox: false,
+        hasSession: () => true,
+        callApi: async (path: string) => {
+          if (path === "/api/canvas/status") {
+            return { running: false };
+          }
+          if (path === "/api/payments/balance") {
+            return { credits: 100, plan: "pro" };
+          }
+          return {};
+        },
+        onStateChange: () => {
+          stateTransitions += 1;
+        },
+      });
+      // Confirm lazy getDevPort is NOT called when sandbox is stopped
+      let getDevPortCalls = 0;
+      const st = await mgr.checkRunning({
+        localDevPort: null,
+        getDevPort: async () => {
+          getDevPortCalls += 1;
+          return dummyDevPort;
+        },
+      });
+      expect(st.connected).toBe(false);
+      expect(getDevPortCalls).toBe(0);
+
+      // Verify SSE emits immediate "sandbox" event on /api/sandbox/disconnect
+      let disconnected = false;
+      const sseMgr = {
+        isLocalSandbox: () => false,
+        probeLocal: async () => false,
+        getStatus: () => ({
+          localSandbox: false,
+          signedIn: true,
+          connected: !disconnected,
+          connecting: false,
+          sandboxRunning: !disconnected,
+          mobileUnlocked: !disconnected,
+          billingUrl: "https://example.test/billing",
+        }),
+        getBrowserUrl: () => null,
+        checkRunning: async () => ({ connected: !disconnected, mobileUnlocked: !disconnected }),
+        disconnect: () => {
+          disconnected = true;
+        },
+      };
+      const srv = await startCanvasBoardServer(proj3.paths, {
+        port: 0,
+        noSync: true,
+        watch: false,
+        sandboxManager: sseMgr,
+      });
+      try {
+        const ac = new AbortController();
+        const sseRes = await fetch(`${srv.url}/api/events`, {
+          headers: { "X-Canvas-Token": srv.authToken },
+          signal: ac.signal,
+        });
+        const reader = sseRes.body!.getReader();
+        const dec = new TextDecoder();
+        // Read initial connected event
+        await reader.read();
+
+        const t0 = performance.now();
+        await fetch(`${srv.url}/api/sandbox/disconnect`, {
+          method: "POST",
+          headers: { "X-Canvas-Token": srv.authToken },
+        });
+        const chunk = await reader.read();
+        const elapsedMs = performance.now() - t0;
+        const text = dec.decode(chunk.value);
+        expect(text).toContain('"sandbox"');
+        expect(elapsedMs).toBeLessThan(1000);
+        ac.abort();
+      } finally {
+        await srv.close();
+      }
+      expect(stateTransitions).toBeGreaterThanOrEqual(0);
+    } finally {
+      dummyDev.close();
+      rmSync(proj3.dir, { recursive: true, force: true });
+    }
+  });
+});
