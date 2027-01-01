@@ -1,4 +1,5 @@
 import { httpActionGeneric, type AppDefinition, type ComponentDefinition } from "convex/server";
+import { analyticsEnv } from "../analytics/config";
 import { authEnv, installAuth } from "../auth/install";
 import { authTables } from "../auth/schema";
 import { feedbackEnv, feedbackTables } from "../feedback";
@@ -6,7 +7,14 @@ import { fileEnv } from "../files/schema";
 import { notificationTables, pushEnv } from "../notifications/schema";
 import { paymentEnv } from "../payments/config";
 
-export const disposablEnv = { ...fileEnv, ...authEnv, ...feedbackEnv, ...paymentEnv, ...pushEnv };
+export const disposablEnv = {
+  ...fileEnv,
+  ...authEnv,
+  ...feedbackEnv,
+  ...paymentEnv,
+  ...pushEnv,
+  ...analyticsEnv,
+};
 export const disposablTables = { ...authTables, ...feedbackTables, ...notificationTables };
 
 export type DisposablComponents = {
@@ -15,6 +23,7 @@ export type DisposablComponents = {
   stateMachines?: ComponentDefinition;
   staticHosting?: ComponentDefinition;
   files?: ComponentDefinition<any, any>;
+  posthog?: ComponentDefinition<any, any>;
 };
 
 export function installDisposabl<Env extends typeof authEnv & typeof fileEnv>(
@@ -35,6 +44,13 @@ export function installDisposabl<Env extends typeof authEnv & typeof fileEnv>(
   if (components.files) {
     const keys = Object.keys(fileEnv) as (keyof typeof fileEnv)[];
     app.use(components.files, { env: Object.fromEntries(keys.map((key) => [key, app.env[key]])) });
+  }
+  if (components.posthog) {
+    const envRecord = app.env as Record<string, unknown>;
+    const keys = Object.keys(analyticsEnv).filter((key) => key in envRecord);
+    app.use(components.posthog, {
+      env: Object.fromEntries(keys.map((key) => [key, envRecord[key]])),
+    });
   }
   return app;
 }

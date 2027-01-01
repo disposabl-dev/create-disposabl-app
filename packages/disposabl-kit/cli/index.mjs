@@ -1,9 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createCliAnalytics, readSavedSessionUserId } from "./analytics.mjs";
+import { resolveCloudOrigin, resolveOrigin } from "./auth.mjs";
 import { extractGlobalFlags, loadManifest, runCli } from "./commands.mjs";
 import { maybeSelfUpdate } from "./update.mjs";
 
+export * from "./analytics.mjs";
 export * from "./auth.mjs";
 export * from "./commands.mjs";
 export * from "./dev.mjs";
@@ -19,15 +22,88 @@ function findPackageDir(startDir) {
   return startDir;
 }
 
+function tryResolveCliOrigins({ flagOrigin, manifest, pkg, pkgDir, env }) {
+  try {
+    const origin = resolveOrigin({ flagOrigin, manifest, pkg, pkgDir, env });
+    const cloudOrigin = resolveCloudOrigin({ origin, manifest, pkg, pkgDir, env });
+    return { origin, cloudOrigin };
+  } catch {
+    const cloudOrigin =
+      manifest.defaultCloudOrigin ||
+      (typeof pkg?.disposabl?.cloudOrigin === "string" ? pkg.disposabl.cloudOrigin : undefined);
+    return { origin: undefined, cloudOrigin };
+  }
+}
+
 export async function runCliMain(entryUrl, options = {}) {
   const resolvedEntry =
     options.entryPath ?? (entryUrl.startsWith("file:") ? fileURLToPath(entryUrl) : entryUrl);
   const pkgDir = options.pkgDir ?? findPackageDir(dirname(resolvedEntry));
   const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
-  const manifest = loadManifest(pkgDir),
-    argv = options.argv ?? process.argv.slice(2);
+  const manifest = loadManifest(pkgDir);
+  const argv = options.argv ?? process.argv.slice(2);
+  const env = options.env ?? process.env;
+
+  let flagOrigin;
+  try {
+    flagOrigin = extractGlobalFlags(argv).origin;
+  } catch {
+    /* flag parse errors will be handled in the main try block */
+  }
+  const { origin, cloudOrigin } = tryResolveCliOrigins({
+    flagOrigin,
+    manifest,
+    pkg,
+    pkgDir,
+    env,
+  });
+
+  const analytics = createCliAnalytics({
+    scheme: manifest.scheme,
+    bin: manifest.bin,
+    version: pkg.version,
+    projectToken: options.posthogProjectToken,
+    host: options.posthogHost,
+    cloudOrigin: options.cloudOrigin ?? cloudOrigin,
+    env,
+  });
+
+  const savedUserId = readSavedSessionUserId(origin, manifest.scheme || manifest.bin, env);
+  if (savedUserId && analytics.enabled) {
+    analytics.identify(savedUserId);
+  }
+
+  const startedAt = Date.now();
+  let commandName = "help";
+  const onUncaught = (err) => {
+    analytics.captureException(err, { cli_command: commandName, mechanism: "uncaughtException" });
+  };
+  const onUnhandled = (reason) => {
+    analytics.captureException(reason, { cli_command: commandName, mechanism: "unhandledRejection" });
+  };
+  if (analytics.enabled) {
+    process.on("uncaughtException", onUncaught);
+    process.on("unhandledRejection", onUnhandled);
+  }
+
+  let span = null;
   try {
     const flags = extractGlobalFlags(argv);
+    commandName = flags.version
+      ? "version"
+      : flags.help || !flags.rest.length
+        ? "help"
+        : flags.rest.slice(0, 2).join(" ");
+    const shouldTrackCommand =
+      analytics.enabled &&
+      commandName !== "help" &&
+      commandName !== "version" &&
+      flags.rest[0] !== "telemetry";
+    if (shouldTrackCommand) {
+      span = analytics.startSpan(`cli:${commandName}`, {
+        attributes: { "cli.command": commandName, "cli.bin": manifest.bin },
+      });
+    }
     if (flags.rest[0] !== "update") {
       const u = await maybeSelfUpdate({
         pkg,
@@ -40,9 +116,50 @@ export async function runCliMain(entryUrl, options = {}) {
       });
       if (u.updated) process.exit(u.exitCode ?? 0);
     }
-    await runCli({ ...options, manifest, pkg, pkgDir, entryPath: resolvedEntry, argv });
+    await runCli({ ...options, manifest, pkg, pkgDir, entryPath: resolvedEntry, argv, env });
+    if (shouldTrackCommand) {
+      const durationMs = Date.now() - startedAt;
+      const exitCode = typeof process.exitCode === "number" ? process.exitCode : 0;
+      analytics.capture(exitCode === 0 ? "cli_command_succeeded" : "cli_command_failed", {
+        cli_command: commandName,
+        cli_exit_code: exitCode,
+        duration_ms: durationMs,
+      });
+      analytics.count("cli.command.count", 1, {
+        command: commandName,
+        status: exitCode === 0 ? "ok" : "error",
+      });
+      analytics.histogram("cli.command.duration_ms", durationMs, {
+        command: commandName,
+      });
+    }
+    span?.end();
   } catch (err) {
+    const durationMs = Date.now() - startedAt;
+    if (analytics.enabled) {
+      analytics.capture("cli_command_failed", {
+        cli_command: commandName,
+        cli_exit_code: 1,
+        duration_ms: durationMs,
+      });
+      analytics.captureException(err, {
+        cli_command: commandName,
+        duration_ms: durationMs,
+      });
+      analytics.count("cli.command.count", 1, {
+        command: commandName,
+        status: "exception",
+      });
+    }
+    span?.recordException?.(err);
+    span?.end();
     console.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;
+  } finally {
+    if (analytics.enabled) {
+      process.off("uncaughtException", onUncaught);
+      process.off("unhandledRejection", onUnhandled);
+      await analytics.shutdown(800);
+    }
   }
 }

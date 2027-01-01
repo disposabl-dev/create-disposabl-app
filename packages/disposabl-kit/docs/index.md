@@ -13,6 +13,7 @@ Start with [what-to-use-when.md](./what-to-use-when.md) to pick the guide for yo
 - [native-and-games.md](./native-and-games.md) — iOS Liquid Glass, Android M3, Foldables, macOS Desktop, and `one/game` 3D/2D games.
 - [convex-and-mcp.md](./convex-and-mcp.md) — `@convex-dev/state-machines`, optimistic Convex updates, and MCP Apps.
 - [notifications.md](./notifications.md) — Direct APNs, FCM, and Web Push with scheduled delivery.
+- [analytics.md](./analytics.md) — PostHog analytics, feature flags, session replay, crash tracking, LLM usage, and privacy opt-out.
 - [starter-services.md](./starter-services.md) — Deployment URLs, feedback relay, filing bugs/RFCs, and GDPR account deletion.
 - [payments.md](./payments.md) — Zero-table Apple IAP, Google Play Billing, Autumn Stripe checkout, and paywall compliance.
 - [verify-and-ship.md](./verify-and-ship.md) — Verification matrix, `one check`/`one verify`, `e2e`, Disposabl Canvas CLI & detached server rules, and `CHANGELOG.md`.

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { AnalyticsPrivacyCard } from "../../analytics";
 import {
   Avatar,
   AvatarFallback,
@@ -265,6 +266,7 @@ export function AccountPanel({
         <AuthStatus>Password changed. Other sessions have been signed out.</AuthStatus>
       )}
       {payments && !state.changingPassword && !state.confirmingDelete ? payments : null}
+      {!state.changingPassword && !state.confirmingDelete ? <AnalyticsPrivacyCard /> : null}
       {state.changingPassword ? (
         <Form className="gap-3.5" onFormSubmit={() => void state.savePassword()}>
           <PasswordField

@@ -381,6 +381,16 @@ export function registerMcpRoutesWithApps(
     resources: Map<string, ResolvedMcpUiResource>;
     readHtml?: McpUiHtmlLoader;
     resolveServer?: (request: Request) => Promise<McpServer>;
+    onResourceRead?: (
+      ctx: ToolCtx,
+      info: {
+        userId: string;
+        clientId?: string;
+        userAgent?: string | null;
+        resourceName: string;
+        primaryTool: string;
+      },
+    ) => Promise<void>;
   },
 ) {
   const hasApps = config.resources.size > 0,
@@ -474,6 +484,17 @@ export function registerMcpRoutesWithApps(
         200,
       );
     const meta = resourceUiMeta(resource);
+    if (config.onResourceRead) {
+      await config
+        .onResourceRead(ctx, {
+          userId: user.userId,
+          ...(user.clientId ? { clientId: user.clientId } : {}),
+          userAgent: request.headers.get("User-Agent"),
+          resourceName: resource.name,
+          primaryTool: resource.primaryTool,
+        })
+        .catch(() => {});
+    }
     return ok({
       contents: [
         {

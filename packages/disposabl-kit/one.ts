@@ -113,7 +113,7 @@ export function resolveApp(
         } as Record<string, string>,
       },
       web: { defaultRenderMode: "ssg", linkPrefetch: "intent", skewProtection: true },
-      build: { securityScan: { level: "error" } },
+      build: { securityScan: { level: "error", safePatterns: ["phc_"] as string[] } },
       native:
         apple || android
           ? {
