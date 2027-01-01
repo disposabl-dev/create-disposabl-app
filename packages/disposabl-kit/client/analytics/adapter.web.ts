@@ -92,8 +92,23 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       ui_host: uiHost,
       defaults: "latest",
       person_profiles: "always",
-      autocapture: true,
-      rageclick: true,
+      autocapture: {
+        css_selector_ignorelist: [
+          ".ph-no-autocapture",
+          "[data-ph-no-autocapture]",
+          ".ph-no-capture",
+          "[data-ph-mask]",
+          "[data-ph-block]",
+        ],
+      },
+      rageclick: {
+        css_selector_ignorelist: [
+          ".ph-no-rageclick",
+          ".ph-no-capture",
+          "[data-ph-mask]",
+          "[data-ph-block]",
+        ],
+      },
       // Emit $pageview from AnalyticsRouteTracker so posthog-js never globally monkey-patches
       // window.history.pushState (which breaks remounts under React StrictMode and config swaps).
       capture_pageview: false,
@@ -108,6 +123,8 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       session_recording: {
         maskAllInputs: true,
         maskTextSelector: "[data-ph-mask]",
+        blockSelector:
+          "[data-ph-block], [data-ph-mask] img, [data-ph-mask] video, [data-ph-mask] canvas",
         recordCrossOriginIframes: false,
       },
       disable_surveys: false,

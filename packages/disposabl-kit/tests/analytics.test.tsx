@@ -579,6 +579,47 @@ describe("CLI analytics opt-out & safe initialization", () => {
           env,
         }),
       ).toMatchObject({ enabled: true, configured: true });
+
+      // Blackhole host: shutdown aborts in-flight sockets promptly with zero stderr noise and deduplicates concurrent calls
+      const { createServer } = await import("node:http");
+      const sockets = new Set<import("node:net").Socket>();
+      const blackhole = createServer((_req, _res) => {
+        // Intentionally never respond
+      });
+      blackhole.on("connection", (socket) => {
+        sockets.add(socket);
+        socket.on("close", () => sockets.delete(socket));
+      });
+      await new Promise<void>((resolve) => blackhole.listen(0, "127.0.0.1", resolve));
+      const port = (blackhole.address() as import("node:net").AddressInfo).port;
+      const stderrErrors: string[] = [];
+      const origErr = console.error;
+      const origWarn = console.warn;
+      console.error = (...args: unknown[]) => stderrErrors.push(args.join(" "));
+      console.warn = (...args: unknown[]) => stderrErrors.push(args.join(" "));
+      try {
+        const blackholeCli = createCliAnalytics({
+          scheme: "myapp",
+          bin: "myapp",
+          version: "1.2.3",
+          projectToken: "phc_blackhole_kit",
+          host: `http://127.0.0.1:${port}`,
+          skipRemoteDiscovery: true,
+          env,
+        });
+        blackholeCli.capture("cli_command", { command: "blackhole_test" });
+        const startedAt = Date.now();
+        await Promise.all([blackholeCli.shutdown(200), blackholeCli.shutdown(200)]);
+        const elapsedMs = Date.now() - startedAt;
+        await new Promise((r) => setTimeout(r, 40));
+        expect(elapsedMs).toBeLessThan(1_000);
+        expect(stderrErrors).toEqual([]);
+      } finally {
+        console.error = origErr;
+        console.warn = origWarn;
+        for (const s of sockets) s.destroy();
+        await new Promise<void>((resolve) => blackhole.close(() => resolve()));
+      }
     } finally {
       rmSync(tmpHome, { recursive: true, force: true });
     }

@@ -118,6 +118,59 @@ function ConvexAnalyticsConfigSync({
   return null;
 }
 
+function AnalyticsConsentSync({
+  client,
+  optedOut,
+}: {
+  client: AnalyticsClient;
+  optedOut: boolean;
+}) {
+  useEffect(() => {
+    if (!client.enabled) return;
+    if (optedOut && !client.optedOut) {
+      consumeCrashMarker();
+      clearBreadcrumbs();
+      client.optOut();
+    } else if (!optedOut && client.optedOut) {
+      client.optIn();
+    }
+  }, [client, optedOut]);
+  return null;
+}
+
+function ExplicitAnalyticsIdentitySync({
+  client,
+  optedOut,
+  distinctId,
+  userProperties,
+}: {
+  client: AnalyticsClient;
+  optedOut: boolean;
+  distinctId?: string | null;
+  userProperties?: Record<string, unknown>;
+}) {
+  const prevExplicitRef = useRef<{ client: AnalyticsClient; id: string } | null>(null);
+  useEffect(() => {
+    if (!client.enabled || distinctId === undefined) return;
+    if (!distinctId) {
+      if (prevExplicitRef.current) {
+        prevExplicitRef.current = null;
+        client.reset();
+      }
+      return;
+    }
+    if (optedOut || client.optedOut) return;
+    if (
+      prevExplicitRef.current?.client !== client ||
+      prevExplicitRef.current?.id !== distinctId
+    ) {
+      prevExplicitRef.current = { client, id: distinctId };
+      client.identify(distinctId, userProperties);
+    }
+  }, [client, optedOut, distinctId, userProperties]);
+  return null;
+}
+
 function ConvexAnalyticsIdentitySync({
   client,
   optedOut,
@@ -153,7 +206,7 @@ function ConvexAnalyticsIdentitySync({
       }
       return;
     }
-    if (optedOut) return;
+    if (optedOut || client.optedOut) return;
     // Never fall back to non-unique display labels (e.g. "Apple account") that merge unrelated users.
     const id = account?.userId || account?.id || account?._id;
     if (
@@ -314,32 +367,6 @@ export function AnalyticsProvider({
     enableConsoleLogs,
   ]);
 
-  useEffect(() => {
-    if (!client.enabled) return;
-    if (optedOut && !client.optedOut) client.optOut();
-    else if (!optedOut && client.optedOut) client.optIn();
-  }, [client, optedOut]);
-
-  const prevExplicitRef = useRef<{ client: AnalyticsClient; id: string } | null>(null);
-  useEffect(() => {
-    if (!client.enabled || distinctId === undefined) return;
-    if (!distinctId) {
-      if (prevExplicitRef.current) {
-        prevExplicitRef.current = null;
-        client.reset();
-      }
-      return;
-    }
-    if (optedOut) return;
-    if (
-      prevExplicitRef.current?.client !== client ||
-      prevExplicitRef.current?.id !== distinctId
-    ) {
-      prevExplicitRef.current = { client, id: distinctId };
-      client.identify(distinctId, userProperties);
-    }
-  }, [client, optedOut, distinctId, userProperties]);
-
   const setOptedOut = useCallback(
     (next: boolean) => {
       writeAnalyticsOptOut(next);
@@ -373,11 +400,20 @@ export function AnalyticsProvider({
 
   return (
     <AnalyticsContext.Provider value={ctxValue}>
+      <AnalyticsConsentSync client={client} optedOut={optedOut} />
       {convexAvailable && configQuery && (
         <ConvexAnalyticsConfigSync configQuery={configQuery} onConfig={setRemoteConfig} />
       )}
       {convexAvailable && accountQuery && distinctId === undefined && (
         <ConvexAnalyticsIdentitySync client={client} optedOut={optedOut} accountQuery={accountQuery} />
+      )}
+      {distinctId !== undefined && (
+        <ExplicitAnalyticsIdentitySync
+          client={client}
+          optedOut={optedOut}
+          distinctId={distinctId}
+          userProperties={userProperties}
+        />
       )}
       {isClient && client.enabled && (
         <AnalyticsRouteTracker client={client} optedOut={optedOut} />
