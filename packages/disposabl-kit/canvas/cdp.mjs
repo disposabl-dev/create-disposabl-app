@@ -504,10 +504,16 @@ const LOCATOR_RESOLVER_FN = `function __resolveDisposablLocator(spec) {
     if (el.closest('button[disabled], input[disabled], select[disabled], textarea[disabled], [aria-disabled="true"]')) {
       return true;
     }
-    const fieldset = el.closest("fieldset[disabled]");
-    if (fieldset) {
-      const legend = fieldset.querySelector(":scope > legend");
-      if (!legend || !legend.contains(el)) return true;
+    const formCtrl = el.closest("button, input, select, textarea");
+    if (formCtrl) {
+      for (
+        let fieldset = formCtrl.closest("fieldset[disabled]");
+        fieldset;
+        fieldset = fieldset.parentElement?.closest("fieldset[disabled]") || null
+      ) {
+        const legend = fieldset.querySelector(":scope > legend");
+        if (!legend || !legend.contains(formCtrl)) return true;
+      }
     }
     return false;
   };

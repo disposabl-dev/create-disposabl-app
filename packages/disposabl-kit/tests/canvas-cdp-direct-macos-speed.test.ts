@@ -407,6 +407,10 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           <input id="email-input" placeholder="you@example.com" />
           <button id="submit-btn" onclick="document.getElementById('status').textContent = 'Saved: ' + document.getElementById('email-input').value">Save<span hidden>Save</span></button>
           <button id="disabled-btn" disabled><span>Disabled Action</span></button>
+          <fieldset disabled>
+            <a id="fieldset-link" href="#fieldset-ok" onclick="document.getElementById('status').textContent = 'LinkClicked'; document.getElementById('status').style.display = 'block'">Enabled Link</a>
+            <button id="fieldset-btn">Locked Control</button>
+          </fieldset>
           <input id="readonly-in" readonly value="locked" />
           <input id="disabled-in" disabled value="cant-type" />
           <div style="padding:10px"><span hidden>SecretOnly</span></div>
@@ -462,6 +466,12 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           await expect(page.getByText("Disabled Action").first().click({ timeout: 250 })).rejects.toThrow(
             /disabled/i,
           );
+          // Per HTML spec, `<fieldset disabled>` disables form controls, NOT `<a>` links!
+          await expect(page.locator("#fieldset-btn").first().click({ timeout: 250 })).rejects.toThrow(
+            /disabled/i,
+          );
+          await page.locator("#fieldset-link").first().click({ timeout: 1000 });
+          await page.getByText("LinkClicked").first().waitFor({ state: "visible", timeout: 1000 });
           await expect(page.locator("#readonly-in").first().fill("new", { timeout: 250 })).rejects.toThrow(
             /editable|read-only|disabled/i,
           );
