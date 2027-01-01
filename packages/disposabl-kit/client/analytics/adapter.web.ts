@@ -47,6 +47,43 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
     }
   };
 
+  const stopPostHogInstance = (
+    ph: Pick<PostHog, "stopSessionRecording" | "stopExceptionAutocapture" | "set_config">,
+  ) => {
+    try {
+      ph.stopSessionRecording();
+    } catch {
+      /* ignore */
+    }
+    try {
+      ph.stopExceptionAutocapture();
+    } catch {
+      /* ignore */
+    }
+    try {
+      // Stop autocapture, SPA pageviews, exceptions, replay, and drop any residual events in memory
+      // without calling opt_out_capturing() (which would permanently persist opt-out in localStorage).
+      ph.set_config({
+        autocapture: false,
+        capture_pageview: false,
+        capture_pageleave: false,
+        capture_dead_clicks: false,
+        capture_heatmaps: false,
+        enable_heatmaps: false,
+        capture_exceptions: false,
+        capture_performance: false,
+        capture_webmcp: false,
+        disable_session_recording: true,
+        disable_surveys: true,
+        disable_product_tours: true,
+        __add_tracing_headers: [],
+        before_send: () => null,
+      });
+    } catch {
+      /* ignore */
+    }
+  };
+
   const instanceName = `disposabl_${++nextInstanceSeq}`;
   const instance = posthog.init(
     options.projectToken.trim(),
@@ -82,6 +119,7 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
         captureConsoleLogs: enableConsole,
         serviceName: options.appName,
         environment,
+        beforeSend: (record) => (destroyed || isOptedOut ? null : record),
         ...(options.appVersion ? { serviceVersion: options.appVersion } : {}),
       },
       metrics: {
@@ -92,28 +130,33 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       opt_out_capturing_by_default: options.optedOut,
       ...(options.tracingHosts?.length ? { __add_tracing_headers: [...options.tracingHosts] } : {}),
       loaded: (ph) => {
-        if (destroyed) return;
-        // Reconcile posthog-js's internal persisted opt-in/out state with our single source of truth.
-        try {
-          if (isOptedOut) {
-            ph.opt_out_capturing();
-            ph.stopSessionRecording();
-          } else {
-            ph.opt_in_capturing();
-            if (enableReplay) ph.startSessionRecording();
-          }
-        } catch {
-          /* ignore */
+        const posthogInst = ph as unknown as PostHog;
+        if (destroyed) {
+          stopPostHogInstance(posthogInst);
+          return;
         }
-        ph.register({
+        // Register common super properties FIRST so initial pageview and all subsequent events carry them.
+        posthogInst.register({
           app_name: options.appName,
           platform: "web",
           ...(options.appVersion ? { app_version: options.appVersion } : {}),
         });
+        // Reconcile posthog-js's internal persisted opt-in/out state with our single source of truth.
+        try {
+          if (isOptedOut) {
+            posthogInst.opt_out_capturing();
+            posthogInst.stopSessionRecording();
+          } else {
+            posthogInst.opt_in_capturing({ captureEventName: null });
+            if (enableReplay) posthogInst.startSessionRecording();
+          }
+        } catch {
+          /* ignore */
+        }
         if (!isOptedOut) {
           const priorCrash = consumeCrashMarker();
           if (priorCrash) {
-            ph.capture("$app_crash_recovery", {
+            posthogInst.capture("$app_crash_recovery", {
               crash_timestamp: priorCrash.timestamp,
               crash_route: priorCrash.route,
               crash_app_version: priorCrash.appVersion,
@@ -427,11 +470,7 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       destroyed = true;
       unsubFlags?.();
       flagListeners.clear();
-      try {
-        instance.stopSessionRecording();
-      } catch {
-        /* ignore */
-      }
+      stopPostHogInstance(instance);
     },
   };
 }

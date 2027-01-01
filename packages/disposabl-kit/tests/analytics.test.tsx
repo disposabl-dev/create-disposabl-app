@@ -319,6 +319,48 @@ describe("server analytics config, install, and AI LLM tracking", () => {
       spanName: "tool",
     });
     expect(scheduled).toBe(1);
+
+    // All 9 feature-flag methods short-circuit without calling identify/runQuery/runAction when unset or disabled
+    let flagCalls = 0;
+    const flagCtx = {
+      runQuery: async () => {
+        flagCalls++;
+        return { disabled: false };
+      },
+      runAction: async () => {
+        flagCalls++;
+        return true;
+      },
+    };
+    const disabledInst = createAnalytics(
+      fakeComponent as never,
+      { POSTHOG_PROJECT_TOKEN: "phc_explicit_disabled" },
+      {
+        disabled: true,
+        identify: async () => {
+          flagCalls++;
+          return { distinctId: "u1" };
+        },
+      },
+    );
+    for (const target of [inst, disabledInst]) {
+      expect(await target.getFeatureFlag(flagCtx as never, { key: "k", distinctId: "u1" })).toBeUndefined();
+      expect(await target.isFeatureEnabled(flagCtx as never, { key: "k", distinctId: "u1" })).toBeUndefined();
+      expect(await target.getFeatureFlagPayload(flagCtx as never, { key: "k", distinctId: "u1" })).toBeUndefined();
+      expect(await target.getFeatureFlagResult(flagCtx as never, { key: "k", distinctId: "u1" })).toBeUndefined();
+      expect(await target.getAllFlags(flagCtx as never, { distinctId: "u1" })).toEqual({});
+      expect(await target.getAllFlagsAndPayloads(flagCtx as never, { distinctId: "u1" })).toEqual({
+        featureFlags: {},
+        featureFlagPayloads: {},
+      });
+      expect(await target.evaluateFlag(flagCtx as never, { key: "k", distinctId: "u1" })).toBeNull();
+      expect(await target.evaluateFlagPayload(flagCtx as never, { key: "k", distinctId: "u1" })).toBeNull();
+      expect(await target.evaluateAllFlags(flagCtx as never, { distinctId: "u1" })).toEqual({
+        featureFlags: {},
+        featureFlagPayloads: {},
+      });
+    }
+    expect(flagCalls).toBe(0);
   });
 });
 
@@ -458,6 +500,85 @@ describe("CLI analytics opt-out & safe initialization", () => {
       );
       await raceCli.shutdown(50);
       expect(isCliTelemetryOptedOut(env, null, "myapp")).toBe(true);
+
+      // Rotating cached token/host must NOT persist opted_out: true into deployments[depKey].sdkState
+      setCliTelemetryOptOut("myapp", false, env);
+      const { readFileSync, writeFileSync } = await import("node:fs");
+      const stateFile = join(tmpHome, "myapp", "analytics.json");
+      writeFileSync(
+        stateFile,
+        JSON.stringify({
+          telemetryDisabled: false,
+          deployments: {
+            "https://rotate.convex.cloud": {
+              remoteConfig: {
+                enabled: true,
+                projectToken: "phc_old",
+                host: "https://us.i.posthog.com",
+                fetchedAt: 1, // stale -> triggers background refresh
+              },
+              sdkState: {},
+            },
+          },
+        }),
+      );
+      const rotatedCli = createCliAnalytics({
+        scheme: "myapp",
+        bin: "myapp",
+        version: "1.2.3",
+        cloudOrigin: "https://rotate.convex.cloud",
+        env,
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              status: "success",
+              value: {
+                enabled: true,
+                projectToken: "phc_new",
+                host: "https://eu.i.posthog.com",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          )) as unknown as typeof fetch,
+      });
+      await rotatedCli.shutdown(200);
+      const afterRotate = JSON.parse(readFileSync(stateFile, "utf8")) as {
+        deployments?: Record<string, { remoteConfig?: { projectToken?: string }; sdkState?: Record<string, unknown> }>;
+      };
+      expect(afterRotate.deployments?.["https://rotate.convex.cloud"]?.remoteConfig?.projectToken).toBe("phc_new");
+      expect(afterRotate.deployments?.["https://rotate.convex.cloud"]?.sdkState?.opted_out).toBeUndefined();
+
+      // Cold short-command discovery (~300 ms) completes and caches within shutdown(1000)
+      const slowColdCli = createCliAnalytics({
+        scheme: "myapp",
+        bin: "myapp",
+        version: "1.2.3",
+        cloudOrigin: "https://cold.convex.cloud",
+        env,
+        fetchImpl: (async () => {
+          await new Promise((r) => setTimeout(r, 300));
+          return new Response(
+            JSON.stringify({
+              status: "success",
+              value: {
+                enabled: true,
+                projectToken: "phc_cold_ok",
+                host: "https://us.i.posthog.com",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }) as unknown as typeof fetch,
+      });
+      await slowColdCli.shutdown(1_000);
+      expect(
+        getCliTelemetryStatus({
+          scheme: "myapp",
+          bin: "myapp",
+          cloudOrigin: "https://cold.convex.cloud",
+          env,
+        }),
+      ).toMatchObject({ enabled: true, configured: true });
     } finally {
       rmSync(tmpHome, { recursive: true, force: true });
     }

@@ -453,6 +453,7 @@ export async function runCli({
   env = process.env,
   commands = {},
   passwordAuth = "username",
+  cloudOrigin: explicitCloudOrigin,
 }) {
   const m = normalizeManifest(rawManifest),
     { origin: flagOrigin, help, version, rest } = extractGlobalFlags(argv),
@@ -615,6 +616,16 @@ export async function runCli({
     );
   }
   if (first === "telemetry") {
+    let cloudOrigin = explicitCloudOrigin;
+    if (!cloudOrigin) {
+      try {
+        cloudOrigin = resolveCloudOrigin({ origin: getOrigin(), manifest: m, pkg, pkgDir, env });
+      } catch {
+        cloudOrigin =
+          m.defaultCloudOrigin ||
+          (typeof pkg?.disposabl?.cloudOrigin === "string" ? pkg.disposabl.cloudOrigin : undefined);
+      }
+    }
     return runTelemetryCommand({
       bin: m.bin,
       scheme: m.scheme,
@@ -622,6 +633,7 @@ export async function runCli({
       showHelp,
       output,
       env,
+      cloudOrigin,
     });
   }
   if (first === "logout" || first === "whoami" || first === "update") {
