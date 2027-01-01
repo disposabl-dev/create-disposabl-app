@@ -1,18 +1,31 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildBrowserArgs } from "../canvas/capture.mjs";
+import { buildBrowserArgs, loadWorktreeDevEnv, resolveSourceKey } from "../canvas/capture.mjs";
 import { findChromiumBinary, launchCdpBrowser } from "../canvas/cdp.mjs";
+import { buildSyncPlan } from "../canvas/planner.mjs";
 import { createSandboxManager } from "../canvas/sandbox.mjs";
 import { startCanvasBoardServer } from "../canvas/server.mjs";
 import {
   addComment,
+  DEFAULT_SESSION_ID,
   inferDefaultAppId,
+  readSessionSnapshot,
   resolveCanvasPaths,
   saveSignedInSession,
   SIGNED_IN_SESSION_ID,
+  writeCacheEntry,
+  writeObjectBlob,
 } from "../canvas/store.mjs";
+
+// Valid 1x1 transparent PNG so seeded screen cards render cleanly in Chromium without image errors
+const ONE_PX_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64",
+);
 
 describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
   test("renders Canvas board UI in real headless Chromium with zero runtime/console errors and handles interactive transitions", async () => {
@@ -23,10 +36,20 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
     }
 
     const dir = mkdtempSync(join(tmpdir(), "canvas-ui-smoke-"));
+    let fixtureSrv: http.Server | null = null;
     let srv: Awaited<ReturnType<typeof startCanvasBoardServer>> | null = null;
     let browser: Awaited<ReturnType<typeof launchCdpBrowser>> | null = null;
 
     try {
+      fixtureSrv = http.createServer((req, res) => {
+        const route = (req.url || "/").split("?")[0];
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(`<!doctype html><html><body><main><h1>${route}</h1></main></body></html>`);
+      });
+      await new Promise<void>((resolveListen) => fixtureSrv!.listen(0, "127.0.0.1", resolveListen));
+      const fixturePort = (fixtureSrv.address() as net.AddressInfo).port;
+      const fixtureUrl = `http://127.0.0.1:${fixturePort}`;
+
       mkdirSync(join(dir, "routes"), { recursive: true });
       mkdirSync(join(dir, "styles"), { recursive: true });
       writeFileSync(
@@ -41,19 +64,51 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
       );
 
       const paths = resolveCanvasPaths(inferDefaultAppId(dir, dir), dir);
+      const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, paths.invocationDir);
+      const convexUrl = devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || null;
       saveSignedInSession(
         paths,
         {
           cookies: [],
           origins: [
             {
-              origin: "http://127.0.0.1:4355",
+              origin: fixtureUrl,
               localStorage: [{ name: "__convexAuthJWT_smoke", value: "smoke-token" }],
             },
           ],
         },
-        { email: "smoke@disposabl.dev" },
+        { email: "smoke@disposabl.dev", ...(convexUrl ? { convexUrl } : {}) },
       );
+
+      // Seed cached frames for all enabled web targets/themes/sessions so initial load stays self-contained
+      const pngBlob = writeObjectBlob(paths, ONE_PX_PNG, "png");
+      const sourceKey = resolveSourceKey({ devPort: fixturePort, devUrl: fixtureUrl }, devEnv);
+      const signedInSnap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
+      for (const sess of [
+        { id: DEFAULT_SESSION_ID, fingerprint: DEFAULT_SESSION_ID },
+        { id: SIGNED_IN_SESSION_ID, fingerprint: signedInSnap.fingerprint },
+      ]) {
+        const plan = buildSyncPlan(dir, {
+          targets: ["web-desktop", "web-mobile"],
+          themes: ["light", "dark"],
+          sourceKey,
+          sessionId: sess.id,
+          sessionFingerprint: sess.fingerprint,
+        });
+        for (const job of plan.jobs) {
+          writeCacheEntry(paths, job.inputHash, {
+            frameHash: pngBlob.hash,
+            frameFile: pngBlob.fileName,
+            nodesFile: null,
+            viewportWidth: job.viewport.width,
+            viewportHeight: job.viewport.height,
+            contentWidth: job.viewport.width,
+            contentHeight: job.viewport.height,
+            scrollable: false,
+          });
+        }
+      }
+
       addComment(paths, {
         route: "/pricing",
         target: "web-desktop",
@@ -68,7 +123,8 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
         port: 0,
         noSync: true,
         watch: false,
-        devPort: 4355,
+        devPort: fixturePort,
+        devUrl: fixtureUrl,
         sandboxManager: createSandboxManager({ localSandbox: false }),
       });
 
@@ -148,6 +204,17 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
       await page.getByText("Signed out").first().click({ timeout: 5000 });
       await page.getByText("Signed in").first().waitFor({ state: "visible", timeout: 5000 });
 
+      // Verify seeded frames satisfied auto-sync without launching background captures
+      const finalState = await page.evaluate(async () => {
+        const bridge = (
+          window as unknown as {
+            __disposablCanvas: { getState: () => Promise<{ syncing?: boolean }> };
+          }
+        ).__disposablCanvas;
+        return await bridge.getState();
+      });
+      expect(finalState.syncing).toBe(false);
+
       expect(pageErrors).toEqual([]);
       expect(consoleErrors).toEqual([]);
 
@@ -158,6 +225,10 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
       }
       if (srv) {
         await srv.close().catch(() => {});
+      }
+      if (fixtureSrv?.listening) {
+        fixtureSrv.closeAllConnections?.();
+        await new Promise<void>((resolveClose) => fixtureSrv!.close(() => resolveClose()));
       }
       rmSync(dir, { recursive: true, force: true });
     }
