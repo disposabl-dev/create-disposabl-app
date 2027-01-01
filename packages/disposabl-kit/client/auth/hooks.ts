@@ -338,6 +338,7 @@ export function useDesktopSignIn({
       if (cancelled.current) return cancel(device);
       const url = new URL("/device", config.site);
       url.searchParams.set("request", device.id);
+      url.searchParams.set("code", device.code);
       setRequest({ ...device, privateKey, url: url.href });
       await openBrowser(url.href);
     }, "Couldn’t start desktop sign-in. Please try again.");
@@ -347,7 +348,7 @@ export function useDesktopSignIn({
     if (!request || claiming.current || status === undefined) return;
     if (status === null) {
       setRequest(undefined);
-      setError("This request has ended. Start again to get a new code.");
+      setError("This request has ended. Start again to get a new sign-in link.");
       return;
     }
     if (!status.approved) return;

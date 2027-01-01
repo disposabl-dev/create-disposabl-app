@@ -3,8 +3,12 @@ import { emailAuthErrorMessage, formatAuthError, maskIdentity } from "../client/
 import {
   applyDeviceCodeChars,
   createReturnToHelpers,
+  formatDeviceCode,
   formatDeviceCodeCopy,
+  normalizeDeviceCode,
+  readStoredDeviceCode,
   sanitizeReturnTo,
+  writeStoredDeviceCode,
 } from "../client/auth/ui/DeviceCodeInput";
 
 const originalWindow = globalThis.window;
@@ -101,5 +105,53 @@ describe("auth UI helpers", () => {
     helpers.write("/connect?request=req_1", 20_000);
     helpers.write(undefined);
     expect(helpers.read(20_000)).toBeUndefined();
+  });
+
+  test("normalizeDeviceCode, formatDeviceCode, and sessionStorage helpers round-trip safely", () => {
+    expect(normalizeDeviceCode("ab12-cd34")).toBe("AB12CD34");
+    expect(normalizeDeviceCode("  ab12 cd34  ")).toBe("AB12CD34");
+    expect(normalizeDeviceCode("short")).toBe("");
+    expect(normalizeDeviceCode("ZZZZ1234")).toBe("");
+    expect(normalizeDeviceCode(null)).toBe("");
+
+    expect(formatDeviceCode("ab12cd34")).toBe("AB12-CD34");
+    expect(formatDeviceCode("invalid")).toBe("");
+
+    const store = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    };
+
+    writeStoredDeviceCode("req_1", "de12-fa34");
+    expect(readStoredDeviceCode("req_1")).toBe("DE12FA34");
+    expect(readStoredDeviceCode("req_2")).toBe("");
+
+    writeStoredDeviceCode("req_1", undefined);
+    expect(readStoredDeviceCode("req_1")).toBe("");
+
+    // Storage errors are swallowed cleanly
+    (globalThis as { window?: unknown }).window = {
+      sessionStorage: {
+        getItem: () => {
+          throw new Error("denied");
+        },
+        setItem: () => {
+          throw new Error("denied");
+        },
+        removeItem: () => {
+          throw new Error("denied");
+        },
+      },
+    };
+    expect(() => writeStoredDeviceCode("req_1", "ABCD1234")).not.toThrow();
+    expect(readStoredDeviceCode("req_1")).toBe("");
   });
 });

@@ -28,6 +28,7 @@ import {
   type ProvidersConfig,
 } from "../hooks";
 import { AuthAlert, AuthStatus, SessionActions } from "./AccountActions";
+import { formatDeviceCode } from "./DeviceCodeInput";
 import {
   AuthLinkButton,
   AuthOutlineButton,
@@ -335,10 +336,14 @@ export function DesktopSignInPanel({
       {desktop.request ? (
         <>
           <p className="m-0 text-center text-sm leading-relaxed text-muted-foreground">
-            Enter this code in your browser within five minutes. Only approve a computer you trust.
+            Approve sign-in in your browser within five minutes, or copy the link to approve from
+            another device.
           </p>
-          <div className="rounded-xl bg-muted/60 px-4 py-3.5 text-center font-mono text-2xl font-semibold tracking-[0.26em] text-foreground tabular-nums">
-            {desktop.request.code}
+          <div className="flex flex-col items-center gap-1 rounded-xl bg-muted/60 px-4 py-3 text-center">
+            <span className="text-xs text-muted-foreground">Confirmation code</span>
+            <span className="font-mono text-xl font-semibold tracking-[0.2em] text-foreground tabular-nums">
+              {formatDeviceCode(desktop.request.code) || desktop.request.code}
+            </span>
           </div>
           <div className="flex flex-col gap-2">
             <Button

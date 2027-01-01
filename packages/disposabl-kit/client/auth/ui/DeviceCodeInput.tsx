@@ -2,8 +2,44 @@ import { Fragment, useEffect, useRef, type ClipboardEvent, type KeyboardEvent } 
 
 export const DEVICE_CODE_LENGTH = 8;
 
+const DEVICE_CODE_RE = /^[A-F0-9]{8}$/;
+const DEVICE_CODE_STORAGE_PREFIX = "disposabl.device.code.v1:";
 const DEFAULT_RETURN_TO_PATTERN = /^\/connect\?request=[A-Za-z0-9_-]+$/;
 const DEFAULT_RETURN_TO_TTL_MS = 900_000;
+
+export function normalizeDeviceCode(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const cleaned = raw.replace(/[\s-]/g, "").toUpperCase();
+  return DEVICE_CODE_RE.test(cleaned) ? cleaned : "";
+}
+
+export function formatDeviceCode(raw: string | null | undefined): string {
+  const cleaned = normalizeDeviceCode(raw);
+  return cleaned ? `${cleaned.slice(0, 4)}-${cleaned.slice(4)}` : "";
+}
+
+export function readStoredDeviceCode(request: string): string {
+  if (!request || typeof window === "undefined") return "";
+  try {
+    return normalizeDeviceCode(
+      window.sessionStorage.getItem(`${DEVICE_CODE_STORAGE_PREFIX}${request}`),
+    );
+  } catch {
+    return "";
+  }
+}
+
+export function writeStoredDeviceCode(request: string, code?: string | null): void {
+  if (!request || typeof window === "undefined") return;
+  const key = `${DEVICE_CODE_STORAGE_PREFIX}${request}`;
+  try {
+    const normalized = normalizeDeviceCode(code);
+    if (normalized) window.sessionStorage.setItem(key, normalized);
+    else window.sessionStorage.removeItem(key);
+  } catch {
+    /* ignore storage errors */
+  }
+}
 
 export function applyDeviceCodeChars(
   current: readonly string[],
