@@ -79,7 +79,7 @@ export async function runCliMain(entryUrl, options = {}) {
   });
 
   const savedUserId = readSavedSessionUserId(origin, manifest.scheme || manifest.bin, env);
-  if (savedUserId && analytics.enabled) {
+  if (!skipDiscovery && savedUserId && analytics.enabled) {
     analytics.identify(savedUserId);
   }
 
@@ -95,7 +95,8 @@ export async function runCliMain(entryUrl, options = {}) {
     process.exitCode = 1;
     void analytics.shutdown(300).finally(() => process.exit(1));
   };
-  if (analytics.configured) {
+  const attachedCrashListeners = !skipDiscovery && analytics.configured;
+  if (attachedCrashListeners) {
     process.on("uncaughtExceptionMonitor", onUncaught);
     process.on("unhandledRejection", onUnhandled);
   }
@@ -170,12 +171,12 @@ export async function runCliMain(entryUrl, options = {}) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;
   } finally {
-    if (analytics.configured) {
+    if (attachedCrashListeners) {
       process.off("uncaughtExceptionMonitor", onUncaught);
       process.off("unhandledRejection", onUnhandled);
     }
     if (analytics.enabled) {
-      await analytics.shutdown(800);
+      await analytics.shutdown(analytics.configured ? 800 : 1_200);
     }
   }
 }

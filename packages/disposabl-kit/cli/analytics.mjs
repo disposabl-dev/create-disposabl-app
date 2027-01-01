@@ -237,6 +237,7 @@ class CliPostHogClient extends PostHogCore {
     this._sdkState = { ...(initialSdkState || {}) };
     this._meta = meta;
     this._isOptedOutFn = isOptedOutFn;
+    this._detached = false;
     this._errorBuilder = new ErrorTracking.ErrorPropertiesBuilder(
       [
         new ErrorTracking.ErrorCoercer(),
@@ -285,7 +286,7 @@ class CliPostHogClient extends PostHogCore {
       (fn) => fn(),
       undefined,
       "disposabl-cli",
-      () => this._isOptedOutFn(),
+      () => this._detached || this._isOptedOutFn(),
     );
 
     const metricsConfig = resolveMetricsConfig({
@@ -316,7 +317,7 @@ class CliPostHogClient extends PostHogCore {
   }
 
   async fetch(url, options) {
-    if (this._isOptedOutFn()) {
+    if (this._detached || this._isOptedOutFn()) {
       return {
         status: 204,
         text: async () => "",
@@ -355,6 +356,7 @@ class CliPostHogClient extends PostHogCore {
   }
 
   setPersistedProperty(key, value) {
+    if (this._detached) return;
     if (value === null || value === undefined) {
       delete this._sdkState[String(key)];
     } else {
@@ -364,6 +366,36 @@ class CliPostHogClient extends PostHogCore {
       ...bucket,
       sdkState: { ...this._sdkState },
     }));
+  }
+
+  detach() {
+    if (this._detached) return;
+    this._detached = true;
+    try {
+      this._logs?.clearQueue?.();
+      this._logs?.reset?.();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this._metrics?.reset?.();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this._traces?.reset?.();
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (this._flushTimer) {
+        clearTimeout(this._flushTimer);
+        this._flushTimer = undefined;
+      }
+    } catch {
+      /* ignore */
+    }
+    void this._shutdown?.(0)?.catch?.(() => {});
   }
 
   getCommonEventProperties() {
@@ -556,6 +588,7 @@ export function createCliAnalytics({
           !remote.enabled ||
           !remote.projectToken
         ) {
+          client?.detach();
           client = null;
           activeToken = null;
           activeHost = null;
@@ -582,12 +615,9 @@ export function createCliAnalytics({
             },
             isCurrentlyOptedOut,
           );
-          if (previousClient) {
-            previousClient._logs?.reset?.();
-            previousClient._metrics?.reset?.();
-            previousClient._traces?.reset?.();
-            void previousClient.optOut?.().catch?.(() => {});
-          }
+          // Detach the replaced client locally without calling optOut() so we never persist
+          // opted_out: true into the shared deployment sdkState bucket on disk.
+          previousClient?.detach();
           if (lastIdentify) {
             try {
               client.identify(lastIdentify.distinctId, lastIdentify.properties);
@@ -604,7 +634,10 @@ export function createCliAnalytics({
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        remoteRefreshPromise = null;
+      });
   }
 
   const runOrQueue = (fn) => {
@@ -686,8 +719,13 @@ export function createCliAnalytics({
       if (optedOut || closed) return;
       const deadline = Date.now() + timeoutMs;
       if (remoteRefreshPromise) {
-        const remaining = Math.max(50, Math.min(250, deadline - Date.now()));
-        await Promise.race([remoteRefreshPromise, unrefDelay(remaining)]);
+        const remainingBudget = deadline - Date.now();
+        // When cold-starting without a cached client, give discovery most of the shutdown budget
+        // (reserving 250 ms to flush queued events) so short commands populate the cache cleanly.
+        const discoveryWait = client
+          ? Math.max(50, Math.min(200, remainingBudget))
+          : Math.max(50, remainingBudget - 250);
+        await Promise.race([remoteRefreshPromise, unrefDelay(discoveryWait)]);
       }
       closed = true;
       discoveryController?.abort();
