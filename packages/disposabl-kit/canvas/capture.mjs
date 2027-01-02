@@ -808,7 +808,9 @@ function evictOldMacosBuilds(buildsRoot, keepHash, keepCount = KEEP_MACOS_BUILDS
 }
 
 export async function buildMacosApp(appDir, worktreeRoot, paths, opts = {}) {
-  const devEnv = opts.env ? loadWorktreeDevEnv(worktreeRoot, appDir, opts.env) : loadWorktreeDevEnv(worktreeRoot, appDir);
+  const devEnv = opts.env
+    ? loadWorktreeDevEnv(worktreeRoot, appDir, opts.env)
+    : loadWorktreeDevEnv(worktreeRoot, appDir);
   const canvasDev = isSafeForCanvasDevBuild(devEnv);
   const macosBuildHash = sha256String(
     [
@@ -1035,27 +1037,24 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
   let canvasDev = false;
   let releaseBuildLease = null;
   try {
-    ({ appPath, canvasDev, releaseLease: releaseBuildLease } = await buildMacosApp(
-      plan.appDir,
-      paths.worktreeRoot,
-      paths,
-      {
-        appFingerprint: plan.appFingerprint,
-        macosFingerprint: plan.macosFingerprint ?? plan.appFingerprint,
-        convexUrl: opts.convexUrl ?? null,
-        forceRebuild: Boolean(opts.forceRebuild),
-        holdLease: true,
-        oneBin,
-        runCommand: opts.runCommand,
-        env: opts.env,
-        signal: opts.signal ?? null,
-      },
-    ));
+    ({
+      appPath,
+      canvasDev,
+      releaseLease: releaseBuildLease,
+    } = await buildMacosApp(plan.appDir, paths.worktreeRoot, paths, {
+      appFingerprint: plan.appFingerprint,
+      macosFingerprint: plan.macosFingerprint ?? plan.appFingerprint,
+      convexUrl: opts.convexUrl ?? null,
+      forceRebuild: Boolean(opts.forceRebuild),
+      holdLease: true,
+      oneBin,
+      runCommand: opts.runCommand,
+      env: opts.env,
+      signal: opts.signal ?? null,
+    }));
   } catch (err) {
     if (!opts.signal?.aborted) {
-      warnings.push(
-        `macOS capture failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      warnings.push(`macOS capture failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     return [];
   }
@@ -1105,6 +1104,7 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
 
   const results = [];
   const persistedJobs = new Set();
+  const shouldUpdateCache = opts.updateCache !== false;
   const persistItem = (item) => {
     if (!item || opts.signal?.aborted) return;
     const { job, png, nodes, runtimeError } = item;
@@ -1124,8 +1124,10 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
       hasDeviceFrame: false,
       runtimeError: runtimeError ?? null,
     };
-    writeCacheEntry(paths, job.inputHash, entry);
-    opts.onFrameCaptured?.({ job, entry });
+    if (shouldUpdateCache) {
+      writeCacheEntry(paths, job.inputHash, entry);
+      opts.onFrameCaptured?.({ job, entry });
+    }
     results.push({ job, entry });
   };
   try {
@@ -1205,10 +1207,13 @@ export async function isPeachBridgeAlive(meta, opts = {}) {
   const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : fetch;
   try {
     const headers = meta.token ? { Authorization: `Bearer ${meta.token}` } : undefined;
-    const res = await fetchImpl(`http://${formatUrlHost(meta.host || "127.0.0.1")}:${meta.bridgePort}/`, {
-      headers,
-      signal: AbortSignal.timeout(1000),
-    });
+    const res = await fetchImpl(
+      `http://${formatUrlHost(meta.host || "127.0.0.1")}:${meta.bridgePort}/`,
+      {
+        headers,
+        signal: AbortSignal.timeout(1000),
+      },
+    );
     return res.status < 500;
   } catch {
     return false;
@@ -1218,6 +1223,7 @@ export async function isPeachBridgeAlive(meta, opts = {}) {
 export async function resolveInteractiveTargetUrl({
   target,
   orientation,
+  theme = "light",
   devUrl,
   devPort,
   sandboxStatus = null,
@@ -1228,7 +1234,7 @@ export async function resolveInteractiveTargetUrl({
     return { kind: "static", interactive: false, url: null };
   }
   if (spec?.engine === "peach") {
-    if (devPort) {
+    if (devPort && sandboxStatus?.localMode === "peach-daemon") {
       const meta = readPeachBridgeMeta();
       if (meta && (await isPeachBridgeAlive(meta))) {
         const isFoldable = target === "ios-duo";
@@ -1243,6 +1249,12 @@ export async function resolveInteractiveTargetUrl({
           renderResolution: "medium",
           orientation: peachOrient,
           landscapeSide: "left",
+          frameless: "1",
+          showFrame: "0",
+          showMenuBar: "0",
+          showRail: "0",
+          transparentStage: "1",
+          colorScheme: theme === "dark" ? "dark" : "light",
           bundle: `http://127.0.0.1:${devPort}/native.bundle?host=peach&hot=true&platform=${target === "android" ? "android" : "ios"}`,
           ...(posture ? { posture, rest: posture } : {}),
           ...(meta.fetchProxyOrigin ? { fetchProxyOrigin: meta.fetchProxyOrigin } : {}),
@@ -1473,7 +1485,11 @@ export function createWarmCaptureRuntime({
     entry.inUseCount = Math.max(0, entry.inUseCount - 1);
     entry.lastUsedAt = Date.now();
     const ownerBrowser = entry.browser;
-    if (broken || closed || (ownerBrowser && retiredBrowsers.has(ownerBrowser) && entry.inUseCount === 0)) {
+    if (
+      broken ||
+      closed ||
+      (ownerBrowser && retiredBrowsers.has(ownerBrowser) && entry.inUseCount === 0)
+    ) {
       contextPool.delete(key);
       await entry.ctx.close().catch(() => {});
     }
@@ -1597,15 +1613,15 @@ export function createWarmCaptureRuntime({
               browser = null;
               browserSpki = null;
               retiredBrowsers.add(old);
-              await closeAllPooledContexts((_k, entry) => entry.browser === old && entry.inUseCount === 0);
+              await closeAllPooledContexts(
+                (_k, entry) => entry.browser === old && entry.inUseCount === 0,
+              );
               await maybeCloseRetiredBrowser(old);
             }
             const launcher = launchBrowserImpl ?? launchChromium;
-            const launched = await launcher(
-              [appDir, worktreeRoot, process.cwd()],
-              launchSpki,
-              { signal: opts.signal ?? null },
-            );
+            const launched = await launcher([appDir, worktreeRoot, process.cwd()], launchSpki, {
+              signal: opts.signal ?? null,
+            });
             if (closed || opts.signal?.aborted) {
               await launched.close().catch(() => {});
               throw new Error("Capture runtime closed.");
@@ -1649,7 +1665,11 @@ export function createWarmCaptureRuntime({
     getDevPort: () => dev?.port ?? null,
     waitForDevPort: () => {
       if (dev?.alive()) return Promise.resolve(dev.port);
-      if (devStartPromise) return devStartPromise.then((d) => d?.port ?? null, () => null);
+      if (devStartPromise)
+        return devStartPromise.then(
+          (d) => d?.port ?? null,
+          () => null,
+        );
       return Promise.resolve(null);
     },
     close: () => {
@@ -1659,7 +1679,6 @@ export function createWarmCaptureRuntime({
     },
   };
 }
-
 
 const POSTURE_ORDER = { closed: 0, open: 1, laptop: 2, book: 3, tent: 4 };
 const LOADED_SLOT_TTL_MS = 10 * 60 * 1000;
@@ -1757,7 +1776,8 @@ const EXTRACT_NODES_SCRIPT = `(() => {
   return { docHeight, nodes: out };
 })()`;
 
-const CONVEX_SYNC_WS_RE = /(?:^wss?:\/\/[^/]*\.convex\.cloud\/api\/.*\/sync|\/api\/[0-9.]+\/sync(?:\?|$))/i;
+const CONVEX_SYNC_WS_RE =
+  /(?:^wss?:\/\/[^/]*\.convex\.cloud\/api\/.*\/sync|\/api\/[0-9.]+\/sync(?:\?|$))/i;
 
 function parseWsJson(payload) {
   if (typeof payload !== "string" || !payload.startsWith("{")) return null;
@@ -1810,7 +1830,9 @@ export function attachConvexWsAuthTracker(page) {
       markOpened();
       if (msg.tokenType === "None") return;
       const baseVer =
-        typeof msg.baseVersion === "number" && Number.isInteger(msg.baseVersion) && msg.baseVersion >= 0
+        typeof msg.baseVersion === "number" &&
+        Number.isInteger(msg.baseVersion) &&
+        msg.baseVersion >= 0
           ? msg.baseVersion
           : 0;
       targetIdentityVersion = Math.max(targetIdentityVersion, baseVer + 1);
@@ -1825,12 +1847,23 @@ export function attachConvexWsAuthTracker(page) {
       } else if (msg.type === "TransitionChunk") {
         const part = Number(msg.partNumber);
         const total = Number(msg.totalParts);
-        if (!Number.isInteger(part) || !Number.isInteger(total) || total <= 0 || part < 0 || part >= total) {
+        if (
+          !Number.isInteger(part) ||
+          !Number.isInteger(total) ||
+          total <= 0 ||
+          part < 0 ||
+          part >= total
+        ) {
           chunkBuf = null;
           return;
         }
-        if (!chunkBuf || chunkBuf.transitionId !== msg.transitionId || chunkBuf.totalParts !== total) {
-          chunkBuf = part === 0 ? { transitionId: msg.transitionId, totalParts: total, chunks: [] } : null;
+        if (
+          !chunkBuf ||
+          chunkBuf.transitionId !== msg.transitionId ||
+          chunkBuf.totalParts !== total
+        ) {
+          chunkBuf =
+            part === 0 ? { transitionId: msg.transitionId, totalParts: total, chunks: [] } : null;
         }
         if (!chunkBuf || part !== chunkBuf.chunks.length) {
           chunkBuf = null;
@@ -1893,8 +1926,10 @@ export function attachConvexWsAuthTracker(page) {
   return {
     hasConvexWs: () => hasConvexWs,
     isSettled: () => settled,
-    waitOpened: (timeoutMs, signal) => waitWithTimeout(hasConvexWs, openResolvers, timeoutMs, signal),
-    waitSettled: (timeoutMs, signal) => waitWithTimeout(settled, settleResolvers, timeoutMs, signal),
+    waitOpened: (timeoutMs, signal) =>
+      waitWithTimeout(hasConvexWs, openResolvers, timeoutMs, signal),
+    waitSettled: (timeoutMs, signal) =>
+      waitWithTimeout(settled, settleResolvers, timeoutMs, signal),
     detach: () => {
       while (detachFns.length) {
         try {
@@ -2196,9 +2231,7 @@ export async function captureWebGroup(
                 await page
                   .evaluate(async () => {
                     await document.fonts?.ready;
-                    await new Promise((r) =>
-                      requestAnimationFrame(() => requestAnimationFrame(r)),
-                    );
+                    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
                   })
                   .catch(() => {});
               }
@@ -2234,9 +2267,7 @@ export async function captureWebGroup(
                   })
                 : await page
                     .screenshot({ type: "png", fullPage: true })
-                    .catch(() =>
-                      page.screenshot({ type: "png", fullPage: false }),
-                    );
+                    .catch(() => page.screenshot({ type: "png", fullPage: false }));
               if (signal?.aborted) break;
 
               const actual = readPngCssDimensions(
@@ -2295,7 +2326,9 @@ export async function captureWebGroup(
     signal?.removeEventListener("abort", onAbort);
     if (pooled) {
       await warmRuntime
-        .releaseContext?.(ctxKey, { broken: contextBroken || invalidated || Boolean(signal?.aborted) })
+        .releaseContext?.(ctxKey, {
+          broken: contextBroken || invalidated || Boolean(signal?.aborted),
+        })
         .catch(() => {});
     } else {
       await ctx.close().catch(() => {});
@@ -2325,7 +2358,9 @@ export async function captureSandboxBatch(
   let resolvedTokens = sessionTokens;
   if (needsSignedIn && !resolvedTokens) {
     const snap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
-    resolvedTokens = snap.hasSession ? snap.tokens || extractConvexTokensFromSession(snap, convexUrl) : null;
+    resolvedTokens = snap.hasSession
+      ? snap.tokens || extractConvexTokensFromSession(snap, convexUrl)
+      : null;
   }
 
   const slotGroups = new Map();
@@ -2422,9 +2457,9 @@ export async function captureSandboxBatch(
         const cachedSlot = loadedMap.get(slotId);
         const reuseSlot = Boolean(
           cachedSlot &&
-            currentTargetUrl &&
-            cachedSlot.targetUrl === currentTargetUrl &&
-            Date.now() - cachedSlot.at < LOADED_SLOT_TTL_MS,
+          currentTargetUrl &&
+          cachedSlot.targetUrl === currentTargetUrl &&
+          Date.now() - cachedSlot.at < LOADED_SLOT_TTL_MS,
         );
         const jobSessionId = job.sessionId || DEFAULT_SESSION_ID;
         const jobTokens = jobSessionId === SIGNED_IN_SESSION_ID ? resolvedTokens : null;
@@ -2526,7 +2561,8 @@ export async function runLocalPeachGroups(
 ) {
   const bySlot = new Map();
   for (const job of nativeJobs) {
-    const slotId = resolveMobileSlotId(job.target, job.orientation) || `${job.target}|${job.orientation}`;
+    const slotId =
+      resolveMobileSlotId(job.target, job.orientation) || `${job.target}|${job.orientation}`;
     if (!bySlot.has(slotId)) bySlot.set(slotId, []);
     bySlot.get(slotId).push(job);
   }
@@ -2554,7 +2590,9 @@ export async function runLocalPeachGroups(
 // is fully visible and has the expected aspect ratio, otherwise let Peach crop it.
 export async function capturePeachDisplay(page, vp) {
   const clip = await page.evaluate(() => {
-    const host = document.querySelector('#peach-display-host [data-sootsim-canvas-host="true"], [data-sootsim-canvas-host="true"]');
+    const host = document.querySelector(
+      '#peach-display-host [data-sootsim-canvas-host="true"], [data-sootsim-canvas-host="true"]',
+    );
     if (!host) return null;
     const { x, y, width, height, right, bottom } = host.getBoundingClientRect();
     if (x < 0 || y < 0 || right > innerWidth || bottom > innerHeight) return null;
@@ -2566,6 +2604,409 @@ export async function capturePeachDisplay(page, vp) {
   const png = await page.screenshot({ type: "png", clip });
   const { width, height } = readPngRawDimensions(png);
   return matches(width, height) ? png : null;
+}
+
+export function resolvePeachBin(paths = null) {
+  const searchDirs = [];
+  if (paths?.worktreeRoot) {
+    const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir ?? null);
+    if (appDir) searchDirs.push(appDir);
+    searchDirs.push(paths.worktreeRoot);
+  }
+  return resolveExecutable("peach", searchDirs);
+}
+
+function sleepWithSignal(ms, signal = null) {
+  if (signal?.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function runPeachCli(peachBin, args, { timeoutMs = 15_000, signal = null } = {}) {
+  if (signal?.aborted) return null;
+  const inv = prepareCommandInvocation(peachBin, args);
+  return execFileAsync(inv.command, inv.args, {
+    timeout: timeoutMs,
+    maxBuffer: 4 * 1024 * 1024,
+    ...(signal ? { signal } : {}),
+    ...inv.extraOpts,
+  }).catch(() => null);
+}
+
+function parsePeachListJson(stdout) {
+  const trimmed = String(stdout || "").trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    const start = trimmed.indexOf("[");
+    const end = trimmed.lastIndexOf("]");
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = JSON.parse(trimmed.slice(start, end + 1));
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+}
+
+function matchPeachSimDevice(sim, expectedDevice) {
+  if (!sim || typeof sim !== "object" || !sim.id) return null;
+  if (sim.readyState === "closed" || sim.disconnectedAt) return null;
+  let parsedUrl = null;
+  if (typeof sim.url === "string" && sim.url) {
+    try {
+      parsedUrl = new URL(sim.url);
+    } catch {
+      parsedUrl = null;
+    }
+  }
+  const urlDevice = parsedUrl?.searchParams?.get("device") || sim.device || null;
+  if (urlDevice !== expectedDevice) return null;
+  return { sim, parsedUrl };
+}
+
+async function listActiveLocalPeachSims(peachBin, bridgePort, signal = null) {
+  const out = await runPeachCli(peachBin, ["list", "--json", "--port", String(bridgePort)], {
+    timeoutMs: 5000,
+    signal,
+  });
+  const sims = parsePeachListJson(out?.stdout || "");
+  if (sims.length > 0) return sims;
+  const allOut = await runPeachCli(
+    peachBin,
+    ["list", "--json", "--all", "--port", String(bridgePort)],
+    { timeoutMs: 5000, signal },
+  );
+  return parsePeachListJson(allOut?.stdout || "");
+}
+
+async function findActiveLocalPeachSim({
+  peachBin,
+  bridgePort,
+  target,
+  orientation = null,
+  devPort = null,
+  waitMs = 0,
+  signal = null,
+}) {
+  const spec = TARGET_SPECS[target];
+  if (!spec || spec.engine !== "peach" || !spec.device) return null;
+  const deadline = Date.now() + Math.max(0, Number(waitMs) || 0);
+  while (!signal?.aborted) {
+    const sims = await listActiveLocalPeachSims(peachBin, bridgePort, signal);
+    const candidates = [];
+    for (const sim of sims) {
+      const hit = matchPeachSimDevice(sim, spec.device);
+      if (!hit) continue;
+      const { parsedUrl } = hit;
+      if (devPort !== null && devPort !== undefined) {
+        if (parsedUrl?.pathname !== `/rn/${devPort}`) continue;
+      }
+      let score = 0;
+      if (devPort && parsedUrl?.pathname === `/rn/${devPort}`) score += 100;
+      const bundleParam = parsedUrl?.searchParams?.get("bundle") || "";
+      if (/[?&]hot=true(?:&|$)/.test(bundleParam)) score += 50;
+      if (!/HeadlessChrome/i.test(String(sim.userAgent || ""))) score += 25;
+      if (
+        target === "ios-duo" &&
+        orientation &&
+        parsedUrl?.searchParams?.get("posture") === orientation
+      ) {
+        score += 15;
+      }
+      if (sim.active === true) score += 10;
+      if (sim.isPrimary === true) score += 5;
+      const recency = Number(sim.lastActiveAt || sim.lastSeenAt || sim.connectedAt || 0);
+      candidates.push({ id: String(sim.id), score, recency });
+    }
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => b.score - a.score || b.recency - a.recency);
+      return candidates[0].id;
+    }
+    if (Date.now() >= deadline) break;
+    await sleepWithSignal(Math.min(250, Math.max(20, deadline - Date.now())), signal);
+  }
+  return null;
+}
+
+export async function syncLocalPeachLiveIframe({
+  target,
+  orientation,
+  route = "/",
+  theme = "light",
+  sessionId = DEFAULT_SESSION_ID,
+  tokens = null,
+  paths = null,
+  signal = null,
+  devPort = null,
+  waitMs = 4000,
+} = {}) {
+  let simId = null;
+  let controlServer = null;
+  try {
+    if (signal?.aborted) return { ok: false, simId: null, error: "Live sync aborted." };
+    const spec = TARGET_SPECS[target];
+    if (!spec || spec.engine !== "peach") {
+      return { ok: false, simId: null, error: `Unsupported Peach target "${target}".` };
+    }
+    const cleanRoute = normalizeRoutePath(route || "/");
+    const normalizedTheme = theme === "dark" ? "dark" : "light";
+    const wantSession =
+      sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
+    const resolvedOrientation = orientation || spec.orientations[0];
+
+    const peachBin = resolvePeachBin(paths);
+    if (!peachBin) {
+      return { ok: false, simId: null, error: "Local Peach CLI (`peach`) not found." };
+    }
+    const meta = readPeachBridgeMeta();
+    if (!meta || !(await isPeachBridgeAlive(meta))) {
+      return { ok: false, simId: null, error: "Local Peach daemon is not reachable." };
+    }
+
+    if (wantSession === SIGNED_IN_SESSION_ID && (devPort === null || devPort === undefined)) {
+      return {
+        ok: false,
+        simId: null,
+        error: "Local devPort is required before sending Signed-in credentials to a Peach simulator.",
+      };
+    }
+
+    simId = await findActiveLocalPeachSim({
+      peachBin,
+      bridgePort: meta.bridgePort,
+      target,
+      orientation: resolvedOrientation,
+      devPort,
+      waitMs,
+      signal,
+    });
+    if (!simId) {
+      return {
+        ok: false,
+        simId: null,
+        error: `No active local Peach simulator found for ${target}.`,
+      };
+    }
+    if (signal?.aborted) return { ok: false, simId, error: "Live sync aborted." };
+
+    const suffix = ["--sim", simId, "--port", String(meta.bridgePort)];
+    await runPeachCli(peachBin, [...suffix, "wait", "ready", "--max-ms", "8000"], {
+      timeoutMs: 10_000,
+      signal,
+    });
+    await runPeachCli(peachBin, ["settings", "--theme", normalizedTheme, ...suffix], {
+      timeoutMs: 6000,
+      signal,
+    });
+    if (target === "ios-duo") {
+      await runPeachCli(peachBin, ["device", "posture", resolvedOrientation, ...suffix], {
+        timeoutMs: 5000,
+        signal,
+      });
+    }
+    if (signal?.aborted) return { ok: false, simId, error: "Live sync aborted." };
+
+    const readJs = async (expr, timeoutMs = 8000) => {
+      const out = await runPeachCli(peachBin, ["debug", "js", expr, "--tenant", ...suffix], {
+        timeoutMs,
+        signal,
+      });
+      if (!out?.stdout) throw new Error("Native JS eval unavailable.");
+      const parsed = parseJsonFromCliOutput(out.stdout);
+      if (!parsed?.ok) throw new Error(parsed?.error || "Native JS eval failed.");
+      return parsed.value;
+    };
+
+    let hasBridge = false;
+    for (let attempt = 0; attempt < 15 && !signal?.aborted; attempt++) {
+      hasBridge = await readJs("Boolean(globalThis.__disposablCanvasBridge)").catch(() => false);
+      if (hasBridge) break;
+      if (attempt + 1 < 15) await sleepWithSignal(200, signal);
+    }
+    if (signal?.aborted) return { ok: false, simId, error: "Live sync aborted." };
+    if (!hasBridge) {
+      return {
+        ok: false,
+        simId,
+        error:
+          "Native app does not expose __disposablCanvasBridge (upgrade @disposabl/kit and ensure dev mode).",
+      };
+    }
+
+    let resolvedTokens = tokens;
+    if (wantSession === SIGNED_IN_SESSION_ID && !resolvedTokens && paths) {
+      const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir ?? null);
+      const devEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+      const convexUrl =
+        normalizeConvexUrl(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "") || null;
+      const snap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
+      resolvedTokens = snap.hasSession
+        ? snap.tokens || extractConvexTokensFromSession(snap, convexUrl)
+        : null;
+    }
+    if (wantSession === SIGNED_IN_SESSION_ID && !resolvedTokens) {
+      return {
+        ok: false,
+        simId,
+        error: "Missing Convex tokens for Signed-in live simulator sync.",
+      };
+    }
+
+    controlServer = await createCanvasControlServer();
+    const handoff = controlServer.registerHandoff(
+      {
+        sessionId: wantSession,
+        tokens:
+          wantSession === SIGNED_IN_SESSION_ID
+            ? {
+                accessToken: resolvedTokens.accessToken,
+                refreshToken: resolvedTokens.refreshToken,
+              }
+            : null,
+      },
+      { ttlMs: 25_000 },
+    );
+    const handoffUrl = handoff.urlForScheme("peach-canvas");
+    await readJs(
+      `(void globalThis.__disposablCanvasBridge.applyHandoff(${JSON.stringify(handoffUrl)}).catch(function(){}),true)`,
+    );
+    const ack = await handoff.waitForAck(12_000, signal);
+    if (!ack?.ok) {
+      return {
+        ok: false,
+        simId,
+        error: ack?.error || `Local Peach Canvas auth handoff failed for session "${wantSession}".`,
+      };
+    }
+
+    if (signal?.aborted) return { ok: false, simId, error: "Live sync aborted." };
+    const navResult = await navigateViaCanvasBridge({
+      route: cleanRoute,
+      evalTenantJs: async (expr, timeoutMs = 6000) => {
+        try {
+          return { ok: true, value: await readJs(expr, timeoutMs) };
+        } catch {
+          return { ok: false };
+        }
+      },
+    });
+    if (!navResult.supported) {
+      return {
+        ok: false,
+        simId,
+        error: `Failed navigating live simulator to ${cleanRoute}.`,
+      };
+    }
+
+    return { ok: true, simId };
+  } catch (err) {
+    return {
+      ok: false,
+      simId,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    await controlServer?.close().catch(() => {});
+  }
+}
+
+export async function captureActiveLocalPeachSim({
+  target,
+  orientation,
+  paths,
+  signal = null,
+  devPort = null,
+  waitMs = 1000,
+} = {}) {
+  try {
+    if (signal?.aborted) return { ok: false, error: "Capture aborted." };
+    const spec = TARGET_SPECS[target];
+    if (!spec || spec.engine !== "peach") {
+      return { ok: false, error: `Unsupported Peach target "${target}".` };
+    }
+    if (!paths?.objectsDir) {
+      return { ok: false, error: "Missing Canvas paths for live simulator capture." };
+    }
+    ensureCanvasDirs(paths);
+    const resolvedOrientation = orientation || spec.orientations[0];
+    const vp = spec.viewports[resolvedOrientation] || Object.values(spec.viewports)[0];
+
+    const peachBin = resolvePeachBin(paths);
+    if (!peachBin) {
+      return { ok: false, error: "Local Peach CLI (`peach`) not found." };
+    }
+    const meta = readPeachBridgeMeta();
+    if (!meta || !(await isPeachBridgeAlive(meta))) {
+      return { ok: false, error: "Local Peach daemon is not reachable." };
+    }
+
+    const simId = await findActiveLocalPeachSim({
+      peachBin,
+      bridgePort: meta.bridgePort,
+      target,
+      orientation: resolvedOrientation,
+      devPort,
+      waitMs,
+      signal,
+    });
+    if (!simId) {
+      return { ok: false, error: `No active local Peach simulator found for ${target}.` };
+    }
+    if (signal?.aborted) return { ok: false, error: "Capture aborted." };
+
+    const tmpDir = paths.appRoot || os.tmpdir();
+    mkdirSync(tmpDir, { recursive: true });
+    const tmp = join(tmpDir, `.peach-live-${process.pid}-${randomBytes(4).toString("hex")}.png`);
+    let png = null;
+    try {
+      await runPeachCli(
+        peachBin,
+        ["screenshot", "--output", tmp, "--sim", simId, "--port", String(meta.bridgePort)],
+        { timeoutMs: 12_000, signal },
+      );
+      if (signal?.aborted) return { ok: false, error: "Capture aborted." };
+      if (!existsSync(tmp)) {
+        return { ok: false, error: `No screenshot returned for ${target} (${simId}).` };
+      }
+      png = readFileSync(tmp);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    if (!png || png.byteLength < 1000) {
+      return { ok: false, error: `Peach screenshot returned an empty PNG for ${target}.` };
+    }
+    const frameBlob = writeObjectBlob(paths, png, "png");
+    const dims = computeMobileCardDimensions(png, vp);
+    return {
+      ok: true,
+      simId,
+      frameHash: frameBlob.hash,
+      frameFile: frameBlob.fileName,
+      framePath: join(paths.objectsDir, frameBlob.fileName),
+      ...dims,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export async function captureLocalPeachBatch(
@@ -2580,12 +3021,13 @@ export async function captureLocalPeachBatch(
   extra = {},
 ) {
   const { onFrameCaptured = null, sessionTokens = null, convexUrl = null } = extra || {};
-  const first = jobs[0];
-  if (signal?.aborted || !peachBin || !isLoopbackHttpUrl(dev.url)) return [];
+  if (!jobs.length || signal?.aborted || !peachBin || !isLoopbackHttpUrl(dev.url)) return [];
   let resolvedTokens = sessionTokens;
   if (jobs.some((j) => j.sessionId === SIGNED_IN_SESSION_ID) && !resolvedTokens) {
     const snap = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl });
-    resolvedTokens = snap.hasSession ? snap.tokens || extractConvexTokensFromSession(snap, convexUrl) : null;
+    resolvedTokens = snap.hasSession
+      ? snap.tokens || extractConvexTokensFromSession(snap, convexUrl)
+      : null;
   }
   const orderedJobs = [...jobs].sort((a, b) => {
     const pr = postureRank(a.orientation) - postureRank(b.orientation);
@@ -2600,6 +3042,7 @@ export async function captureLocalPeachBatch(
     return a.route.localeCompare(b.route);
   });
 
+  const first = orderedJobs[0];
   const vp = first.viewport;
   const isFoldable = first.target === "ios-duo";
   const posture = isFoldable ? first.orientation : null;
@@ -2616,14 +3059,8 @@ export async function captureLocalPeachBatch(
   const onAbort = () => void ctx.close().catch(() => {});
   signal?.addEventListener("abort", onAbort, { once: true });
   const page = await ctx.newPage();
-  const runPeach = async (args, ms = 15_000) => {
-    const inv = prepareCommandInvocation(peachBin, args);
-    return execFileAsync(inv.command, inv.args, {
-      timeout: ms,
-      maxBuffer: 4 * 1024 * 1024,
-      ...inv.extraOpts,
-    }).catch(() => null);
-  };
+  const runPeach = async (args, ms = 15_000) =>
+    runPeachCli(peachBin, args, { timeoutMs: ms, signal });
   const results = [];
   let peachControlServer = null;
   try {
@@ -2632,6 +3069,12 @@ export async function captureLocalPeachBatch(
       renderResolution: "medium",
       orientation: orient,
       landscapeSide: "left",
+      frameless: "1",
+      showFrame: "0",
+      showMenuBar: "0",
+      showRail: "0",
+      transparentStage: "1",
+      colorScheme: first.theme === "dark" ? "dark" : "light",
       bundle: `http://127.0.0.1:${dev.port}/native.bundle?host=peach&hot=false&platform=${first.target === "android" ? "android" : "ios"}`,
       ...(posture ? { posture, rest: posture } : {}),
       ...(meta.fetchProxyOrigin ? { fetchProxyOrigin: meta.fetchProxyOrigin } : {}),
@@ -2657,21 +3100,30 @@ export async function captureLocalPeachBatch(
     // Continuously animated apps may keep painting after the first frame.
     // Try the screenshot even if the idle probe timed out.
     await runPeach([...suffix, "wait", "ready", "--max-ms", "15000"], 18_000);
+    let appliedPosture = posture;
     if (posture) await runPeach(["device", "posture", posture, ...suffix], 5000);
     let cachedRouterModuleId = null;
     const readJs = async (expr) => {
       const out = await runPeach(["debug", "js", expr, "--tenant", ...suffix], 8000);
       if (!out?.stdout) throw new Error("Native JS eval unavailable.");
-      const parsed = JSON.parse(out.stdout);
+      const parsed = parseJsonFromCliOutput(out.stdout);
       if (!parsed?.ok) throw new Error(parsed?.error || "Native JS eval failed.");
       return parsed.value;
     };
+    let bridgeMissingError = null;
     const applyLocalPeachSession = async (targetSessionId) => {
-      const hasBridge = await readJs("Boolean(globalThis.__disposablCanvasBridge)").catch(() => false);
+      if (bridgeMissingError) throw new Error(bridgeMissingError);
+      let hasBridge = false;
+      for (let attempt = 0; attempt < 15 && !signal?.aborted; attempt++) {
+        hasBridge = await readJs("Boolean(globalThis.__disposablCanvasBridge)").catch(() => false);
+        if (hasBridge) break;
+        if (attempt + 1 < 15) await page.waitForTimeout(200);
+      }
+      if (signal?.aborted) return;
       if (!hasBridge) {
-        throw new Error(
-          "Native app does not expose __disposablCanvasBridge (upgrade @disposabl/kit and ensure dev mode).",
-        );
+        bridgeMissingError =
+          "Native app does not expose __disposablCanvasBridge (upgrade @disposabl/kit and ensure dev mode).";
+        throw new Error(bridgeMissingError);
       }
       if (targetSessionId === SIGNED_IN_SESSION_ID && !resolvedTokens) {
         throw new Error("Missing Convex tokens for Signed-in mobile capture.");
@@ -2691,18 +3143,21 @@ export async function captureLocalPeachBatch(
                 }
               : null,
         },
-        { ttlMs: 20_000 },
+        { ttlMs: 25_000 },
       );
       const handoffUrl = handoff.urlForScheme("peach-canvas");
       await readJs(
         `(void globalThis.__disposablCanvasBridge.applyHandoff(${JSON.stringify(handoffUrl)}).catch(function(){}),true)`,
       );
-      const ack = await handoff.waitForAck(10_000, signal);
+      const ack = await handoff.waitForAck(12_000, signal);
       if (!ack?.ok) {
         throw new Error(
           ack?.error || `Local Peach Canvas auth handoff failed for session "${targetSessionId}".`,
         );
       }
+      // Allow post-auth Convex queries and screen transitions to settle before screenshot.
+      await runPeach([...suffix, "wait", "ready", "--max-ms", "4000"], 5000);
+      await page.waitForTimeout(300);
     };
     const navigateLocalPeachRoute = async (route) => {
       const result = await navigateViaCanvasBridge({
@@ -2746,14 +3201,21 @@ export async function captureLocalPeachBatch(
     };
     let navigatedAway = false;
     let appliedSession = DEFAULT_SESSION_ID;
+    let appliedTheme = null;
     for (const job of orderedJobs) {
       if (signal?.aborted) break;
       const cleanRoute = job.route ? normalizeRoutePath(job.route) : "/";
+      const jobVp = job.viewport || vp;
+      if (isFoldable && job.orientation && job.orientation !== appliedPosture) {
+        await runPeach(["device", "posture", job.orientation, ...suffix], 5000);
+        appliedPosture = job.orientation;
+      }
       const wantSession = job.sessionId || DEFAULT_SESSION_ID;
       if (wantSession !== appliedSession) {
         try {
           await applyLocalPeachSession(wantSession);
           appliedSession = wantSession;
+          navigatedAway = true;
         } catch (err) {
           warnings.push(
             `Mobile capture failed for ${cleanRoute} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
@@ -2774,11 +3236,19 @@ export async function captureLocalPeachBatch(
           }
         }
       }
-      await runPeach(["settings", "--theme", job.theme, ...suffix], 6000);
-      await page.waitForTimeout(150);
-      let png = await capturePeachDisplay(page, vp).catch(() => null);
+      if (job.theme !== appliedTheme) {
+        await runPeach(["settings", "--theme", job.theme, ...suffix], 6000);
+        appliedTheme = job.theme;
+        await page.waitForTimeout(150);
+      } else {
+        await page.waitForTimeout(100);
+      }
+      let png = await capturePeachDisplay(page, jobVp).catch(() => null);
       if (!png || png.byteLength < 1000) {
-        const tmp = join(paths.appRoot, `.peach-${process.pid}-${randomBytes(4).toString("hex")}.png`);
+        const tmp = join(
+          paths.appRoot,
+          `.peach-${process.pid}-${randomBytes(4).toString("hex")}.png`,
+        );
         try {
           await runPeach(["screenshot", "--output", tmp, ...suffix], 12_000);
           if (!existsSync(tmp)) {
@@ -2799,7 +3269,7 @@ export async function captureLocalPeachBatch(
         );
         continue;
       }
-      const dims = computeMobileCardDimensions(png, vp);
+      const dims = computeMobileCardDimensions(png, jobVp);
       const frameBlob = writeObjectBlob(paths, png, "png");
       const entry = {
         frameHash: frameBlob.hash,
@@ -3516,8 +3986,23 @@ export async function runCanvasSync(paths, opts = {}) {
   ];
   let sandboxManager = opts.sandboxManager ?? null;
   let ephemeralSandbox = false;
-  const sessionId =
-    opts.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
+  const requestedSessions = (() => {
+    if (Array.isArray(opts.sessions) && opts.sessions.length > 0) {
+      const out = [];
+      for (const s of opts.sessions) {
+        const norm =
+          s === SIGNED_IN_SESSION_ID
+            ? SIGNED_IN_SESSION_ID
+            : s === DEFAULT_SESSION_ID
+              ? DEFAULT_SESSION_ID
+              : null;
+        if (norm && !out.includes(norm)) out.push(norm);
+      }
+      if (out.length > 0) return out;
+    }
+    return [opts.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID];
+  })();
+  const wantsSignedIn = requestedSessions.includes(SIGNED_IN_SESSION_ID);
   const warnings = [];
 
   // Run local Peach runtime probe and signed-in token broker IN PARALLEL at t = 0 ms
@@ -3527,7 +4012,7 @@ export async function runCanvasSync(paths, opts = {}) {
     sandboxManager
       ? Promise.resolve({ available: sandboxManager.isLocalSandbox() })
       : probeLocalPeachRuntime().catch(() => null),
-    sessionId !== DEFAULT_SESSION_ID
+    wantsSignedIn
       ? ensureFreshCanvasTokens(paths, convexUrl, {
           appDir,
           env: devEnv,
@@ -3540,26 +4025,39 @@ export async function runCanvasSync(paths, opts = {}) {
     sandboxManager && !localSandbox && sandboxManager.getStatus().connected,
   );
   let mobileUnlocked = localSandbox || remoteConnected;
-  let sessionSnap = readSessionSnapshot(paths, sessionId, { convexUrl });
-  let sessionTokens = sessionId === SIGNED_IN_SESSION_ID ? sessionSnap.tokens : null;
+  let signedInSnap = wantsSignedIn
+    ? readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl })
+    : null;
+  let sessionTokens = wantsSignedIn ? (signedInSnap?.tokens ?? null) : null;
+  let activeSessions = [...requestedSessions];
 
-  if (sessionId !== DEFAULT_SESSION_ID) {
+  if (wantsSignedIn) {
     if (freshTokenRes?.ok) {
-      sessionSnap = freshTokenRes.session;
+      signedInSnap = freshTokenRes.session;
       sessionTokens = freshTokenRes.tokens ?? freshTokenRes.session?.tokens ?? null;
     } else {
       warnings.push(freshTokenRes?.reason || "Could not obtain fresh Canvas dev tokens.");
-      return buildLiveSnapshot(paths, {
-        sourceKey,
-        mobileUnlocked,
-        warnings,
-        extraRoutes,
-        platform: opts.platform,
-        arch: opts.arch,
-      });
+      activeSessions = activeSessions.filter((s) => s !== SIGNED_IN_SESSION_ID);
+      if (activeSessions.length === 0) {
+        return buildLiveSnapshot(paths, {
+          sourceKey,
+          mobileUnlocked,
+          warnings,
+          extraRoutes,
+          platform: opts.platform,
+          arch: opts.arch,
+        });
+      }
     }
   }
 
+  const planSessions = activeSessions.map((id) => ({
+    id,
+    fingerprint:
+      id === SIGNED_IN_SESSION_ID
+        ? signedInSnap?.fingerprint || SIGNED_IN_SESSION_ID
+        : DEFAULT_SESSION_ID,
+  }));
   const plan = buildSyncPlan(paths.worktreeRoot, {
     invocationDir: paths.invocationDir,
     targets: opts.targets ?? null,
@@ -3568,18 +4066,45 @@ export async function runCanvasSync(paths, opts = {}) {
     themes: opts.themes ?? null,
     orientations: opts.orientations ?? null,
     sourceKey,
-    sessionId,
-    sessionFingerprint: sessionSnap.fingerprint,
+    ...(planSessions.length === 1
+      ? { sessionId: planSessions[0].id, sessionFingerprint: planSessions[0].fingerprint }
+      : { sessions: planSessions }),
     platform: opts.platform,
     arch: opts.arch,
   });
 
+  const hostPlatform = opts.platform ?? process.platform;
+  const hostArch = opts.arch ?? process.arch;
+  const macosSupported = isMacosHostSupported(hostPlatform, hostArch);
+  if (!macosSupported && plan.jobs.some((j) => j.engine === "macos")) {
+    warnings.push(
+      `Skipped macOS capture: native macOS screenshots require an Apple Silicon macOS host (current host: ${hostPlatform}/${hostArch}).`,
+    );
+  }
+  const uncached = plan.jobs.filter((job) => {
+    if (job.engine === "macos" && !macosSupported) return false;
+    if (job.engine === "macos" && Boolean(opts.rebuild || opts.forceRebuild)) return true;
+    return opts.fresh || !lookupCacheEntry(paths, job.inputHash);
+  });
+
+  if (uncached.length === 0) {
+    return buildLiveSnapshot(paths, {
+      syncedAt: new Date().toISOString(),
+      sourceKey,
+      mobileUnlocked,
+      extraRoutes,
+      warnings: [...new Set(warnings)],
+      platform: opts.platform,
+      arch: opts.arch,
+    });
+  }
+
   let wantRemoteMobileAttach = false;
-  const hasNativePlanJobs = plan.jobs.some((j) => j.engine === "peach");
+  const hasUncachedNativeJobs = uncached.some((j) => j.engine === "peach");
   if (
     !localSandbox &&
     !remoteConnected &&
-    hasNativePlanJobs &&
+    hasUncachedNativeJobs &&
     (opts.attachSandbox || opts.connectSandbox)
   ) {
     const probe = sandboxManager ?? createSandboxManager({ localSandbox: false });
@@ -3601,20 +4126,9 @@ export async function runCanvasSync(paths, opts = {}) {
     }
   }
 
-  const hostPlatform = opts.platform ?? process.platform;
-  const hostArch = opts.arch ?? process.arch;
-  const macosSupported = isMacosHostSupported(hostPlatform, hostArch);
-  if (!macosSupported && plan.jobs.some((j) => j.engine === "macos")) {
-    warnings.push(
-      `Skipped macOS capture: native macOS screenshots require an Apple Silicon macOS host (current host: ${hostPlatform}/${hostArch}).`,
-    );
-  }
-  const pending = plan.jobs.filter((job) => {
-    if (job.engine === "peach" && !mobileUnlocked && !wantRemoteMobileAttach) return false;
-    if (job.engine === "macos" && !macosSupported) return false;
-    if (job.engine === "macos" && Boolean(opts.rebuild || opts.forceRebuild)) return true;
-    return opts.fresh || !lookupCacheEntry(paths, job.inputHash);
-  });
+  const pending = uncached.filter(
+    (job) => job.engine !== "peach" || mobileUnlocked || wantRemoteMobileAttach,
+  );
 
   try {
     if (pending.length > 0 && !opts.signal?.aborted) {
@@ -3687,7 +4201,7 @@ export async function runCanvasSync(paths, opts = {}) {
 
           const webGroups = new Map();
           for (const j of webJobs) {
-            const k = `${j.target}|${j.theme}|${j.orientation}`;
+            const k = `${j.target}|${j.theme}|${j.orientation}|${j.sessionId}`;
             if (!webGroups.has(k)) webGroups.set(k, []);
             webGroups.get(k).push(j);
           }
@@ -4025,6 +4539,7 @@ export async function runCanvasInteract(paths, opts = {}) {
     throw new Error("`steps` must be an array of step objects.");
   }
   const steps = opts.steps ?? [];
+  const shouldUpdateCache = opts.updateCache !== false;
 
   const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
   const plan = buildSyncPlan(paths.worktreeRoot, {
@@ -4080,7 +4595,8 @@ export async function runCanvasInteract(paths, opts = {}) {
         convexUrl: interactConvexUrl,
         sessionTokens: macSessionTokens,
         forceRebuild: false,
-        onFrameCaptured: opts.onFrameCaptured,
+        updateCache: shouldUpdateCache,
+        onFrameCaptured: shouldUpdateCache ? opts.onFrameCaptured : null,
         oneBin: opts.oneBin,
         runCommand: opts.runMacosCommand,
         macosDriver: opts.macosDriver,
@@ -4138,10 +4654,11 @@ export async function runCanvasInteract(paths, opts = {}) {
     const localCanvasSvcReady = await localCanvasAvailable();
     const explicitLocalOnly = Boolean(
       sandboxManager &&
-        sandboxManager.isLocalSandbox() &&
-        sandboxManager.getStatus().localMode !== "peach-daemon",
+      sandboxManager.isLocalSandbox() &&
+      sandboxManager.getStatus().localMode !== "peach-daemon",
     );
-    const useLocalCanvasSvc = localCanvasSvcReady && (!sandboxManager || sandboxManager.isLocalSandbox());
+    const useLocalCanvasSvc =
+      localCanvasSvcReady && (!sandboxManager || sandboxManager.isLocalSandbox());
 
     const executeMobile = async () => {
       let dev = null;
@@ -4243,30 +4760,32 @@ export async function runCanvasInteract(paths, opts = {}) {
         const vp = spec.viewports[orientation] || Object.values(spec.viewports)[0];
         const dims = computeMobileCardDimensions(out.png, vp);
         const runtimeError = normalizeRuntimeError(out.errors);
-        const sourceKey = resolveSourceKey(opts, devEnv);
-        const cachePlan = buildSyncPlan(paths.worktreeRoot, {
-          invocationDir: paths.invocationDir,
-          routes: [route],
-          targets: [target],
-          themes: [theme],
-          orientations: [orientation],
-          sourceKey,
-          sessionId,
-          sessionFingerprint: mobileSessionFingerprint,
-        });
-        const cacheJob = cachePlan.jobs.find((j) => j.route === route) ?? cachePlan.jobs[0];
-        if (cacheJob) {
-          const entry = {
-            frameHash: frameBlob.hash,
-            frameFile: frameBlob.fileName,
-            nodesFile: null,
-            ...dims,
-            scrollable: false,
-            hasDeviceFrame: false,
-            runtimeError,
-          };
-          writeCacheEntry(paths, cacheJob.inputHash, entry);
-          opts.onFrameCaptured?.({ job: cacheJob, entry });
+        if (shouldUpdateCache) {
+          const sourceKey = resolveSourceKey(opts, devEnv);
+          const cachePlan = buildSyncPlan(paths.worktreeRoot, {
+            invocationDir: paths.invocationDir,
+            routes: [route],
+            targets: [target],
+            themes: [theme],
+            orientations: [orientation],
+            sourceKey,
+            sessionId,
+            sessionFingerprint: mobileSessionFingerprint,
+          });
+          const cacheJob = cachePlan.jobs.find((j) => j.route === route) ?? cachePlan.jobs[0];
+          if (cacheJob) {
+            const entry = {
+              frameHash: frameBlob.hash,
+              frameFile: frameBlob.fileName,
+              nodesFile: null,
+              ...dims,
+              scrollable: false,
+              hasDeviceFrame: false,
+              runtimeError,
+            };
+            writeCacheEntry(paths, cacheJob.inputHash, entry);
+            opts.onFrameCaptured?.({ job: cacheJob, entry });
+          }
         }
         const allStepsOk = out.stepResults.every((r) => r.ok !== false);
         return {
@@ -4377,8 +4896,7 @@ export async function runCanvasInteract(paths, opts = {}) {
     });
 
     const baseUrl = dev.url.replace(/\/+$/, "");
-    const wsTracker =
-      sessionId !== DEFAULT_SESSION_ID ? attachConvexWsAuthTracker(page) : null;
+    const wsTracker = sessionId !== DEFAULT_SESSION_ID ? attachConvexWsAuthTracker(page) : null;
     try {
       let navRes = await page
         .goto(`${baseUrl}${route}`, { waitUntil: "load", timeout: 12_000 })
@@ -4389,7 +4907,9 @@ export async function runCanvasInteract(paths, opts = {}) {
           .catch(() => null);
       }
       if (!navRes || navRes.status() >= 400) {
-        throw new Error(`Failed loading ${route}: HTTP ${navRes ? navRes.status() : "unreachable"}.`);
+        throw new Error(
+          `Failed loading ${route}: HTTP ${navRes ? navRes.status() : "unreachable"}.`,
+        );
       }
       if (sessionId !== DEFAULT_SESSION_ID) {
         await waitForSignedInPageSettle(page, {

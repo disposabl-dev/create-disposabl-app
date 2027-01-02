@@ -66,7 +66,12 @@ export function resolveApp(
   const apple = targets.includes("ios") || targets.includes("macos"),
     android = targets.includes("android");
   const desktop = process.env.DISPOSABL_MACOS_BUILD === "1" || process.env.ONE_PLATFORM === "macos";
+  const isOneDev =
+    process.argv.slice(2).find((arg) => !arg.startsWith("-")) === "dev" &&
+    process.env.NODE_ENV !== "production" &&
+    !process.env.GITHUB_ACTIONS;
   const canvasDev = process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV === "1";
+  const nativeCanvasBridge = canvasDev || isOneDev;
   const mobile = android || targets.includes("ios");
   const notifications = features?.includes("notifications") && mobile && !desktop;
   const googleServicesFile = process.env.DISPOSABL_GOOGLE_SERVICES_FILE,
@@ -104,12 +109,17 @@ export function resolveApp(
           }),
         },
       },
-      ...(canvasDev
+      ...(nativeCanvasBridge
         ? { router: { linking: { exclude: ["/__canvas", "/__canvas/control"] as string[] } } }
         : {}),
       nativeCompiler: {
         define: {
-          "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV": JSON.stringify(canvasDev ? "1" : "0"),
+          "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV": JSON.stringify(
+            nativeCanvasBridge ? "1" : "0",
+          ),
+          "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_EPHEMERAL": JSON.stringify(
+            canvasDev && desktop ? "1" : "0",
+          ),
         } as Record<string, string>,
       },
       web: { defaultRenderMode: "ssg", linkPrefetch: "intent", skewProtection: true },

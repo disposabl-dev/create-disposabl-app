@@ -46,7 +46,10 @@ type EphemeralTokenStorage = TokenStorage & {
   enableCanvasMemory?: () => void;
 };
 
-function createCanvasTokenStorage(base: TokenStorage, startEphemeral: boolean): EphemeralTokenStorage {
+function createCanvasTokenStorage(
+  base: TokenStorage,
+  startEphemeral: boolean,
+): EphemeralTokenStorage {
   const canvasMemory = new InMemoryStorage();
   let useCanvasMemory = startEphemeral;
   return {
@@ -69,7 +72,9 @@ function parseCanvasControlUrl(rawUrl: string): { port: number; nonce: string } 
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
   try {
     const parsed = new URL(rawUrl);
-    const combined = `/${parsed.hostname}${parsed.pathname}`.replace(/\/+/g, "/").replace(/\/+$/, "");
+    const combined = `/${parsed.hostname}${parsed.pathname}`
+      .replace(/\/+/g, "/")
+      .replace(/\/+$/, "");
     if (combined !== "/__canvas/control" && combined !== "/__canvas") return null;
     const port = Number(parsed.searchParams.get("port"));
     const nonce = (parsed.searchParams.get("nonce") || "").trim();
@@ -386,11 +391,7 @@ function NativeCanvasAuthBridge({ enableCanvasMemory }: { enableCanvasMemory?: (
 
 function NativeCanvasNoAuthBridge() {
   return (
-    <NativeCanvasControlBridgeImpl
-      setSessionFn={null}
-      isAuthenticated={false}
-      isLoading={false}
-    />
+    <NativeCanvasControlBridgeImpl setSessionFn={null} isAuthenticated={false} isLoading={false} />
   );
 }
 
@@ -472,7 +473,7 @@ function tokenStorage(): EphemeralTokenStorage {
   ) {
     return createCanvasTokenStorage(
       baseStorage,
-      process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV === "1",
+      process.env.ONE_PUBLIC_DISPOSABL_CANVAS_EPHEMERAL === "1",
     );
   }
   return baseStorage;
