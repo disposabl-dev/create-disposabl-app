@@ -1488,7 +1488,7 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       connected: boolean;
       closed: boolean;
     }> = [];
-    const makeFakeBrowser = (spki: string | null) => {
+    const makeFakeBrowser = (spki: string | null, closeDelayMs = 0) => {
       const rec = { id: launched.length + 1, spki, connected: true, closed: false };
       launched.push(rec);
       return {
@@ -1496,6 +1496,7 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         spki,
         isConnected: () => rec.connected,
         close: async () => {
+          if (closeDelayMs > 0) await new Promise((r) => setTimeout(r, closeDelayMs));
           rec.connected = false;
           rec.closed = true;
         },
@@ -1575,6 +1576,24 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       await rt2.close();
     }
     expect(launched[1]!.closed).toBe(true);
+
+    // Case 3: close() waits for an in-flight retired browser close to settle before resolving.
+    launched.length = 0;
+    let launchIdx = 0;
+    const rt3 = createWarmCaptureRuntime({
+      idleMs: 60_000,
+      readDefaultSpki: () => null,
+      resolveDevImpl: async () => fakeDev,
+      launchBrowserImpl: async (_dirs: string[], spki: string | null) =>
+        makeFakeBrowser(spki, launchIdx++ === 0 ? 80 : 5),
+    });
+    const slowLease = await rt3.acquire("/tmp", "/tmp", { spki: null });
+    const fastLease = await rt3.acquire("/tmp", "/tmp", { spki: "new-spki-3" });
+    slowLease.release();
+    fastLease.release();
+    await rt3.close();
+    expect(launched[0]!.closed).toBe(true);
+    expect(launched[1]!.closed).toBe(true);
   });
 
   test("isTransientBundleLoadError detects Peach dev-server load errors without matching app errors", () => {
@@ -1584,6 +1603,10 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       ),
     ).toBe(true);
     expect(isTransientBundleLoadError("PEACH failed to load app")).toBe(true);
+    expect(isTransientBundleLoadError("[peach] failed to load app: HTTP 500")).toBe(true);
+    expect(isTransientBundleLoadError("Failed to load apps")).toBe(false);
+    expect(isTransientBundleLoadError("Failed to load app settings")).toBe(false);
+    expect(isTransientBundleLoadError("Failed to load appointments")).toBe(false);
     expect(isTransientBundleLoadError("ReferenceError: foo is not defined")).toBe(false);
     expect(isTransientBundleLoadError(null)).toBe(false);
   });

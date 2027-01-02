@@ -388,6 +388,76 @@ function defaultOrientationFor(targetId: string, orientations?: string[]) {
   return "portrait";
 }
 
+const BOARD_CARD_GAP = 40;
+const BOARD_SECTION_GAP = 64;
+const BOARD_ROW_GAP = 40;
+const MIN_BOARD_ZOOM = 0.1;
+
+function sectionCardMetrics(targetInfo: TargetInfo, orientation: string, screenCount: number) {
+  const isLocked = targetInfo.engine === "peach" && targetInfo.locked;
+  if (isLocked) {
+    return { firstCardW: 390, worldW: 390, cardH: 220 };
+  }
+  const dims = defaultCardDimensions(targetInfo.id, orientation);
+  const count = Math.max(1, screenCount);
+  return {
+    firstCardW: dims.w,
+    worldW: count * dims.w + (count - 1) * BOARD_CARD_GAP,
+    cardH: dims.h + 32,
+  };
+}
+
+function computeMaxBandVisibleW(vw: number, vh: number, topInset: number) {
+  const availW = Math.max(240, vw - 80);
+  const availH = Math.max(240, vh - topInset - 92);
+  const estZoom = Math.max(MIN_BOARD_ZOOM, Math.min(0.82, availH / 3400));
+  return Math.max(1600, (availW / estZoom) * 0.9);
+}
+
+function groupBoardRows<
+  T extends { targetInfo: TargetInfo; orientation: string; screens: ScreenInfo[] },
+>(sections: T[], opts: { groupAll: boolean; isCompact: boolean; maxBandVisibleW: number }): T[][] {
+  if (!opts.groupAll || opts.isCompact) {
+    return sections.map((sec) => [sec]);
+  }
+  const rows: T[][] = [];
+  let mobileRow: T[] = [];
+  let mobileRowWidth = 0;
+  const flushMobile = () => {
+    if (mobileRow.length > 0) {
+      rows.push(mobileRow);
+      mobileRow = [];
+      mobileRowWidth = 0;
+    }
+  };
+  for (const sec of sections) {
+    if (sec.targetInfo.engine === "peach") {
+      const { firstCardW, worldW } = sectionCardMetrics(
+        sec.targetInfo,
+        sec.orientation,
+        sec.screens.length,
+      );
+      if (
+        mobileRow.length > 0 &&
+        mobileRowWidth + BOARD_SECTION_GAP + firstCardW > opts.maxBandVisibleW
+      ) {
+        flushMobile();
+      }
+      if (mobileRow.length > 0) {
+        mobileRowWidth += BOARD_SECTION_GAP + worldW;
+      } else {
+        mobileRowWidth = worldW;
+      }
+      mobileRow.push(sec);
+    } else {
+      flushMobile();
+      rows.push([sec]);
+    }
+  }
+  flushMobile();
+  return rows;
+}
+
 function screensForTarget(allScreens: ScreenInfo[], targetInfo: TargetInfo): ScreenInfo[] {
   const list =
     targetInfo.engine === "macos"
@@ -501,11 +571,15 @@ function CanvasApp() {
   const [expandedScreens, setExpandedScreens] = useState<Record<string, boolean>>({});
   const [view, setView] = useState({ zoom: 0.72, x: 48, y: 88 });
   const zoom = view.zoom;
+  const [viewportSize, setViewportSize] = useState(() => ({
+    w: typeof window !== "undefined" ? window.innerWidth : 1440,
+    h: typeof window !== "undefined" ? window.innerHeight : 900,
+  }));
   const mainRef = useRef<HTMLElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const hasAutoFitRef = useRef(false);
   const userAdjustedViewRef = useRef(false);
-  const prevMobileUnlockedRef = useRef<boolean | null>(null);
+  const prevLayoutSigRef = useRef<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -567,7 +641,7 @@ function CanvasApp() {
     const fx = cx ?? (el ? el.clientWidth / 2 : window.innerWidth / 2);
     const fy = cy ?? (el ? el.clientHeight / 2 : window.innerHeight / 2);
     setView((v) => {
-      const nextZoom = Math.max(0.12, Math.min(2.5, v.zoom * factor));
+      const nextZoom = Math.max(MIN_BOARD_ZOOM, Math.min(2.5, v.zoom * factor));
       if (nextZoom === v.zoom) return v;
       const ratio = nextZoom / v.zoom;
       return {
@@ -631,32 +705,32 @@ function CanvasApp() {
     });
   }, [data, target, orderedAllTargets, activeTargetInfo, getOrientation, sessionId, theme]);
 
-  // Group native mobile targets side-by-side in one horizontal band in "All" view so
-  // Web, macOS, Mobile (iPhone · Android · Duo), and Mobile Web are all visible together.
-  const boardRows = useMemo(() => {
-    if (target !== "all") return boardSections.map((sec) => [sec]);
-    const rows: (typeof boardSections)[] = [];
-    const mobileRow: typeof boardSections = [];
-    const flushMobile = () => {
-      if (mobileRow.length > 0) {
-        rows.push([...mobileRow]);
-        mobileRow.length = 0;
-      }
-    };
-    for (const sec of boardSections) {
-      if (sec.targetInfo.engine === "peach") {
-        mobileRow.push(sec);
-      } else {
-        flushMobile();
-        rows.push([sec]);
-      }
+  const getHeaderTopInset = useCallback((vw: number) => {
+    if (headerHeightRef.current > 0) {
+      return Math.max(headerHeightRef.current + 16, headerBottomRef.current);
     }
-    flushMobile();
-    return rows;
-  }, [target, boardSections]);
+    return vw < 1024 ? 62 : 76;
+  }, []);
+
+  // Group native mobile targets side-by-side on desktop "All" view only while each
+  // platform's first card stays visible horizontally; wrap onto separate rows on
+  // compact viewports (< 1024px) or when an app has many native routes.
+  const boardRows = useMemo(() => {
+    const isCompact = viewportSize.w < 1024;
+    const maxBandVisibleW = computeMaxBandVisibleW(
+      viewportSize.w,
+      viewportSize.h,
+      getHeaderTopInset(viewportSize.w),
+    );
+    return groupBoardRows(boardSections, {
+      groupAll: target === "all",
+      isCompact,
+      maxBandVisibleW,
+    });
+  }, [target, boardSections, viewportSize.w, viewportSize.h, getHeaderTopInset]);
 
   useEffect(() => {
-    const measureHeader = () => {
+    const measureLayout = () => {
       const desktopEl = desktopHeaderRef.current;
       const compactEl = compactHeaderRef.current;
       const activeEl =
@@ -671,28 +745,27 @@ function CanvasApp() {
         const bottom = Math.ceil(activeEl.getBoundingClientRect().bottom);
         headerBottomRef.current = Math.max(h + 16, bottom + 12);
       }
+      const nextW = mainRef.current?.clientWidth || window.innerWidth;
+      const nextH = mainRef.current?.clientHeight || window.innerHeight;
+      setViewportSize((prev) =>
+        prev.w === nextW && prev.h === nextH ? prev : { w: nextW, h: nextH },
+      );
     };
-    measureHeader();
+    measureLayout();
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measureHeader);
-      return () => window.removeEventListener("resize", measureHeader);
+      window.addEventListener("resize", measureLayout);
+      return () => window.removeEventListener("resize", measureLayout);
     }
-    const ro = new ResizeObserver(measureHeader);
+    const ro = new ResizeObserver(measureLayout);
     if (desktopHeaderRef.current) ro.observe(desktopHeaderRef.current);
     if (compactHeaderRef.current) ro.observe(compactHeaderRef.current);
-    window.addEventListener("resize", measureHeader);
+    if (mainRef.current) ro.observe(mainRef.current);
+    window.addEventListener("resize", measureLayout);
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", measureHeader);
+      window.removeEventListener("resize", measureLayout);
     };
   }, [data?.snapshot?.targets?.length]);
-
-  const getHeaderTopInset = useCallback((vw: number) => {
-    if (headerHeightRef.current > 0) {
-      return Math.max(headerHeightRef.current + 16, headerBottomRef.current);
-    }
-    return vw < 1024 ? 62 : 76;
-  }, []);
 
   const resetView = useCallback(
     (targetOverride?: string) => {
@@ -713,39 +786,56 @@ function CanvasApp() {
       const dims = defaultCardDimensions(primaryTarget, primaryOrient);
 
       if (effectiveTarget === "all" && !isCompact && orderedAllTargets.length > 1) {
-        // Compute stacked row heights matching boardRows so every enabled platform fits in view.
-        const rowHeights: number[] = [];
-        let mobileBandMaxH = 0;
-        const flushMobileBand = () => {
-          if (mobileBandMaxH > 0) {
-            rowHeights.push(mobileBandMaxH);
-            mobileBandMaxH = 0;
+        const allScreens = data?.snapshot.screens ?? [];
+        const allSections = orderedAllTargets.map((t) => ({
+          targetInfo: t,
+          orientation: getOrientation(t.id, t.orientations),
+          screens: screensForTarget(allScreens, t),
+        }));
+        const maxBandVisibleW = computeMaxBandVisibleW(vw, vh, topInset);
+        const rows = groupBoardRows(allSections, {
+          groupAll: true,
+          isCompact: false,
+          maxBandVisibleW,
+        });
+        const rowMetrics = rows.map((row) => {
+          let rowH = 0;
+          let prefixW = 0;
+          let rowFirstVisibleW = 0;
+          const sectionWorldWidths: number[] = [];
+          for (let i = 0; i < row.length; i += 1) {
+            const sec = row[i]!;
+            const m = sectionCardMetrics(sec.targetInfo, sec.orientation, sec.screens.length);
+            rowH = Math.max(rowH, m.cardH);
+            sectionWorldWidths.push(m.worldW);
+            rowFirstVisibleW = Math.max(rowFirstVisibleW, prefixW + m.firstCardW);
+            prefixW += m.worldW + BOARD_SECTION_GAP;
           }
-        };
-        for (const t of orderedAllTargets) {
-          const orient = getOrientation(t.id, t.orientations);
-          const isLocked = t.engine === "peach" && t.locked;
-          const cardH = isLocked ? 220 : defaultCardDimensions(t.id, orient).h + 32;
-          if (t.engine === "peach") {
-            mobileBandMaxH = Math.max(mobileBandMaxH, cardH);
-          } else {
-            flushMobileBand();
-            rowHeights.push(cardH);
-          }
-        }
-        flushMobileBand();
+          return { rowH, rowFirstVisibleW, sectionWorldWidths };
+        });
+        const maxRowFirstVisibleW = Math.max(
+          dims.w,
+          ...rowMetrics.map((rm) => rm.rowFirstVisibleW),
+        );
 
         let fitZoom = 0.25;
         for (let pass = 0; pass < 3; pass++) {
-          const hdrScale = Math.min(3.6, Math.max(1, 0.78 / Math.max(fitZoom, 0.12)));
-          const hdrH = Math.ceil(38 * hdrScale) + 12;
+          const desiredHdrScale = Math.min(4.2, Math.max(1, 0.78 / Math.max(fitZoom, MIN_BOARD_ZOOM)));
           const totalH =
-            rowHeights.reduce((sum, rh) => sum + rh + hdrH, 0) +
-            Math.max(0, rowHeights.length - 1) * 40 +
+            rowMetrics.reduce((sum, rm) => {
+              const rowHdrH = Math.max(
+                ...rm.sectionWorldWidths.map((sw) => {
+                  const s = Math.min(desiredHdrScale, Math.max(1, (sw - 16) / 230));
+                  return Math.ceil(38 * s) + 12;
+                }),
+              );
+              return sum + rm.rowH + rowHdrH;
+            }, 0) +
+            Math.max(0, rowMetrics.length - 1) * BOARD_ROW_GAP +
             48;
           fitZoom = Math.max(
-            0.12,
-            Math.min(0.82, Math.min(availH / totalH, availW / (dims.w + 48))),
+            MIN_BOARD_ZOOM,
+            Math.min(0.82, Math.min(availH / totalH, availW / (maxRowFirstVisibleW + 48))),
           );
         }
         setView({ zoom: fitZoom, x: 32, y: topInset });
@@ -760,30 +850,30 @@ function CanvasApp() {
         : 40;
       setView({ zoom: fitZoom, x: padX, y: topInset });
     },
-    [target, orderedAllTargets, getOrientation, getHeaderTopInset],
+    [data, target, orderedAllTargets, getOrientation, getHeaderTopInset],
   );
 
   useEffect(() => {
     if (!data) return;
-    const unlockedNow = Boolean(data.sandbox?.mobileUnlocked);
+    const layoutSig = `${Boolean(data.sandbox?.mobileUnlocked)}:${viewportSize.w < 1024}:${data.snapshot.screens.length}`;
     if (!hasAutoFitRef.current) {
       hasAutoFitRef.current = true;
-      prevMobileUnlockedRef.current = unlockedNow;
+      prevLayoutSigRef.current = layoutSig;
       resetView();
       return;
     }
     if (
-      prevMobileUnlockedRef.current !== null &&
-      prevMobileUnlockedRef.current !== unlockedNow &&
+      prevLayoutSigRef.current !== null &&
+      prevLayoutSigRef.current !== layoutSig &&
       target === "all" &&
       !userAdjustedViewRef.current
     ) {
-      prevMobileUnlockedRef.current = unlockedNow;
+      prevLayoutSigRef.current = layoutSig;
       resetView("all");
       return;
     }
-    prevMobileUnlockedRef.current = unlockedNow;
-  }, [data, target, resetView]);
+    prevLayoutSigRef.current = layoutSig;
+  }, [data, target, viewportSize.w, resetView]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -899,7 +989,8 @@ function CanvasApp() {
         const worldX = stageRect ? (elRect.left - stageRect.left) / v.zoom : el.offsetLeft;
         const worldY = stageRect ? (elRect.top - stageRect.top) / v.zoom : el.offsetTop;
         const worldW = stageRect ? elRect.width / v.zoom : el.offsetWidth;
-        const nextZoom = v.zoom < 0.45 ? 0.65 : v.zoom;
+        const fitCardZoom = Math.max(MIN_BOARD_ZOOM, (viewportW - 24) / Math.max(worldW, 1));
+        const nextZoom = v.zoom < 0.45 ? Math.max(v.zoom, Math.min(0.65, fitCardZoom)) : v.zoom;
         return {
           zoom: nextZoom,
           x: Math.round(viewportW / 2 - (worldX + worldW / 2) * nextZoom),
@@ -3039,7 +3130,7 @@ function CanvasApp() {
             const mx = (pts[0]!.x + pts[1]!.x) / 2 - rect.left;
             const my = (pts[0]!.y + pts[1]!.y) / 2 - rect.top;
             const start = pinchRef.current;
-            const nextZoom = Math.max(0.12, Math.min(2.5, start.zoom * (dist / start.dist)));
+            const nextZoom = Math.max(MIN_BOARD_ZOOM, Math.min(2.5, start.zoom * (dist / start.dist)));
             const ratio = nextZoom / start.zoom;
             userAdjustedViewRef.current = true;
             setView({
@@ -3136,7 +3227,7 @@ function CanvasApp() {
                   : section.screens.length * secCardDims.w +
                     Math.max(0, section.screens.length - 1) * 40;
                 const desiredHdrScale = showSectionHeader
-                  ? Math.min(3.6, Math.max(1, 0.78 / Math.max(zoom, 0.12)))
+                  ? Math.min(4.2, Math.max(1, 0.78 / Math.max(zoom, MIN_BOARD_ZOOM)))
                   : 1;
                 const secHdrScale = Math.min(
                   desiredHdrScale,

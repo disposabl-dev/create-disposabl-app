@@ -1148,7 +1148,7 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
 }
 
 const TRANSIENT_BUNDLE_LOAD_ERROR_RE =
-  /failed to load (?:native bundle|app|Expo manifest)|could not load Expo manifest/i;
+  /failed to load (?:native bundle|Expo manifest)|could not load Expo manifest|(?:\[peach\]|\bpeach\b)[^\n]*failed to load app\b(?:\s*[:(]|$)/i;
 
 export function isTransientBundleLoadError(errorText) {
   return typeof errorText === "string" && TRANSIENT_BUNDLE_LOAD_ERROR_RE.test(errorText);
@@ -1373,6 +1373,7 @@ export function createWarmCaptureRuntime({
   const contextPool = new Map();
   const browserLeases = new Map();
   const retiredBrowsers = new Set();
+  const closingBrowsers = new Set();
 
   const clearTimer = () => {
     if (idleTimer) {
@@ -1398,14 +1399,19 @@ export function createWarmCaptureRuntime({
     await Promise.allSettled(toClose.map((ctx) => ctx.close().catch(() => {})));
   };
 
-  const maybeCloseRetiredBrowser = async (targetBrowser) => {
-    if (!targetBrowser || !retiredBrowsers.has(targetBrowser)) return;
-    if ((browserLeases.get(targetBrowser) ?? 0) > 0) return;
-    if (hasInUseContextForBrowser(targetBrowser)) return;
+  const maybeCloseRetiredBrowser = (targetBrowser) => {
+    if (!targetBrowser || !retiredBrowsers.has(targetBrowser)) return Promise.resolve();
+    if ((browserLeases.get(targetBrowser) ?? 0) > 0) return Promise.resolve();
+    if (hasInUseContextForBrowser(targetBrowser)) return Promise.resolve();
     retiredBrowsers.delete(targetBrowser);
     browserLeases.delete(targetBrowser);
-    await closeAllPooledContexts((_k, entry) => entry.browser === targetBrowser);
-    await targetBrowser.close().catch(() => {});
+    const closing = (async () => {
+      await closeAllPooledContexts((_k, entry) => entry.browser === targetBrowser);
+      await targetBrowser.close().catch(() => {});
+    })();
+    closingBrowsers.add(closing);
+    closing.finally(() => closingBrowsers.delete(closing));
+    return closing;
   };
 
   const evictIdleContexts = async () => {
@@ -1490,7 +1496,10 @@ export function createWarmCaptureRuntime({
       for (const b of retiredBrowsers) browsersToClose.push(b);
       retiredBrowsers.clear();
       browserLeases.clear();
-      await Promise.allSettled(browsersToClose.map((b) => b.close().catch(() => {})));
+      await Promise.allSettled([
+        ...browsersToClose.map((b) => b.close().catch(() => {})),
+        ...closingBrowsers,
+      ]);
       if (dev) {
         const d = dev;
         dev = null;
