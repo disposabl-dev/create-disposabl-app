@@ -53,6 +53,20 @@ const PERSIST_PREFIX = "disposabl.posthog.";
 // suppression (e.g. / -> /login -> /) does not emit duplicate cold-start Application Opened events.
 const openedAppKeys = new Set<string>();
 
+function hashProjectScope(host: string, projectToken: string): string {
+  const input = `${host}|${projectToken}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
 function toFlagValue(value: unknown): FeatureFlagValue | undefined {
   return typeof value === "boolean" || typeof value === "string" ? value : undefined;
 }
@@ -114,6 +128,7 @@ function createErrorBuilder(): ErrorTracking.ErrorPropertiesBuilder {
 
 class OnePostHogClient extends PostHogCore {
   private readonly storage: KeyValueStorage;
+  private readonly scopeKey: string;
   private readonly baseProps: Record<string, unknown>;
   private readonly isOptedOutFn: () => boolean;
   private readonly errorBuilder: ErrorTracking.ErrorPropertiesBuilder;
@@ -134,6 +149,7 @@ class OnePostHogClient extends PostHogCore {
       sendFeatureFlagEvent: true,
     });
     this.storage = storage;
+    this.scopeKey = hashProjectScope(host, projectToken);
     this.baseProps = baseProps;
     this.isOptedOutFn = isOptedOutFn;
     this.errorBuilder = createErrorBuilder();
@@ -178,7 +194,7 @@ class OnePostHogClient extends PostHogCore {
   }
 
   getPersistedProperty<T>(key: PostHogPersistedProperty): T | undefined {
-    const raw = this.storage.getItem(`${PERSIST_PREFIX}${String(key)}`);
+    const raw = this.storage.getItem(`${PERSIST_PREFIX}${this.scopeKey}.${String(key)}`);
     if (raw === null) return undefined;
     try {
       return JSON.parse(raw) as T;
@@ -188,7 +204,7 @@ class OnePostHogClient extends PostHogCore {
   }
 
   setPersistedProperty<T>(key: PostHogPersistedProperty, value: T | null): void {
-    const fullKey = `${PERSIST_PREFIX}${String(key)}`;
+    const fullKey = `${PERSIST_PREFIX}${this.scopeKey}.${String(key)}`;
     if (value === null || value === undefined) {
       this.storage.removeItem(fullKey);
       return;

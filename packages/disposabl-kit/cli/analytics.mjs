@@ -8,6 +8,7 @@ import {
   resolveTracesConfig,
   SyncSpanContextManager,
 } from "@posthog/core";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { arch, homedir, platform, release } from "node:os";
 import { dirname, join } from "node:path";
@@ -93,15 +94,39 @@ const SAFE_CLI_ARG_TOKENS = new Set([
   "rotate",
 ]);
 
+const PARSER_ECHO_RE =
+  /\b((?:Unexpected\s+argument|Unknown\s+(?:option|command|[a-z0-9_-]+\s+subcommand)|Invalid\s+(?:number|boolean|value|target\s+version)(?:\s+for\s+--?[A-Za-z0-9_-]+)?|Expected\s+an?\s+integer\s+for\s+--?[A-Za-z0-9_-]+)\s*:?\s*)(["'])(?:\\.|(?!\2).)*\2/gi;
+
+function redactCliParserEchoes(text) {
+  if (typeof text !== "string" || !text) return "";
+  return text.replace(PARSER_ECHO_RE, "$1$2[redacted-arg]$2");
+}
+
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function sanitizeCliError(err, argv = [], knownCommands = []) {
+function collectRedactParts(raw, safe, target) {
+  if (typeof raw !== "string") return;
+  const trimmed = raw.trim();
+  if (!trimmed || safe.has(trimmed)) return;
+  target.add(trimmed);
+  for (const part of trimmed.split(/[,\s]+/)) {
+    const clean = part.trim();
+    if (clean && !safe.has(clean)) target.add(clean);
+  }
+}
+
+export function sanitizeCliError(err, argv = [], knownCommands = [], knownOptions = []) {
   const safe = new Set(SAFE_CLI_ARG_TOKENS);
   if (knownCommands) {
     for (const cmd of knownCommands) {
       if (typeof cmd === "string" && cmd) safe.add(cmd);
+    }
+  }
+  if (knownOptions) {
+    for (const opt of knownOptions) {
+      if (typeof opt === "string" && opt) safe.add(opt);
     }
   }
   const redactTokens = new Set();
@@ -112,21 +137,34 @@ export function sanitizeCliError(err, argv = [], knownCommands = []) {
       if (eqIdx > 0) {
         const flagPart = raw.slice(0, eqIdx);
         const valPart = raw.slice(eqIdx + 1);
-        if (valPart.length >= 3 && !safe.has(valPart)) redactTokens.add(valPart);
-        if (flagPart.length >= 3 && !safe.has(flagPart)) redactTokens.add(flagPart);
-      } else if (raw.length >= 3 && !safe.has(raw)) {
-        redactTokens.add(raw);
+        collectRedactParts(valPart, safe, redactTokens);
+        if (flagPart && !safe.has(flagPart)) redactTokens.add(flagPart);
+      } else {
+        collectRedactParts(raw, safe, redactTokens);
       }
     }
   }
-  const sortedTokens = [...redactTokens].sort((a, b) => b.length - a.length);
-  const argRe = sortedTokens.length
-    ? new RegExp(sortedTokens.map(escapeRegExp).join("|"), "g")
+  const longTokens = [...redactTokens]
+    .filter((t) => t.length >= 3)
+    .sort((a, b) => b.length - a.length);
+  const shortTokens = [...redactTokens]
+    .filter((t) => t.length > 0 && t.length < 3)
+    .sort((a, b) => b.length - a.length);
+  const longArgRe = longTokens.length
+    ? new RegExp(longTokens.map(escapeRegExp).join("|"), "g")
+    : null;
+  const shortArgRe = shortTokens.length
+    ? new RegExp(
+        `(?<![A-Za-z0-9_-])(?:${shortTokens.map(escapeRegExp).join("|")})(?![A-Za-z0-9_-])`,
+        "g",
+      )
     : null;
   const scrub = (text) => {
     if (typeof text !== "string" || !text) return "";
-    const withoutArgs = argRe ? text.replace(argRe, "[redacted-arg]") : text;
-    return redactCliSecrets(withoutArgs);
+    let out = redactCliParserEchoes(text);
+    if (longArgRe) out = out.replace(longArgRe, "[redacted-arg]");
+    if (shortArgRe) out = out.replace(shortArgRe, "[redacted-arg]");
+    return redactCliSecrets(out);
   };
   const rawMessage = err instanceof Error ? err.message : String(err ?? "CLI error");
   const clean = new Error(scrub(rawMessage));
@@ -192,6 +230,22 @@ function unrefDelay(ms) {
 function deploymentKeyFor(cloudOrigin) {
   const clean = String(cloudOrigin ?? "").trim().replace(/\/+$/, "");
   return clean || DEFAULT_DEPLOYMENT_KEY;
+}
+
+function projectStateKeyFor(host, projectToken) {
+  const cleanHost = String(host ?? DEFAULT_HOST).trim().replace(/\/+$/, "") || DEFAULT_HOST;
+  const cleanToken = String(projectToken ?? "").trim();
+  return createHash("sha256").update(`${cleanHost}|${cleanToken}`).digest("hex").slice(0, 16);
+}
+
+function getProjectSdkState(bucket, projectKey) {
+  if (!bucket || typeof bucket !== "object") return {};
+  const map = bucket.sdkStates;
+  if (map && typeof map === "object") {
+    const entry = map[projectKey];
+    if (entry && typeof entry === "object") return { ...entry };
+  }
+  return {};
 }
 
 export function getCliAnalyticsStatePath(scheme, env = process.env) {
@@ -379,6 +433,7 @@ class CliPostHogClient extends PostHogCore {
     this._logger = SILENT_INTERNAL_LOGGER;
     this._statePath = statePath;
     this._depKey = depKey;
+    this._projectKey = projectStateKeyFor(host, projectToken);
     this._sdkState = { ...(initialSdkState || {}) };
     this._meta = meta;
     this._isOptedOutFn = isOptedOutFn;
@@ -460,13 +515,16 @@ class CliPostHogClient extends PostHogCore {
             if (this._detached || this._isOptedOutFn()) return null;
             return {
               ...span,
-              name: typeof span.name === "string" ? redactCliSecrets(span.name) : span.name,
+              name:
+                typeof span.name === "string"
+                  ? redactCliSecrets(redactCliParserEchoes(span.name))
+                  : span.name,
               ...(span.status
                 ? {
                     status: {
                       ...span.status,
                       ...(typeof span.status.message === "string"
-                        ? { message: redactCliSecrets(span.status.message) }
+                        ? { message: redactCliSecrets(redactCliParserEchoes(span.status.message)) }
                         : {}),
                     },
                   }
@@ -475,8 +533,22 @@ class CliPostHogClient extends PostHogCore {
               events: Array.isArray(span.events)
                 ? span.events.map((ev) => ({
                     ...ev,
-                    name: typeof ev.name === "string" ? redactCliSecrets(ev.name) : ev.name,
-                    ...(ev.attributes ? { attributes: sanitizeCliValue(ev.attributes) } : {}),
+                    name:
+                      typeof ev.name === "string"
+                        ? redactCliSecrets(redactCliParserEchoes(ev.name))
+                        : ev.name,
+                    ...(ev.attributes
+                      ? {
+                          attributes: sanitizeCliValue(
+                            Object.fromEntries(
+                              Object.entries(ev.attributes).map(([k, v]) => [
+                                k,
+                                typeof v === "string" ? redactCliParserEchoes(v) : v,
+                              ]),
+                            ),
+                          ),
+                        }
+                      : {}),
                   }))
                 : span.events,
             };
@@ -579,7 +651,10 @@ class CliPostHogClient extends PostHogCore {
     }
     mergeDeploymentBucket(this._statePath, this._depKey, (bucket) => ({
       ...bucket,
-      sdkState: { ...this._sdkState },
+      sdkStates: {
+        ...(bucket.sdkStates && typeof bucket.sdkStates === "object" ? bucket.sdkStates : {}),
+        [this._projectKey]: { ...this._sdkState },
+      },
     }));
   }
 
@@ -783,7 +858,7 @@ export function createCliAnalytics({
           initialHost,
           statePath,
           depKey,
-          depBucket.sdkState,
+          getProjectSdkState(depBucket, projectStateKeyFor(initialHost, initialToken)),
           {
             bin,
             version,
@@ -844,7 +919,7 @@ export function createCliAnalytics({
             remote.host,
             statePath,
             depKey,
-            freshBucket.sdkState,
+            getProjectSdkState(freshBucket, projectStateKeyFor(remote.host, remote.projectToken)),
             {
               bin,
               version,
@@ -905,8 +980,9 @@ export function createCliAnalytics({
     },
     captureException(err, properties) {
       runOrQueue((c) => {
-        c.captureCliException(err, properties);
-        c.log("error", redactCliSecrets(err instanceof Error ? err.message : String(err)), {
+        const safeErr = sanitizeCliError(err);
+        c.captureCliException(safeErr, properties);
+        c.log("error", redactCliSecrets(safeErr.message), {
           cli_command: String(properties?.cli_command ?? "unknown"),
         });
       });
@@ -928,17 +1004,32 @@ export function createCliAnalytics({
         } catch {
           /* ignore */
         }
-        return;
       }
       const latest = readStateFile(statePath);
       if (isCliTelemetryOptedOut(env, latest)) return;
       const bucket = getDeploymentBucket(latest, depKey);
-      if (isIdentifiedSdkState(bucket.sdkState)) {
-        mergeDeploymentBucket(statePath, depKey, (curr) =>
-          isIdentifiedSdkState(curr.sdkState)
-            ? { ...curr, sdkState: scrubIdentifiedSdkState(curr.sdkState) }
-            : curr,
-        );
+      const hasLegacyIdentified = isIdentifiedSdkState(bucket.sdkState);
+      const hasScopedIdentified =
+        bucket.sdkStates &&
+        typeof bucket.sdkStates === "object" &&
+        Object.values(bucket.sdkStates).some((s) => isIdentifiedSdkState(s));
+      if (hasLegacyIdentified || hasScopedIdentified) {
+        mergeDeploymentBucket(statePath, depKey, (curr) => {
+          const next = { ...curr };
+          if (isIdentifiedSdkState(curr.sdkState)) {
+            next.sdkState = scrubIdentifiedSdkState(curr.sdkState);
+          }
+          if (curr.sdkStates && typeof curr.sdkStates === "object") {
+            const nextStates = { ...curr.sdkStates };
+            for (const [pk, s] of Object.entries(curr.sdkStates)) {
+              if (isIdentifiedSdkState(s)) {
+                nextStates[pk] = scrubIdentifiedSdkState(s);
+              }
+            }
+            next.sdkStates = nextStates;
+          }
+          return next;
+        });
       }
     },
     log(level, message, attributes) {

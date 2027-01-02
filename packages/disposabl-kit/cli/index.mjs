@@ -99,7 +99,13 @@ export async function runCliMain(entryUrl, options = {}) {
     }
   };
 
+  const toKebab = (s) =>
+    s
+      .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
+      .toLowerCase();
   const knownCommands = new Set(BUILTIN_COMMANDS);
+  const knownOptions = new Set(["--input", "--timeout", "--name", "--id", "--email", "--password"]);
   if (options.commands && typeof options.commands === "object") {
     for (const k of Object.keys(options.commands)) knownCommands.add(k);
   }
@@ -109,19 +115,30 @@ export async function runCliMain(entryUrl, options = {}) {
         if (seg) knownCommands.add(seg);
       }
     }
+    const props = op?.inputSchema?.properties;
+    if (props && typeof props === "object") {
+      for (const [k, schema] of Object.entries(props)) {
+        const kebab = toKebab(k);
+        knownOptions.add(`--${k}`);
+        knownOptions.add(`--${kebab}`);
+        if (schema?.type === "boolean") {
+          knownOptions.add(`--no-${kebab}`);
+        }
+      }
+    }
   }
 
   const startedAt = Date.now();
   let commandName = "help";
   // Use uncaughtExceptionMonitor so Node's default crash logging and non-zero exit stay intact.
   const onUncaught = (err) => {
-    analytics.captureException(sanitizeCliError(err, argv, knownCommands), {
+    analytics.captureException(sanitizeCliError(err, argv, knownCommands, knownOptions), {
       cli_command: commandName,
       mechanism: "uncaughtException",
     });
   };
   const onUnhandled = (reason) => {
-    analytics.captureException(sanitizeCliError(reason, argv, knownCommands), {
+    analytics.captureException(sanitizeCliError(reason, argv, knownCommands, knownOptions), {
       cli_command: commandName,
       mechanism: "unhandledRejection",
     });
@@ -183,7 +200,7 @@ export async function runCliMain(entryUrl, options = {}) {
   } catch (err) {
     const durationMs = Date.now() - startedAt;
     resetIfSignedOut();
-    const safeErr = sanitizeCliError(err, argv, knownCommands);
+    const safeErr = sanitizeCliError(err, argv, knownCommands, knownOptions);
     if (analytics.enabled) {
       analytics.capture("cli_command_failed", {
         cli_command: commandName,

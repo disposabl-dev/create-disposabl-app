@@ -1505,6 +1505,25 @@ describe("CLI analytics opt-out & safe initialization", () => {
         ["login", "my_super_private_passphrase_xyz"],
         ["login"],
       );
+      const splitCsvErr = sanitizeCliError(
+        new Error('Invalid number for --ids: "my_super_private_passphrase_xyz".'),
+        ["items", "create", "--ids", "1,my_super_private_passphrase_xyz"],
+        ["items", "create"],
+        ["--ids"],
+      );
+      expect(splitCsvErr.message).toContain("--ids");
+      expect(splitCsvErr.message).not.toContain("my_super_private_passphrase_xyz");
+      const shortArgErr = sanitizeCliError(
+        new Error('Unexpected argument "xy". Use --help to see options.'),
+        ["login", "xy"],
+        ["login"],
+      );
+      expect(shortArgErr.message).not.toContain('"xy"');
+      expect(shortArgErr.message).toContain("[redacted-arg]");
+      // Even without argv, direct parser error messages passed to cli.captureException scrub quoted args.
+      cli.captureException(new Error('Unexpected argument "direct_secret_email@example.com".'), {
+        cli_command: "login",
+      });
       const cliCirc: Record<string, unknown> = { secret: "Bearer cli_circ_secret_8888" };
       cliCirc.self = cliCirc;
       let cliDeep: Record<string, unknown> = { email: "deep_cli@example.com" };
@@ -1529,6 +1548,7 @@ describe("CLI analytics opt-out & safe initialization", () => {
       expect(combinedCli).toContain('"detail"');
       for (const leaked of [
         "my_super_private_passphrase_xyz",
+        "direct_secret_email@example.com",
         "alice@example.com",
         "cli_bearer_secret_999",
         "cli_pw_secret",
@@ -1543,8 +1563,50 @@ describe("CLI analytics opt-out & safe initialization", () => {
         expect(combinedCli).not.toContain(leaked);
       }
 
+      // CLI project-token rotation on the same cloudOrigin must isolate persisted sdkStates per (host, token)
+      const cliRotTmp = mkdtempSync(join(tmpdir(), "disposabl-cli-rotate-iso-"));
+      try {
+        const cliA = createCliAnalytics({
+          scheme: "demo-rot",
+          bin: "demo-rot",
+          version: "1.0.0",
+          projectToken: "phc_proj_A",
+          host: localHost,
+          cloudOrigin: "https://same-deployment.convex.cloud",
+          skipRemoteDiscovery: true,
+          env: { XDG_CONFIG_HOME: cliRotTmp },
+        });
+        cliA.identify("user_from_proj_A");
+        cliA.capture("stale_queued_from_A");
+        // Do NOT flush cliA so queued event remains persisted in Project A's sdkStates bucket.
+        cliWire.length = 0;
+
+        const cliB = createCliAnalytics({
+          scheme: "demo-rot",
+          bin: "demo-rot",
+          version: "1.0.0",
+          projectToken: "phc_proj_B",
+          host: localHost,
+          cloudOrigin: "https://same-deployment.convex.cloud",
+          skipRemoteDiscovery: true,
+          env: { XDG_CONFIG_HOME: cliRotTmp },
+        });
+        cliB.capture("fresh_event_for_B");
+        await cliB.shutdown(500);
+        const projBWire = cliWire
+          .filter((w) => w.body.includes("phc_proj_B"))
+          .map((w) => w.body)
+          .join("\n");
+        expect(projBWire).toContain("fresh_event_for_B");
+        expect(projBWire).not.toContain("user_from_proj_A");
+        expect(projBWire).not.toContain("stale_queued_from_A");
+      } finally {
+        rmSync(cliRotTmp, { recursive: true, force: true });
+      }
+
       // Native relaunch against local loopback server (0 live internet calls):
-      // initialDistinctId: null resets "user_alice_expired" BEFORE /flags or Application Opened.
+      // initialDistinctId: null resets "user_alice_expired" BEFORE /flags or Application Opened,
+      // and switching project tokens isolates persisted native SDK state per (host, token).
       const { createAnalyticsAdapter: createNativeAdapter } = await import(
         "../client/analytics/adapter"
       );
@@ -1561,6 +1623,22 @@ describe("CLI analytics opt-out & safe initialization", () => {
       await firstNative.flush();
       firstNative.destroy();
       await new Promise((r) => setTimeout(r, 80));
+
+      // Project B on the same storage must NOT inherit Project A's persisted identity or queue
+      cliWire.length = 0;
+      const projBNative = createNativeAdapter({
+        projectToken: "phc_other_project_B",
+        host: localHost,
+        appName: "RelaunchApp",
+        optedOut: false,
+        enableConsoleLogs: false,
+      });
+      expect(projBNative.getDistinctId()).not.toBe("user_alice_expired");
+      projBNative.capture("native_event_B");
+      await projBNative.flush();
+      projBNative.destroy();
+      await new Promise((r) => setTimeout(r, 60));
+      expect(cliWire.some((w) => w.body.includes("user_alice_expired"))).toBe(false);
 
       cliWire.length = 0;
       const relaunchedNative = createNativeAdapter({
