@@ -8,8 +8,20 @@ import {
   resolveTracesConfig,
   SyncSpanContextManager,
 } from "@posthog/core";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { arch, homedir, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -301,12 +313,115 @@ function readStateFile(path) {
   }
 }
 
+const STATE_LOCK_WAIT_MS = 1_500;
+const STATE_LOCK_STALE_MS = 10_000;
+const STATE_LOCK_MIN_RECLAIM_AGE_MS = 50;
+
+function sleepSync(ms) {
+  if (ms <= 0) return;
+  try {
+    if (typeof SharedArrayBuffer === "function" && typeof Atomics?.wait === "function") {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      return;
+    }
+  } catch {
+    /* fall through */
+  }
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    /* bounded fallback */
+  }
+}
+
+function isPidDead(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return err?.code === "ESRCH";
+  }
+}
+
+function isLockStale(lockPath) {
+  try {
+    const st = statSync(lockPath);
+    const ageMs = Date.now() - st.mtimeMs;
+    if (ageMs >= STATE_LOCK_STALE_MS) return true;
+    if (ageMs < STATE_LOCK_MIN_RECLAIM_AGE_MS) return false;
+    const raw = readFileSync(lockPath, "utf8").trim();
+    const pid = Number.parseInt(raw.split(":")[0] ?? "", 10);
+    return Number.isInteger(pid) && pid > 0 && isPidDead(pid);
+  } catch {
+    return false;
+  }
+}
+
+function withStateLock(statePath, fn, waitMs = STATE_LOCK_WAIT_MS) {
+  const lockPath = `${statePath}.lock`;
+  try {
+    mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 });
+  } catch {
+    return { locked: false, result: undefined };
+  }
+  const lockToken = `${process.pid}:${randomBytes(6).toString("hex")}\n`;
+  const deadline = Date.now() + waitMs;
+  let acquired = false;
+  while (true) {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      try {
+        writeSync(fd, lockToken);
+      } finally {
+        closeSync(fd);
+      }
+      acquired = true;
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST") {
+        return { locked: false, result: undefined };
+      }
+      if (isLockStale(lockPath)) {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          /* another waiter already unlinked it */
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        return { locked: false, result: undefined };
+      }
+      sleepSync(5);
+    }
+  }
+  try {
+    return { locked: true, result: fn() };
+  } finally {
+    if (acquired) {
+      try {
+        if (readFileSync(lockPath, "utf8") === lockToken) {
+          unlinkSync(lockPath);
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
 function writeStateFile(path, state) {
+  const tmpPath = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeFileSync(path, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+    writeFileSync(tmpPath, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmpPath, path);
   } catch {
-    /* ignore unwritable config directories */
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -318,18 +433,21 @@ function getDeploymentBucket(state, depKey) {
 }
 
 function mergeDeploymentBucket(statePath, depKey, updater) {
-  // Always re-read latest state from disk before writing so concurrent or user
-  // `telemetry off` mutations are never clobbered by background refreshes.
-  const latest = readStateFile(statePath);
-  if (!latest.deployments || typeof latest.deployments !== "object") {
-    latest.deployments = {};
-  }
-  const current = getDeploymentBucket(latest, depKey);
-  const next = updater({ ...current }, latest);
-  if (next === null) return latest;
-  latest.deployments[depKey] = next;
-  writeStateFile(statePath, latest);
-  return latest;
+  // Serialize all cross-process reads/writes under a shared lockfile with atomic rename so
+  // concurrent CLI invocations can never overwrite a user's `telemetry off` opt-out.
+  const { locked, result } = withStateLock(statePath, () => {
+    const latest = readStateFile(statePath);
+    if (!latest.deployments || typeof latest.deployments !== "object") {
+      latest.deployments = {};
+    }
+    const current = getDeploymentBucket(latest, depKey);
+    const next = updater({ ...current }, latest);
+    if (next === null) return latest;
+    latest.deployments[depKey] = next;
+    writeStateFile(statePath, latest);
+    return latest;
+  });
+  return locked ? result : readStateFile(statePath);
 }
 
 function isLoopbackUrl(raw) {
@@ -379,10 +497,21 @@ export function isCliTelemetryOptedOut(
 
 export function setCliTelemetryOptOut(scheme, disabled, env = process.env) {
   const statePath = getCliAnalyticsStatePath(scheme, env);
-  const state = readStateFile(statePath);
-  state.telemetryDisabled = Boolean(disabled);
-  writeStateFile(statePath, state);
-  return { statePath, telemetryDisabled: state.telemetryDisabled };
+  const nextDisabled = Boolean(disabled);
+  const { locked, result } = withStateLock(
+    statePath,
+    () => {
+      const state = readStateFile(statePath);
+      state.telemetryDisabled = nextDisabled;
+      writeStateFile(statePath, state);
+      return state.telemetryDisabled;
+    },
+    STATE_LOCK_WAIT_MS * 2,
+  );
+  return {
+    statePath,
+    telemetryDisabled: locked ? result : Boolean(readStateFile(statePath).telemetryDisabled),
+  };
 }
 
 export function getCliTelemetryStatus({

@@ -2276,6 +2276,71 @@ describe("CLI analytics opt-out & safe initialization", () => {
       expect(bobIdentify?.properties?.$anon_distinct_id).not.toBe("user_alice");
       expect(capturedTraceDistinctIds).toContain("user_bob");
       expect(capturedTraceDistinctIds).not.toContain("user_alice");
+
+      // 3. Cross-process lockfile + atomic rename prevents parallel CLI writes from clobbering `telemetry off`
+      const { spawn } = await import("node:child_process");
+      const { existsSync, readFileSync, utimesSync } = await import("node:fs");
+      const { pathToFileURL } = await import("node:url");
+      const lockTmp = mkdtempSync(join(tmpdir(), "disposabl-cli-lock-"));
+      try {
+        const analyticsUrl = pathToFileURL(
+          join(import.meta.dir, "../cli/analytics.mjs"),
+        ).href;
+        const lockStatePath = join(lockTmp, "locktest", "analytics.json");
+        mkdirSync(join(lockTmp, "locktest"), { recursive: true });
+        // Pre-seed a stale lockfile from a dead PID and verify automatic reclamation
+        const staleLockPath = `${lockStatePath}.lock`;
+        writeFileSync(staleLockPath, "999999\n");
+        const past = new Date(Date.now() - 5_000);
+        utimesSync(staleLockPath, past, past);
+
+        const workerScript = `
+          const { createCliAnalytics, setCliTelemetryOptOut } = await import(${JSON.stringify(analyticsUrl)});
+          const mode = process.argv[1];
+          const env = { XDG_CONFIG_HOME: ${JSON.stringify(lockTmp)}, NODE_ENV: "production" };
+          if (mode === "optout") {
+            await new Promise((r) => setTimeout(r, 15));
+            setCliTelemetryOptOut("locktest", true, env);
+          } else {
+            for (let i = 0; i < 12; i++) {
+              const cli = createCliAnalytics({
+                scheme: "locktest",
+                bin: "locktest",
+                version: "1.0.0",
+                projectToken: "phc_lock_test",
+                host: ${JSON.stringify(localHost)},
+                cloudOrigin: "https://locktest.convex.cloud",
+                skipRemoteDiscovery: true,
+                env,
+              });
+              cli.identify("user_" + mode + "_" + i);
+              await cli.shutdown(100);
+            }
+          }
+        `;
+        const runWorker = (arg: string) =>
+          new Promise<number>((resolve, reject) => {
+            const child = spawn(process.execPath, ["-e", workerScript, arg], {
+              stdio: "ignore",
+            });
+            child.on("error", reject);
+            child.on("exit", (code) => resolve(code ?? 1));
+          });
+        const codes = await Promise.all([
+          runWorker("w1"),
+          runWorker("w2"),
+          runWorker("optout"),
+          runWorker("w3"),
+        ]);
+        expect(codes).toEqual([0, 0, 0, 0]);
+        expect(existsSync(staleLockPath)).toBe(false);
+        const finalState = JSON.parse(readFileSync(lockStatePath, "utf8")) as {
+          telemetryDisabled?: boolean;
+        };
+        expect(finalState.telemetryDisabled).toBe(true);
+      } finally {
+        rmSync(lockTmp, { recursive: true, force: true });
+      }
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
       rmSync(cliTmp, { recursive: true, force: true });
