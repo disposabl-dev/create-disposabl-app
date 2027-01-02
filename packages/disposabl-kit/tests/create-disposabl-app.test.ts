@@ -238,10 +238,10 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
     }
   });
 
-  test("omits analytics from disposabl.json by default and enables it only when explicitly requested", () => {
+  test("omits analytics from disposabl.json by default and forwards --features analytics into provisioning when requested", () => {
     const { root, cliEntry } = createPackedHarness();
     try {
-      execFileSync("node", [cliEntry, "default-app"], {
+      const defaultOut = execFileSync("node", [cliEntry, "default-app"], {
         cwd: root,
         encoding: "utf8",
         env: { ...process.env, CI: "1" },
@@ -251,8 +251,10 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       );
       expect(defaultManifest.features).toEqual(["authentication"]);
       expect(defaultManifest.features).not.toContain("analytics");
+      expect(defaultOut).not.toContain("--features");
+      expect(defaultOut).not.toContain("analytics enable");
 
-      execFileSync(
+      const trackedOut = execFileSync(
         "node",
         [cliEntry, "tracked-app", "--features", "authentication,analytics"],
         {
@@ -265,6 +267,21 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
         readFileSync(join(root, "tracked-app/disposabl.json"), "utf8"),
       );
       expect(trackedManifest.features).toEqual(["authentication", "analytics"]);
+      expect(trackedOut).toContain(
+        "bunx disposabl apps create --name 'Tracked App' --platforms web,android,ios,macos --features authentication,analytics --no-update",
+      );
+      expect(trackedOut).toContain("disposabl analytics enable --app tracked-app");
+
+      const noneOut = execFileSync("node", [cliEntry, "minimal-app", "--features", "none"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, CI: "1" },
+      });
+      const minimalManifest = JSON.parse(
+        readFileSync(join(root, "minimal-app/disposabl.json"), "utf8"),
+      );
+      expect(minimalManifest.features).toEqual([]);
+      expect(noneOut).toContain("--features '[]'");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

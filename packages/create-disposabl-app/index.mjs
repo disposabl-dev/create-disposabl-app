@@ -364,11 +364,24 @@ try {
       ? 'bun install'
       : `cd ${directory.startsWith('-') ? '-- ' : ''}${quoteShell(directory)} && bun install`
   const cliRunner = hasBun ? 'bunx disposabl' : 'npx -y @disposabl/cli'
+  const PROVISIONABLE_FEATURES = ['authentication', 'payments', 'notifications', 'analytics']
+  const provisionFeatures = Array.isArray(config.features)
+    ? PROVISIONABLE_FEATURES.filter((f) => config.features.includes(f))
+    : null
+  const includeFeaturesFlag =
+    features !== undefined &&
+    provisionFeatures !== null &&
+    (provisionFeatures.length !== 1 || provisionFeatures[0] !== 'authentication')
+  const analyticsRequested =
+    Array.isArray(config.features) && config.features.includes('analytics')
   const createCmd = [
     `${cliRunner} apps create`,
     `--name ${quoteShell(config.name)}`,
     ...(Array.isArray(config.platforms) && config.platforms.length
       ? [`--platforms ${config.platforms.join(',')}`]
+      : []),
+    ...(includeFeaturesFlag
+      ? [`--features ${provisionFeatures.length ? provisionFeatures.join(',') : quoteShell('[]')}`]
       : []),
     '--no-update',
   ].join(' ')
@@ -384,8 +397,13 @@ try {
       `  2. Check Disposabl auth: \`${cliRunner} whoami --no-update\` (or \`${cliRunner} login status\` on CLI builds that support it)`,
       `     If signed out, run \`${cliRunner} login\` and share the approval link so the user can approve from any device.`,
       '  3. Read AGENTS.md and node_modules/@disposabl/kit/docs/get-started.md, then lock final identity/platforms in disposabl.json.',
-      '  4. Provision the app before writing backend or UI code (update --name/--platforms below if you edited disposabl.json):',
+      `  4. Provision the app before writing backend or UI code (update --name/--platforms${includeFeaturesFlag ? '/--features' : ''} below if you edited disposabl.json):`,
       `     ${createCmd}`,
+      ...(analyticsRequested
+        ? [
+            `     Analytics requested: connect PostHog in Disposabl (or run \`${cliRunner} analytics enable --app ${quoteShell(slug)}\`) to provision PostHog tokens and streams automatically.`,
+          ]
+        : []),
       fallbackNote,
     ].join('\n'),
   )

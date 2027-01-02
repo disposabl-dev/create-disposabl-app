@@ -65,6 +65,7 @@ export type DisposablFeatures = {
   /** @deprecated Use `app`. */
   project: DisposablApp;
   apiEnabled: boolean;
+  /** Manifest provisioning flag (`features: ["analytics"]`, passed via `disposabl apps create --features ...`); runtime activation remains dynamically driven by `POSTHOG_PROJECT_TOKEN` so apps can also enable/disable analytics post-launch without rebuilding. */
   analyticsEnabled: boolean;
   notificationsEnabled: boolean;
   paymentsEnabled: boolean;

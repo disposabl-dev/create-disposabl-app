@@ -23,6 +23,11 @@ import {
   getBreadcrumbs,
   persistCrashMarker,
 } from "./breadcrumbs";
+import {
+  isSensitiveAnalyticsPath,
+  redactAnalyticsSecrets,
+  sanitizeAnalyticsUrl,
+} from "./privacy";
 import { readAnalyticsOptOut, subscribeAnalyticsOptOut, writeAnalyticsOptOut } from "./storage";
 import {
   createNoopAnalyticsClient,
@@ -44,6 +49,13 @@ export {
   writeAnalyticsOptOut,
 } from "./storage";
 export { addBreadcrumb, clearBreadcrumbs, consumeCrashMarker, getBreadcrumbs } from "./breadcrumbs";
+export {
+  isSensitiveAnalyticsPath,
+  redactAnalyticsSecrets,
+  sanitizeAnalyticsUrl,
+  SENSITIVE_ANALYTICS_PATHS,
+  SENSITIVE_URL_QUERY_KEYS,
+} from "./privacy";
 
 type AnalyticsContextValue = {
   client: AnalyticsClient;
@@ -228,21 +240,24 @@ function ConvexAnalyticsIdentitySync({
 function AnalyticsRouteTracker({
   client,
   optedOut,
+  excludePaths,
 }: {
   client: AnalyticsClient;
   optedOut: boolean;
+  excludePaths?: readonly string[];
 }) {
   const pathname = usePathname();
   const prevRef = useRef<{ client: AnalyticsClient; path: string } | null>(null);
 
   useEffect(() => {
     const cleanPath = pathname || "/";
+    if (isSensitiveAnalyticsPath(cleanPath, excludePaths)) return;
     if (prevRef.current?.client === client && prevRef.current.path === cleanPath) return;
     if (optedOut || client.optedOut) return;
     prevRef.current = { client, path: cleanPath };
     client.addBreadcrumb("navigation", `Route -> ${cleanPath}`);
     client.screen(cleanPath);
-  }, [client, optedOut, pathname]);
+  }, [client, optedOut, pathname, excludePaths]);
 
   return null;
 }
@@ -270,6 +285,8 @@ export type AnalyticsProviderProps = {
   enableSessionReplay?: boolean;
   /** Enable console log capture when analytics is active (default true). */
   enableConsoleLogs?: boolean;
+  /** Additional route prefixes where analytics & session replay must stay suppressed. */
+  excludePaths?: readonly string[];
   /** Wrap children automatically in `<AnalyticsErrorBoundary>` (default true). */
   errorBoundary?: boolean;
   children: ReactNode;
@@ -296,10 +313,12 @@ export function AnalyticsProvider({
   disabled = false,
   enableSessionReplay = true,
   enableConsoleLogs = true,
+  excludePaths,
   errorBoundary = true,
   children,
 }: AnalyticsProviderProps) {
   const isClient = useIsClient();
+  const pathname = usePathname();
   const convexAvailable = useConvexAvailable();
   const [remoteConfig, setRemoteConfig] = useState<AnalyticsPublicConfig | undefined>(undefined);
   const optedOut = useSyncExternalStore(
@@ -307,6 +326,18 @@ export function AnalyticsProvider({
     () => (isClient ? readAnalyticsOptOut() : false),
     () => false,
   );
+  const excludePathsKey = excludePaths?.join("\0") ?? "";
+  const stableExcludePaths = useMemo<readonly string[] | undefined>(
+    () => (excludePathsKey ? excludePathsKey.split("\0") : undefined),
+    [excludePathsKey],
+  );
+  const browserPathname =
+    isClient && typeof window !== "undefined"
+      ? (window as unknown as { location?: { pathname?: string } }).location?.pathname
+      : undefined;
+  const onSensitiveRoute =
+    isSensitiveAnalyticsPath(pathname, stableExcludePaths) ||
+    isSensitiveAnalyticsPath(browserPathname, stableExcludePaths);
 
   const buildConfig = useMemo(() => readBuildTimeConfig(), []);
 
@@ -344,7 +375,7 @@ export function AnalyticsProvider({
   const [client, setClient] = useState<AnalyticsClient>(() => defaultNoop);
 
   useEffect(() => {
-    if (!isClient || !resolved.enabled || !resolved.projectToken) {
+    if (!isClient || !resolved.enabled || !resolved.projectToken || onSensitiveRoute) {
       setClient(defaultNoop);
       return;
     }
@@ -357,6 +388,7 @@ export function AnalyticsProvider({
       tracingHosts: extractConvexTracingHosts(),
       enableSessionReplay,
       enableConsoleLogs,
+      excludePaths: stableExcludePaths,
     });
     setClient(adapter);
     return () => {
@@ -371,6 +403,8 @@ export function AnalyticsProvider({
     appVersion,
     enableSessionReplay,
     enableConsoleLogs,
+    onSensitiveRoute,
+    stableExcludePaths,
   ]);
 
   const setOptedOut = useCallback(
@@ -399,7 +433,9 @@ export function AnalyticsProvider({
   );
 
   const content = errorBoundary ? (
-    <AnalyticsErrorBoundary appVersion={appVersion}>{children}</AnalyticsErrorBoundary>
+    <AnalyticsErrorBoundary appVersion={appVersion} excludePaths={stableExcludePaths}>
+      {children}
+    </AnalyticsErrorBoundary>
   ) : (
     children
   );
@@ -419,8 +455,12 @@ export function AnalyticsProvider({
         distinctId={distinctId}
         userProperties={userProperties}
       />
-      {isClient && client.enabled && (
-        <AnalyticsRouteTracker client={client} optedOut={optedOut} />
+      {isClient && client.enabled && !onSensitiveRoute && (
+        <AnalyticsRouteTracker
+          client={client}
+          optedOut={optedOut}
+          excludePaths={stableExcludePaths}
+        />
       )}
       {content}
     </AnalyticsContext.Provider>
@@ -490,6 +530,7 @@ export function useAllFeatureFlags(): Record<string, FeatureFlagValue> {
 export type AnalyticsErrorBoundaryProps = {
   children: ReactNode;
   appVersion?: string;
+  excludePaths?: readonly string[];
   fallback?: (props: { error: Error; reset: () => void }) => ReactNode;
 };
 
@@ -506,21 +547,24 @@ class AnalyticsErrorBoundaryInner extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    const { client, appVersion } = this.props;
+    const { client, appVersion, excludePaths } = this.props;
     if (!client.enabled || client.optedOut) return;
-    addBreadcrumb("error", `React ErrorBoundary: ${error.message}`);
-    const platform = (One as unknown as { platform?: string })?.platform ?? "web";
-    const route =
+    const rawRoute =
       process.env.ONE_PLATFORM === "web" && typeof window !== "undefined"
         ? (window as unknown as { location?: { pathname?: string } }).location?.pathname
         : undefined;
+    if (isSensitiveAnalyticsPath(rawRoute, excludePaths)) return;
+    const route = sanitizeAnalyticsUrl(rawRoute, excludePaths);
+    const safeMessage = redactAnalyticsSecrets(error.message);
+    addBreadcrumb("error", `React ErrorBoundary: ${safeMessage}`);
+    const platform = (One as unknown as { platform?: string })?.platform ?? "web";
     persistCrashMarker({
       timestamp: Date.now(),
       route,
       appVersion,
       platform,
       errorName: error.name,
-      errorMessage: error.message,
+      errorMessage: safeMessage.slice(0, 500),
       breadcrumbs: getBreadcrumbs(),
     });
     client.captureException(error, {

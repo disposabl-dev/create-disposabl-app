@@ -6,9 +6,15 @@ By default, `"analytics"` is **omitted** from `disposabl.json` unless requested,
 
 ## Enabling Analytics
 
-- **At creation:** pass `--features authentication,analytics` to `create-disposabl-app` or include `"analytics"` in `disposabl.json`.
+- **At creation:** pass `--features authentication,analytics` to `create-disposabl-app` (which records `"analytics"` in `disposabl.json` and carries `--features authentication,analytics` into the printed `disposabl apps create` provisioning command so Disposabl auto-provisions PostHog during app creation).
 - **After your app is live:** open **App Settings → Analytics** in Disposabl (or run `disposabl analytics enable --app <slug>`). Disposabl connects via PostHog OAuth, creates/links a PostHog project, syncs `POSTHOG_PROJECT_TOKEN` + `POSTHOG_HOST` to Convex (and `ONE_PUBLIC_POSTHOG_KEY` + `ONE_PUBLIC_POSTHOG_HOST` to GitHub), and automatically wires Convex Pro **PostHog Logs** and **PostHog Error Tracking** streams when available.
 - Already-shipped clients (Web, iOS, Android, macOS, and CLI) reactively discover `api.analytics.config` — and backend API/MCP/SDK/Claude/Codex endpoints pick up `POSTHOG_PROJECT_TOKEN` immediately — with zero rebuild required.
+
+## Privacy & Auth Route Protection
+
+- **Sensitive auth/consent routes are excluded automatically:** `AnalyticsProvider` and the web/native adapters suppress PostHog initialization, event capture, session replay, and console log capture on `/device`, `/connect`, `/login`, `/sign-in`, `/sign-up`, `/validate-email`, `/reset-password`, `/confirm-email-change`, `/auth`, `/oauth`, `/callback`, `/sso`, and `/magic-link` (plus custom `excludePaths`), while keeping `<AnalyticsPrivacyRow />` / `<AnalyticsPrivacyCard />` functional on signed-in account pages.
+- **URL query & secret redaction:** `get_current_url`, `before_send`, `mask_personal_data_properties` / `custom_personal_data_properties`, `disable_capture_url_hashes`, `maskCapturedNetworkRequestFn`, `logs.beforeSend`, breadcrumbs, and native console hooks scrub credential query parameters (`code`, `state`, `request`, `token`, `redirectTo`, etc.) and secret tokens (Bearer, JWT, `phx_`, `sk-`, `ghp_`, private keys, home paths) **before** truncation or transmission.
+- **Confirmation codes blocked in replay:** device, MCP consent, and desktop sign-in confirmation codes carry `data-ph-block` and `data-ph-mask` attributes, and rrweb's unredacted replay console plugin is disabled (`enable_recording_console_log: false`) so console logs only flow through the redacted PostHog Logs pipeline.
 
 ## Platform Coverage
 

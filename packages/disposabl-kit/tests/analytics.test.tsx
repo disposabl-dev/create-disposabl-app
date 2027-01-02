@@ -19,6 +19,8 @@ import {
   isRequestTelemetryOptedOut,
 } from "../server/lib/platforms";
 
+let mockPathname = "/";
+
 mock.module("convex/react", () => ({
   useConvexAuth: () => ({ isAuthenticated: false, isLoading: false }),
   useQuery: () => undefined,
@@ -27,7 +29,7 @@ mock.module("convex/react", () => ({
 }));
 mock.module("one", () => ({
   ...oneShim,
-  usePathname: () => "/",
+  usePathname: () => mockPathname,
   One: {
     ...oneShim.One,
     platform: "web",
@@ -60,6 +62,12 @@ const {
   normalizePostHogHost,
 } = await import("../client/analytics/types");
 const { AnalyticsPrivacyRow, AnalyticsProvider } = await import("../client/analytics/index");
+const {
+  isSensitiveAnalyticsPath,
+  redactAnalyticsSecrets,
+  sanitizeAnalyticsUrl,
+  sanitizePostHogEvent,
+} = await import("../client/analytics/privacy");
 const {
   createCliAnalytics,
   fetchRemoteAnalyticsConfig,
@@ -885,5 +893,321 @@ describe("CLI analytics opt-out & safe initialization", () => {
     expect(detectMcpPlatform("https://chatgpt.com/connector")).toBe("codex-plugin");
     expect(detectMcpPlatform("codex-cli")).toBe("codex-plugin");
     expect(detectMcpPlatform("https://vscode.dev/mcp")).toBe("mcp");
+  });
+
+  test("suppresses sensitive auth/consent paths, scrubs credential query params, and redacts secrets before truncation", () => {
+    for (const path of [
+      "/device",
+      "/device?request=req_1&code=ABCD-1234",
+      "/connect",
+      "/connect?request=mcp_req_9",
+      "/login",
+      "/login?redirectTo=%2Fconnect%3Frequest%3D123",
+      "/sign-in",
+      "/signin",
+      "/sign-up",
+      "/signup",
+      "/get-started",
+      "/validate-email",
+      "/reset-password",
+      "/confirm-email-change",
+      "/auth/callback",
+      "/oauth/posthog",
+      "/login.html",
+    ]) {
+      expect(isSensitiveAnalyticsPath(path)).toBe(true);
+    }
+    for (const safe of ["/", "/settings", "/docs", "/docs/auth", "/pricing", "/changelog"]) {
+      expect(isSensitiveAnalyticsPath(safe)).toBe(false);
+    }
+    expect(isSensitiveAnalyticsPath("/custom-secret/step", ["/custom-secret"])).toBe(true);
+
+    // Strips all query/hash on sensitive routes, and strips sensitive params while preserving benign ones elsewhere
+    expect(sanitizeAnalyticsUrl("https://app.example.com/device?request=req_1&code=ABCD-1234#frag")).toBe(
+      "https://app.example.com/device",
+    );
+    expect(
+      sanitizeAnalyticsUrl(
+        "https://app.example.com/login?redirectTo=%2Fconnect%3Frequest%3Dreq_99",
+      ),
+    ).toBe("https://app.example.com/login");
+    expect(
+      sanitizeAnalyticsUrl(
+        "https://user:pass@app.example.com/?code=oauth_code_123&state=csrf_456&tab=overview&utm_source=web#access_token=secret",
+      ),
+    ).toBe("https://app.example.com/?tab=overview&utm_source=web");
+    expect(
+      sanitizeAnalyticsUrl("/?next=%2Fdevice%3Fcode%3D9999&page=2"),
+    ).toBe("/?page=2");
+
+    // Redacts secrets BEFORE truncation so partial tail tokens never slip into breadcrumbs or logs
+    const padding = "x".repeat(480);
+    const rawLog = `${padding} Authorization: Bearer super_secret_token_987654321 phx_personal_key_abcdef123456 https://app.dev/device?code=SECRET_CODE_42 /Users/alice/project`;
+    const redacted = redactAnalyticsSecrets(rawLog);
+    expect(redacted).not.toContain("super_secret_token_987654321");
+    expect(redacted).not.toContain("phx_personal_key_abcdef123456");
+    expect(redacted).not.toContain("SECRET_CODE_42");
+    expect(redacted).not.toContain("/Users/alice");
+    expect(redacted).toContain("Bearer [redacted]");
+    expect(redacted).toContain("[redacted]");
+
+    clearBreadcrumbs();
+    addBreadcrumb("console", rawLog, {
+      url: "https://app.dev/?token=tok_secret_123&tab=1",
+      header: "Bearer my_secret_bearer_token_abc",
+    });
+    const crumbs = getBreadcrumbs();
+    expect(crumbs).toHaveLength(1);
+    expect(crumbs[0]?.data?.url).not.toContain("tok_secret_123");
+    expect(crumbs[0]?.data?.header).toBe("Bearer [redacted]");
+    clearBreadcrumbs();
+
+    // sanitizePostHogEvent drops events on sensitive routes and scrubs URLs + exception text elsewhere
+    expect(
+      sanitizePostHogEvent(
+        {
+          uuid: "u1",
+          event: "$pageview",
+          properties: {
+            $current_url: "https://app.dev/device?request=req_1&code=ABCD",
+            $pathname: "/device",
+          },
+        },
+        "/device",
+      ),
+    ).toBeNull();
+
+    const cleaned = sanitizePostHogEvent(
+      {
+        uuid: "u2",
+        event: "$pageview",
+        properties: {
+          $current_url: "https://app.dev/?code=oauth_secret&state=st_1&tab=home#access_token=abc",
+          $referrer: "https://app.dev/login?redirectTo=%2Fconnect%3Frequest%3D123",
+          $pathname: "/",
+          $exception_message: "Failed with Bearer secret_jwt_token_123456",
+          $elements: [{ tag_name: "a", attr__href: "https://app.dev/device?code=9999" }],
+        },
+        $set_once: {
+          $initial_current_url: "https://app.dev/?code=oauth_secret&tab=home",
+        },
+      },
+      "/",
+    );
+    expect(cleaned).not.toBeNull();
+    expect(cleaned?.properties.$current_url).toBe("https://app.dev/?tab=home");
+    expect(cleaned?.properties.$referrer).toBe("https://app.dev/login");
+    expect(cleaned?.properties.$exception_message).toBe("Failed with Bearer [redacted]");
+    expect((cleaned?.properties.$elements as Array<{ attr__href: string }>)[0]?.attr__href).toBe(
+      "https://app.dev/device",
+    );
+    expect(cleaned?.$set_once?.$initial_current_url).toBe("https://app.dev/?tab=home");
+  });
+
+  test("native adapter console hook redacts secrets BEFORE truncating to 500 chars", async () => {
+    const { createAnalyticsAdapter } = await import("../client/analytics/adapter");
+    const origWarn = console.warn;
+    const origFetch = globalThis.fetch;
+    const sentLogs: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.includes("/i/v1/logs") && typeof init?.body === "string") {
+        sentLogs.push(init.body);
+      }
+      return new Response(JSON.stringify({ status: 1 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    clearBreadcrumbs();
+    const adapter = createAnalyticsAdapter({
+      projectToken: "phc_test_native_redact",
+      host: "https://us.i.posthog.com",
+      appName: "TestApp",
+      optedOut: false,
+      enableConsoleLogs: true,
+    });
+    try {
+      const prefix = "a".repeat(475);
+      console.warn(`${prefix} Bearer super_secret_native_token_999999`);
+      await adapter.flush();
+      const crumbs = getBreadcrumbs();
+      const consoleCrumb = crumbs.find((c) => c.category === "console");
+      expect(consoleCrumb).toBeDefined();
+      expect(consoleCrumb?.message).not.toContain("super_secret_native_token");
+      for (const body of sentLogs) {
+        expect(body).not.toContain("super_secret_native_token");
+      }
+    } finally {
+      adapter.destroy();
+      console.warn = origWarn;
+      globalThis.fetch = origFetch;
+      clearBreadcrumbs();
+    }
+  });
+
+  test("web adapter & AnalyticsProvider suppress posthog-js on /device and /login while scrubbing OAuth URLs and logs on /", async () => {
+    const { Window } = await import("happy-dom");
+    const { default: posthog } = await import("posthog-js");
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    const { createAnalyticsAdapter: createWebAdapter } = await import(
+      "../client/analytics/adapter.web"
+    );
+
+    const win = new Window({
+      url: "https://app.example.com/?code=SECRET_OAUTH_999&state=CSRF_XYZ&tab=home#access_token=FRAG_TOK",
+    });
+    const prevGlobals = {
+      window: globalThis.window,
+      document: globalThis.document,
+      navigator: globalThis.navigator,
+      location: globalThis.location,
+      localStorage: globalThis.localStorage,
+      sessionStorage: globalThis.sessionStorage,
+      HTMLElement: globalThis.HTMLElement,
+      Element: globalThis.Element,
+      Node: globalThis.Node,
+      Event: globalThis.Event,
+      CustomEvent: globalThis.CustomEvent,
+      MutationObserver: globalThis.MutationObserver,
+      fetch: globalThis.fetch,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+    };
+    Object.assign(globalThis, {
+      window: win,
+      document: win.document,
+      navigator: win.navigator,
+      location: win.location,
+      localStorage: win.localStorage,
+      sessionStorage: win.sessionStorage,
+      HTMLElement: win.HTMLElement,
+      Element: win.Element,
+      Node: win.Node,
+      Event: win.Event,
+      CustomEvent: win.CustomEvent,
+      MutationObserver: win.MutationObserver,
+      IS_REACT_ACT_ENVIRONMENT: true,
+      fetch: (async () =>
+        new Response(JSON.stringify({ status: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as unknown as typeof fetch,
+    });
+
+    const origInit = posthog.init.bind(posthog);
+    const capturedConfigs: Array<Record<string, unknown>> = [];
+    (posthog as unknown as { init: (...args: unknown[]) => unknown }).init = (
+      token: unknown,
+      config: Record<string, unknown>,
+      name?: unknown,
+    ) => {
+      capturedConfigs.push(config);
+      return origInit(token as string, config as never, name as string | undefined);
+    };
+
+    try {
+      // 1. Direct web adapter invariants against pinned posthog-js
+      const adapter = createWebAdapter({
+        projectToken: "phc_live_verify_123",
+        host: "https://us.i.posthog.com",
+        appName: "VerifyApp",
+        optedOut: false,
+        enableSessionReplay: true,
+        enableConsoleLogs: true,
+      });
+      const cfg = capturedConfigs[0] as Record<string, any>;
+      expect(cfg).toBeDefined();
+      expect(cfg.enable_recording_console_log).toBe(false);
+      expect(cfg.disable_capture_url_hashes).toBe(true);
+      expect(cfg.mask_personal_data_properties).toBe(true);
+      expect(cfg.custom_personal_data_properties).toContain("code");
+      expect(cfg.custom_personal_data_properties).toContain("request");
+      expect(
+        cfg.get_current_url(
+          "https://app.example.com/?code=SECRET_OAUTH_999&state=CSRF_XYZ&tab=home#frag",
+        ),
+      ).toBe("https://app.example.com/?tab=home");
+      expect(
+        cfg.get_current_url("https://app.example.com/device?request=req_123&code=ABCD-1234"),
+      ).toBe("https://app.example.com/device");
+
+      const scrubbedLog = cfg.logs.beforeSend({
+        body: "Failed Bearer live_secret_token_999999 phx_personal_key_abcdef123456",
+        level: "error",
+        attributes: { link: "https://app.example.com/device?request=req_1&code=9999" },
+      });
+      expect(scrubbedLog.body).not.toContain("live_secret_token_999999");
+      expect(scrubbedLog.body).not.toContain("phx_personal_key_abcdef123456");
+      expect(scrubbedLog.attributes["url.full"]).toBe("https://app.example.com/?tab=home");
+      expect(scrubbedLog.attributes.link).toBe("https://app.example.com/device");
+
+      expect(
+        cfg.session_recording.maskCapturedNetworkRequestFn({
+          name: "https://app.example.com/api/auth?code=SECRET&tab=1",
+        })?.name,
+      ).toBe("https://app.example.com/api/auth?tab=1");
+
+      // SPA move onto /device -> before_send, logs.beforeSend, and network capture ALL drop immediately
+      win.happyDOM.setURL("https://app.example.com/device?request=req_123&code=ABCD-1234");
+      expect(
+        cfg.before_send({
+          uuid: "1",
+          event: "$pageleave",
+          properties: { $current_url: "https://app.example.com/device?request=req_123&code=ABCD-1234" },
+        }),
+      ).toBeNull();
+      expect(cfg.logs.beforeSend({ body: "hello", level: "info" })).toBeNull();
+      expect(
+        cfg.session_recording.maskCapturedNetworkRequestFn({
+          name: "https://app.example.com/api/x",
+        }),
+      ).toBeNull();
+      adapter.destroy();
+
+      // 2. AnalyticsProvider suppresses adapter init on /device and /login while keeping AnalyticsPrivacyRow usable on /login
+      const initCountBefore = capturedConfigs.length;
+      const container = win.document.createElement("div");
+      win.document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        mockPathname = "/login";
+        win.happyDOM.setURL("https://app.example.com/login?redirectTo=%2Fconnect%3Frequest%3D123");
+        await act(async () => {
+          root.render(
+            <AnalyticsProvider projectToken="phc_test_login_route">
+              <AnalyticsPrivacyRow />
+            </AnalyticsProvider>,
+          );
+        });
+        expect(capturedConfigs.length).toBe(initCountBefore);
+        expect(container.querySelector('[role="switch"]')).not.toBeNull();
+
+        mockPathname = "/device";
+        win.happyDOM.setURL("https://app.example.com/device?request=req_123&code=ABCD-1234");
+        await act(async () => {
+          root.render(
+            <AnalyticsProvider projectToken="phc_test_device_route">
+              <AnalyticsPrivacyRow />
+            </AnalyticsProvider>,
+          );
+        });
+        expect(capturedConfigs.length).toBe(initCountBefore);
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    } finally {
+      mockPathname = "/";
+      (posthog as unknown as { init: typeof posthog.init }).init = origInit;
+      for (const [k, v] of Object.entries(prevGlobals)) {
+        if (v === undefined) delete (globalThis as Record<string, unknown>)[k];
+        else (globalThis as Record<string, unknown>)[k] = v;
+      }
+      await win.close();
+    }
   });
 });
