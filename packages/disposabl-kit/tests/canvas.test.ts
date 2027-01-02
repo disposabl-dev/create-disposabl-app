@@ -4519,7 +4519,7 @@ test("live input serializes multi-batch dispatches under the slot lock and retur
     { action: "tap", ok: false, output: "The operation timed out." },
   ]);
 
-  // Pre-dispatch connection refusal before any step runs still throws so the UI can fall back cleanly
+  // Pre-dispatch connection refusal before any step runs (even after a client-side wait!) still throws so the UI can fall back cleanly
   const refusedClient = createSimulatorClient({
     getPort: () => 3000,
     getHealth: async () => ({ batchStopsOnError: true }),
@@ -4530,12 +4530,35 @@ test("live input serializes multi-batch dispatches under the slot lock and retur
   await expect(
     refusedClient.dispatchLiveInput({
       slotId: "ios-17-pro",
-      steps: [{ action: "tap", x: 10, y: 20 }],
+      steps: [
+        { action: "wait", ms: 5 },
+        { action: "tap", x: 10, y: 20 },
+      ],
     }),
   ).rejects.toThrow(/ECONNREFUSED/);
 
-  // 2. End-to-end board server: concurrent /api/live/input on the same slot holds the slot lock across sub-batches (1,2,3,4 -> 9, never 1,2,3 -> 9 -> 4)
-  //    and returns HTTP 200 with ok:false + partial stepResults when sub-batch 2 times out (no 502 replay).
+  // Same after batch->sequential 404 fallback when no daemon command has executed yet
+  const refusedLegacyClient = createSimulatorClient({
+    getPort: () => 3000,
+    getHealth: async () => ({ batchStopsOnError: false }),
+    post: async (path) => {
+      if (path === "/api/sim/batch") throw Object.assign(new Error("no batch"), { status: 404 });
+      throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    },
+  });
+  await expect(
+    refusedLegacyClient.dispatchLiveInput({
+      slotId: "ios-17-pro",
+      steps: [
+        { action: "wait", ms: 5 },
+        { action: "tap", x: 10, y: 20 },
+      ],
+    }),
+  ).rejects.toThrow(/ECONNREFUSED/);
+
+  // 2. End-to-end board server: concurrent /api/live/input on the same slot holds the slot lock across sub-batches (1,2,3,4 -> 9, never 1,2,3 -> 9 -> 4),
+  //    returns HTTP 200 with ok:false + partial stepResults when sub-batch 2 times out (no 502 replay),
+  //    and aborts long wait steps promptly on srv.close() so shutdown never hangs.
   const dir = mkdtempSync(join(tmpdir(), "canvas-live-lock-"));
   const executedOrder: string[] = [];
   let failSecondSubBatch = false;
@@ -4553,7 +4576,8 @@ test("live input serializes multi-batch dispatches under the slot lock and retur
     const mockClient = createSimulatorClient({
       getPort: () => 3000,
       getHealth: async () => ({ batchStopsOnError: true }),
-      post: async (path, body) => {
+      post: async (path, body, _timeout, opts) => {
+        opts?.signal?.throwIfAborted();
         if (path === "/api/sim/batch") {
           const cmds = (body.commands ?? []) as string[][];
           const callNo = ++subBatchCount;
@@ -4634,6 +4658,21 @@ test("live input serializes multi-batch dispatches under the slot lock and retur
       expect(body.ok).toBe(false);
       expect(body.error).toContain("sub-batch 2 timed out");
       expect(body.stepResults?.map((r) => r.ok)).toEqual([true, true, true, false]);
+
+      // Shutdown aborts an in-flight long wait inside /api/live/input so close() drains promptly
+      const slowWaitReq = fetch(`${srv.url}/api/live/input`, {
+        method: "POST",
+        headers: authHdr,
+        body: JSON.stringify({
+          target: "ios",
+          steps: [{ action: "wait", ms: 10_000 }],
+        }),
+      }).catch(() => null);
+      await new Promise((r) => setTimeout(r, 30));
+      const tClose = performance.now();
+      await srv.close();
+      expect(performance.now() - tClose).toBeLessThan(1500);
+      await slowWaitReq;
     } finally {
       await srv.close();
     }

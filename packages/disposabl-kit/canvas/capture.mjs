@@ -4114,6 +4114,7 @@ export async function runCanvasInteract(paths, opts = {}) {
             navigateRoute: Boolean(opts.navigateRoute),
             steps,
             preserveSession: Boolean(opts.preserveSession),
+            signal: opts.signal ?? null,
           });
         } else {
           out = await remoteManager.interactRemote({
@@ -4128,6 +4129,7 @@ export async function runCanvasInteract(paths, opts = {}) {
             navigateRoute: Boolean(opts.navigateRoute),
             steps,
             preserveSession: Boolean(opts.preserveSession),
+            signal: opts.signal ?? null,
           });
         }
 

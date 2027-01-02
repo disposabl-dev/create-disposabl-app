@@ -2170,19 +2170,37 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             });
           }
         }
+        if (shutdownController.signal.aborted) {
+          return sendJson(res, 503, { ok: false, error: "Canvas server is shutting down." });
+        }
         try {
           const result = await withMobileLock(async () => {
+            if (shutdownController.signal.aborted) {
+              throw Object.assign(new Error("Canvas server is shutting down."), {
+                name: "AbortError",
+                status: 503,
+              });
+            }
             const isLocal = sandboxManager.isLocalSandbox();
             if (!isLocal && !sandboxManager.getStatus().connected) {
               throw Object.assign(new Error("Mobile sandbox is not connected."), { status: 404 });
             }
             return isLocal
-              ? dispatchLocalLiveInput({ slotId, steps: body.steps })
-              : sandboxManager.dispatchRemoteLiveInput({ slotId, steps: body.steps });
+              ? dispatchLocalLiveInput({
+                  slotId,
+                  steps: body.steps,
+                  signal: shutdownController.signal,
+                })
+              : sandboxManager.dispatchRemoteLiveInput({
+                  slotId,
+                  steps: body.steps,
+                  signal: shutdownController.signal,
+                });
           }, slotId);
           return sendJson(res, 200, { ...result, slotId });
         } catch (err) {
-          return sendJson(res, err?.status === 404 ? 404 : 502, {
+          const status = err?.status === 404 ? 404 : shutdownController.signal.aborted ? 503 : 502;
+          return sendJson(res, status, {
             ok: false,
             error: err instanceof Error ? err.message : String(err),
           });

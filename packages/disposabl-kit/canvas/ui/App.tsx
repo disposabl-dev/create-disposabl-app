@@ -1448,6 +1448,7 @@ function CanvasApp() {
       try {
         const res = await api<{
           ok: boolean;
+          error?: string;
           frameFile?: string;
           viewportWidth?: number;
           viewportHeight?: number;
@@ -1455,6 +1456,7 @@ function CanvasApp() {
           devicePtH?: number;
           runtimeError?: string | null;
           errors?: string;
+          stepResults?: Array<{ action?: string; ok?: boolean; output?: string }>;
         }>("/api/interact", {
           method: "POST",
           body: JSON.stringify({
@@ -1487,6 +1489,15 @@ function CanvasApp() {
               }
             : prev,
         );
+        const failedStep = Array.isArray(res?.stepResults)
+          ? res.stepResults.find((r) => r && r.ok === false)
+          : undefined;
+        if (
+          liveSessionSeqRef.current === reqSessionId &&
+          (res.ok === false || Boolean(failedStep))
+        ) {
+          showToast(res.error || failedStep?.output || "Mobile simulator interaction failed");
+        }
       } catch (err) {
         if (liveSessionSeqRef.current === reqSessionId) {
           showToast(err instanceof Error ? err.message : "Mobile simulator interaction failed");

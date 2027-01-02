@@ -1342,14 +1342,15 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     return { alreadyLoaded, health };
   };
 
-  const capture = async (slotId, diagnosticsTimeoutMs = 12_000) => {
+  const capture = async (slotId, diagnosticsTimeoutMs = 12_000, signal = null) => {
+    signal?.throwIfAborted();
     const [cap, errRes] = await Promise.all([
-      post("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
+      post("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000, { signal }),
       post(
         "/api/sim",
         { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
         diagnosticsTimeoutMs,
-        { allowSoftFailure: true },
+        { allowSoftFailure: true, signal },
       ).catch(() => null),
     ]);
     return {
@@ -1360,7 +1361,7 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
 
   const captureFrameWithDiagnostics = async (opts) => {
     await ensureSlotReady(opts);
-    return capture(opts.slotId);
+    return capture(opts.slotId, 12_000, opts.signal ?? null);
   };
 
   const MAX_BATCH_HTTP_TIMEOUT_MS = 55_000;
@@ -1405,20 +1406,43 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     return typeof err?.message === "string" && err.message.includes("not connected");
   };
 
+  const sleepWithSignal = (ms, signal) => {
+    if (signal?.aborted) {
+      return Promise.reject(
+        signal.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" }),
+      );
+    }
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" }));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      timer.unref?.();
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+
   const mapSteps = (steps) => steps.map((step) => ({ step, cmd: mapMobileSimStep(step) }));
-  const dispatchLiveInput = ({ slotId, steps = [] }) =>
-    dispatch(slotId, mapSteps(steps), true, 15_000, false, { returnPartialOnError: true });
+  const dispatchLiveInput = ({ slotId, steps = [], signal = null }) =>
+    dispatch(slotId, mapSteps(steps), true, 15_000, false, { returnPartialOnError: true, signal });
   const dispatch = async (
     slotId,
     mapped,
     useBatch,
     stepTimeoutMs,
     coalesceDo = false,
-    { returnPartialOnError = false } = {},
+    { returnPartialOnError = false, signal = null } = {},
   ) => {
+    signal?.throwIfAborted();
     const stepResults = [];
     let usedMode = useBatch ? "batch" : "sequential";
     let batchSucceeded = false;
+    let dispatchedToDaemon = false;
     let dispatchError = null;
     let pending = [];
 
@@ -1438,6 +1462,7 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
           ? splitBatchChunks(chunk, stepTimeoutMs, coalesceDo)
           : [{ entries: chunk, timeoutMs: stepTimeoutMs }];
       for (const batch of batches) {
+        signal?.throwIfAborted();
         if (usedMode === "batch") {
           try {
             const res = await post(
@@ -1450,9 +1475,10 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
                 includeErrors: false,
               },
               batch.timeoutMs,
-              { allowSoftFailure: true },
+              { allowSoftFailure: true, signal },
             );
             batchSucceeded = true;
+            dispatchedToDaemon = true;
             const results = Array.isArray(res?.results) ? res.results : null;
             if (results) {
               for (let i = 0; i < batch.entries.length; i++) {
@@ -1480,11 +1506,12 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
             if (!ok) return false;
             continue;
           } catch (err) {
+            if (signal?.aborted) throw signal.reason ?? err;
             if (!batchSucceeded && (err?.status === 404 || err?.status === 405 || err?.status === 501)) {
               usedMode = "sequential";
             } else if (
               returnPartialOnError &&
-              (stepResults.length > 0 || !isPreDispatchError(err))
+              (dispatchedToDaemon || !isPreDispatchError(err))
             ) {
               return recordPostError(batch.entries[0]?.step?.action, err);
             } else {
@@ -1493,20 +1520,23 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
           }
         }
         for (const c of batch.entries) {
+          signal?.throwIfAborted();
           let res;
           try {
             res = await post(
               "/api/sim",
               { id: slotId, args: c.cmd, skipCapture: true },
               stepTimeoutMs,
-              { allowSoftFailure: true },
+              { allowSoftFailure: true, signal },
             );
           } catch (err) {
-            if (returnPartialOnError && (stepResults.length > 0 || !isPreDispatchError(err))) {
+            if (signal?.aborted) throw signal.reason ?? err;
+            if (returnPartialOnError && (dispatchedToDaemon || !isPreDispatchError(err))) {
               return recordPostError(c.step?.action, err);
             }
             throw err;
           }
+          dispatchedToDaemon = true;
           const ok = res?.ok !== false;
           stepResults.push({
             action: c.step.action,
@@ -1525,10 +1555,11 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     };
 
     for (const entry of mapped) {
+      signal?.throwIfAborted();
       if (!Array.isArray(entry.cmd) && typeof entry.cmd?.waitMs === "number") {
         const ok = await flushBatch();
         if (!ok) break;
-        await new Promise((r) => setTimeout(r, entry.cmd.waitMs));
+        await sleepWithSignal(entry.cmd.waitMs, signal);
         stepResults.push({ action: entry.step.action, ok: true });
         continue;
       }
@@ -1544,12 +1575,13 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
   };
 
   const interact = async ({ steps = [], ...opts }) => {
+    const signal = opts.signal ?? null;
     const mapped = mapSteps(steps);
     const { health } = await ensureSlotReady(opts);
     // Legacy batch endpoints run later commands even after an earlier step fails.
     const batchStopsOnError =
       mapped.length > 1
-        ? (health ?? (await getHealth()))?.batchStopsOnError === true
+        ? (health ?? (await getHealth(signal)))?.batchStopsOnError === true
         : health?.batchStopsOnError === true;
     const useBatch = mapped.length <= 1 || batchStopsOnError;
     const { stepResults } = await dispatch(
@@ -1558,9 +1590,9 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
       useBatch,
       25_000,
       batchStopsOnError,
-      { returnPartialOnError: true },
+      { returnPartialOnError: true, signal },
     );
-    return { ...(await capture(opts.slotId, 15_000)), stepResults };
+    return { ...(await capture(opts.slotId, 15_000, signal)), stepResults };
   };
 
   return { ensureSlotReady, dispatchLiveInput, captureFrameWithDiagnostics, interact };
