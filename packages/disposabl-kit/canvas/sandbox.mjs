@@ -578,6 +578,7 @@ export function createSandboxManager(callbacks = {}) {
 
   let tunnel = null;
   let connectGen = 0;
+  let connectWaitingOnLoginGen = null;
   let balanceGen = 0;
   let inFlightBalance = null;
   let loginController = null;
@@ -1127,6 +1128,9 @@ export function createSandboxManager(callbacks = {}) {
           };
           notifyStateChange();
           await checkBalance({ force: true }).catch(() => null);
+          if (loginGen !== myLoginGen || lc.signal.aborted) {
+            throw Object.assign(new Error("Login cancelled."), { code: "CANCELLED" });
+          }
           notifyStateChange();
           return res;
         })
@@ -1168,10 +1172,16 @@ export function createSandboxManager(callbacks = {}) {
   };
 
   const cancelLogin = () => {
-    const wasConnectingOnLogin = Boolean(state.connecting && !state.connected && state.loggingIn);
+    const wasConnectingOnLogin = Boolean(
+      (connectWaitingOnLoginGen !== null && connectWaitingOnLoginGen === connectGen) ||
+      (state.connecting &&
+        !state.connected &&
+        (state.loggingIn || inFlightLoginStart || inFlightLoginWait)),
+    );
     abortActiveLogin({ clearError: true });
     if (wasConnectingOnLogin) {
       connectGen += 1;
+      connectWaitingOnLoginGen = null;
       state = { ...state, connecting: false, error: null };
     }
     notifyStateChange();
@@ -1203,9 +1213,16 @@ export function createSandboxManager(callbacks = {}) {
     notifyStateChange();
     try {
       if (!checkHasSession()) {
-        const { waitPromise } = await startOrReuseLogin({ openBrowser: true });
-        await waitPromise;
-        if (connectGen !== myGen) throw new Error("Connection cancelled.");
+        connectWaitingOnLoginGen = myGen;
+        try {
+          const { waitPromise } = await startOrReuseLogin({ openBrowser: true });
+          await waitPromise;
+        } finally {
+          if (connectWaitingOnLoginGen === myGen) connectWaitingOnLoginGen = null;
+        }
+        if (connectGen !== myGen) {
+          throw Object.assign(new Error("Connection cancelled."), { code: "CANCELLED" });
+        }
       }
       const [status] = await Promise.all([
         apiCall("/api/canvas/status", {}, 12_000).catch(() => null),

@@ -401,6 +401,7 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
         }
         await desktopPage.waitForTimeout(50);
       }
+      expect(resizedCompact.length).toBeGreaterThan(0);
       expect(resizedCompact.every((s) => s.preservedDom)).toBe(true);
       expect(resizedCompact.every((s) => s.left >= 0 && s.left < 80)).toBe(true);
       await desktopCtx.close();
