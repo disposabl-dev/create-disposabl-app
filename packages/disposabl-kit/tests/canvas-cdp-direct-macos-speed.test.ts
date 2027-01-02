@@ -412,6 +412,14 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       }
       const dir = mkdtempSync(join(tmpdir(), "canvas-cdp-live-"));
       const srv = http.createServer((req, res) => {
+        if (req.url === "/loading") {
+          res.end('<!doctype html><img src="/slow-image">');
+          return;
+        }
+        if (req.url === "/slow-image") {
+          setTimeout(() => res.end(), 240);
+          return;
+        }
         if (req.url === "/about") {
           res.writeHead(200, { "Content-Type": "text/html" });
           res.end("<!doctype html><html><title>About</title><body><h1>About Page</h1></body></html>");
@@ -460,6 +468,11 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           const page = await ctx.newPage();
           await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "load" });
 
+          await page.goto(`http://127.0.0.1:${port}/loading`, { waitUntil: "domcontentloaded" });
+          await page.waitForLoadState("domcontentloaded", { timeout: 100 });
+          await page.waitForLoadState();
+          expect(await page.evaluate("document.readyState")).toBe("complete");
+          await page.goto(`http://127.0.0.1:${port}/`);
           await page.bringToFront();
           await page.setViewportSize({ width: 720, height: 480 });
           expect(await page.evaluate("window.innerWidth")).toBe(720);

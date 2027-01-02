@@ -1364,8 +1364,8 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
   };
 
   const mapSteps = (steps) => steps.map((step) => ({ step, cmd: mapMobileSimStep(step) }));
-  const dispatchLiveInput = ({ slotId, steps = [] }) => dispatch(slotId, mapSteps(steps), true);
-  const dispatch = async (slotId, mapped, useBatch) => {
+  const dispatchLiveInput = ({ slotId, steps = [] }) => dispatch(slotId, mapSteps(steps), true, 15_000);
+  const dispatch = async (slotId, mapped, useBatch, stepTimeoutMs) => {
     const stepResults = [];
     let usedMode = useBatch ? "batch" : "sequential";
     let pending = [];
@@ -1425,7 +1425,7 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
         const res = await post(
           "/api/sim",
           { id: slotId, args: c.cmd, skipCapture: true },
-          15_000,
+          stepTimeoutMs,
           { allowSoftFailure: true },
         );
         const ok = res?.ok !== false;
@@ -1468,7 +1468,7 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     // Legacy batch endpoints run later commands even after an earlier step fails.
     const useBatch =
       mapped.length <= 1 || (health ?? (await getHealth()))?.batchStopsOnError === true;
-    const { stepResults } = await dispatch(opts.slotId, mapped, useBatch);
+    const { stepResults } = await dispatch(opts.slotId, mapped, useBatch, 25_000);
     return { ...await capture(opts.slotId), stepResults };
   };
 

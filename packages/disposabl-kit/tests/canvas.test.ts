@@ -60,6 +60,7 @@ import {
 import {
   buildRemotePreviewAuth,
   createSandboxManager,
+  createSimulatorClient,
   formatUrlHost,
   isSandboxEnvironment,
   mapMobileSimStep,
@@ -4342,4 +4343,22 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("legacy simulator interactions retain their full timeout after batch fallback", async () => {
+  const timeouts: number[] = [];
+  const client = createSimulatorClient({
+    getPort: () => 3000,
+    getHealth: async () => ({ batchStopsOnError: true }),
+    post: async (path, body, timeout) => {
+      if (path === "/api/sim/batch") throw Object.assign(new Error("legacy"), { status: 404 });
+      if (body.args?.[0] === "do") timeouts.push(timeout);
+      if (path === "/api/capture") return { files: [{ id: "ios", dataBase64: "YQ==" }] };
+      return { ok: true };
+    },
+  });
+  const opts = { slotId: "ios", steps: [{ action: "tap", x: 1, y: 2 }] };
+  await client.interact(opts);
+  await client.dispatchLiveInput(opts);
+  expect(timeouts).toEqual([25_000, 15_000]);
 });

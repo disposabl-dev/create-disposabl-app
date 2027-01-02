@@ -2092,6 +2092,8 @@ export async function captureWebGroup(
                   );
                 continue;
               }
+              // Settle animation geometry before extracting pin coordinates.
+              await page.freezeAnimations?.();
               if (job.sessionId !== DEFAULT_SESSION_ID) {
                 await waitForSignedInPageSettle(page, {
                   signal,
@@ -2138,12 +2140,11 @@ export async function captureWebGroup(
                 ? await page.screenshot({
                     type: "png",
                     clip: { x: 0, y: 0, width: vp.width, height: maxCssH },
-                    animations: "disabled",
                   })
                 : await page
-                    .screenshot({ type: "png", fullPage: true, animations: "disabled" })
+                    .screenshot({ type: "png", fullPage: true })
                     .catch(() =>
-                      page.screenshot({ type: "png", fullPage: false, animations: "disabled" }),
+                      page.screenshot({ type: "png", fullPage: false }),
                     );
               if (signal?.aborted) break;
 
@@ -4357,6 +4358,7 @@ export async function runCanvasInteract(paths, opts = {}) {
       }
     }
 
+    await page.freezeAnimations?.();
     await page.waitForTimeout(160);
     const meta = await page
       .evaluate(EXTRACT_NODES_SCRIPT)
@@ -4371,11 +4373,10 @@ export async function runCanvasInteract(paths, opts = {}) {
       ? await page.screenshot({
           type: "png",
           clip: { x: 0, y: 0, width: vp.width, height: maxCssH },
-          animations: "disabled",
         })
       : await page
-          .screenshot({ type: "png", fullPage: true, animations: "disabled" })
-          .catch(() => page.screenshot({ type: "png", fullPage: false, animations: "disabled" }));
+          .screenshot({ type: "png", fullPage: true })
+          .catch(() => page.screenshot({ type: "png", fullPage: false }));
 
     const actual = readPngCssDimensions(
       png,

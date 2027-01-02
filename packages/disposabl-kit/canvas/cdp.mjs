@@ -771,6 +771,7 @@ class CdpPage {
     this._wsByRequestId = new Map();
     this._inFlight = new Map();
     this._idleWaiters = new Set();
+    this._readyState = "loading";
     this._loadWaiters = new Set();
     this._domContentWaiters = new Set();
     this._mainFrameId = targetId || null;
@@ -875,6 +876,7 @@ class CdpPage {
     if (method === "Page.frameNavigated") {
       const frame = params.frame;
       if (frame && !frame.parentId) {
+        this._readyState = "loading";
         this._mainFrameId = frame.id;
         if (typeof frame.url === "string") this._url = frame.url;
       }
@@ -887,11 +889,13 @@ class CdpPage {
       return;
     }
     if (method === "Page.domContentEventFired") {
+      this._readyState = "interactive";
       for (const fn of [...this._domContentWaiters]) fn();
       this._domContentWaiters.clear();
       return;
     }
     if (method === "Page.loadEventFired") {
+      this._readyState = "complete";
       for (const fn of [...this._loadWaiters]) fn();
       this._loadWaiters.clear();
       return;
@@ -996,6 +1000,23 @@ class CdpPage {
 
   async waitForLoadState(state = "load", { timeout = 5000 } = {}) {
     const ms = Math.max(50, Number(timeout) || 5000);
+    if (this._closed) throw new Error("CDP page closed.");
+    if (state === "load" || state === "domcontentloaded") {
+      const dom = state === "domcontentloaded";
+      if (this._readyState === "complete" || (dom && this._readyState === "interactive")) return;
+      const waiters = dom ? this._domContentWaiters : this._loadWaiters;
+      return new Promise((resolve, reject) => {
+        const finish = (err) => {
+          clearTimeout(timer);
+          waiters.delete(finish);
+          if (err) reject(err);
+          else resolve();
+        };
+        const timer = setTimeout(() => finish(new Error(`Timed out waiting for ${state}`)), ms);
+        timer.unref?.();
+        waiters.add(finish);
+      });
+    }
     if (state === "networkidle") {
       const quietMs = Math.min(500, ms);
       await new Promise((resolve, reject) => {
@@ -1090,6 +1111,7 @@ class CdpPage {
       await waitPromise;
     }
 
+    if (waitUntil === "networkidle") await this.waitForLoadState("networkidle", { timeout: ms });
     const liveHref = await this.evaluate("window.location.href").catch(() => null);
     if (typeof liveHref === "string" && liveHref) this._url = liveHref;
 
@@ -1144,18 +1166,20 @@ class CdpPage {
     });
   }
 
+  async freezeAnimations() {
+    await this.evaluate(
+      `((id, css) => {
+        if (document.getElementById(id)) return;
+        const s = document.createElement("style");
+        s.id = id;
+        s.textContent = css;
+        (document.head || document.documentElement).appendChild(s);
+      })(${JSON.stringify(FREEZE_STYLE_ID)}, ${JSON.stringify(FREEZE_CSS)})`,
+    ).catch(() => {});
+  }
+
   async screenshot({ type = "png", quality, fullPage = false, clip = null, animations, optimizeForSpeed } = {}) {
-    if (animations === "disabled") {
-      await this.evaluate(
-        `((id, css) => {
-          if (document.getElementById(id)) return;
-          const s = document.createElement("style");
-          s.id = id;
-          s.textContent = css;
-          (document.head || document.documentElement).appendChild(s);
-        })(${JSON.stringify(FREEZE_STYLE_ID)}, ${JSON.stringify(FREEZE_CSS)})`,
-      ).catch(() => {});
-    }
+    if (animations === "disabled") await this.freezeAnimations();
     const optSpeed =
       typeof optimizeForSpeed === "boolean"
         ? optimizeForSpeed
