@@ -1,7 +1,8 @@
 import { ConvexAuthProvider, useAuthActions, type TokenStorage } from "@convex-dev/auth/react";
 import { InMemoryStorage } from "@convex-dev/auth/browser";
 import { ConvexProvider, useConvexAuth, useQuery } from "convex/react";
-import { One, usePathname, useRouter } from "one";
+import { One, useRouteValues, useRouter } from "one";
+import { useCurrent } from "one/values";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccountDeletionContext,
@@ -31,6 +32,7 @@ type CanvasBridgeState = {
   isAuthenticated: boolean;
   isLoading: boolean;
   pathname: string;
+  route: string;
   theme: "light" | "dark";
 };
 type CanvasBridgeApi = {
@@ -39,6 +41,7 @@ type CanvasBridgeApi = {
   clearSession: () => Promise<CanvasBridgeState>;
   navigate: (route: string) => Promise<CanvasBridgeState>;
   setTheme: (theme: SchemeSetting) => Promise<CanvasBridgeState>;
+  currentRoute: () => string;
   getState: () => CanvasBridgeState;
 };
 
@@ -63,9 +66,69 @@ function createCanvasTokenStorage(
 }
 
 function normalizeBridgePathname(raw: string): string {
-  const pathOnly = String(raw || "/").split(/[?#]/)[0] || "/";
+  const pathOnly = stripOriginForBridge(raw).split(/[?#]/)[0] || "/";
   const clean = pathOnly.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
   return clean === "/index" ? "/" : clean;
+}
+
+function normalizeBridgeQuery(rawQuery: string, sortKeys = false): string {
+  const trimmed = rawQuery.replace(/^\?+/, "");
+  if (!trimmed) return "";
+  const pairs: Array<[string, string, string]> = [];
+  for (const part of trimmed.split("&")) {
+    if (!part) continue;
+    const eq = part.indexOf("=");
+    const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+    const rawVal = eq >= 0 ? part.slice(eq + 1) : "";
+    try {
+      const k = decodeURIComponent(rawKey.replace(/\+/g, " "));
+      const v = decodeURIComponent(rawVal.replace(/\+/g, " "));
+      pairs.push([k, v, `${encodeURIComponent(k)}=${encodeURIComponent(v)}`]);
+    } catch {
+      /* preserve raw segment verbatim if percent-encoding is malformed */
+      pairs.push([rawKey, rawVal, `${rawKey}=${rawVal}`]);
+    }
+  }
+  if (sortKeys) {
+    pairs.sort((a, b) =>
+      a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0,
+    );
+  }
+  return pairs.map(([, , encoded]) => encoded).join("&");
+}
+
+function stripOriginForBridge(raw: string): string {
+  const trimmed = String(raw || "/").trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return `${parsed.pathname}${parsed.search}`;
+    } catch {
+      /* fall through */
+    }
+  }
+  return trimmed;
+}
+
+function normalizeBridgeRoute(raw: string): string {
+  const stripped = stripOriginForBridge(raw);
+  const hashIdx = stripped.indexOf("#");
+  const withoutHash = hashIdx >= 0 ? stripped.slice(0, hashIdx) : stripped;
+  const qIdx = withoutHash.indexOf("?");
+  const pathOnly = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const rawQuery = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "";
+  const pathname = normalizeBridgePathname(pathOnly);
+  const qs = normalizeBridgeQuery(rawQuery, false);
+  return qs ? `${pathname}?${qs}` : pathname;
+}
+
+function canonicalBridgeRoute(raw: string): string {
+  const normalized = normalizeBridgeRoute(raw);
+  const qIdx = normalized.indexOf("?");
+  if (qIdx < 0) return normalized;
+  const pathname = normalized.slice(0, qIdx);
+  const qs = normalizeBridgeQuery(normalized.slice(qIdx + 1), true);
+  return qs ? `${pathname}?${qs}` : pathname;
 }
 
 function parseCanvasControlUrl(rawUrl: string): { port: number; nonce: string } | null {
@@ -107,13 +170,19 @@ function NativeCanvasControlBridgeImpl({
   enableCanvasMemory?: () => void;
 }) {
   const router = useRouter();
-  const pathname = usePathname();
+  const routeValues = useRouteValues();
+  const rawHref = useCurrent(routeValues.href);
+  const rawPathname = useCurrent(routeValues.pathname);
   const appScheme = useAppScheme();
+
+  const normalizedRoute = normalizeBridgeRoute(rawHref || rawPathname || "/");
+  const normalizedPathname = normalizeBridgePathname(rawPathname || rawHref || "/");
 
   const stateRef = useRef<CanvasBridgeState>({
     isAuthenticated,
     isLoading,
-    pathname: normalizeBridgePathname(pathname),
+    pathname: normalizedPathname,
+    route: normalizedRoute,
     theme: appScheme.value,
   });
   const waitersRef = useRef<Set<() => void>>(new Set());
@@ -125,13 +194,14 @@ function NativeCanvasControlBridgeImpl({
   stateRef.current = {
     isAuthenticated,
     isLoading,
-    pathname: normalizeBridgePathname(pathname),
+    pathname: normalizedPathname,
+    route: normalizedRoute,
     theme: appScheme.value,
   };
 
   useEffect(() => {
     for (const notify of waitersRef.current) notify();
-  }, [isAuthenticated, isLoading, pathname, appScheme.value]);
+  }, [isAuthenticated, isLoading, normalizedPathname, normalizedRoute, appScheme.value]);
 
   useEffect(() => {
     const clearPersistedMacosScheme = () => {
@@ -226,11 +296,16 @@ function NativeCanvasControlBridgeImpl({
       if (typeof route !== "string" || !route.startsWith("/")) {
         return { ...stateRef.current };
       }
-      const expected = normalizeBridgePathname(route);
-      if (stateRef.current.pathname !== expected) {
-        await actionsRef.current.router.replace(route as never);
+      const expectedRoute = normalizeBridgeRoute(route);
+      const expectedCanonical = canonicalBridgeRoute(expectedRoute);
+      if (canonicalBridgeRoute(stateRef.current.route) !== expectedCanonical) {
+        await actionsRef.current.router.replace(expectedRoute as never);
       }
-      return waitForCondition((s) => s.pathname === expected, 4000, `route ${expected}`);
+      return waitForCondition(
+        (s) => canonicalBridgeRoute(s.route) === expectedCanonical,
+        4000,
+        `route ${expectedRoute}`,
+      );
     };
 
     const applyTheme = async (theme: SchemeSetting): Promise<CanvasBridgeState> => {
@@ -292,11 +367,13 @@ function NativeCanvasControlBridgeImpl({
           }
         }
 
-        let expectedPath: string | null = null;
+        let expectedRoute: string | null = null;
+        let expectedCanonicalRoute: string | null = null;
         if (typeof payload.route === "string" && payload.route.startsWith("/")) {
-          expectedPath = normalizeBridgePathname(payload.route);
-          if (stateRef.current.pathname !== expectedPath) {
-            await actionsRef.current.router.replace(payload.route as never);
+          expectedRoute = normalizeBridgeRoute(payload.route);
+          expectedCanonicalRoute = canonicalBridgeRoute(expectedRoute);
+          if (canonicalBridgeRoute(stateRef.current.route) !== expectedCanonicalRoute) {
+            await actionsRef.current.router.replace(expectedRoute as never);
           }
         }
 
@@ -306,10 +383,11 @@ function NativeCanvasControlBridgeImpl({
           (s) =>
             !s.isLoading &&
             (expectedAuth === null || s.isAuthenticated === expectedAuth) &&
-            (expectedPath === null || s.pathname === expectedPath) &&
+            (expectedCanonicalRoute === null ||
+              canonicalBridgeRoute(s.route) === expectedCanonicalRoute) &&
             (expectedTheme === null || s.theme === expectedTheme),
           8000,
-          `handoff (auth=${String(expectedAuth)}, route=${expectedPath ?? "*"}, theme=${expectedTheme ?? "*"})`,
+          `handoff (auth=${String(expectedAuth)}, route=${expectedRoute ?? "*"}, theme=${expectedTheme ?? "*"})`,
         );
         ackOk = true;
       } catch (err) {
@@ -341,6 +419,7 @@ function NativeCanvasControlBridgeImpl({
       clearSession: () => enqueue(() => applyTokens(null)),
       navigate: (route) => enqueue(() => applyRoute(route)),
       setTheme: (theme) => enqueue(() => applyTheme(theme)),
+      currentRoute: () => stateRef.current.route,
       getState: () => ({ ...stateRef.current }),
     };
 

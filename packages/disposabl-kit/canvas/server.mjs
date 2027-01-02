@@ -1632,6 +1632,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       ...new Set(rawSessions.filter((s) => s === DEFAULT_SESSION_ID || s === SIGNED_IN_SESSION_ID)),
     ];
     if (finalSessions.length === 0) finalSessions.push(activeSessionId);
+    finalSessions.sort((a, b) => (a === activeSessionId ? -1 : b === activeSessionId ? 1 : 0));
 
     // Launch active-theme primary slots (`ios`, `android`, and `ios-duo` `closed`) IN PARALLEL first.
     const primaryJobs = [];
@@ -1658,8 +1659,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     ) {
       primaryJobs.push({ id: "ios-duo", orient: preferredOrientation });
     }
-    // Prioritize preferredTarget first when kicking off promises
-    primaryJobs.sort((a, b) => (a.id === preferredTarget ? -1 : b.id === preferredTarget ? 1 : 0));
+    // Prioritize preferredTarget (and exact preferredOrientation) first when kicking off promises
+    const jobPriority = (j) => {
+      if (preferredTarget && j.id === preferredTarget) {
+        return preferredOrientation && j.orient === preferredOrientation ? 0 : 1;
+      }
+      return 2;
+    };
+    primaryJobs.sort((a, b) => jobPriority(a) - jobPriority(b));
 
     const primaryPromises = [];
     for (const sess of finalSessions) {
@@ -3216,13 +3223,20 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       if (p === "/api/sandbox/connect" && method === "POST") {
         const body = await readJsonBody(req);
         if (body.theme === "light" || body.theme === "dark") activeTheme = body.theme;
-        const preferredTarget = typeof body.target === "string" ? body.target : null;
+        const rawTarget =
+          typeof body.target === "string" && body.target !== "all" ? body.target : null;
+        const preferredTarget =
+          rawTarget && TARGET_SPECS[rawTarget]?.engine === "peach"
+            ? rawTarget
+            : TARGET_SPECS[viewTargetContext]?.engine === "peach"
+              ? viewTargetContext
+              : rawTarget;
         const preferredOrientation = typeof body.orientation === "string" ? body.orientation : null;
         const sendOutOfCredits = (errMsg = null) => {
           const fallbackMsg =
             errMsg || "Out of Disposabl credits. Top up billing to resume mobile simulators.";
           const cur = sandboxManager.getStatus();
-          if (cur.disconnectedReason !== "credits") {
+          if (!cur.connected && cur.disconnectedReason !== "credits") {
             sandboxManager.markDisconnected?.("credits", fallbackMsg);
           }
           const latest = sandboxManager.getStatus();
@@ -3242,13 +3256,18 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         };
         try {
           const initialStatus = sandboxManager.getStatus();
-          if (
+          const knownOutOfCredits =
             !sandboxManager.isLocalSandbox() &&
             initialStatus.signedIn &&
             !initialStatus.connected &&
-            typeof sandboxManager.checkBalance === "function"
-          ) {
-            await sandboxManager.checkBalance({ force: true }).catch(() => {});
+            !initialStatus.sandboxRunning &&
+            (initialStatus.disconnectedReason === "credits" ||
+              initialStatus.hasCredits === false ||
+              (typeof initialStatus.credits === "number" && initialStatus.credits <= 0));
+          if (knownOutOfCredits) {
+            if (typeof sandboxManager.checkBalance === "function") {
+              await sandboxManager.checkBalance({ force: true }).catch(() => {});
+            }
             const freshStatus = sandboxManager.getStatus();
             if (
               freshStatus.signedIn &&
@@ -3260,12 +3279,20 @@ export async function startCanvasBoardServer(paths, opts = {}) {
               return sendOutOfCredits();
             }
           }
-          const localDevPort = await ensureDevPort();
+          const existingDevPort = opts.devPort || warmRuntime.getDevPort() || null;
           emitSseUpdate("sandbox", null, { immediate: true });
-          const sandbox = await sandboxManager.connect({
-            localDevPort,
-            allowLogin: body.allowLogin !== false,
-          });
+          const sandbox = await sandboxManager.connect(
+            existingDevPort
+              ? {
+                  localDevPort: existingDevPort,
+                  getDevPort: ensureDevPort,
+                  allowLogin: body.allowLogin !== false,
+                }
+              : {
+                  getDevPort: ensureDevPort,
+                  allowLogin: body.allowLogin !== false,
+                },
+          );
           if (sandbox.connected) holdSandboxLease();
           if (sandbox.mobileUnlocked) {
             for (const tid of Object.keys(TARGET_SPECS)) {
@@ -3281,15 +3308,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           emitSseUpdate("sandbox", null, { immediate: true });
           return sendJson(res, 200, { ok: true, sandbox });
         } catch (err) {
-          releaseSandboxLease();
           const latestSandbox = sandboxManager.getStatus();
+          if (!latestSandbox.connected) releaseSandboxLease();
           const errMsg = err instanceof Error ? err.message : String(err);
-          if (err?.code === "CANCELLED") {
+          if (err?.code === "CANCELLED" || latestSandbox.connected) {
             emitSseUpdate("sandbox", null, { immediate: true });
             return sendJson(res, 200, {
-              ok: false,
-              cancelled: true,
-              error: errMsg,
+              ok: latestSandbox.connected,
+              ...(latestSandbox.connected ? {} : { cancelled: true, error: errMsg }),
               sandbox: latestSandbox,
             });
           }
