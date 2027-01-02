@@ -2343,6 +2343,8 @@ function CanvasApp() {
   }, [scheduleLoadState, sseConnected, data?.syncing]);
 
   const balanceRefreshSeqRef = useRef(0);
+  const balanceCheckedRef = useRef(false);
+  balanceCheckedRef.current = Boolean(data?.sandbox?.balanceChecked);
   const refreshSandboxBalance = useCallback(
     async (force = true) => {
       const seq = ++balanceRefreshSeqRef.current;
@@ -2369,7 +2371,7 @@ function CanvasApp() {
   useEffect(() => {
     if (!sandboxModalOpen) return;
     if (data?.sandbox && !data.sandbox.localSandbox && data.sandbox.signedIn) {
-      void refreshSandboxBalance(Boolean(data.sandbox.balanceChecked));
+      void refreshSandboxBalance(balanceCheckedRef.current);
     }
   }, [
     sandboxModalOpen,
@@ -2381,7 +2383,7 @@ function CanvasApp() {
   useEffect(() => {
     if (!loginModalOpen) return;
     if (data?.sandbox && !data.sandbox.localSandbox && data.sandbox.signedIn) {
-      void refreshSandboxBalance(Boolean(data.sandbox.balanceChecked));
+      void refreshSandboxBalance(balanceCheckedRef.current);
     }
   }, [loginModalOpen, data?.sandbox?.localSandbox, data?.sandbox?.signedIn, refreshSandboxBalance]);
 
@@ -3182,6 +3184,8 @@ function CanvasApp() {
       const preferredOrientation =
         pendingLive?.orientation || preferredSpec?.orientations[0] || "portrait";
       const preferredTheme = pendingLive?.theme || theme;
+      balanceRefreshSeqRef.current += 1;
+      setRefreshingBalance(false);
       setConnectingSandbox(true);
       try {
         const res = await api<{
@@ -7177,12 +7181,14 @@ function CanvasApp() {
                       <Button
                         variant="outline"
                         className="mr-auto text-destructive hover:text-destructive"
-                        onClick={() =>
+                        onClick={() => {
+                          balanceRefreshSeqRef.current += 1;
+                          setRefreshingBalance(false);
                           void api("/api/sandbox/disconnect", { method: "POST" }).then(() => {
                             closeSandboxModal();
                             void loadState();
-                          })
-                        }
+                          });
+                        }}
                       >
                         Disconnect
                       </Button>

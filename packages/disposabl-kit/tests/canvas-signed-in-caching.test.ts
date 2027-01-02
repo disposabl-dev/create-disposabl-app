@@ -466,7 +466,7 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
     };
     await (auth.mintCanvasSession as any)._handler(mockCtx, { sessionKey: "signed-in-1h" });
     expect(seenArgs?.accessTokenTtlSeconds).toBe(3600);
-    expect(seenArgs?.accessTokenTtlSeconds).toBeLessThanOrEqual(3600);
+    expect(seenArgs?.refreshInactivityTimeoutSeconds).toBe(24 * 60 * 60);
     expect(seenArgs?.sessionMaxLifetimeSeconds).toBe(24 * 60 * 60);
   });
 

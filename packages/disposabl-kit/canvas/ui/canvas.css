@@ -262,7 +262,7 @@
 @keyframes duoBody {
   0%,
   16% {
-    transform: translateX(51px) rotateX(8deg) rotateY(-12deg) scale(0.94);
+    transform: translateX(48px) rotateX(8deg) rotateY(-12deg) scale(0.94);
   }
   34%,
   74% {
@@ -270,7 +270,7 @@
   }
   90%,
   100% {
-    transform: translateX(51px) rotateX(8deg) rotateY(-12deg) scale(0.94);
+    transform: translateX(48px) rotateX(8deg) rotateY(-12deg) scale(0.94);
   }
 }
 @keyframes duoLeftFold {
