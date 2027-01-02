@@ -20,13 +20,47 @@ function timingSafeMatch(a, b) {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
-function sendControlJson(res, status, data) {
+function getAllowedControlCorsOrigin(rawOrigin) {
+  if (typeof rawOrigin !== "string") return null;
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed === "null") return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.origin !== trimmed) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    LOOPBACK_HOSTS.has(host) ||
+    (host.endsWith(".localhost") && host.length > ".localhost".length)
+  ) {
+    return parsed.origin;
+  }
+  return null;
+}
+
+function buildControlCorsHeaders(allowedOrigin) {
+  if (!allowedOrigin) return {};
+  return {
+    "Access-Control-Allow-Origin": allowedOrigin,
+    Vary: "Origin",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Max-Age": "60",
+  };
+}
+
+function sendControlJson(res, status, data, allowedOrigin = null) {
   const buf = Buffer.from(JSON.stringify(data), "utf8");
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": buf.byteLength,
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
+    ...buildControlCorsHeaders(allowedOrigin),
   });
   res.end(buf);
 }
@@ -113,42 +147,81 @@ export async function createCanvasControlServer() {
     if (!host || !LOOPBACK_HOSTS.has(hostName.toLowerCase())) {
       return sendControlJson(res, 403, { ok: false, error: "Forbidden Host" });
     }
+    const rawOrigin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    const allowedOrigin = rawOrigin ? getAllowedControlCorsOrigin(rawOrigin) : null;
+    if (rawOrigin && !allowedOrigin) {
+      return sendControlJson(res, 403, { ok: false, error: "Forbidden Origin" });
+    }
+    const method = req.method || "GET";
+    if (method === "OPTIONS") {
+      res.writeHead(204, {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        ...buildControlCorsHeaders(allowedOrigin),
+      });
+      res.end();
+      return;
+    }
     prune();
     const url = new URL(req.url || "/", "http://127.0.0.1");
-    const method = req.method || "GET";
 
     const getMatch = /^\/api\/canvas-control\/([a-f0-9]{16,128})$/i.exec(url.pathname);
     if (getMatch && method === "GET") {
       const hit = findEntry(getMatch[1]);
       if (!hit) {
-        return sendControlJson(res, 404, { ok: false, error: "Unknown or expired control nonce." });
+        return sendControlJson(
+          res,
+          404,
+          { ok: false, error: "Unknown or expired control nonce." },
+          allowedOrigin,
+        );
       }
       if (hit.entry.consumed) {
-        return sendControlJson(res, 410, { ok: false, error: "Control nonce already consumed." });
+        return sendControlJson(
+          res,
+          410,
+          { ok: false, error: "Control nonce already consumed." },
+          allowedOrigin,
+        );
       }
       const payload = hit.entry.payload;
       hit.entry.consumed = true;
       hit.entry.payload = null;
-      return sendControlJson(res, 200, payload);
+      return sendControlJson(res, 200, payload, allowedOrigin);
     }
 
     const ackMatch = /^\/api\/canvas-control\/([a-f0-9]{16,128})\/ack$/i.exec(url.pathname);
     if (ackMatch && method === "POST") {
       const hit = findEntry(ackMatch[1]);
       if (!hit) {
-        return sendControlJson(res, 404, { ok: false, error: "Unknown or expired control nonce." });
+        return sendControlJson(
+          res,
+          404,
+          { ok: false, error: "Unknown or expired control nonce." },
+          allowedOrigin,
+        );
       }
       if (hit.entry.acked) {
-        return sendControlJson(res, 409, { ok: false, error: "Control nonce already acked." });
+        return sendControlJson(
+          res,
+          409,
+          { ok: false, error: "Control nonce already acked." },
+          allowedOrigin,
+        );
       }
       let body = {};
       try {
         body = await readControlJsonBody(req);
       } catch (err) {
-        return sendControlJson(res, 400, {
-          ok: false,
-          error: err instanceof Error ? err.message : "Invalid ack body",
-        });
+        return sendControlJson(
+          res,
+          400,
+          {
+            ok: false,
+            error: err instanceof Error ? err.message : "Invalid ack body",
+          },
+          allowedOrigin,
+        );
       }
       hit.entry.acked = true;
       hit.entry.payload = null;
@@ -160,21 +233,29 @@ export async function createCanvasControlServer() {
       entries.delete(hit.nonce);
       completedAcks.set(hit.nonce, { result, expiresAt: Date.now() + 20_000 });
       hit.entry.ackResolve(result);
-      return sendControlJson(res, 200, { ok: true });
+      return sendControlJson(res, 200, { ok: true }, allowedOrigin);
     }
 
     const waitMatch = /^\/api\/canvas-control\/([a-f0-9]{16,128})\/wait$/i.exec(url.pathname);
     if (waitMatch && method === "GET") {
       const done = findCompletedAck(waitMatch[1]);
       if (done) {
-        return sendControlJson(res, done.result.ok ? 200 : 500, done.result);
+        return sendControlJson(res, done.result.ok ? 200 : 500, done.result, allowedOrigin);
       }
       const hit = findEntry(waitMatch[1]);
       if (!hit) {
-        return sendControlJson(res, 404, { ok: false, error: "Unknown or expired control nonce." });
+        return sendControlJson(
+          res,
+          404,
+          { ok: false, error: "Unknown or expired control nonce." },
+          allowedOrigin,
+        );
       }
       const rawTimeout = Number(url.searchParams.get("timeoutMs") || 12_000);
-      const timeoutMs = Math.max(500, Math.min(30_000, Number.isFinite(rawTimeout) ? rawTimeout : 12_000));
+      const timeoutMs = Math.max(
+        500,
+        Math.min(30_000, Number.isFinite(rawTimeout) ? rawTimeout : 12_000),
+      );
       let settled = false;
       const onReqClose = () => {
         settled = true;
@@ -184,19 +265,27 @@ export async function createCanvasControlServer() {
         const result = await Promise.race([
           hit.entry.ackPromise,
           new Promise((_, reject) => {
-            const t = setTimeout(() => reject(new Error("Timed out waiting for Canvas control ack.")), timeoutMs);
+            const t = setTimeout(
+              () => reject(new Error("Timed out waiting for Canvas control ack.")),
+              timeoutMs,
+            );
             t.unref?.();
           }),
         ]);
         if (!settled && !res.writableEnded) {
-          sendControlJson(res, result.ok ? 200 : 500, result);
+          sendControlJson(res, result.ok ? 200 : 500, result, allowedOrigin);
         }
       } catch (err) {
         if (!settled && !res.writableEnded) {
-          sendControlJson(res, 504, {
-            ok: false,
-            error: err instanceof Error ? err.message : String(err),
-          });
+          sendControlJson(
+            res,
+            504,
+            {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            },
+            allowedOrigin,
+          );
         }
       } finally {
         req.removeListener("close", onReqClose);
@@ -204,7 +293,7 @@ export async function createCanvasControlServer() {
       return;
     }
 
-    return sendControlJson(res, 404, { ok: false, error: "Not found" });
+    return sendControlJson(res, 404, { ok: false, error: "Not found" }, allowedOrigin);
   });
 
   await new Promise((resolveListen, rejectListen) => {
@@ -334,9 +423,7 @@ export function buildSingleLaunchMacosTestScript({
   for (let idx = 0; idx < runnable.length; idx++) {
     const handoff = handoffs[idx] ?? null;
     const shotName = `${testPrefix}-${idx}`;
-    lines.push(
-      `  process.stderr.write(${JSON.stringify(`\n${stderrMarkerPrefix}${idx}__\n`)});`,
-    );
+    lines.push(`  process.stderr.write(${JSON.stringify(`\n${stderrMarkerPrefix}${idx}__\n`)});`);
     if (handoff) {
       const controlUrl = handoff.urlForScheme(effectiveScheme);
       lines.push(
@@ -400,12 +487,7 @@ export function createOneTestMacosDriver({
       ? `${scheme.toLowerCase()}-canvas`
       : scheme.toLowerCase()
     : null;
-  const runBatch = async ({
-    runnable,
-    tokens = null,
-    warnings = [],
-    signal = null,
-  }) => {
+  const runBatch = async ({ runnable, tokens = null, warnings = [], signal = null }) => {
     if (!runnable.length || signal?.aborted) return [];
     const canUseWarmControl = Boolean(canvasDev && effectiveScheme);
     const activeRunnable = canUseWarmControl
@@ -481,9 +563,7 @@ export function createOneTestMacosDriver({
       ];
       const timeoutMs = Math.max(
         45_000,
-        canUseWarmControl
-          ? 25_000 + activeRunnable.length * 8_000
-          : activeRunnable.length * 15_000,
+        canUseWarmControl ? 25_000 + activeRunnable.length * 8_000 : activeRunnable.length * 15_000,
       );
       const res =
         typeof runCommand === "function"
@@ -502,7 +582,9 @@ export function createOneTestMacosDriver({
               warmControl: canUseWarmControl,
               controlPort: controlServer?.port ?? null,
               handoffs: handoffs.map((h) =>
-                h ? { nonce: h.nonce, port: h.port, url: h.urlForScheme(effectiveScheme || "app") } : null,
+                h
+                  ? { nonce: h.nonce, port: h.port, url: h.urlForScheme(effectiveScheme || "app") }
+                  : null,
               ),
               signal,
             })
@@ -701,7 +783,11 @@ export function buildDirectMacosSpawnArgs(desktopWindowSize = null) {
  * Sends a single newline-delimited command over One's `ONE_TEST_INPUT` Unix domain socket
  * and returns the trimmed response line.
  */
-export function sendOneTestSocketCommand(sockPath, command, { timeoutMs = 5000, signal = null } = {}) {
+export function sendOneTestSocketCommand(
+  sockPath,
+  command,
+  { timeoutMs = 5000, signal = null } = {},
+) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error("macOS test socket command aborted."));
@@ -1021,7 +1107,8 @@ export function createDirectOneMacosDriver(opts) {
     // independent root captures can run concurrently (open -g targets a single app).
     const groups = new Map();
     for (const entry of activeRunnable) {
-      const theme = (canUseWarmControl ? activeRunnable[0] : entry).job.theme === "light" ? "light" : "dark";
+      const theme =
+        (canUseWarmControl ? activeRunnable[0] : entry).job.theme === "light" ? "light" : "dark";
       if (!groups.has(theme)) groups.set(theme, []);
       groups.get(theme).push(entry);
     }
@@ -1037,10 +1124,7 @@ export function createDirectOneMacosDriver(opts) {
           const entry = themeJobs[idx];
           const { job, cleanRoute } = entry;
           if (idx > 0) sess.consumeStderr();
-          const tmpPng = join(
-            paths.appRoot,
-            `.canvas-macos-direct-${runId}-${theme}-${idx}.png`,
-          );
+          const tmpPng = join(paths.appRoot, `.canvas-macos-direct-${runId}-${theme}-${idx}.png`);
           try {
             if (canUseWarmControl) {
               const handoff = activeControl.registerHandoff(
@@ -1143,9 +1227,7 @@ export function createDirectOneMacosDriver(opts) {
     } catch (err) {
       await close().catch(() => {});
       if (!signal?.aborted) {
-        warnings.push(
-          `macOS capture failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        warnings.push(`macOS capture failed: ${err instanceof Error ? err.message : String(err)}`);
       }
       return outputs;
     } finally {
@@ -1165,7 +1247,11 @@ export async function createMacosDriver(opts) {
   if (opts.driver === "one-test" || typeof opts.runCommand === "function") {
     return createOneTestMacosDriver(opts);
   }
-  if (opts.driver === "direct-one" || typeof opts.spawnApp === "function" || resolveMacosBundleExecutable(opts.appPath)) {
+  if (
+    opts.driver === "direct-one" ||
+    typeof opts.spawnApp === "function" ||
+    resolveMacosBundleExecutable(opts.appPath)
+  ) {
     return createDirectOneMacosDriver(opts);
   }
   return createOneTestMacosDriver(opts);

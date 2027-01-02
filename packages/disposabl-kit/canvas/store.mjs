@@ -19,6 +19,11 @@ export const SIGNED_IN_SESSION_ID = "signed-in";
 
 const APP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const FILE_RE = /^[a-f0-9]{16,64}\.(png|json)$/;
+const PNG_FILE_RE = /^[a-f0-9]{16,64}\.png$/;
+const JSON_FILE_RE = /^[a-f0-9]{16,64}\.json$/;
+const BOARD_LAYOUTS = new Set(["stacked", "grouped"]);
+const BOARD_THEMES = new Set(["light", "dark"]);
+const BOARD_SESSIONS = new Set([DEFAULT_SESSION_ID, SIGNED_IN_SESSION_ID]);
 
 export function normalizeRoutePath(raw) {
   const trimmed = String(raw || "").trim();
@@ -177,6 +182,7 @@ export function resolveCanvasPaths(appId, cwd = process.cwd()) {
     buildsDir: join(sharedRoot, "builds"),
     macosBuildsDir: join(sharedRoot, "builds", "macos"),
     commentsPath: join(appRoot, "comments.json"),
+    statesPath: join(appRoot, "states.json"),
     sessionPath: join(appRoot, "session.json"),
     instancePath: join(appRoot, "instance.json"),
     tokenPath: join(appRoot, "token"),
@@ -416,10 +422,14 @@ function parseSessionFile(filePath, opts = {}) {
     cookies: Array.isArray(parsed?.cookies) ? parsed.cookies : [],
     origins: Array.isArray(parsed?.origins) ? parsed.origins : [],
   };
-  const tokens = extractConvexTokensFromSession(st, opts.convexUrl ?? parsed?.meta?.convexUrl ?? null);
+  const tokens = extractConvexTokensFromSession(
+    st,
+    opts.convexUrl ?? parsed?.meta?.convexUrl ?? null,
+  );
   const rawMeta = parsed?.meta && typeof parsed.meta === "object" ? parsed.meta : null;
   const accessExp =
-    typeof rawMeta?.accessTokenExpiresAt === "number" && Number.isFinite(rawMeta.accessTokenExpiresAt)
+    typeof rawMeta?.accessTokenExpiresAt === "number" &&
+    Number.isFinite(rawMeta.accessTokenExpiresAt)
       ? rawMeta.accessTokenExpiresAt
       : decodeJwtExpMs(tokens?.accessToken ?? null);
   const refreshExp =
@@ -781,3 +791,335 @@ export const writeInstance = (paths, info) => {
   writeJsonAtomic(paths.instancePath, { ...info, updatedAt: new Date().toISOString() }, 0o600);
 };
 export const clearInstance = (paths) => rmSync(paths.instancePath, { force: true });
+
+// ── Per-worktree Board Config & Saved Interactive States (locked against concurrent writes) ──
+
+function resolveStatesPath(paths) {
+  return paths?.statesPath || join(paths.appRoot, "states.json");
+}
+
+function normalizeBoardStateConfig(raw) {
+  const layout = raw?.layout === "grouped" ? "grouped" : "stacked";
+  const rawSessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
+  const sessions = [
+    ...new Set(rawSessions.filter((s) => typeof s === "string" && BOARD_SESSIONS.has(s))),
+  ];
+  const rawThemes = Array.isArray(raw?.themes) ? raw.themes : [];
+  const themes = [
+    ...new Set(rawThemes.filter((t) => typeof t === "string" && BOARD_THEMES.has(t))),
+  ];
+  const showSavedStates = typeof raw?.showSavedStates === "boolean" ? raw.showSavedStates : true;
+  const rawCollapsed = Array.isArray(raw?.collapsedGroups) ? raw.collapsedGroups : [];
+  const collapsedGroups = [
+    ...new Set(
+      rawCollapsed
+        .filter((g) => typeof g === "string")
+        .map((g) => g.trim().slice(0, 120))
+        .filter(Boolean),
+    ),
+  ].slice(0, 200);
+  return {
+    layout,
+    sessions: sessions.length > 0 ? sessions : [DEFAULT_SESSION_ID],
+    themes,
+    showSavedStates,
+    collapsedGroups,
+  };
+}
+
+function positiveFiniteNumber(raw, fallback) {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function normalizeStoredSavedState(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 120) : "";
+  const target = typeof raw.target === "string" ? raw.target.trim().slice(0, 40) : "";
+  const frameFile = typeof raw.frameFile === "string" ? raw.frameFile.trim() : "";
+  if (!id || !name || !target || !PNG_FILE_RE.test(frameFile)) return null;
+  let route = "/";
+  try {
+    route = normalizeRoutePath(raw.route || "/");
+  } catch {
+    return null;
+  }
+  const theme = raw.theme === "light" ? "light" : raw.theme === "dark" ? "dark" : null;
+  if (!theme) return null;
+  const orientation =
+    typeof raw.orientation === "string" && raw.orientation.trim()
+      ? raw.orientation.trim().slice(0, 24)
+      : defaultOrientationForTarget(target);
+  const sessionId =
+    raw.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
+  const nodesFile =
+    typeof raw.nodesFile === "string" && JSON_FILE_RE.test(raw.nodesFile.trim())
+      ? raw.nodesFile.trim()
+      : null;
+  const group =
+    typeof raw.group === "string" && raw.group.trim() ? raw.group.trim().slice(0, 80) : null;
+  const viewportWidth = positiveFiniteNumber(raw.viewportWidth, 390);
+  const viewportHeight = positiveFiniteNumber(raw.viewportHeight, 844);
+  const contentWidth = positiveFiniteNumber(raw.contentWidth, viewportWidth);
+  const contentHeight = positiveFiniteNumber(raw.contentHeight, viewportHeight);
+  const scrollable =
+    typeof raw.scrollable === "boolean" ? raw.scrollable : contentHeight > viewportHeight + 4;
+  const screenId =
+    typeof raw.screenId === "string" && raw.screenId.trim()
+      ? raw.screenId.trim().slice(0, 120)
+      : routeToScreenId(route);
+  const createdAt =
+    typeof raw.createdAt === "string" && raw.createdAt ? raw.createdAt : new Date().toISOString();
+  const updatedAt = typeof raw.updatedAt === "string" && raw.updatedAt ? raw.updatedAt : createdAt;
+  return {
+    id,
+    name,
+    group,
+    screenId,
+    route,
+    target,
+    theme,
+    orientation,
+    sessionId,
+    frameFile,
+    nodesFile,
+    viewportWidth,
+    viewportHeight,
+    contentWidth,
+    contentHeight,
+    scrollable,
+    ...(Array.isArray(raw.steps) ? { steps: raw.steps.slice(0, 50) } : {}),
+    createdAt,
+    updatedAt,
+  };
+}
+
+function readStatesDoc(paths) {
+  const data = readJsonSafe(resolveStatesPath(paths), null);
+  return {
+    version: 1,
+    config: normalizeBoardStateConfig(data?.config),
+    states: Array.isArray(data?.states)
+      ? data.states.map(normalizeStoredSavedState).filter(Boolean)
+      : [],
+  };
+}
+
+export function readBoardStateConfig(paths) {
+  return readStatesDoc(paths).config;
+}
+
+export function updateBoardStateConfig(paths, patch = {}) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    throw new Error("Board config patch must be a JSON object.");
+  }
+  ensureCanvasDirs(paths);
+  const statesPath = resolveStatesPath(paths);
+  return withFileLock(`${statesPath}.lock`, () => {
+    const doc = readStatesDoc(paths);
+    const next = { ...doc.config };
+
+    if (patch.layout !== undefined) {
+      if (typeof patch.layout !== "string" || !BOARD_LAYOUTS.has(patch.layout)) {
+        throw new Error('Invalid layout; expected "stacked" or "grouped".');
+      }
+      next.layout = patch.layout;
+    }
+
+    if (patch.sessions !== undefined) {
+      if (!Array.isArray(patch.sessions)) {
+        throw new Error("Invalid sessions; expected a non-empty array.");
+      }
+      const deduped = [];
+      for (const s of patch.sessions) {
+        if (typeof s !== "string" || !BOARD_SESSIONS.has(s)) {
+          throw new Error(`Invalid session "${String(s)}"; expected "signed-out" or "signed-in".`);
+        }
+        if (!deduped.includes(s)) deduped.push(s);
+      }
+      if (deduped.length === 0) {
+        throw new Error("sessions must include at least one session.");
+      }
+      next.sessions = deduped;
+    }
+
+    if (patch.themes !== undefined) {
+      if (!Array.isArray(patch.themes)) {
+        throw new Error("Invalid themes; expected an array.");
+      }
+      const deduped = [];
+      for (const t of patch.themes) {
+        if (typeof t !== "string" || !BOARD_THEMES.has(t)) {
+          throw new Error(`Invalid theme "${String(t)}"; expected "light" or "dark".`);
+        }
+        if (!deduped.includes(t)) deduped.push(t);
+      }
+      next.themes = deduped;
+    }
+
+    if (patch.showSavedStates !== undefined) {
+      if (typeof patch.showSavedStates !== "boolean") {
+        throw new Error("Invalid showSavedStates; expected a boolean.");
+      }
+      next.showSavedStates = patch.showSavedStates;
+    }
+
+    if (patch.collapsedGroups !== undefined) {
+      if (!Array.isArray(patch.collapsedGroups)) {
+        throw new Error("Invalid collapsedGroups; expected an array of strings.");
+      }
+      const deduped = [];
+      for (const g of patch.collapsedGroups) {
+        if (typeof g !== "string") {
+          throw new Error("Invalid collapsedGroups entry; expected strings.");
+        }
+        const trimmed = g.trim().slice(0, 120);
+        if (trimmed && !deduped.includes(trimmed)) {
+          deduped.push(trimmed);
+          if (deduped.length >= 200) break;
+        }
+      }
+      next.collapsedGroups = deduped;
+    }
+
+    writeJsonAtomic(statesPath, { version: 1, config: next, states: doc.states });
+    return next;
+  });
+}
+
+export function readSavedStates(paths) {
+  return readStatesDoc(paths).states;
+}
+
+export function addSavedState(paths, input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("Saved state payload must be a JSON object.");
+  }
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!name) throw new Error("State name is required.");
+  const target = typeof input.target === "string" ? input.target.trim().slice(0, 40) : "";
+  if (!target) throw new Error("State target is required.");
+  const route = normalizeRoutePath(input.route || "/");
+  const theme = input.theme === "light" ? "light" : input.theme === "dark" ? "dark" : null;
+  if (!theme)
+    throw new Error(`Invalid theme "${String(input.theme)}"; expected "light" or "dark".`);
+  const sessionId =
+    input.sessionId === SIGNED_IN_SESSION_ID
+      ? SIGNED_IN_SESSION_ID
+      : !input.sessionId || input.sessionId === DEFAULT_SESSION_ID
+        ? DEFAULT_SESSION_ID
+        : null;
+  if (!sessionId) {
+    throw new Error(
+      `Invalid sessionId "${String(input.sessionId)}"; expected "signed-out" or "signed-in".`,
+    );
+  }
+  const frameFile = typeof input.frameFile === "string" ? input.frameFile.trim() : "";
+  if (!PNG_FILE_RE.test(frameFile)) {
+    throw new Error("Invalid frameFile; expected a cached PNG object filename.");
+  }
+  let nodesFile = null;
+  if (input.nodesFile !== undefined && input.nodesFile !== null && input.nodesFile !== "") {
+    const rawNodes = typeof input.nodesFile === "string" ? input.nodesFile.trim() : "";
+    if (!JSON_FILE_RE.test(rawNodes)) {
+      throw new Error("Invalid nodesFile; expected a cached JSON object filename.");
+    }
+    nodesFile = rawNodes;
+  }
+  if (input.group !== undefined && input.group !== null && typeof input.group !== "string") {
+    throw new Error("Invalid group; expected string or null.");
+  }
+  const groupTrimmed = typeof input.group === "string" ? input.group.trim() : "";
+  const group = groupTrimmed ? groupTrimmed.slice(0, 80) : null;
+  if (input.steps !== undefined && !Array.isArray(input.steps)) {
+    throw new Error("Invalid steps; expected an array.");
+  }
+
+  const orientation =
+    typeof input.orientation === "string" && input.orientation.trim()
+      ? input.orientation.trim().slice(0, 24)
+      : defaultOrientationForTarget(target);
+  const screenId =
+    typeof input.screenId === "string" && input.screenId.trim()
+      ? input.screenId.trim().slice(0, 120)
+      : routeToScreenId(route);
+  const viewportWidth = positiveFiniteNumber(input.viewportWidth, 390);
+  const viewportHeight = positiveFiniteNumber(input.viewportHeight, 844);
+  const contentWidth = positiveFiniteNumber(input.contentWidth, viewportWidth);
+  const contentHeight = positiveFiniteNumber(input.contentHeight, viewportHeight);
+  const scrollable =
+    typeof input.scrollable === "boolean" ? input.scrollable : contentHeight > viewportHeight + 4;
+
+  ensureCanvasDirs(paths);
+  const statesPath = resolveStatesPath(paths);
+  return withFileLock(`${statesPath}.lock`, () => {
+    const doc = readStatesDoc(paths);
+    const now = new Date().toISOString();
+    const state = {
+      id: `st_${randomBytes(6).toString("hex")}`,
+      name: name.slice(0, 120),
+      group,
+      screenId,
+      route,
+      target,
+      theme,
+      orientation,
+      sessionId,
+      frameFile,
+      nodesFile,
+      viewportWidth,
+      viewportHeight,
+      contentWidth,
+      contentHeight,
+      scrollable,
+      ...(Array.isArray(input.steps) ? { steps: input.steps.slice(0, 50) } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    doc.states.push(state);
+    writeJsonAtomic(statesPath, { version: 1, config: doc.config, states: doc.states });
+    return state;
+  });
+}
+
+export function updateSavedState(paths, id, patch = {}) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    throw new Error("Saved state patch must be a JSON object.");
+  }
+  const statesPath = resolveStatesPath(paths);
+  return withFileLock(`${statesPath}.lock`, () => {
+    const doc = readStatesDoc(paths);
+    const idx = doc.states.findIndex((s) => s.id === id);
+    if (idx < 0) return null;
+    const cur = { ...doc.states[idx] };
+    if (patch.name !== undefined) {
+      if (typeof patch.name !== "string" || !patch.name.trim()) {
+        throw new Error("State name cannot be empty.");
+      }
+      cur.name = patch.name.trim().slice(0, 120);
+    }
+    if (patch.group !== undefined) {
+      if (patch.group !== null && typeof patch.group !== "string") {
+        throw new Error("Invalid group; expected string or null.");
+      }
+      const trimmed = patch.group === null ? "" : patch.group.trim();
+      cur.group = trimmed ? trimmed.slice(0, 80) : null;
+    }
+    cur.updatedAt = new Date().toISOString();
+    doc.states[idx] = cur;
+    writeJsonAtomic(statesPath, { version: 1, config: doc.config, states: doc.states });
+    return cur;
+  });
+}
+
+export function deleteSavedState(paths, id) {
+  const statesPath = resolveStatesPath(paths);
+  return withFileLock(`${statesPath}.lock`, () => {
+    const doc = readStatesDoc(paths);
+    const next = doc.states.filter((s) => s.id !== id);
+    if (next.length === doc.states.length) return false;
+    writeJsonAtomic(statesPath, { version: 1, config: doc.config, states: next });
+    return true;
+  });
+}

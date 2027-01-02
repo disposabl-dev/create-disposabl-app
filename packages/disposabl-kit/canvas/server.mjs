@@ -6,6 +6,7 @@ import http from "node:http";
 import net from "node:net";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import * as captureMod from "./capture.mjs";
 import {
   buildLiveSnapshot,
   createWarmCaptureRuntime,
@@ -34,22 +35,30 @@ import {
 import { createSandboxManager, mapMobileSimStep } from "./sandbox.mjs";
 import {
   addComment,
+  addSavedState,
   clearInstance,
   clearSignedInSession,
   DEFAULT_SESSION_ID,
   deleteComment,
+  deleteSavedState,
   deterministicCanvasPort,
   ensureCanvasDirs,
   formatCommentsPrompt,
+  makeVariantKey,
   pickAvailablePort,
+  readBoardStateConfig,
   readComments,
   readInstance,
   readOrCreateCanvasToken,
+  readSavedStates,
   readSessionSnapshot,
   sha256String,
   SIGNED_IN_SESSION_ID,
+  updateBoardStateConfig,
   updateComment,
+  updateSavedState,
   writeInstance,
+  writeObjectBlob,
 } from "./store.mjs";
 
 const CANVAS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -114,6 +123,7 @@ const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
+  "Cross-Origin-Resource-Policy": "same-origin",
 };
 
 function parseCookieValue(header, name) {
@@ -332,10 +342,8 @@ export function createMobileConcurrencyGate({
       try {
         const res = await getMaxActive();
         if (myEpoch !== epoch) return limit;
-        const raw =
-          res && typeof res === "object" ? Number(res.value) : Number(res);
-        const cacheable =
-          res && typeof res === "object" ? res.cacheable !== false : res != null;
+        const raw = res && typeof res === "object" ? Number(res.value) : Number(res);
+        const cacheable = res && typeof res === "object" ? res.cacheable !== false : res != null;
         if (Number.isInteger(raw) && raw > 0) {
           limit = Math.max(1, Math.min(8, raw));
         }
@@ -442,9 +450,7 @@ function extractBootstrapLocalStorage(storageState, targetOrigin) {
     exact ||
     origins.find(
       (o) =>
-        isLoopbackHttpUrl(o?.origin) &&
-        Array.isArray(o.localStorage) &&
-        o.localStorage.length > 0,
+        isLoopbackHttpUrl(o?.origin) && Array.isArray(o.localStorage) && o.localStorage.length > 0,
     ) ||
     origins.find((o) => Array.isArray(o?.localStorage) && o.localStorage.length > 0);
   if (!src) return [];
@@ -540,12 +546,32 @@ export function createLiveWebAuthProxy() {
   let upstreamConnectHost = "127.0.0.1";
   let upstreamHostHeader = null;
   let upstreamPort = null;
+  let activeCoepPolicy = "credentialless";
+  let bootstrapAuthLoaded = false;
   let startPromise = null;
   let generation = 0;
   let closed = false;
   const pendingBootstraps = new Map();
   const activeSockets = new Set();
   const cookieJar = new Map();
+
+  const normalizeCoepPolicy = (raw, fallback = "credentialless") =>
+    raw === "require-corp" || raw === "credentialless" ? raw : fallback;
+
+  const configureUpstream = (devUrl, nonLoopbackError, protocolError) => {
+    if (!isLoopbackHttpUrl(devUrl)) {
+      throw new Error(nonLoopbackError);
+    }
+    const parsed = new URL(devUrl);
+    if (parsed.protocol !== "http:") {
+      throw new Error(protocolError);
+    }
+    upstreamOrigin = parsed.origin;
+    upstreamConnectHost =
+      parsed.hostname === "localhost" ? "127.0.0.1" : parsed.hostname.replace(/^\[|\]$/g, "");
+    upstreamHostHeader = parsed.host;
+    upstreamPort = Number(parsed.port || 80);
+  };
 
   const pruneExpired = () => {
     const now = Date.now();
@@ -577,6 +603,8 @@ export function createLiveWebAuthProxy() {
     generation += 1;
     pendingBootstraps.clear();
     cookieJar.clear();
+    activeCoepPolicy = "credentialless";
+    bootstrapAuthLoaded = false;
     for (const s of activeSockets) {
       try {
         s.destroy();
@@ -618,10 +646,14 @@ export function createLiveWebAuthProxy() {
             res.writeHead(401, {
               "Content-Type": "text/plain; charset=utf-8",
               "Cache-Control": "no-store",
+              "Cross-Origin-Resource-Policy": "cross-origin",
+              "Cross-Origin-Embedder-Policy": activeCoepPolicy,
             });
             res.end("Invalid or expired Canvas auth bootstrap token.");
             return;
           }
+          activeCoepPolicy = normalizeCoepPolicy(entry.coepPolicy, activeCoepPolicy);
+          bootstrapAuthLoaded = true;
           loadCookiesIntoJar(entry.storageState);
           const items = extractBootstrapLocalStorage(entry.storageState, upstreamOrigin || "");
           const html = `<!doctype html>
@@ -643,13 +675,19 @@ export function createLiveWebAuthProxy() {
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+            "Cross-Origin-Embedder-Policy": activeCoepPolicy,
           });
           res.end(buf);
           return;
         }
 
         if (!upstreamOrigin || !upstreamPort || !upstreamHostHeader) {
-          res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+          res.writeHead(502, {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+            "Cross-Origin-Embedder-Policy": activeCoepPolicy,
+          });
           res.end("Upstream dev server unavailable.");
           return;
         }
@@ -683,7 +721,14 @@ export function createLiveWebAuthProxy() {
               delete outHeaders["set-cookie"];
             }
             delete outHeaders["x-frame-options"];
-            if (typeof outHeaders.location === "string" && outHeaders.location.startsWith(upstreamOrigin)) {
+            delete outHeaders["cross-origin-resource-policy"];
+            delete outHeaders["cross-origin-embedder-policy"];
+            outHeaders["Cross-Origin-Resource-Policy"] = "cross-origin";
+            outHeaders["Cross-Origin-Embedder-Policy"] = activeCoepPolicy;
+            if (
+              typeof outHeaders.location === "string" &&
+              outHeaders.location.startsWith(upstreamOrigin)
+            ) {
               outHeaders.location = proxyOrigin + outHeaders.location.slice(upstreamOrigin.length);
             }
             res.writeHead(upRes.statusCode || 200, outHeaders);
@@ -692,7 +737,11 @@ export function createLiveWebAuthProxy() {
         );
         upReq.on("error", (err) => {
           if (!res.headersSent) {
-            res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+            res.writeHead(502, {
+              "Content-Type": "text/plain; charset=utf-8",
+              "Cross-Origin-Resource-Policy": "cross-origin",
+              "Cross-Origin-Embedder-Policy": activeCoepPolicy,
+            });
           }
           res.end(`Live auth proxy error: ${err.message}`);
         });
@@ -704,7 +753,13 @@ export function createLiveWebAuthProxy() {
         const hostName = host.startsWith("[")
           ? host.slice(0, host.indexOf("]") + 1)
           : host.split(":")[0];
-        if (!host || !LOOPBACK_HOSTS.has(hostName) || !upstreamPort || !upstreamHostHeader || closed) {
+        if (
+          !host ||
+          !LOOPBACK_HOSTS.has(hostName) ||
+          !upstreamPort ||
+          !upstreamHostHeader ||
+          closed
+        ) {
           socket.destroy();
           return;
         }
@@ -769,22 +824,15 @@ export function createLiveWebAuthProxy() {
   };
 
   return {
-    async createBootstrapUrl({ devUrl, route = "/", storageState }) {
-      if (!isLoopbackHttpUrl(devUrl)) {
-        throw new Error("Refusing to send local signed-in session to non-loopback dev URL.");
-      }
-      const parsed = new URL(devUrl);
-      if (parsed.protocol !== "http:") {
-        throw new Error("Live signed-in bootstrap proxy requires an HTTP loopback dev server.");
-      }
+    async createBootstrapUrl({ devUrl, route = "/", storageState, coepPolicy = "credentialless" }) {
+      configureUpstream(
+        devUrl,
+        "Refusing to send local signed-in session to non-loopback dev URL.",
+        "Live signed-in bootstrap proxy requires an HTTP loopback dev server.",
+      );
       const nextRoute = normalizeRoutePath(route || "/");
-      upstreamOrigin = parsed.origin;
-      upstreamConnectHost =
-        parsed.hostname === "localhost"
-          ? "127.0.0.1"
-          : parsed.hostname.replace(/^\[|\]$/g, "");
-      upstreamHostHeader = parsed.host;
-      upstreamPort = Number(parsed.port || 80);
+      const resolvedCoep = normalizeCoepPolicy(coepPolicy, "credentialless");
+      activeCoepPolicy = resolvedCoep;
       const port = await ensureStarted();
       pruneExpired();
       while (pendingBootstraps.size >= 32) {
@@ -796,9 +844,25 @@ export function createLiveWebAuthProxy() {
       pendingBootstraps.set(token, {
         storageState,
         nextRoute,
+        coepPolicy: resolvedCoep,
         expiresAt: Date.now() + 30_000,
       });
       return `http://127.0.0.1:${port}/__canvas_auth_bootstrap?token=${token}`;
+    },
+    async createLiveProxyUrl({ devUrl, coepPolicy = "require-corp" }) {
+      configureUpstream(
+        devUrl,
+        "Refusing to proxy non-loopback dev URL.",
+        "Live web COEP proxy requires an HTTP loopback dev server.",
+      );
+      if (bootstrapAuthLoaded) {
+        pendingBootstraps.clear();
+        cookieJar.clear();
+        bootstrapAuthLoaded = false;
+      }
+      activeCoepPolicy = normalizeCoepPolicy(coepPolicy, "require-corp");
+      const port = await ensureStarted();
+      return `http://127.0.0.1:${port}`;
     },
     clearPending() {
       pendingBootstraps.clear();
@@ -813,6 +877,58 @@ export function createLiveWebAuthProxy() {
   };
 }
 
+const TARGET_IDS_BY_LENGTH = Object.keys(TARGET_SPECS).sort((a, b) => b.length - a.length);
+const TARGET_WARNING_MATCHERS = TARGET_IDS_BY_LENGTH.map((id) => ({
+  id,
+  re: new RegExp(
+    `(?:^|[^a-z0-9-])${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?::|[^a-z0-9-]|$)`,
+    "i",
+  ),
+}));
+
+function extractTargetWarnings(warnings, laneTargets) {
+  const map = new Map();
+  if (!Array.isArray(warnings) || warnings.length === 0) return map;
+  const laneSet = new Set(laneTargets);
+  for (const raw of warnings) {
+    const msg = String(raw || "").trim();
+    if (!msg) continue;
+    const matched = [];
+    for (const { id, re } of TARGET_WARNING_MATCHERS) {
+      if (re.test(msg)) matched.push(id);
+    }
+    if (matched.length > 0) {
+      const inLane = matched.filter((id) => laneSet.has(id));
+      for (const id of inLane.length > 0 ? inLane : matched) {
+        if (!map.has(id)) map.set(id, msg);
+      }
+      continue;
+    }
+    if (/\bmacos\b/i.test(msg) && laneSet.has("macos")) {
+      if (!map.has("macos")) map.set("macos", msg);
+      continue;
+    }
+    if (/\b(mobile|peach|simulator|sandbox)\b/i.test(msg)) {
+      const peachTargets = laneTargets.filter((id) => TARGET_SPECS[id]?.engine === "peach");
+      if (peachTargets.length > 0) {
+        for (const id of peachTargets) {
+          if (!map.has(id)) map.set(id, msg);
+        }
+        continue;
+      }
+    }
+    for (const id of laneTargets) {
+      if (!map.has(id)) map.set(id, msg);
+    }
+  }
+  return map;
+}
+
+function positiveFinite(raw) {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 export async function startCanvasBoardServer(paths, opts = {}) {
   ensureCanvasDirs(paths);
   const appDir = findAppDir(paths.worktreeRoot, paths.invocationDir);
@@ -820,6 +936,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const sourceKey = resolveSourceKey(opts, devEnv);
   const warmRuntime = createWarmCaptureRuntime();
   const liveWebAuthProxy = createLiveWebAuthProxy();
+  const liveWebSignedOutProxy = createLiveWebAuthProxy();
   let sandboxLeaseRelease = null;
   let liveLeaseRelease = null;
   let liveMobileTarget = null;
@@ -839,8 +956,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     if (active) {
       if (!liveLeaseRelease) liveLeaseRelease = warmRuntime.holdLease();
       liveMobileTarget =
-        typeof targetId === "string" && TARGET_SPECS[targetId]?.engine === "peach" ? targetId : null;
-      liveMobileSlotId = liveMobileTarget ? resolveMobileSlotId(liveMobileTarget, orientation) : null;
+        typeof targetId === "string" && TARGET_SPECS[targetId]?.engine === "peach"
+          ? targetId
+          : null;
+      liveMobileSlotId = liveMobileTarget
+        ? resolveMobileSlotId(liveMobileTarget, orientation)
+        : null;
       if (
         (prevLiveMobile && prevLiveMobile !== liveMobileTarget) ||
         (prevLiveSlot && prevLiveSlot !== liveMobileSlotId)
@@ -903,15 +1024,35 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   const htmlTemplate = loadBoardHtmlTemplate(paths, appDir);
 
   let syncError = null;
+  const targetErrors = {};
   let lastSnapshot = null;
   let lastSyncedAt = null;
   let closed = false;
   let sandboxUserDisconnectSeq = 0;
+  const initialBoardConfig = readBoardStateConfig(paths);
+  const startupConvexUrl =
+    String(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "")
+      .trim()
+      .replace(/\/+$/, "") || null;
+  const startupHasSignedInSession = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, {
+    convexUrl: startupConvexUrl,
+  }).hasSession;
   let activeTheme =
     opts.initialTheme === "light" || opts.initialTheme === "dark"
       ? opts.initialTheme
-      : detectSystemTheme({ platform: opts.platform ?? process.platform });
-  let activeSessionId = DEFAULT_SESSION_ID;
+      : initialBoardConfig.themes.length > 0
+        ? initialBoardConfig.themes[0]
+        : detectSystemTheme({ platform: opts.platform ?? process.platform });
+  let activeSessionId =
+    initialBoardConfig.sessions.length === 1 &&
+    initialBoardConfig.sessions[0] === SIGNED_IN_SESSION_ID &&
+    startupHasSignedInSession
+      ? SIGNED_IN_SESSION_ID
+      : initialBoardConfig.sessions.includes(DEFAULT_SESSION_ID)
+        ? DEFAULT_SESSION_ID
+        : startupHasSignedInSession
+          ? SIGNED_IN_SESSION_ID
+          : DEFAULT_SESSION_ID;
   let macosTargetEnabled = false;
   let watchTimer = null;
   let macosWatchTimer = null;
@@ -1098,6 +1239,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     laneState.active = (async () => {
       let releaseMobilePermit = false;
       let deferred = false;
+      const laneCapturedTargets = new Set();
       try {
         if (isMobileLane) {
           await mobileConcurrencyGate.acquire(shutdownController.signal);
@@ -1134,14 +1276,36 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           runMacosCommand: opts.runMacosCommand,
           extraRoutes: [...extraRoutes],
           signal: shutdownController.signal,
-          onFrameCaptured: ({ job }) => emitSseUpdate("frame", job?.target ?? null, { immediate: true }),
+          onFrameCaptured: ({ job }) => {
+            if (job?.target) {
+              laneCapturedTargets.add(job.target);
+              delete targetErrors[job.target];
+            }
+            emitSseUpdate("frame", job?.target ?? null, { immediate: true });
+          },
           ...item.syncOpts,
         });
+        const perTargetWarnings = extractTargetWarnings(snap?.warnings ?? [], item.targets);
+        for (const tid of item.targets) {
+          if (perTargetWarnings.has(tid)) {
+            targetErrors[tid] = perTargetWarnings.get(tid);
+          } else {
+            delete targetErrors[tid];
+          }
+        }
         lastSnapshot = snap;
         lastSyncedAt = snap.syncedAt || new Date().toISOString();
         item.resolve(snap);
       } catch (err) {
-        syncError = err instanceof Error ? err.message : String(err);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        syncError = errMsg;
+        if (!closed && !shutdownController.signal.aborted) {
+          for (const tid of item.targets) {
+            if (!laneCapturedTargets.has(tid)) {
+              targetErrors[tid] = errMsg;
+            }
+          }
+        }
         item.reject(err);
       } finally {
         if (releaseMobilePermit) mobileConcurrencyGate.release();
@@ -1163,7 +1327,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   };
   resumeAfterLive = () => drainAllLanes();
 
-  const enqueueOnLane = (laneState, { key, syncOpts: cleanOpts, targets, slotId = null, background = false }) => {
+  const enqueueOnLane = (
+    laneState,
+    { key, syncOpts: cleanOpts, targets, slotId = null, background = false },
+  ) => {
     const existingIdx = laneState.queue.findIndex((q) => q.key === key);
     if (existingIdx >= 0) {
       const existing = laneState.queue[existingIdx];
@@ -1214,9 +1381,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     const { background: _bg, ...cleanOpts } = syncOpts;
     const allTargets = currentSnapshot().targets.map((t) => t.id);
     const requestedTargets =
-      Array.isArray(cleanOpts.targets) && cleanOpts.targets.length
-        ? cleanOpts.targets
-        : allTargets;
+      Array.isArray(cleanOpts.targets) && cleanOpts.targets.length ? cleanOpts.targets : allTargets;
     const webTargets = requestedTargets.filter((id) => TARGET_SPECS[id]?.engine === "web");
     const macosTargets = requestedTargets.filter((id) => TARGET_SPECS[id]?.engine === "macos");
     const mobileTargets = requestedTargets.filter((id) => TARGET_SPECS[id]?.engine === "peach");
@@ -1328,6 +1493,65 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     });
   };
 
+  const getActiveBoardThemes = (cfg = readBoardStateConfig(paths)) => {
+    if (Array.isArray(cfg?.themes) && cfg.themes.length > 0) {
+      return [...new Set(cfg.themes.filter((t) => t === "light" || t === "dark"))];
+    }
+    return [activeTheme];
+  };
+
+  const getActiveBoardSessions = ({
+    requireSavedSignedIn = false,
+    cfg = readBoardStateConfig(paths),
+  } = {}) => {
+    const base =
+      Array.isArray(cfg?.sessions) && cfg.sessions.length > 1
+        ? [...cfg.sessions]
+        : [activeSessionId];
+    if (!base.includes(activeSessionId)) base.unshift(activeSessionId);
+    const deduped = [
+      ...new Set(base.filter((s) => s === DEFAULT_SESSION_ID || s === SIGNED_IN_SESSION_ID)),
+    ];
+    if (!requireSavedSignedIn) return deduped.length ? deduped : [DEFAULT_SESSION_ID];
+    const latestEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+    const convexUrl =
+      String(latestEnv.VITE_CONVEX_URL || latestEnv.CONVEX_URL || "")
+        .trim()
+        .replace(/\/+$/, "") || null;
+    const hasSignedIn = readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl }).hasSession;
+    const filtered = deduped.filter((s) => s === DEFAULT_SESSION_ID || hasSignedIn);
+    return filtered.length ? filtered : [DEFAULT_SESSION_ID];
+  };
+
+  const areAllScreensCached = (snap, { target, theme, orientation, sessionId }) => {
+    if (!snap || !Array.isArray(snap.screens) || snap.screens.length === 0) return false;
+    const spec = TARGET_SPECS[target];
+    const filteredScreens =
+      spec?.engine === "macos"
+        ? snap.screens.filter((s) => s.macos !== false)
+        : spec?.engine === "peach"
+          ? snap.screens.filter((s) => s.native !== false)
+          : snap.screens.filter((s) => s.web !== false);
+    const screenList = filteredScreens.length > 0 ? filteredScreens : snap.screens.slice(0, 1);
+    const vk = makeVariantKey(target, theme, orientation, sessionId);
+    return screenList.every((s) => Boolean(s?.variants?.[vk]?.frameFile));
+  };
+
+  const hasUncachedForTarget = (snap, { target, themes, orientations = null, sessionId }) => {
+    const spec = TARGET_SPECS[target];
+    if (!spec) return true;
+    const orients =
+      Array.isArray(orientations) && orientations.length > 0 ? orientations : spec.orientations;
+    for (const theme of themes) {
+      for (const orientation of orients) {
+        if (!areAllScreensCached(snap, { target, theme, orientation, sessionId })) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const macosPrewarmThemes = (primary = activeTheme) => [
     primary === "light" ? "light" : "dark",
     primary === "light" ? "dark" : "light",
@@ -1335,35 +1559,79 @@ export async function startCanvasBoardServer(paths, opts = {}) {
 
   const prewarmMacos = (
     themesInput = macosPrewarmThemes(activeTheme),
-    { fresh = false, rebuild = false, routes = undefined, sessionId = activeSessionId } = {},
+    {
+      fresh = false,
+      rebuild = false,
+      routes = undefined,
+      sessionId = activeSessionId,
+      sessions = null,
+    } = {},
   ) => {
     if (closed) return;
-    if (!currentSnapshot().targets.some((t) => t.id === "macos")) return;
+    const snap = currentSnapshot();
+    if (!snap.targets.some((t) => t.id === "macos")) return;
     const rawThemes = Array.isArray(themesInput) ? themesInput : [themesInput];
     const themes = [...new Set(rawThemes.filter((t) => t === "light" || t === "dark"))];
     if (!themes.length) return;
-    void triggerSync({
-      background: true,
-      fresh,
-      ...(rebuild ? { rebuild: true } : {}),
-      ...(routes ? { routes } : {}),
-      targets: ["macos"],
-      themes,
-      sessionId,
-    }).catch(() => {});
+    const rawSessions =
+      Array.isArray(sessions) && sessions.length ? sessions : [sessionId || activeSessionId];
+    const finalSessions = [
+      ...new Set(rawSessions.filter((s) => s === DEFAULT_SESSION_ID || s === SIGNED_IN_SESSION_ID)),
+    ];
+    for (const sess of finalSessions.length ? finalSessions : [activeSessionId]) {
+      const themesToSync =
+        fresh || rebuild || (Array.isArray(routes) && routes.length > 0)
+          ? themes
+          : themes.filter(
+              (t) =>
+                !areAllScreensCached(snap, {
+                  target: "macos",
+                  theme: t,
+                  orientation: "landscape",
+                  sessionId: sess,
+                }),
+            );
+      if (themesToSync.length === 0) continue;
+      void triggerSync({
+        background: true,
+        fresh,
+        ...(rebuild ? { rebuild: true } : {}),
+        ...(routes ? { routes } : {}),
+        targets: ["macos"],
+        themes: themesToSync,
+        sessionId: sess,
+      }).catch(() => {});
+    }
   };
 
   const prewarmAllMobile = (
     theme = activeTheme,
     preferredTarget = null,
     preferredOrientation = null,
-    { fresh = false, sessionId = activeSessionId } = {},
+    { fresh = false, sessionId = activeSessionId, themes = null, sessions = null } = {},
   ) => {
     if (closed || !sandboxManager.getStatus().mobileUnlocked) return;
-    const mobileTargets = currentSnapshot()
-      .targets.filter((t) => t.engine === "peach" && !t.locked)
+    const snap = currentSnapshot();
+    const mobileTargets = snap.targets
+      .filter((t) => t.engine === "peach" && !t.locked)
       .map((t) => t.id);
     if (mobileTargets.length === 0) return;
+
+    const rawThemes =
+      Array.isArray(themes) && themes.length
+        ? themes
+        : Array.isArray(theme) && theme.length
+          ? theme
+          : [theme || activeTheme];
+    const finalThemes = [...new Set(rawThemes.filter((t) => t === "light" || t === "dark"))];
+    if (finalThemes.length === 0) finalThemes.push(activeTheme);
+
+    const rawSessions =
+      Array.isArray(sessions) && sessions.length ? sessions : [sessionId || activeSessionId];
+    const finalSessions = [
+      ...new Set(rawSessions.filter((s) => s === DEFAULT_SESSION_ID || s === SIGNED_IN_SESSION_ID)),
+    ];
+    if (finalSessions.length === 0) finalSessions.push(activeSessionId);
 
     // Launch active-theme primary slots (`ios`, `android`, and `ios-duo` `closed`) IN PARALLEL first.
     const primaryJobs = [];
@@ -1393,16 +1661,33 @@ export async function startCanvasBoardServer(paths, opts = {}) {
     // Prioritize preferredTarget first when kicking off promises
     primaryJobs.sort((a, b) => (a.id === preferredTarget ? -1 : b.id === preferredTarget ? 1 : 0));
 
-    const primaryPromises = primaryJobs.map(({ id, orient }) =>
-      triggerSync({
-        background: true,
-        fresh,
-        targets: [id],
-        themes: [theme],
-        orientations: [orient],
-        sessionId,
-      }).catch(() => {}),
-    );
+    const primaryPromises = [];
+    for (const sess of finalSessions) {
+      for (const { id, orient } of primaryJobs) {
+        const themesToSync = fresh
+          ? finalThemes
+          : finalThemes.filter(
+              (t) =>
+                !areAllScreensCached(snap, {
+                  target: id,
+                  theme: t,
+                  orientation: orient,
+                  sessionId: sess,
+                }),
+            );
+        if (themesToSync.length === 0) continue;
+        primaryPromises.push(
+          triggerSync({
+            background: true,
+            fresh,
+            targets: [id],
+            themes: themesToSync,
+            orientations: [orient],
+            sessionId: sess,
+          }).catch(() => {}),
+        );
+      }
+    }
 
     // Queue `ios-duo` secondary postures (`open` -> `laptop`) after primary active-theme
     // screens are dispatched & settled so primary devices never contend for resources.
@@ -1416,15 +1701,30 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       if (secondaryOrients.length > 0) {
         void Promise.allSettled(primaryPromises).then(() => {
           if (closed || !sandboxManager.getStatus().mobileUnlocked) return;
-          for (const orient of secondaryOrients) {
-            void triggerSync({
-              background: true,
-              fresh,
-              targets: ["ios-duo"],
-              themes: [theme],
-              orientations: [orient],
-              sessionId,
-            }).catch(() => {});
+          const latestSnap = fresh ? null : currentSnapshot();
+          for (const sess of finalSessions) {
+            for (const orient of secondaryOrients) {
+              const themesToSync = fresh
+                ? finalThemes
+                : finalThemes.filter(
+                    (t) =>
+                      !areAllScreensCached(latestSnap, {
+                        target: "ios-duo",
+                        theme: t,
+                        orientation: orient,
+                        sessionId: sess,
+                      }),
+                  );
+              if (themesToSync.length === 0) continue;
+              void triggerSync({
+                background: true,
+                fresh,
+                targets: ["ios-duo"],
+                themes: themesToSync,
+                orientations: [orient],
+                sessionId: sess,
+              }).catch(() => {});
+            }
           }
         });
       }
@@ -1523,15 +1823,22 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           syncWatchers();
           emitSseUpdate("state");
           if (runWeb) {
-            void triggerSync({
-              targets: ["web-desktop", "web-mobile"],
-              themes: [activeTheme],
-              sessionId: activeSessionId,
-            }).catch(() => {});
+            const watchThemes = getActiveBoardThemes();
+            const watchSessions = getActiveBoardSessions({ requireSavedSignedIn: true });
+            for (const sess of watchSessions) {
+              void triggerSync({
+                targets: ["web-desktop", "web-mobile"],
+                themes: watchThemes,
+                sessionId: sess,
+              }).catch(() => {});
+            }
           }
           if (runMobile && sandboxManager.getStatus().mobileUnlocked) {
-            prewarmAllMobile(activeTheme, viewTargetContext, null, {
-              sessionId: activeSessionId,
+            const watchThemes = getActiveBoardThemes();
+            const watchSessions = getActiveBoardSessions({ requireSavedSignedIn: true });
+            prewarmAllMobile(watchThemes[0], viewTargetContext, null, {
+              themes: watchThemes,
+              sessions: watchSessions,
             });
           }
         }, 450);
@@ -1544,7 +1851,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           if (closed) return;
           dirtyWatchSurfaces.macos = false;
           syncWatchers();
-          prewarmMacos(macosPrewarmThemes(activeTheme), { sessionId: activeSessionId });
+          const watchSessions = getActiveBoardSessions({ requireSavedSignedIn: true });
+          prewarmMacos(macosPrewarmThemes(activeTheme), { sessions: watchSessions });
           emitSseUpdate("sync", "macos");
         }, 1200);
         macosWatchTimer.unref();
@@ -1630,12 +1938,19 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           initialTheme: activeTheme,
         });
         const buf = Buffer.from(html, "utf8");
+        const crossOriginIsolatedBoard = sandboxManager.getStatus().localMode === "peach-daemon";
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Content-Length": buf.byteLength,
           "Cache-Control": "no-store",
           "Set-Cookie": `${cookieName}=${authToken}; HttpOnly; SameSite=Strict; Path=/`,
           ...SECURITY_HEADERS,
+          ...(crossOriginIsolatedBoard
+            ? {
+                "Cross-Origin-Opener-Policy": "same-origin",
+                "Cross-Origin-Embedder-Policy": "require-corp",
+              }
+            : {}),
         });
         return res.end(buf);
       }
@@ -1690,6 +2005,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         return sendJson(res, 200, {
           snapshot,
           comments: readComments(paths),
+          boardConfig: readBoardStateConfig(paths),
+          savedStates: readSavedStates(paths),
+          targetErrors: { ...targetErrors },
+          crossOriginIsolatedBoard: sandbox.localMode === "peach-daemon",
           sandbox,
           view: viewState,
           viewEvents: viewLog,
@@ -1699,6 +2018,364 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           syncingTargets: getSyncingTargets(),
           syncError,
         });
+      }
+
+      if (p === "/api/board-config" && method === "PATCH") {
+        const body = await readJsonBody(req);
+        const prevConfig = readBoardStateConfig(paths);
+        const prevEffectiveThemes =
+          prevConfig.themes.length > 0 ? prevConfig.themes : [activeTheme];
+        let boardConfig;
+        try {
+          boardConfig = updateBoardStateConfig(paths, body);
+        } catch (err) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (body.themes !== undefined && boardConfig.themes.length > 0) {
+          if (boardConfig.themes.length === 1 || !boardConfig.themes.includes(activeTheme)) {
+            activeTheme = boardConfig.themes[0];
+          }
+        }
+        if (body.sessions !== undefined && boardConfig.sessions.length > 0) {
+          if (boardConfig.sessions.length === 1) {
+            activeSessionId = boardConfig.sessions[0];
+          } else if (
+            boardConfig.sessions.includes(SIGNED_IN_SESSION_ID) &&
+            !prevConfig.sessions.includes(SIGNED_IN_SESSION_ID)
+          ) {
+            activeSessionId = SIGNED_IN_SESSION_ID;
+          } else if (!boardConfig.sessions.includes(activeSessionId)) {
+            activeSessionId = boardConfig.sessions[0];
+          }
+        }
+        const nextEffectiveThemes =
+          boardConfig.themes.length > 0 ? boardConfig.themes : [activeTheme];
+        const addedThemes = nextEffectiveThemes.filter((t) => !prevEffectiveThemes.includes(t));
+        const sessionsChanged =
+          body.sessions !== undefined &&
+          (boardConfig.sessions.length !== prevConfig.sessions.length ||
+            boardConfig.sessions.some((s, i) => s !== prevConfig.sessions[i]));
+        const shouldSync =
+          body.sync !== false &&
+          ((sessionsChanged &&
+            (boardConfig.sessions.includes(SIGNED_IN_SESSION_ID) ||
+              boardConfig.sessions.some((s) => !prevConfig.sessions.includes(s)))) ||
+            (body.themes !== undefined && addedThemes.length > 0));
+        if (shouldSync) {
+          const syncThemes = nextEffectiveThemes;
+          const syncSessions = boardConfig.sessions;
+          for (const sess of syncSessions) {
+            void triggerSync({
+              background: true,
+              targets: ["web-desktop", "web-mobile"],
+              themes: syncThemes,
+              sessionId: sess,
+            }).catch(() => {});
+          }
+          prewarmMacos([...new Set([...syncThemes, ...macosPrewarmThemes(activeTheme)])], {
+            sessions: syncSessions,
+          });
+          if (sandboxManager.getStatus().mobileUnlocked) {
+            prewarmAllMobile(syncThemes[0], viewTargetContext, null, {
+              themes: syncThemes,
+              sessions: syncSessions,
+            });
+          }
+        }
+        emitSseUpdate("state");
+        return sendJson(res, 200, { ok: true, boardConfig });
+      }
+
+      if (p === "/api/states" && method === "GET") {
+        return sendJson(res, 200, {
+          boardConfig: readBoardStateConfig(paths),
+          states: readSavedStates(paths),
+        });
+      }
+
+      if (p === "/api/states" && method === "POST") {
+        const body = await readJsonBody(req);
+        const name = typeof body.name === "string" ? body.name.trim() : "";
+        if (!name) {
+          return sendJson(res, 400, { ok: false, error: "State name is required." });
+        }
+        const target = typeof body.target === "string" ? body.target.trim() : "";
+        const spec = TARGET_SPECS[target];
+        if (!spec) {
+          return sendJson(res, 400, { ok: false, error: `Unknown target "${target}".` });
+        }
+        if (typeof body.route !== "string" || !body.route.trim()) {
+          return sendJson(res, 400, { ok: false, error: "State route is required." });
+        }
+        let route;
+        try {
+          route = normalizeRoutePath(body.route);
+        } catch (err) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : "Invalid route.",
+          });
+        }
+        const theme = body.theme === "light" ? "light" : body.theme === "dark" ? "dark" : null;
+        if (!theme) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Invalid theme "${String(body.theme)}"; expected "light" or "dark".`,
+          });
+        }
+        const orientation = typeof body.orientation === "string" ? body.orientation.trim() : "";
+        if (!orientation || !spec.orientations.includes(orientation)) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Invalid orientation "${orientation}" for ${target}.`,
+          });
+        }
+        const sessionId =
+          body.sessionId === SIGNED_IN_SESSION_ID
+            ? SIGNED_IN_SESSION_ID
+            : body.sessionId === DEFAULT_SESSION_ID
+              ? DEFAULT_SESSION_ID
+              : null;
+        if (!sessionId) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Invalid sessionId "${String(body.sessionId)}"; expected "signed-out" or "signed-in".`,
+          });
+        }
+        if (body.steps !== undefined && !Array.isArray(body.steps)) {
+          return sendJson(res, 400, { ok: false, error: "`steps` must be an array." });
+        }
+        if (body.group !== undefined && body.group !== null && typeof body.group !== "string") {
+          return sendJson(res, 400, { ok: false, error: "`group` must be a string or null." });
+        }
+        const vp = spec.viewports[orientation] || Object.values(spec.viewports)[0];
+        const rawFrameFile =
+          body.frameFile !== undefined && body.frameFile !== null
+            ? String(body.frameFile).trim()
+            : "";
+        let frameMeta;
+        if (rawFrameFile) {
+          if (
+            !SAFE_FILE_RE.test(rawFrameFile) ||
+            !rawFrameFile.endsWith(".png") ||
+            !existsSync(join(paths.objectsDir, rawFrameFile))
+          ) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: "Invalid or missing frameFile in Canvas object store.",
+            });
+          }
+          let nodesFile = null;
+          if (body.nodesFile !== undefined && body.nodesFile !== null && body.nodesFile !== "") {
+            const rawNodesFile = String(body.nodesFile).trim();
+            if (
+              !SAFE_FILE_RE.test(rawNodesFile) ||
+              !rawNodesFile.endsWith(".json") ||
+              !existsSync(join(paths.objectsDir, rawNodesFile))
+            ) {
+              return sendJson(res, 400, {
+                ok: false,
+                error: "Invalid or missing nodesFile in Canvas object store.",
+              });
+            }
+            nodesFile = rawNodesFile;
+          }
+          const viewportWidth = positiveFinite(body.viewportWidth) ?? vp.width;
+          const viewportHeight = positiveFinite(body.viewportHeight) ?? vp.height;
+          const contentWidth = positiveFinite(body.contentWidth) ?? viewportWidth;
+          const contentHeight = positiveFinite(body.contentHeight) ?? viewportHeight;
+          const scrollable =
+            typeof body.scrollable === "boolean"
+              ? body.scrollable
+              : contentHeight > viewportHeight + 4;
+          frameMeta = {
+            frameFile: rawFrameFile,
+            nodesFile,
+            viewportWidth,
+            viewportHeight,
+            contentWidth,
+            contentHeight,
+            scrollable,
+          };
+        } else {
+          const captureLive = Boolean(body.captureLive);
+          const localMode = sandboxManager.getStatus().localMode;
+          let captured = null;
+          try {
+            if (
+              captureLive &&
+              spec.engine === "peach" &&
+              localMode === "peach-daemon" &&
+              typeof captureMod.captureActiveLocalPeachSim === "function"
+            ) {
+              const slotId = resolveMobileSlotId(target, orientation);
+              const localDevPort = opts.devPort || warmRuntime.getDevPort() || null;
+              captured = await withMobileLock(
+                () =>
+                  captureMod.captureActiveLocalPeachSim({
+                    target,
+                    orientation,
+                    paths,
+                    devPort: localDevPort,
+                    signal: shutdownController.signal,
+                  }),
+                slotId,
+              );
+              if (captured?.ok === false) {
+                throw new Error(captured.error || "Failed to capture live Peach simulator frame.");
+              }
+            } else {
+              captured = await runCanvasInteract(paths, {
+                route,
+                target,
+                theme,
+                orientation,
+                sessionId,
+                steps: Array.isArray(body.steps) ? body.steps : [],
+                preserveSession: captureLive,
+                updateCache: false,
+                devPort: opts.devPort,
+                devUrl: opts.devUrl,
+                warmRuntime,
+                sandboxManager,
+                withMobileLock,
+                withMacosLock,
+                platform: opts.platform,
+                arch: opts.arch,
+                runMacosCommand: opts.runMacosCommand,
+                onFrameCaptured: ({ job }) => {
+                  if (job?.target) delete targetErrors[job.target];
+                  emitSseUpdate("frame", job?.target ?? null, { immediate: true });
+                },
+                signal: shutdownController.signal,
+              });
+              const failedStep = Array.isArray(captured?.stepResults)
+                ? captured.stepResults.find((r) => r && r.ok === false)
+                : null;
+              if (failedStep) {
+                return sendJson(res, 422, {
+                  ok: false,
+                  error:
+                    failedStep.error ||
+                    `Interaction step ${failedStep.index ?? 0} (${failedStep.action}) failed.`,
+                  stepResults: captured.stepResults,
+                });
+              }
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const isClientErr =
+              /^(Unknown|Invalid|Unsupported|Too many|Step |`steps`|Refusing|Signed-in session)/.test(
+                msg,
+              );
+            return sendJson(res, isClientErr ? 400 : 500, { ok: false, error: msg });
+          } finally {
+            if (!closed && sandboxManager.getStatus().connected) holdSandboxLease();
+          }
+
+          let capturedFrameFile =
+            typeof captured?.frameFile === "string" ? captured.frameFile.trim() : "";
+          if (!capturedFrameFile && Buffer.isBuffer(captured?.png)) {
+            capturedFrameFile = writeObjectBlob(paths, captured.png, "png").fileName;
+          }
+          if (!capturedFrameFile || !SAFE_FILE_RE.test(capturedFrameFile)) {
+            return sendJson(res, 502, {
+              ok: false,
+              error: "Capture did not produce a valid frame image.",
+            });
+          }
+          const capturedNodesFile =
+            typeof captured?.nodesFile === "string" &&
+            SAFE_FILE_RE.test(captured.nodesFile) &&
+            captured.nodesFile.endsWith(".json")
+              ? captured.nodesFile
+              : null;
+          const viewportWidth =
+            positiveFinite(captured?.viewportWidth) ??
+            positiveFinite(captured?.viewport?.width) ??
+            positiveFinite(body.viewportWidth) ??
+            vp.width;
+          const viewportHeight =
+            positiveFinite(captured?.viewportHeight) ??
+            positiveFinite(captured?.viewport?.height) ??
+            positiveFinite(body.viewportHeight) ??
+            vp.height;
+          const contentWidth =
+            positiveFinite(captured?.contentWidth) ??
+            positiveFinite(captured?.contentSize?.width) ??
+            positiveFinite(body.contentWidth) ??
+            viewportWidth;
+          const contentHeight =
+            positiveFinite(captured?.contentHeight) ??
+            positiveFinite(captured?.contentSize?.height) ??
+            positiveFinite(body.contentHeight) ??
+            viewportHeight;
+          const scrollable =
+            typeof captured?.scrollable === "boolean"
+              ? captured.scrollable
+              : typeof body.scrollable === "boolean"
+                ? body.scrollable
+                : contentHeight > viewportHeight + 4;
+          frameMeta = {
+            frameFile: capturedFrameFile,
+            nodesFile: capturedNodesFile,
+            viewportWidth,
+            viewportHeight,
+            contentWidth,
+            contentHeight,
+            scrollable,
+          };
+        }
+
+        let state;
+        try {
+          state = addSavedState(paths, {
+            name,
+            group: body.group ?? null,
+            screenId: body.screenId,
+            route,
+            target,
+            theme,
+            orientation,
+            sessionId,
+            ...frameMeta,
+            ...(Array.isArray(body.steps) ? { steps: body.steps } : {}),
+          });
+        } catch (err) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        emitSseUpdate("states", target);
+        return sendJson(res, 201, { ok: true, state, states: readSavedStates(paths) });
+      }
+
+      const sm = /^\/api\/states\/([a-zA-Z0-9_-]+)$/.exec(p);
+      if (sm && method === "PATCH") {
+        const body = await readJsonBody(req);
+        let updated;
+        try {
+          updated = updateSavedState(paths, sm[1], body);
+        } catch (err) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (!updated) return sendJson(res, 404, { ok: false, error: "Saved state not found" });
+        emitSseUpdate("states");
+        return sendJson(res, 200, { ok: true, state: updated, states: readSavedStates(paths) });
+      }
+      if (sm && method === "DELETE") {
+        if (!deleteSavedState(paths, sm[1])) {
+          return sendJson(res, 404, { ok: false, error: "Saved state not found" });
+        }
+        emitSseUpdate("states");
+        return sendJson(res, 200, { ok: true, states: readSavedStates(paths) });
       }
 
       if (p === "/api/app-icon" && method === "GET") {
@@ -1764,6 +2441,13 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           body.sessionId === SIGNED_IN_SESSION_ID || body.sessionId === DEFAULT_SESSION_ID
             ? body.sessionId
             : undefined;
+        const validBodySessions = Array.isArray(body.sessions)
+          ? [
+              ...new Set(
+                body.sessions.filter((s) => s === DEFAULT_SESSION_ID || s === SIGNED_IN_SESSION_ID),
+              ),
+            ]
+          : [];
         const bodyTargets =
           Array.isArray(body.targets) && body.targets.length > 0 ? body.targets : undefined;
         const validBodyThemes = Array.isArray(body.themes)
@@ -1773,80 +2457,147 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         const bodyRebuild = Boolean(body.rebuild);
         if (explicitSessionId) {
           activeSessionId = explicitSessionId;
+        } else if (validBodySessions.length === 1) {
+          activeSessionId = validBodySessions[0];
+        } else if (validBodySessions.length > 0 && !validBodySessions.includes(activeSessionId)) {
+          activeSessionId = validBodySessions[0];
         }
-        const effectiveSyncSession = explicitSessionId ?? activeSessionId;
+        const cfgForSync = readBoardStateConfig(paths);
+        const effectiveSyncSessions =
+          validBodySessions.length > 0
+            ? validBodySessions
+            : explicitSessionId
+              ? [explicitSessionId]
+              : body.all && cfgForSync.sessions.length > 1
+                ? getActiveBoardSessions({ cfg: cfgForSync })
+                : [activeSessionId];
+        const targetTheme = requestedTheme || activeTheme;
+        const effectiveAllThemes =
+          bodyThemes ??
+          (requestedTheme
+            ? [requestedTheme]
+            : body.all && cfgForSync.themes.length > 1
+              ? getActiveBoardThemes(cfgForSync)
+              : [targetTheme]);
         if (body.background === true) {
-          const targetTheme = requestedTheme || activeTheme;
           if (body.all || !bodyTargets) {
-            void triggerSync({
-              background: true,
-              fresh: Boolean(body.fresh),
-              ...(bodyRebuild ? { rebuild: true } : {}),
-              routes,
-              targets: ["web-desktop", "web-mobile"],
-              themes: bodyThemes ?? [targetTheme],
-              sessionId: effectiveSyncSession,
-            }).catch(() => {});
-            if (sandboxManager.getStatus().mobileUnlocked) {
-              prewarmAllMobile(targetTheme, viewTargetContext, null, {
+            for (const sess of effectiveSyncSessions) {
+              void triggerSync({
+                background: true,
                 fresh: Boolean(body.fresh),
-                sessionId: effectiveSyncSession,
+                ...(bodyRebuild ? { rebuild: true } : {}),
+                routes,
+                targets: ["web-desktop", "web-mobile"],
+                themes: effectiveAllThemes,
+                sessionId: sess,
+              }).catch(() => {});
+            }
+            if (sandboxManager.getStatus().mobileUnlocked) {
+              prewarmAllMobile(effectiveAllThemes[0], viewTargetContext, null, {
+                fresh: Boolean(body.fresh),
+                themes: effectiveAllThemes,
+                sessions: effectiveSyncSessions,
               });
             }
-            prewarmMacos(bodyThemes ?? macosPrewarmThemes(targetTheme), {
-              fresh: Boolean(body.fresh),
-              rebuild: bodyRebuild,
-              routes,
-              sessionId: effectiveSyncSession,
-            });
+            prewarmMacos(
+              bodyThemes ?? [
+                ...new Set([...effectiveAllThemes, ...macosPrewarmThemes(targetTheme)]),
+              ],
+              {
+                fresh: Boolean(body.fresh),
+                rebuild: bodyRebuild,
+                routes,
+                sessions: effectiveSyncSessions,
+              },
+            );
           } else {
-            void triggerSync({
-              background: true,
-              fresh: Boolean(body.fresh),
-              ...(bodyRebuild ? { rebuild: true } : {}),
-              routes,
-              targets: bodyTargets,
-              themes: bodyThemes ?? (requestedTheme ? [requestedTheme] : undefined),
-              orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
-              sessionId: explicitSessionId,
-            }).catch(() => {});
+            const targetSessions =
+              validBodySessions.length > 0 ? validBodySessions : [explicitSessionId];
+            for (const sess of targetSessions) {
+              void triggerSync({
+                background: true,
+                fresh: Boolean(body.fresh),
+                ...(bodyRebuild ? { rebuild: true } : {}),
+                routes,
+                targets: bodyTargets,
+                themes: bodyThemes ?? (requestedTheme ? [requestedTheme] : undefined),
+                orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
+                sessionId: sess,
+              }).catch(() => {});
+            }
           }
           return sendJson(res, 202, { ok: true, queued: true });
         }
         const snap = body.all
           ? await (async () => {
-              const targetTheme = requestedTheme || activeTheme;
-              const webPromise = triggerSync({
+              const webPromises = effectiveSyncSessions.map((sess) =>
+                triggerSync({
+                  fresh: Boolean(body.fresh),
+                  ...(bodyRebuild ? { rebuild: true } : {}),
+                  routes,
+                  targets: ["web-desktop", "web-mobile"],
+                  themes: effectiveAllThemes,
+                  sessionId: sess,
+                }),
+              );
+              if (sandboxManager.getStatus().mobileUnlocked) {
+                prewarmAllMobile(effectiveAllThemes[0], viewTargetContext, null, {
+                  fresh: Boolean(body.fresh),
+                  themes: effectiveAllThemes,
+                  sessions: effectiveSyncSessions,
+                });
+              }
+              prewarmMacos(
+                bodyThemes ?? [
+                  ...new Set([...effectiveAllThemes, ...macosPrewarmThemes(targetTheme)]),
+                ],
+                {
+                  fresh: Boolean(body.fresh),
+                  rebuild: bodyRebuild,
+                  routes,
+                  sessions: effectiveSyncSessions,
+                },
+              );
+              const snaps = await Promise.all(webPromises);
+              if (snaps.length === 1) return snaps[0];
+              const mergedWarnings = [
+                ...new Set(snaps.flatMap((s) => (Array.isArray(s?.warnings) ? s.warnings : []))),
+              ];
+              const base = currentSnapshot();
+              return mergedWarnings.length ? { ...base, warnings: mergedWarnings } : base;
+            })()
+          : validBodySessions.length > 1
+            ? await (async () => {
+                const snaps = await Promise.all(
+                  validBodySessions.map((sess) =>
+                    triggerSync({
+                      fresh: Boolean(body.fresh),
+                      ...(bodyRebuild ? { rebuild: true } : {}),
+                      routes,
+                      targets: bodyTargets,
+                      themes: bodyThemes ?? (requestedTheme ? [requestedTheme] : undefined),
+                      orientations: Array.isArray(body.orientations)
+                        ? body.orientations
+                        : undefined,
+                      sessionId: sess,
+                    }),
+                  ),
+                );
+                const mergedWarnings = [
+                  ...new Set(snaps.flatMap((s) => (Array.isArray(s?.warnings) ? s.warnings : []))),
+                ];
+                const base = currentSnapshot();
+                return mergedWarnings.length ? { ...base, warnings: mergedWarnings } : base;
+              })()
+            : await triggerSync({
                 fresh: Boolean(body.fresh),
                 ...(bodyRebuild ? { rebuild: true } : {}),
                 routes,
-                targets: ["web-desktop", "web-mobile"],
-                themes: bodyThemes ?? [targetTheme],
-                sessionId: effectiveSyncSession,
+                targets: bodyTargets,
+                themes: bodyThemes ?? (requestedTheme ? [requestedTheme] : undefined),
+                orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
+                sessionId: explicitSessionId ?? validBodySessions[0],
               });
-              if (sandboxManager.getStatus().mobileUnlocked) {
-                prewarmAllMobile(targetTheme, viewTargetContext, null, {
-                  fresh: Boolean(body.fresh),
-                  sessionId: effectiveSyncSession,
-                });
-              }
-              prewarmMacos(bodyThemes ?? macosPrewarmThemes(targetTheme), {
-                fresh: Boolean(body.fresh),
-                rebuild: bodyRebuild,
-                routes,
-                sessionId: effectiveSyncSession,
-              });
-              return await webPromise;
-            })()
-          : await triggerSync({
-              fresh: Boolean(body.fresh),
-              ...(bodyRebuild ? { rebuild: true } : {}),
-              routes,
-              targets: bodyTargets,
-              themes: bodyThemes ?? (requestedTheme ? [requestedTheme] : undefined),
-              orientations: Array.isArray(body.orientations) ? body.orientations : undefined,
-              sessionId: explicitSessionId,
-            });
         return sendJson(res, 200, {
           ok: true,
           snapshot: snap,
@@ -2007,7 +2758,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           ? await getLocalCanvasHealth(4000)
           : await sandboxManager.getHealth().catch(() => null);
         if (!health?.capabilities?.stream) {
-          return sendJson(res, 404, { ok: false, error: "Daemon does not advertise stream capability." });
+          return sendJson(res, 404, {
+            ok: false,
+            error: "Daemon does not advertise stream capability.",
+          });
         }
 
         const streamAbort = new AbortController();
@@ -2022,7 +2776,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         try {
           setLiveLease(true, targetId, orientParam);
           const snap = currentSnapshot();
-          const localDevPort = opts.devPort || warmRuntime.getDevPort() || (await ensureDevPort().catch(() => null));
+          const localDevPort =
+            opts.devPort || warmRuntime.getDevPort() || (await ensureDevPort().catch(() => null));
           await withMobileLock(async () => {
             if (streamAbort.signal.aborted) return;
             if (localMode) {
@@ -2085,7 +2840,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           }
           res.writeHead(200, {
             "Content-Type":
-              upRes.headers.get("content-type") || "multipart/x-mixed-replace; boundary=canvasframe",
+              upRes.headers.get("content-type") ||
+              "multipart/x-mixed-replace; boundary=canvasframe",
             "Cache-Control": "no-store, no-cache, must-revalidate",
             Connection: "keep-alive",
             "X-Accel-Buffering": "no",
@@ -2212,6 +2968,120 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         }
       }
 
+      if (p === "/api/live/peach-sync" && method === "POST") {
+        const body = await readJsonBody(req);
+        const target = typeof body.target === "string" ? body.target.trim() : "";
+        const spec = TARGET_SPECS[target];
+        if (!spec || spec.engine !== "peach") {
+          return sendJson(res, 400, { ok: false, error: `Invalid mobile target "${target}".` });
+        }
+        const orientation =
+          typeof body.orientation === "string" && body.orientation.trim()
+            ? body.orientation.trim()
+            : spec.orientations[0];
+        if (!spec.orientations.includes(orientation)) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Invalid orientation "${orientation}" for ${target}.`,
+          });
+        }
+        let route = "/";
+        if (body.route !== undefined && body.route !== null && body.route !== "") {
+          try {
+            route = normalizeRoutePath(body.route);
+          } catch (err) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : "Invalid route.",
+            });
+          }
+        }
+        const theme =
+          body.theme === undefined || body.theme === null || body.theme === ""
+            ? activeTheme
+            : body.theme === "light" || body.theme === "dark"
+              ? body.theme
+              : null;
+        if (!theme) {
+          return sendJson(res, 400, { ok: false, error: `Invalid theme "${String(body.theme)}".` });
+        }
+        const sessionId =
+          body.sessionId === undefined || body.sessionId === null || body.sessionId === ""
+            ? activeSessionId
+            : body.sessionId === DEFAULT_SESSION_ID || body.sessionId === SIGNED_IN_SESSION_ID
+              ? body.sessionId
+              : null;
+        if (!sessionId) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: `Invalid sessionId "${String(body.sessionId)}".`,
+          });
+        }
+        if (typeof captureMod.syncLocalPeachLiveIframe !== "function") {
+          return sendJson(res, 200, { ok: false, skipped: true });
+        }
+        let tokens = null;
+        if (sessionId === SIGNED_IN_SESSION_ID) {
+          const latestEnv = loadWorktreeDevEnv(paths.worktreeRoot, appDir);
+          const convexUrl =
+            String(latestEnv.VITE_CONVEX_URL || latestEnv.CONVEX_URL || "")
+              .trim()
+              .replace(/\/+$/, "") || null;
+          const fresh = await ensureFreshCanvasTokens(paths, convexUrl, {
+            appDir,
+            env: latestEnv,
+            devUrl: getDevUrl() || "http://127.0.0.1:3000",
+          });
+          if (!fresh.ok) {
+            const status = fresh.code === "non-dev" || fresh.code === "missing-env" ? 400 : 422;
+            return sendJson(res, status, { ok: false, error: fresh.reason, code: fresh.code });
+          }
+          tokens = fresh.tokens ?? fresh.session?.tokens ?? null;
+        }
+        if (shutdownController.signal.aborted) {
+          return sendJson(res, 503, { ok: false, error: "Canvas server is shutting down." });
+        }
+        const slotId = resolveMobileSlotId(target, orientation);
+        const localDevPort = opts.devPort || warmRuntime.getDevPort() || null;
+        try {
+          const result = await withMobileLock(
+            () =>
+              captureMod.syncLocalPeachLiveIframe({
+                target,
+                orientation,
+                route,
+                theme,
+                sessionId,
+                tokens,
+                paths,
+                devPort: localDevPort,
+                signal: shutdownController.signal,
+              }),
+            slotId,
+          );
+          if (!result || result.skipped) {
+            return sendJson(res, 200, {
+              ok: false,
+              skipped: true,
+              ...(result && typeof result === "object" ? result : {}),
+            });
+          }
+          if (result.ok === false) {
+            return sendJson(res, 200, { ...result, ok: false });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            ...(typeof result === "object" ? result : {}),
+          });
+        } catch (err) {
+          const status = shutdownController.signal.aborted ? 503 : 502;
+          return sendJson(res, status, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
       if (p === "/api/interact" && method === "POST") {
         const body = await readJsonBody(req);
         try {
@@ -2234,7 +3104,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             platform: opts.platform,
             arch: opts.arch,
             runMacosCommand: opts.runMacosCommand,
-            onFrameCaptured: ({ job }) => emitSseUpdate("frame", job?.target ?? null, { immediate: true }),
+            onFrameCaptured: ({ job }) => {
+              if (job?.target) delete targetErrors[job.target];
+              emitSseUpdate("frame", job?.target ?? null, { immediate: true });
+            },
             signal: shutdownController.signal,
           });
           return sendJson(res, 200, result);
@@ -2267,7 +3140,12 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           if (st.connected) holdSandboxLease();
           if (st.mobileUnlocked) {
             emitSseUpdate("sandbox", null, { immediate: true });
-            prewarmAllMobile(activeTheme, preferredTarget, preferredOrientation);
+            const unlockThemes = getActiveBoardThemes();
+            const unlockSessions = getActiveBoardSessions({ requireSavedSignedIn: true });
+            prewarmAllMobile(unlockThemes[0], preferredTarget, preferredOrientation, {
+              themes: unlockThemes,
+              sessions: unlockSessions,
+            });
           }
           return sendJson(res, 200, { sandbox: sandboxManager.getStatus() });
         }
@@ -2276,6 +3154,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           (!sandboxManager.isLocalSandbox() && sandboxManager.getStatus().signedIn)
         ) {
           await sandboxManager.checkBalance({ force: wantRefresh });
+          if (wantRefresh) emitSseUpdate("sandbox", null, { immediate: true });
         }
         return sendJson(res, 200, { sandbox: sandboxManager.getStatus() });
       }
@@ -2285,7 +3164,48 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         if (body.theme === "light" || body.theme === "dark") activeTheme = body.theme;
         const preferredTarget = typeof body.target === "string" ? body.target : null;
         const preferredOrientation = typeof body.orientation === "string" ? body.orientation : null;
+        const sendOutOfCredits = (errMsg = null) => {
+          const fallbackMsg =
+            errMsg || "Out of Disposabl credits. Top up billing to resume mobile simulators.";
+          const cur = sandboxManager.getStatus();
+          if (cur.disconnectedReason !== "credits") {
+            sandboxManager.markDisconnected?.("credits", fallbackMsg);
+          }
+          const latest = sandboxManager.getStatus();
+          const billingUrl = latest.billingUrl || "https://www.disposabl.dev/pricing";
+          emitSseUpdate("sandbox", null, { immediate: true });
+          return sendJson(res, 402, {
+            ok: false,
+            code: "OUT_OF_CREDITS",
+            error: latest.error || fallbackMsg,
+            billingUrl,
+            sandbox: {
+              ...latest,
+              disconnectedReason: "credits",
+              billingUrl,
+            },
+          });
+        };
         try {
+          const initialStatus = sandboxManager.getStatus();
+          if (
+            !sandboxManager.isLocalSandbox() &&
+            initialStatus.signedIn &&
+            !initialStatus.connected &&
+            typeof sandboxManager.checkBalance === "function"
+          ) {
+            await sandboxManager.checkBalance({ force: true }).catch(() => {});
+            const freshStatus = sandboxManager.getStatus();
+            if (
+              freshStatus.signedIn &&
+              !freshStatus.connected &&
+              !freshStatus.sandboxRunning &&
+              (freshStatus.hasCredits === false ||
+                (typeof freshStatus.credits === "number" && freshStatus.credits <= 0))
+            ) {
+              return sendOutOfCredits();
+            }
+          }
           const localDevPort = await ensureDevPort();
           emitSseUpdate("sandbox", null, { immediate: true });
           const sandbox = await sandboxManager.connect({
@@ -2294,17 +3214,39 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           });
           if (sandbox.connected) holdSandboxLease();
           if (sandbox.mobileUnlocked) {
-            prewarmAllMobile(activeTheme, preferredTarget, preferredOrientation);
+            for (const tid of Object.keys(TARGET_SPECS)) {
+              if (TARGET_SPECS[tid]?.engine === "peach") delete targetErrors[tid];
+            }
+            const connectThemes = getActiveBoardThemes();
+            const connectSessions = getActiveBoardSessions({ requireSavedSignedIn: true });
+            prewarmAllMobile(connectThemes[0], preferredTarget, preferredOrientation, {
+              themes: connectThemes,
+              sessions: connectSessions,
+            });
           }
           emitSseUpdate("sandbox", null, { immediate: true });
           return sendJson(res, 200, { ok: true, sandbox });
         } catch (err) {
           releaseSandboxLease();
+          const latestSandbox = sandboxManager.getStatus();
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const isOutOfCredits =
+            err?.code === "OUT_OF_CREDITS" ||
+            latestSandbox.disconnectedReason === "credits" ||
+            (latestSandbox.signedIn &&
+              !latestSandbox.localSandbox &&
+              !latestSandbox.connected &&
+              (latestSandbox.hasCredits === false ||
+                (typeof latestSandbox.credits === "number" && latestSandbox.credits <= 0))) ||
+            /insufficient credits|out of credits|no credits/i.test(errMsg);
+          if (isOutOfCredits) {
+            return sendOutOfCredits(errMsg);
+          }
           emitSseUpdate("sandbox", null, { immediate: true });
           return sendJson(res, 500, {
             ok: false,
-            error: err instanceof Error ? err.message : String(err),
-            sandbox: sandboxManager.getStatus(),
+            error: errMsg,
+            sandbox: latestSandbox,
           });
         }
       }
@@ -2317,6 +3259,9 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         activeStreamAborts.clear();
         sandboxManager.disconnect();
         releaseSandboxLease();
+        for (const tid of Object.keys(TARGET_SPECS)) {
+          if (TARGET_SPECS[tid]?.engine === "peach") delete targetErrors[tid];
+        }
         emitSseUpdate("sandbox", null, { immediate: true });
         return sendJson(res, 200, { ok: true, sandbox: sandboxManager.getStatus() });
       }
@@ -2334,6 +3279,8 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           });
         }
         const orientParam = typeof body.orientation === "string" ? body.orientation : "portrait";
+        const reqTheme = body.theme === "light" || body.theme === "dark" ? body.theme : activeTheme;
+        const requireCoepProxy = body.requireCoepProxy === true;
         const reqSessionId =
           body.sessionId === SIGNED_IN_SESSION_ID ? SIGNED_IN_SESSION_ID : DEFAULT_SESSION_ID;
         let reqRoute = "/";
@@ -2352,6 +3299,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         const live = await resolveInteractiveTargetUrl({
           target: targetId,
           orientation: orientParam,
+          theme: reqTheme,
           devUrl,
           devPort: localDevPort,
           sandboxStatus: sandboxManager.getStatus(),
@@ -2387,6 +3335,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             devUrl,
             route: reqRoute,
             storageState: snap.storageState,
+            coepPolicy: requireCoepProxy ? "require-corp" : "credentialless",
           });
           setLiveLease(true, targetId, orientParam);
           return sendJson(res, 200, {
@@ -2396,6 +3345,26 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             interactive: true,
             liveUrl: bootstrapUrl,
             sessionId: SIGNED_IN_SESSION_ID,
+          });
+        }
+        if (
+          live.kind === "web" &&
+          reqSessionId !== SIGNED_IN_SESSION_ID &&
+          requireCoepProxy &&
+          isLoopbackHttpUrl(devUrl)
+        ) {
+          const liveUrl = await liveWebSignedOutProxy.createLiveProxyUrl({
+            devUrl,
+            coepPolicy: "require-corp",
+          });
+          setLiveLease(true, targetId, orientParam);
+          return sendJson(res, 200, {
+            ok: true,
+            devUrl,
+            liveKind: "web",
+            interactive: true,
+            liveUrl,
+            sessionId: DEFAULT_SESSION_ID,
           });
         }
         if (live.interactive || live.kind === "remote-sandbox") {
@@ -2607,17 +3576,41 @@ export async function startCanvasBoardServer(paths, opts = {}) {
   // (with `credits > 0` guard) or an explicit UI Connect click.
   const autoMobile = Boolean(opts.autoMobile || process.env.DISPOSABL_CANVAS_AUTO_MOBILE === "1");
   if (!opts.noSync) {
-    prewarmMacos(macosPrewarmThemes(activeTheme));
-    void triggerSync({
-      background: true,
-      targets: ["web-desktop", "web-mobile"],
-      themes: [activeTheme],
-    }).catch(() => {});
-    const startupConvexUrl =
-      String(devEnv.VITE_CONVEX_URL || devEnv.CONVEX_URL || "")
-        .trim()
-        .replace(/\/+$/, "") || null;
-    if (readSessionSnapshot(paths, SIGNED_IN_SESSION_ID, { convexUrl: startupConvexUrl }).hasSession) {
+    const startupSnap = currentSnapshot();
+    const startupThemes = getActiveBoardThemes(initialBoardConfig);
+    const startupSessions =
+      initialBoardConfig.sessions.includes(SIGNED_IN_SESSION_ID) && startupHasSignedInSession
+        ? [...new Set([activeSessionId, DEFAULT_SESSION_ID, SIGNED_IN_SESSION_ID])]
+        : [activeSessionId];
+    const startupMacosThemes = [...new Set([...startupThemes, ...macosPrewarmThemes(activeTheme)])];
+    prewarmMacos(startupMacosThemes, { sessions: startupSessions });
+    for (const sess of startupSessions) {
+      const uncachedWebTargets = ["web-desktop", "web-mobile"].filter((tid) =>
+        hasUncachedForTarget(startupSnap, {
+          target: tid,
+          themes: startupThemes,
+          sessionId: sess,
+        }),
+      );
+      if (uncachedWebTargets.length === 0) continue;
+      const uncachedWebThemes = startupThemes.filter((t) =>
+        uncachedWebTargets.some((tid) =>
+          hasUncachedForTarget(startupSnap, {
+            target: tid,
+            themes: [t],
+            sessionId: sess,
+          }),
+        ),
+      );
+      if (uncachedWebThemes.length === 0) continue;
+      void triggerSync({
+        background: true,
+        targets: uncachedWebTargets,
+        themes: uncachedWebThemes,
+        sessionId: sess,
+      }).catch(() => {});
+    }
+    if (startupHasSignedInSession) {
       void ensureFreshCanvasTokens(paths, startupConvexUrl, {
         appDir,
         env: devEnv,
@@ -2631,7 +3624,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       if (closed || sandboxUserDisconnectSeq !== startupDisconnectSeq) return;
       if (sandboxManager.isLocalSandbox()) {
         emitSseUpdate("sandbox", null, { immediate: true });
-        prewarmAllMobile(activeTheme);
+        prewarmAllMobile(startupThemes[0], null, null, {
+          themes: startupThemes,
+          sessions: startupSessions,
+        });
         return;
       }
       const st = await sandboxManager
@@ -2641,12 +3637,18 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       if (st?.connected) {
         holdSandboxLease();
         emitSseUpdate("sandbox", null, { immediate: true });
-        prewarmAllMobile(activeTheme);
+        prewarmAllMobile(startupThemes[0], null, null, {
+          themes: startupThemes,
+          sessions: startupSessions,
+        });
         return;
       }
       if (sandboxManager.getStatus().mobileUnlocked) {
         emitSseUpdate("sandbox", null, { immediate: true });
-        prewarmAllMobile(activeTheme);
+        prewarmAllMobile(startupThemes[0], null, null, {
+          themes: startupThemes,
+          sessions: startupSessions,
+        });
         return;
       }
       // Explicit opt-in auto-boot of a stopped cloud sandbox (strictly OFF by default!)
@@ -2683,7 +3685,10 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             if (connectedSt?.connected) holdSandboxLease();
             emitSseUpdate("sandbox", null, { immediate: true });
             if (sandboxManager.getStatus().mobileUnlocked) {
-              prewarmAllMobile(activeTheme);
+              prewarmAllMobile(startupThemes[0], null, null, {
+                themes: startupThemes,
+                sessions: startupSessions,
+              });
             }
           }
         }
@@ -2731,6 +3736,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         ...[...mobileLocks.values()],
       ]);
       await liveWebAuthProxy.close().catch(() => {});
+      await liveWebSignedOutProxy.close().catch(() => {});
       await warmRuntime.close().catch(() => {});
       if (readInstance(paths)?.pid === process.pid) clearInstance(paths);
       server.closeAllConnections?.();

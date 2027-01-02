@@ -381,7 +381,9 @@ function extractTopLevelStringProps(objInner) {
   for (const part of splitTopLevelCommas(objInner)) {
     const m = part
       .trim()
-      .match(/^(?:["']?([A-Za-z_$][\w$]*)["']?)\s*:\s*(['"])((?:\\.|(?!\2)[^\\])*)\2(?:\s+as\s+\w+)?$/);
+      .match(
+        /^(?:["']?([A-Za-z_$][\w$]*)["']?)\s*:\s*(['"])((?:\\.|(?!\2)[^\\])*)\2(?:\s+as\s+\w+)?$/,
+      );
     if (m) props[m[1]] = m[3];
   }
   return props;
@@ -1239,8 +1241,33 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
       worktreeRoot,
     );
 
-  const sessionId = opts.sessionId || DEFAULT_SESSION_ID;
-  const sessionFingerprint = opts.sessionFingerprint || DEFAULT_SESSION_ID;
+  const sessionSpecs = (() => {
+    if (Array.isArray(opts.sessions) && opts.sessions.length > 0) {
+      const seen = new Set();
+      const out = [];
+      for (const raw of opts.sessions) {
+        const id =
+          typeof raw === "string"
+            ? raw
+            : raw && typeof raw === "object"
+              ? raw.id || raw.sessionId || DEFAULT_SESSION_ID
+              : null;
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const fp =
+          (raw && typeof raw === "object" ? raw.fingerprint || raw.sessionFingerprint : null) ||
+          (opts.sessionFingerprints && typeof opts.sessionFingerprints === "object"
+            ? opts.sessionFingerprints[id]
+            : null) ||
+          (id === opts.sessionId && opts.sessionFingerprint ? opts.sessionFingerprint : null) ||
+          id;
+        out.push({ id, fingerprint: fp });
+      }
+      if (out.length > 0) return out;
+    }
+    const sid = opts.sessionId || DEFAULT_SESSION_ID;
+    return [{ id: sid, fingerprint: opts.sessionFingerprint || DEFAULT_SESSION_ID }];
+  })();
   const sourceKey = opts.sourceKey || "local";
 
   const jobs = [];
@@ -1264,33 +1291,46 @@ export function buildSyncPlan(worktreeRoot, opts = {}) {
         : spec.engine === "peach"
           ? mobileFingerprint
           : webFingerprint;
-    for (const screen of screenList) {
-      for (const theme of themes) {
-        for (const orientation of orientations) {
-          const baseViewport = spec.viewports[orientation] || Object.values(spec.viewports)[0];
-          const viewport =
-            spec.engine === "macos" && desktopWindowSize
-              ? { ...baseViewport, width: desktopWindowSize.width, height: desktopWindowSize.height }
-              : baseViewport;
-          const variantKey = makeVariantKey(target, theme, orientation, sessionId);
-          const inputHash = sha256String(
-            [screen.route, surfaceFingerprint, variantKey, sessionFingerprint, sourceKey].join("|"),
-          ).slice(0, 24);
-          jobs.push({
-            screenId: screen.id,
-            route: screen.route,
-            target,
-            engine: spec.engine,
-            device: spec.device ?? null,
-            slotId: spec.slotId ?? null,
-            theme,
-            orientation,
-            viewport,
-            sessionId,
-            sessionFingerprint,
-            variantKey,
-            inputHash,
-          });
+    for (const sess of sessionSpecs) {
+      for (const screen of screenList) {
+        for (const theme of themes) {
+          for (const orientation of orientations) {
+            const baseViewport = spec.viewports[orientation] || Object.values(spec.viewports)[0];
+            const viewport =
+              spec.engine === "macos" && desktopWindowSize
+                ? {
+                    ...baseViewport,
+                    width: desktopWindowSize.width,
+                    height: desktopWindowSize.height,
+                  }
+                : baseViewport;
+            const variantKey = makeVariantKey(target, theme, orientation, sess.id);
+            const inputHash = sha256String(
+              [
+                screen.route,
+                surfaceFingerprint,
+                variantKey,
+                sess.fingerprint,
+                sourceKey,
+                ...(spec.engine === "peach" ? ["peach-frameless-v2"] : []),
+              ].join("|"),
+            ).slice(0, 24);
+            jobs.push({
+              screenId: screen.id,
+              route: screen.route,
+              target,
+              engine: spec.engine,
+              device: spec.device ?? null,
+              slotId: spec.slotId ?? null,
+              theme,
+              orientation,
+              viewport,
+              sessionId: sess.id,
+              sessionFingerprint: sess.fingerprint,
+              variantKey,
+              inputHash,
+            });
+          }
         }
       }
     }
