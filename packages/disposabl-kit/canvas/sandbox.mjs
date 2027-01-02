@@ -1398,13 +1398,36 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     return batches;
   };
 
+  const isPreDispatchError = (err) => {
+    if (err?.status === 404 || err?.status === 405 || err?.status === 501) return true;
+    const code = err?.code ?? err?.cause?.code;
+    if (code === "ECONNREFUSED" || code === "ENOTFOUND") return true;
+    return typeof err?.message === "string" && err.message.includes("not connected");
+  };
+
   const mapSteps = (steps) => steps.map((step) => ({ step, cmd: mapMobileSimStep(step) }));
   const dispatchLiveInput = ({ slotId, steps = [] }) =>
-    dispatch(slotId, mapSteps(steps), true, 15_000, false);
-  const dispatch = async (slotId, mapped, useBatch, stepTimeoutMs, coalesceDo = false) => {
+    dispatch(slotId, mapSteps(steps), true, 15_000, false, { returnPartialOnError: true });
+  const dispatch = async (
+    slotId,
+    mapped,
+    useBatch,
+    stepTimeoutMs,
+    coalesceDo = false,
+    { returnPartialOnError = false } = {},
+  ) => {
     const stepResults = [];
     let usedMode = useBatch ? "batch" : "sequential";
+    let batchSucceeded = false;
+    let dispatchError = null;
     let pending = [];
+
+    const recordPostError = (action, err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      dispatchError = msg;
+      stepResults.push({ action: action || "step", ok: false, output: msg });
+      return false;
+    };
 
     const flushBatch = async () => {
       if (pending.length === 0) return true;
@@ -1429,6 +1452,7 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
               batch.timeoutMs,
               { allowSoftFailure: true },
             );
+            batchSucceeded = true;
             const results = Array.isArray(res?.results) ? res.results : null;
             if (results) {
               for (let i = 0; i < batch.entries.length; i++) {
@@ -1456,20 +1480,33 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
             if (!ok) return false;
             continue;
           } catch (err) {
-            if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
+            if (!batchSucceeded && (err?.status === 404 || err?.status === 405 || err?.status === 501)) {
               usedMode = "sequential";
+            } else if (
+              returnPartialOnError &&
+              (stepResults.length > 0 || !isPreDispatchError(err))
+            ) {
+              return recordPostError(batch.entries[0]?.step?.action, err);
             } else {
               throw err;
             }
           }
         }
         for (const c of batch.entries) {
-          const res = await post(
-            "/api/sim",
-            { id: slotId, args: c.cmd, skipCapture: true },
-            stepTimeoutMs,
-            { allowSoftFailure: true },
-          );
+          let res;
+          try {
+            res = await post(
+              "/api/sim",
+              { id: slotId, args: c.cmd, skipCapture: true },
+              stepTimeoutMs,
+              { allowSoftFailure: true },
+            );
+          } catch (err) {
+            if (returnPartialOnError && (stepResults.length > 0 || !isPreDispatchError(err))) {
+              return recordPostError(c.step?.action, err);
+            }
+            throw err;
+          }
           const ok = res?.ok !== false;
           stepResults.push({
             action: c.step.action,
@@ -1499,7 +1536,8 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     }
     if (pending.length > 0) await flushBatch();
     return {
-      ok: stepResults.every((r) => r.ok !== false),
+      ok: !dispatchError && stepResults.every((r) => r.ok !== false),
+      ...(dispatchError ? { error: dispatchError } : {}),
       stepResults,
       mode: usedMode,
     };
@@ -1520,6 +1558,7 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
       useBatch,
       25_000,
       batchStopsOnError,
+      { returnPartialOnError: true },
     );
     return { ...(await capture(opts.slotId, 15_000)), stepResults };
   };

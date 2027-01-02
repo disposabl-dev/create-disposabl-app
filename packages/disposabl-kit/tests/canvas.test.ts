@@ -4467,3 +4467,177 @@ test("simulator batches budget timeout per command group, split below daemon idl
   await client.captureFrameWithDiagnostics({ slotId: "ios" });
   expect(errorTimeouts).toEqual([15_000, 15_000, 15_000, 15_000, 12_000]);
 });
+
+test("live input serializes multi-batch dispatches under the slot lock and returns partial results instead of replaying after dispatch", async () => {
+  // 1. Unit: partial results on mid-dispatch timeout/error & uncertain first-batch timeout, while pre-dispatch errors still throw
+  let batchIndex = 0;
+  const partialClient = createSimulatorClient({
+    getPort: () => 3000,
+    getHealth: async () => ({ batchStopsOnError: true }),
+    post: async (path, body) => {
+      if (path === "/api/sim/batch") {
+        const idx = batchIndex++;
+        const cmds = (body.commands ?? []) as string[][];
+        if (idx === 0) return { ok: true, results: cmds.map(() => ({ ok: true, output: "ok" })) };
+        throw Object.assign(new Error("The operation timed out."), { name: "TimeoutError" });
+      }
+      return { ok: true };
+    },
+  });
+  const partial = await partialClient.dispatchLiveInput({
+    slotId: "ios-17-pro",
+    steps: [
+      { action: "tap", x: 1, y: 1 },
+      { action: "tap", x: 2, y: 2 },
+      { action: "tap", x: 3, y: 3 },
+      { action: "tap", x: 4, y: 4 },
+    ],
+  });
+  expect(partial.ok).toBe(false);
+  expect(partial.error).toContain("timed out");
+  expect(partial.stepResults).toEqual([
+    { action: "tap", ok: true, output: "ok" },
+    { action: "tap", ok: true, output: "ok" },
+    { action: "tap", ok: true, output: "ok" },
+    { action: "tap", ok: false, output: "The operation timed out." },
+  ]);
+
+  // First-batch timeout (uncertain outcome) also returns ok: false without throwing
+  const uncertainClient = createSimulatorClient({
+    getPort: () => 3000,
+    getHealth: async () => ({ batchStopsOnError: true }),
+    post: async () => {
+      throw Object.assign(new Error("The operation timed out."), { name: "TimeoutError" });
+    },
+  });
+  const uncertain = await uncertainClient.dispatchLiveInput({
+    slotId: "ios-17-pro",
+    steps: [{ action: "tap", x: 10, y: 20 }],
+  });
+  expect(uncertain.ok).toBe(false);
+  expect(uncertain.stepResults).toEqual([
+    { action: "tap", ok: false, output: "The operation timed out." },
+  ]);
+
+  // Pre-dispatch connection refusal before any step runs still throws so the UI can fall back cleanly
+  const refusedClient = createSimulatorClient({
+    getPort: () => 3000,
+    getHealth: async () => ({ batchStopsOnError: true }),
+    post: async () => {
+      throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    },
+  });
+  await expect(
+    refusedClient.dispatchLiveInput({
+      slotId: "ios-17-pro",
+      steps: [{ action: "tap", x: 10, y: 20 }],
+    }),
+  ).rejects.toThrow(/ECONNREFUSED/);
+
+  // 2. End-to-end board server: concurrent /api/live/input on the same slot holds the slot lock across sub-batches (1,2,3,4 -> 9, never 1,2,3 -> 9 -> 4)
+  //    and returns HTTP 200 with ok:false + partial stepResults when sub-batch 2 times out (no 502 replay).
+  const dir = mkdtempSync(join(tmpdir(), "canvas-live-lock-"));
+  const executedOrder: string[] = [];
+  let failSecondSubBatch = false;
+  let subBatchCount = 0;
+  try {
+    mkdirSync(join(dir, "routes"), { recursive: true });
+    writeFileSync(
+      join(dir, "disposabl.json"),
+      JSON.stringify({ name: "LockApp", scheme: "lockapp", platforms: ["web", "ios"] }),
+    );
+    writeFileSync(join(dir, "routes", "index.tsx"), "export default () => null;\n");
+    const paths = resolveCanvasPaths("lockapp", dir);
+    ensureCanvasDirs(paths);
+
+    const mockClient = createSimulatorClient({
+      getPort: () => 3000,
+      getHealth: async () => ({ batchStopsOnError: true }),
+      post: async (path, body) => {
+        if (path === "/api/sim/batch") {
+          const cmds = (body.commands ?? []) as string[][];
+          const callNo = ++subBatchCount;
+          if (failSecondSubBatch && callNo === 2) {
+            throw Object.assign(new Error("sub-batch 2 timed out"), { name: "TimeoutError" });
+          }
+          await new Promise((r) => setTimeout(r, 25));
+          for (const cmd of cmds) executedOrder.push(cmd[2] ?? "");
+          return { ok: true, results: cmds.map(() => ({ ok: true, output: "ok" })) };
+        }
+        return { ok: true };
+      },
+    });
+    const fakeSandbox = {
+      isLocalSandbox: () => false,
+      getStatus: () => ({ connected: true, localSandbox: false, mobileUnlocked: true }),
+      getHealth: async () => ({ ok: true, batchStopsOnError: true, capabilities: { stream: true } }),
+      dispatchRemoteLiveInput: mockClient.dispatchLiveInput,
+      disconnect: () => {},
+    };
+    const srv = await startCanvasBoardServer(paths, {
+      port: 0,
+      noSync: true,
+      watch: false,
+      sandboxManager: fakeSandbox,
+    });
+    try {
+      const authHdr = { "X-Canvas-Token": srv.authToken, "Content-Type": "application/json" };
+      const req1 = fetch(`${srv.url}/api/live/input`, {
+        method: "POST",
+        headers: authHdr,
+        body: JSON.stringify({
+          target: "ios",
+          steps: [
+            { action: "tap", x: 1, y: 1 },
+            { action: "tap", x: 2, y: 2 },
+            { action: "tap", x: 3, y: 3 },
+            { action: "tap", x: 4, y: 4 },
+          ],
+        }),
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      const req2 = fetch(`${srv.url}/api/live/input`, {
+        method: "POST",
+        headers: authHdr,
+        body: JSON.stringify({
+          target: "ios",
+          steps: [{ action: "tap", x: 9, y: 9 }],
+        }),
+      });
+      const [res1, res2] = await Promise.all([req1, req2]);
+      expect(res1.status).toBe(200);
+      expect(res2.status).toBe(200);
+      expect(executedOrder).toEqual(["1", "2", "3", "4", "9"]);
+
+      // Mid-dispatch sub-batch timeout returns HTTP 200 with ok:false + partial stepResults (never 502 replay)
+      subBatchCount = 0;
+      failSecondSubBatch = true;
+      const partialRes = await fetch(`${srv.url}/api/live/input`, {
+        method: "POST",
+        headers: authHdr,
+        body: JSON.stringify({
+          target: "ios",
+          steps: [
+            { action: "tap", x: 1, y: 1 },
+            { action: "tap", x: 2, y: 2 },
+            { action: "tap", x: 3, y: 3 },
+            { action: "tap", x: 4, y: 4 },
+          ],
+        }),
+      });
+      expect(partialRes.status).toBe(200);
+      const body = (await partialRes.json()) as {
+        ok: boolean;
+        error?: string;
+        stepResults?: Array<{ ok: boolean; output?: string }>;
+      };
+      expect(body.ok).toBe(false);
+      expect(body.error).toContain("sub-batch 2 timed out");
+      expect(body.stepResults?.map((r) => r.ok)).toEqual([true, true, true, false]);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

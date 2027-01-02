@@ -2171,12 +2171,18 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           }
         }
         try {
-          const result = localMode
-            ? await dispatchLocalLiveInput({ slotId, steps: body.steps })
-            : await sandboxManager.dispatchRemoteLiveInput({ slotId, steps: body.steps });
+          const result = await withMobileLock(async () => {
+            const isLocal = sandboxManager.isLocalSandbox();
+            if (!isLocal && !sandboxManager.getStatus().connected) {
+              throw Object.assign(new Error("Mobile sandbox is not connected."), { status: 404 });
+            }
+            return isLocal
+              ? dispatchLocalLiveInput({ slotId, steps: body.steps })
+              : sandboxManager.dispatchRemoteLiveInput({ slotId, steps: body.steps });
+          }, slotId);
           return sendJson(res, 200, { ...result, slotId });
         } catch (err) {
-          return sendJson(res, 502, {
+          return sendJson(res, err?.status === 404 ? 404 : 502, {
             ok: false,
             error: err instanceof Error ? err.message : String(err),
           });
