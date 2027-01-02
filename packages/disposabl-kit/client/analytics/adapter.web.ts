@@ -135,6 +135,47 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
     }
   };
 
+  const initialId =
+    typeof options.initialDistinctId === "string"
+      ? options.initialDistinctId.trim() || null
+      : options.initialDistinctId;
+  const safePropsKey = (props?: Record<string, unknown>): string => {
+    if (!props) return "";
+    try {
+      return JSON.stringify(props);
+    } catch {
+      return Object.keys(props).sort().join(",");
+    }
+  };
+  let lastIdentified: { id: string; propsKey: string } | null = null;
+
+  const registerSuperProperties = (ph: PostHog) => {
+    ph.register({
+      app_name: options.appName,
+      platform: "web",
+      ...(options.appVersion ? { app_version: options.appVersion } : {}),
+    });
+  };
+
+  const isInstanceIdentified = (ph: PostHog): boolean => {
+    try {
+      const userState = ph.get_property?.("$user_state");
+      if (userState === "identified") return true;
+      if (userState === "anonymous") return false;
+      const distinctId = ph.get_distinct_id?.();
+      const deviceId = ph.get_property?.("$device_id");
+      return (
+        typeof distinctId === "string" &&
+        typeof deviceId === "string" &&
+        Boolean(distinctId) &&
+        Boolean(deviceId) &&
+        distinctId !== deviceId
+      );
+    } catch {
+      return false;
+    }
+  };
+
   const instanceName = `disposabl_${++nextInstanceSeq}`;
   const instance = posthog.init(
     options.projectToken.trim(),
@@ -269,7 +310,9 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
         environment,
         ...(options.appVersion ? { serviceVersion: options.appVersion } : {}),
       },
-      opt_out_capturing_by_default: options.optedOut,
+      // Start opted out until loaded() reconciles settled identity, sanitized $initial_person_info,
+      // and super properties so no pre-reconciliation /flags, replay, or crash events leak to a prior user.
+      opt_out_capturing_by_default: true,
       ...(options.tracingHosts?.length ? { __add_tracing_headers: [...options.tracingHosts] } : {}),
       loaded: (ph) => {
         const posthogInst = ph as unknown as PostHog;
@@ -277,15 +320,29 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
           stopPostHogInstance(posthogInst);
           return;
         }
+        // Reconcile settled auth identity BEFORE seeding/opting in so signed-out relaunches or
+        // account switches never attribute /flags, $app_crash_recovery, or replay to a prior user.
+        try {
+          if (initialId === null) {
+            if (isInstanceIdentified(posthogInst)) {
+              posthogInst.reset();
+            }
+          } else if (typeof initialId === "string") {
+            if (
+              isInstanceIdentified(posthogInst) &&
+              posthogInst.get_distinct_id?.() !== initialId
+            ) {
+              posthogInst.reset();
+            }
+          }
+        } catch {
+          /* ignore */
+        }
         // Seed sanitized $initial_person_info BEFORE capture/flags so raw document.referrer
         // (e.g. from /device?request=...&code=...) never leaks in POST /flags/?v=4 person_properties.
         seedSanitizedInitialPersonInfo(posthogInst);
         // Register common super properties FIRST so initial pageview and all subsequent events carry them.
-        posthogInst.register({
-          app_name: options.appName,
-          platform: "web",
-          ...(options.appVersion ? { app_version: options.appVersion } : {}),
-        });
+        registerSuperProperties(posthogInst);
         // Reconcile posthog-js's internal persisted opt-in/out state with our single source of truth.
         try {
           if (isOptedOut) {
@@ -293,6 +350,13 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
             posthogInst.stopSessionRecording();
           } else {
             posthogInst.opt_in_capturing({ captureEventName: null });
+            if (typeof initialId === "string") {
+              lastIdentified = {
+                id: initialId,
+                propsKey: safePropsKey(options.initialUserProperties),
+              };
+              posthogInst.identify(initialId, options.initialUserProperties);
+            }
             if (enableReplay && !isOnSensitivePath()) posthogInst.startSessionRecording();
             else posthogInst.stopSessionRecording();
           }
@@ -476,6 +540,16 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
     }
   };
 
+  const resetInstanceCleanly = () => {
+    lastIdentified = null;
+    // PostHog reset clears persistence and reverts consent to `opt_out_capturing_by_default`,
+    // so always re-seed sanitized referrer, re-register super properties, and re-apply consent.
+    instance.reset();
+    seedSanitizedInitialPersonInfo(instance);
+    registerSuperProperties(instance);
+    applyConsent(isOptedOut);
+  };
+
   return {
     enabled: true,
     get optedOut() {
@@ -507,46 +581,39 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
     identify(distinctId, properties) {
       if (destroyed || isOptedOut || !distinctId.trim()) return;
       const cleanId = distinctId.trim();
+      const propsKey = safePropsKey(properties);
       try {
-        const userState = instance.get_property?.("$user_state");
         const currentId = instance.get_distinct_id?.();
-        if (userState === "identified" && typeof currentId === "string" && currentId && currentId !== cleanId) {
-          instance.reset();
-          seedSanitizedInitialPersonInfo(instance);
-          applyConsent(isOptedOut);
+        if (
+          lastIdentified &&
+          lastIdentified.id === cleanId &&
+          lastIdentified.propsKey === propsKey &&
+          currentId === cleanId
+        ) {
+          return;
+        }
+        if (
+          isInstanceIdentified(instance) &&
+          typeof currentId === "string" &&
+          currentId &&
+          currentId !== cleanId
+        ) {
+          resetInstanceCleanly();
         }
       } catch {
         /* ignore */
       }
+      lastIdentified = { id: cleanId, propsKey };
       instance.identify(cleanId, properties);
     },
     reset() {
       if (destroyed) return;
-      // PostHog resets consent to `opt_out_capturing_by_default`, so always re-apply current consent right after reset.
-      instance.reset();
-      seedSanitizedInitialPersonInfo(instance);
-      applyConsent(isOptedOut);
+      resetInstanceCleanly();
     },
     resetIfIdentified() {
       if (destroyed) return;
-      try {
-        const userState = instance.get_property?.("$user_state");
-        const distinctId = instance.get_distinct_id?.();
-        const deviceId = instance.get_property?.("$device_id");
-        const isIdentified =
-          userState === "identified" ||
-          (typeof distinctId === "string" &&
-            typeof deviceId === "string" &&
-            Boolean(distinctId) &&
-            Boolean(deviceId) &&
-            distinctId !== deviceId);
-        if (!isIdentified) return;
-      } catch {
-        return;
-      }
-      instance.reset();
-      seedSanitizedInitialPersonInfo(instance);
-      applyConsent(isOptedOut);
+      if (!isInstanceIdentified(instance)) return;
+      resetInstanceCleanly();
     },
     group(type, key, properties) {
       if (destroyed || isOptedOut || isOnSensitivePath()) return;

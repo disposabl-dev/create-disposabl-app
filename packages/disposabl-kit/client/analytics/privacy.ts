@@ -223,28 +223,35 @@ export function sanitizeAnalyticsValue(
   value: unknown,
   extraPaths?: readonly string[],
   depth = 0,
+  seen: WeakSet<object> = new WeakSet(),
 ): unknown {
-  if (depth > 8) return value;
   if (typeof value === "string") {
     return /^https?:\/\//i.test(value)
       ? (sanitizeAnalyticsUrl(value, extraPaths) ?? redactAnalyticsSecrets(value))
       : redactAnalyticsSecrets(value);
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeAnalyticsValue(item, extraPaths, depth + 1));
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value;
   }
-  if (value && typeof value === "object") {
+  if (seen.has(value)) return "[circular]";
+  if (depth >= 8) return "[truncated]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeAnalyticsValue(item, extraPaths, depth + 1, seen));
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (typeof v === "string" && URL_PROPERTY_KEYS.has(k)) {
         out[k] = sanitizeAnalyticsUrl(v, extraPaths) ?? redactAnalyticsSecrets(v);
       } else {
-        out[k] = sanitizeAnalyticsValue(v, extraPaths, depth + 1);
+        out[k] = sanitizeAnalyticsValue(v, extraPaths, depth + 1, seen);
       }
     }
     return out;
+  } finally {
+    seen.delete(value);
   }
-  return value;
 }
 
 function sanitizeRecordProperties(

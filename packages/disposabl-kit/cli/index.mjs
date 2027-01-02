@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createCliAnalytics, readSavedSessionUserId } from "./analytics.mjs";
+import { createCliAnalytics, readSavedSessionUserId, sanitizeCliError } from "./analytics.mjs";
 import { resolveCloudOrigin, resolveOrigin } from "./auth.mjs";
 import {
+  BUILTIN_COMMANDS,
   extractGlobalFlags,
   loadManifest,
   resolveTelemetryCommandName,
@@ -98,14 +99,32 @@ export async function runCliMain(entryUrl, options = {}) {
     }
   };
 
+  const knownCommands = new Set(BUILTIN_COMMANDS);
+  if (options.commands && typeof options.commands === "object") {
+    for (const k of Object.keys(options.commands)) knownCommands.add(k);
+  }
+  for (const op of manifest.operations || []) {
+    if (typeof op?.path === "string") {
+      for (const seg of op.path.split("/")) {
+        if (seg) knownCommands.add(seg);
+      }
+    }
+  }
+
   const startedAt = Date.now();
   let commandName = "help";
   // Use uncaughtExceptionMonitor so Node's default crash logging and non-zero exit stay intact.
   const onUncaught = (err) => {
-    analytics.captureException(err, { cli_command: commandName, mechanism: "uncaughtException" });
+    analytics.captureException(sanitizeCliError(err, argv, knownCommands), {
+      cli_command: commandName,
+      mechanism: "uncaughtException",
+    });
   };
   const onUnhandled = (reason) => {
-    analytics.captureException(reason, { cli_command: commandName, mechanism: "unhandledRejection" });
+    analytics.captureException(sanitizeCliError(reason, argv, knownCommands), {
+      cli_command: commandName,
+      mechanism: "unhandledRejection",
+    });
     console.error(reason instanceof Error ? reason.stack || reason.message : String(reason));
     process.exitCode = 1;
     void analytics.shutdown(300).finally(() => process.exit(1));
@@ -164,13 +183,14 @@ export async function runCliMain(entryUrl, options = {}) {
   } catch (err) {
     const durationMs = Date.now() - startedAt;
     resetIfSignedOut();
+    const safeErr = sanitizeCliError(err, argv, knownCommands);
     if (analytics.enabled) {
       analytics.capture("cli_command_failed", {
         cli_command: commandName,
         cli_exit_code: 1,
         duration_ms: durationMs,
       });
-      analytics.captureException(err, {
+      analytics.captureException(safeErr, {
         cli_command: commandName,
         duration_ms: durationMs,
       });
@@ -179,7 +199,7 @@ export async function runCliMain(entryUrl, options = {}) {
         status: "exception",
       });
     }
-    span?.recordException?.(err);
+    span?.recordException?.(safeErr);
     span?.end();
     console.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;

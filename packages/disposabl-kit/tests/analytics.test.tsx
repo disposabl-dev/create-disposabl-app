@@ -1452,9 +1452,24 @@ describe("CLI analytics opt-out & safe initialization", () => {
     }
   });
 
-  test("CLI exceptions/logs redact PII and secrets, and signed-out relaunch resets expired identity without anonymous churn", async () => {
+  test("CLI exceptions/logs/traces redact PII, user args, circular & deep values, and signed-out relaunch resets expired identity without anonymous churn", async () => {
     const { createServer } = await import("node:http");
     const { gunzipSync } = await import("node:zlib");
+    const { sanitizeCliError } = await import("../cli/analytics.mjs");
+    const { sanitizeAnalyticsValue } = await import("../client/analytics/privacy");
+
+    // Verify circular and deep (> 8) values never leak unredacted strings in privacy helpers
+    const deepSecret: Record<string, unknown> = { secret: "alice_deep@example.com" };
+    let nested: Record<string, unknown> = deepSecret;
+    for (let i = 0; i < 10; i++) nested = { child: nested };
+    const circ: Record<string, unknown> = { tok: "Bearer circular_secret_999999" };
+    circ.self = circ;
+    const scrubbedNested = JSON.stringify(sanitizeAnalyticsValue({ nested, circ }));
+    expect(scrubbedNested).not.toContain("alice_deep@example.com");
+    expect(scrubbedNested).not.toContain("circular_secret_999999");
+    expect(scrubbedNested).toContain("[circular]");
+    expect(scrubbedNested).toContain("[truncated]");
+
     const cliWire: Array<{ url: string; body: string }> = [];
     const cliSrv = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
@@ -1470,6 +1485,7 @@ describe("CLI analytics opt-out & safe initialization", () => {
     });
     await new Promise<void>((resolve) => cliSrv.listen(0, "127.0.0.1", resolve));
     const cliPort = (cliSrv.address() as import("node:net").AddressInfo).port;
+    const localHost = `http://127.0.0.1:${cliPort}`;
     const cliTmp = mkdtempSync(join(tmpdir(), "disposabl-cli-redact-"));
     try {
       const cli = createCliAnalytics({
@@ -1477,63 +1493,253 @@ describe("CLI analytics opt-out & safe initialization", () => {
         bin: "demo-redact",
         version: "1.0.0",
         projectToken: "phc_cli_redact_test",
-        host: `http://127.0.0.1:${cliPort}`,
+        host: localHost,
         skipRemoteDiscovery: true,
         env: { XDG_CONFIG_HOME: cliTmp },
       });
-      const err = new Error(
-        'Login failed for alice@example.com with Bearer cli_bearer_secret_999 {"password":"cli_pw_secret"} mcp_sk_secret12345678 /Users/alice/repo',
+      const rawUserArgErr = new Error(
+        'Unknown arg my_super_private_passphrase_xyz for alice@example.com with Bearer cli_bearer_secret_999 {"password":"cli_pw_secret"} mcp_sk_secret12345678 /Users/alice/repo',
       );
-      cli.captureException(err, { cli_command: "login" });
-      cli.log("error", "Direct log alice@example.com phx_personal_key_123456789012");
-      await cli.shutdown(500);
+      const safeErr = sanitizeCliError(
+        rawUserArgErr,
+        ["login", "my_super_private_passphrase_xyz"],
+        ["login"],
+      );
+      const cliCirc: Record<string, unknown> = { secret: "Bearer cli_circ_secret_8888" };
+      cliCirc.self = cliCirc;
+      let cliDeep: Record<string, unknown> = { email: "deep_cli@example.com" };
+      for (let i = 0; i < 10; i++) cliDeep = { next: cliDeep };
+
+      cli.captureException(safeErr, { cli_command: "login", cliCirc, cliDeep });
+      cli.log("error", "Direct log alice@example.com phx_personal_key_123456789012", {
+        cliCirc,
+        cliDeep,
+      });
+      const span = cli.startSpan("cli:login?code=SPAN_SECRET_123", {
+        attributes: { detail: "alice@example.com Bearer span_tok_99999999" },
+      });
+      span?.recordException(safeErr);
+      span?.end();
+      await cli.shutdown(600);
+
       expect(cliWire.some((w) => w.url.includes("/batch"))).toBe(true);
       expect(cliWire.some((w) => w.url.includes("/i/v1/logs"))).toBe(true);
+      expect(cliWire.some((w) => w.url.includes("/i/v1/traces"))).toBe(true);
       const combinedCli = cliWire.map((w) => w.body).join("\n");
+      expect(combinedCli).toContain('"detail"');
       for (const leaked of [
+        "my_super_private_passphrase_xyz",
         "alice@example.com",
         "cli_bearer_secret_999",
         "cli_pw_secret",
         "mcp_sk_secret12345678",
         "phx_personal_key_123456789012",
+        "cli_circ_secret_8888",
+        "deep_cli@example.com",
+        "SPAN_SECRET_123",
+        "span_tok_99999999",
         "/Users/alice",
       ]) {
         expect(combinedCli).not.toContain(leaked);
       }
+
+      // Native relaunch against local loopback server (0 live internet calls):
+      // initialDistinctId: null resets "user_alice_expired" BEFORE /flags or Application Opened.
+      const { createAnalyticsAdapter: createNativeAdapter } = await import(
+        "../client/analytics/adapter"
+      );
+      mockOneStorageMap.clear();
+      const firstNative = createNativeAdapter({
+        projectToken: "phc_relaunch_reset_test",
+        host: localHost,
+        appName: "RelaunchApp",
+        optedOut: false,
+        enableConsoleLogs: false,
+      });
+      firstNative.identify("user_alice_expired");
+      expect(firstNative.getDistinctId()).toBe("user_alice_expired");
+      await firstNative.flush();
+      firstNative.destroy();
+      await new Promise((r) => setTimeout(r, 80));
+
+      cliWire.length = 0;
+      const relaunchedNative = createNativeAdapter({
+        projectToken: "phc_relaunch_reset_test",
+        host: localHost,
+        appName: "RelaunchApp",
+        optedOut: false,
+        initialDistinctId: null,
+        enableConsoleLogs: false,
+      });
+      const anonIdAfterReset = relaunchedNative.getDistinctId();
+      expect(anonIdAfterReset).toBeTruthy();
+      expect(anonIdAfterReset).not.toBe("user_alice_expired");
+      relaunchedNative.resetIfIdentified();
+      expect(relaunchedNative.getDistinctId()).toBe(anonIdAfterReset);
+      await relaunchedNative.flush();
+      await new Promise((r) => setTimeout(r, 80));
+      relaunchedNative.destroy();
+      expect(cliWire.some((w) => w.body.includes("user_alice_expired"))).toBe(false);
     } finally {
       await new Promise<void>((resolve) => cliSrv.close(() => resolve()));
       rmSync(cliTmp, { recursive: true, force: true });
     }
 
-    const { createAnalyticsAdapter: createNativeAdapter } = await import(
-      "../client/analytics/adapter"
-    );
-    mockOneStorageMap.clear();
-    const firstNative = createNativeAdapter({
-      projectToken: "phc_relaunch_reset_test",
-      host: "https://us.i.posthog.com",
-      appName: "RelaunchApp",
-      optedOut: false,
-      enableConsoleLogs: false,
-    });
-    firstNative.identify("user_alice_expired");
-    expect(firstNative.getDistinctId()).toBe("user_alice_expired");
-    firstNative.destroy();
+    // Live posthog-js subprocess probe: post-reset anonymous ID stays stable across reloads,
+    // first login aliases the anonymous ID, and reset/account-switch preserve app_name/platform/app_version.
+    const webProbeScript = `
+      import { Window } from "happy-dom";
+      const win = new Window({ url: "https://starter.example.com/" });
+      Object.defineProperty(win.navigator, "userAgent", {
+        value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        configurable: true,
+      });
+      Object.defineProperty(win.navigator, "webdriver", { value: false, configurable: true });
+      const sent = [];
+      const mockFetch = async (url, init) => {
+        let bodyText = "";
+        if (typeof init?.body === "string") bodyText = init.body;
+        else if (init?.body instanceof Uint8Array) bodyText = Buffer.from(init.body).toString("utf8");
+        else if (init?.body instanceof ArrayBuffer) bodyText = Buffer.from(init.body).toString("utf8");
+        else if (init?.body && typeof init.body.arrayBuffer === "function") {
+          bodyText = Buffer.from(await init.body.arrayBuffer()).toString("utf8");
+        }
+        sent.push({ url: String(url), body: bodyText });
+        return { ok: true, status: 200, text: async () => "{}", json: async () => ({}), headers: new Headers() };
+      };
+      win.fetch = mockFetch;
+      globalThis.window = win;
+      globalThis.document = win.document;
+      globalThis.navigator = win.navigator;
+      globalThis.location = win.location;
+      globalThis.localStorage = win.localStorage;
+      globalThis.sessionStorage = win.sessionStorage;
+      globalThis.fetch = mockFetch;
+      globalThis.navigator.sendBeacon = (url, data) => {
+        sent.push({ url: String(url), body: typeof data === "string" ? data : "" });
+        return true;
+      };
+      Bun.plugin({
+        name: "one-stub",
+        setup(build) {
+          build.onResolve({ filter: /^one$/ }, () => ({ path: "one", namespace: "one-stub" }));
+          build.onLoad({ filter: /.*/, namespace: "one-stub" }, () => ({
+            contents: 'export const One = { Platform: { OS: "web" }, Storage: { getItem: (k) => globalThis.localStorage.getItem(k), setItem: (k, v) => globalThis.localStorage.setItem(k, v), removeItem: (k) => globalThis.localStorage.removeItem(k) } };',
+            loader: "js",
+          }));
+        },
+      });
+      const posthog = (await import("posthog-js")).default;
+      const origInit = posthog.init.bind(posthog);
+      posthog.init = (token, config, name) =>
+        origInit(token, { ...config, request_batching: false, disable_compression: true }, name);
 
-    const relaunchedNative = createNativeAdapter({
-      projectToken: "phc_relaunch_reset_test",
-      host: "https://us.i.posthog.com",
-      appName: "RelaunchApp",
-      optedOut: false,
-      enableConsoleLogs: false,
+      const { createAnalyticsAdapter } = await import(${JSON.stringify(join(import.meta.dir, "../client/analytics/adapter.web.ts"))});
+
+      const s1 = createAnalyticsAdapter({
+        projectToken: "phc_kit_relaunch",
+        host: "https://us.i.posthog.com",
+        appName: "KitApp",
+        appVersion: "2.0.0",
+        optedOut: false,
+        enableSessionReplay: false,
+        enableConsoleLogs: false,
+      });
+      s1.identify("user_alice");
+      s1.destroy();
+      sent.length = 0;
+
+      const s2 = createAnalyticsAdapter({
+        projectToken: "phc_kit_relaunch",
+        host: "https://us.i.posthog.com",
+        appName: "KitApp",
+        appVersion: "2.0.0",
+        optedOut: false,
+        initialDistinctId: null,
+        enableSessionReplay: false,
+        enableConsoleLogs: false,
+      });
+      const anon2 = s2.getDistinctId();
+      s2.resetIfIdentified();
+      const anon2After = s2.getDistinctId();
+      s2.destroy();
+
+      const s3 = createAnalyticsAdapter({
+        projectToken: "phc_kit_relaunch",
+        host: "https://us.i.posthog.com",
+        appName: "KitApp",
+        appVersion: "2.0.0",
+        optedOut: false,
+        initialDistinctId: null,
+        enableSessionReplay: false,
+        enableConsoleLogs: false,
+      });
+      const anon3 = s3.getDistinctId();
+      s3.identify("user_bob");
+      s3.identify("user_carol");
+      s3.capture("after_switch");
+      s3.reset();
+      s3.capture("after_reset");
+      await new Promise((r) => setTimeout(r, 80));
+      s3.destroy();
+
+      const events = [];
+      for (const req of sent) {
+        if (!req.url.includes("/e/")) continue;
+        try {
+          const obj = JSON.parse(req.body);
+          if (Array.isArray(obj)) events.push(...obj);
+          else if (Array.isArray(obj?.batch)) events.push(...obj.batch);
+          else if (obj && typeof obj === "object") events.push(obj);
+        } catch {}
+      }
+      const bobId = events.find((e) => e.event === "$identify" && (e.properties?.distinct_id === "user_bob" || e.distinct_id === "user_bob"));
+      const switchEv = events.find((e) => e.event === "after_switch");
+      const resetEv = events.find((e) => e.event === "after_reset");
+      console.log(JSON.stringify({
+        aliceLeaks: sent.filter((r) => r.body.includes("user_alice")).length,
+        anon2,
+        anon2After,
+        anon3,
+        bobAliasedAnon: bobId?.properties?.$anon_distinct_id,
+        switchProps: {
+          app_name: switchEv?.properties?.app_name,
+          platform: switchEv?.properties?.platform,
+          app_version: switchEv?.properties?.app_version,
+        },
+        resetProps: {
+          app_name: resetEv?.properties?.app_name,
+          platform: resetEv?.properties?.platform,
+          app_version: resetEv?.properties?.app_version,
+        },
+      }));
+      process.exit(0);
+    `;
+    const webProc = Bun.spawnSync({
+      cmd: ["bun", "-e", webProbeScript],
+      cwd: join(import.meta.dir, ".."),
+      env: process.env,
+      timeout: 15_000,
     });
-    expect(relaunchedNative.getDistinctId()).toBe("user_alice_expired");
-    relaunchedNative.resetIfIdentified();
-    const anonIdAfterReset = relaunchedNative.getDistinctId();
-    expect(anonIdAfterReset).toBeTruthy();
-    expect(anonIdAfterReset).not.toBe("user_alice_expired");
-    relaunchedNative.resetIfIdentified();
-    expect(relaunchedNative.getDistinctId()).toBe(anonIdAfterReset);
-    relaunchedNative.destroy();
+    if (webProc.exitCode !== 0) {
+      throw new Error(webProc.stderr.toString("utf8") || `web probe exited ${webProc.exitCode}`);
+    }
+    const webWire = JSON.parse(webProc.stdout.toString("utf8").trim().split("\n").pop() || "{}");
+    expect(webWire.aliceLeaks).toBe(0);
+    expect(webWire.anon2).toBeTruthy();
+    expect(webWire.anon2).not.toBe("user_alice");
+    expect(webWire.anon2After).toBe(webWire.anon2);
+    expect(webWire.anon3).toBe(webWire.anon2);
+    expect(webWire.bobAliasedAnon).toBe(webWire.anon2);
+    expect(webWire.switchProps).toEqual({
+      app_name: "KitApp",
+      platform: "web",
+      app_version: "2.0.0",
+    });
+    expect(webWire.resetProps).toEqual({
+      app_name: "KitApp",
+      platform: "web",
+      app_version: "2.0.0",
+    });
   });
 });

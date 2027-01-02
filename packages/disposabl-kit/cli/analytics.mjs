@@ -46,18 +46,98 @@ export function redactCliSecrets(text) {
     .replace(/\/(?:Users|home)\/[^/\s"'`]+/g, "/[redacted]");
 }
 
-function sanitizeCliValue(value, depth = 0) {
-  if (depth > 8) return value;
+function sanitizeCliValue(value, depth = 0, seen = new WeakSet()) {
   if (typeof value === "string") return redactCliSecrets(value);
-  if (Array.isArray(value)) return value.map((item) => sanitizeCliValue(item, depth + 1));
-  if (value && typeof value === "object") {
+  if (value === null || value === undefined || typeof value !== "object") return value;
+  if (seen.has(value)) return "[circular]";
+  if (depth >= 8) return "[truncated]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((item) => sanitizeCliValue(item, depth + 1, seen));
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = sanitizeCliValue(v, depth + 1);
+      out[k] = sanitizeCliValue(v, depth + 1, seen);
     }
     return out;
+  } finally {
+    seen.delete(value);
   }
-  return value;
+}
+
+const SAFE_CLI_ARG_TOKENS = new Set([
+  "--help",
+  "-h",
+  "--version",
+  "-v",
+  "--json",
+  "--no-update",
+  "--origin",
+  "--start",
+  "--wait",
+  "--no-browser",
+  "--status",
+  "--logout",
+  "--yes",
+  "-y",
+  "--force",
+  "--all",
+  "--quiet",
+  "-q",
+  "--verbose",
+  "on",
+  "off",
+  "status",
+  "list",
+  "create",
+  "revoke",
+  "rotate",
+]);
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function sanitizeCliError(err, argv = [], knownCommands = []) {
+  const safe = new Set(SAFE_CLI_ARG_TOKENS);
+  if (knownCommands) {
+    for (const cmd of knownCommands) {
+      if (typeof cmd === "string" && cmd) safe.add(cmd);
+    }
+  }
+  const redactTokens = new Set();
+  if (Array.isArray(argv)) {
+    for (const raw of argv) {
+      if (typeof raw !== "string" || !raw) continue;
+      const eqIdx = raw.indexOf("=");
+      if (eqIdx > 0) {
+        const flagPart = raw.slice(0, eqIdx);
+        const valPart = raw.slice(eqIdx + 1);
+        if (valPart.length >= 3 && !safe.has(valPart)) redactTokens.add(valPart);
+        if (flagPart.length >= 3 && !safe.has(flagPart)) redactTokens.add(flagPart);
+      } else if (raw.length >= 3 && !safe.has(raw)) {
+        redactTokens.add(raw);
+      }
+    }
+  }
+  const sortedTokens = [...redactTokens].sort((a, b) => b.length - a.length);
+  const argRe = sortedTokens.length
+    ? new RegExp(sortedTokens.map(escapeRegExp).join("|"), "g")
+    : null;
+  const scrub = (text) => {
+    if (typeof text !== "string" || !text) return "";
+    const withoutArgs = argRe ? text.replace(argRe, "[redacted-arg]") : text;
+    return redactCliSecrets(withoutArgs);
+  };
+  const rawMessage = err instanceof Error ? err.message : String(err ?? "CLI error");
+  const clean = new Error(scrub(rawMessage));
+  clean.name = err instanceof Error && err.name ? scrub(err.name) : "Error";
+  if (err instanceof Error && typeof err.stack === "string") {
+    clean.stack = scrub(err.stack);
+  }
+  if (err && typeof err === "object" && "code" in err && typeof err.code === "string") {
+    clean.code = scrub(err.code);
+  }
+  return clean;
 }
 
 function isIdentifiedSdkState(sdkState) {
@@ -375,6 +455,33 @@ class CliPostHogClient extends PostHogCore {
       {
         serviceName,
         serviceVersion,
+        beforeSpanSend: [
+          (span) => {
+            if (this._detached || this._isOptedOutFn()) return null;
+            return {
+              ...span,
+              name: typeof span.name === "string" ? redactCliSecrets(span.name) : span.name,
+              ...(span.status
+                ? {
+                    status: {
+                      ...span.status,
+                      ...(typeof span.status.message === "string"
+                        ? { message: redactCliSecrets(span.status.message) }
+                        : {}),
+                    },
+                  }
+                : {}),
+              attributes: span.attributes ? sanitizeCliValue(span.attributes) : span.attributes,
+              events: Array.isArray(span.events)
+                ? span.events.map((ev) => ({
+                    ...ev,
+                    name: typeof ev.name === "string" ? redactCliSecrets(ev.name) : ev.name,
+                    ...(ev.attributes ? { attributes: sanitizeCliValue(ev.attributes) } : {}),
+                  }))
+                : span.events,
+            };
+          },
+        ],
       },
       resourceAttributes,
       SILENT_INTERNAL_LOGGER,

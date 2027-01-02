@@ -116,90 +116,44 @@ function extractConvexTracingHosts(): string[] {
   return hosts;
 }
 
-function ConvexAnalyticsConfigSync({
-  configQuery,
-  onConfig,
-}: {
-  configQuery: AnalyticsConfigQuery;
-  onConfig: (config: AnalyticsPublicConfig | undefined) => void;
-}) {
-  const remote = useQuery(configQuery, {});
-  useEffect(() => {
-    onConfig(remote);
-  }, [remote, onConfig]);
-  return null;
-}
-
-function AnalyticsConsentSync({
-  client,
-  optedOut,
-}: {
-  client: AnalyticsClient;
-  optedOut: boolean;
-}) {
-  useEffect(() => {
-    if (!client.enabled) return;
-    if (optedOut && !client.optedOut) {
-      consumeCrashMarker();
-      clearBreadcrumbs();
-      client.optOut();
-    } else if (!optedOut && client.optedOut) {
-      client.optIn();
-    }
-  }, [client, optedOut]);
-  return null;
-}
-
-function ExplicitAnalyticsIdentitySync({
-  client,
-  optedOut,
-  distinctId,
-  userProperties,
-}: {
-  client: AnalyticsClient;
-  optedOut: boolean;
+type AnalyticsAuthState = {
+  settled: boolean;
+  /** `null` = signed out, string = signed-in user id, `undefined` = unmanaged / no identity source. */
   distinctId?: string | null;
   userProperties?: Record<string, unknown>;
-}) {
-  const prevExplicitRef = useRef<{ client: AnalyticsClient; id: string } | null>(null);
-  useEffect(() => {
-    if (!client.enabled || distinctId === undefined) return;
-    if (!distinctId) {
-      if (prevExplicitRef.current) {
-        prevExplicitRef.current = null;
-        client.reset();
-      } else {
-        client.resetIfIdentified();
-      }
-      return;
-    }
-    if (optedOut || client.optedOut) return;
-    if (
-      prevExplicitRef.current?.client !== client ||
-      prevExplicitRef.current?.id !== distinctId
-    ) {
-      prevExplicitRef.current = { client, id: distinctId };
-      client.identify(distinctId, userProperties);
-    }
-  }, [client, optedOut, distinctId, userProperties]);
-  return null;
+};
+
+function safeAnalyticsPropsKey(props?: Record<string, unknown>): string {
+  if (!props) return "";
+  try {
+    return JSON.stringify(props);
+  } catch {
+    return Object.keys(props).sort().join(",");
+  }
 }
 
-function ConvexAnalyticsIdentitySync({
-  client,
-  optedOut,
-  accountQuery,
-  onAuthSettled,
+function ConvexConfigLayer({
+  configQuery,
+  render,
 }: {
-  client: AnalyticsClient;
-  optedOut: boolean;
-  accountQuery?: Parameters<typeof useQuery>[0];
-  onAuthSettled: (settled: boolean) => void;
+  configQuery: AnalyticsConfigQuery;
+  render: (remoteConfig: AnalyticsPublicConfig | undefined) => ReactNode;
+}) {
+  const remoteConfig = useQuery(configQuery, {});
+  return <>{render(remoteConfig)}</>;
+}
+
+function ConvexAuthLayer({
+  accountQuery,
+  render,
+}: {
+  accountQuery: Parameters<typeof useQuery>[0];
+  render: (authState: AnalyticsAuthState) => ReactNode;
 }) {
   const { isAuthenticated, isLoading } = useConvexAuth();
   const account = useQuery(
-    (accountQuery ?? (null as never)) as never,
-    accountQuery && isAuthenticated ? ({} as never) : "skip",
+    accountQuery as never,
+    isAuthenticated ? ({} as never) : "skip",
   ) as
     | {
         userId?: string;
@@ -211,46 +165,101 @@ function ConvexAnalyticsIdentitySync({
       }
     | null
     | undefined;
-  const lastIdentifiedRef = useRef<{ client: AnalyticsClient; id: string } | null>(null);
 
-  useEffect(() => {
+  const authState = useMemo<AnalyticsAuthState>(() => {
     if (isLoading || (isAuthenticated && account === undefined)) {
-      onAuthSettled(false);
-      return;
-    }
-    if (!client.enabled) {
-      onAuthSettled(true);
-      return;
+      return { settled: false, distinctId: undefined };
     }
     if (!isAuthenticated) {
-      if (lastIdentifiedRef.current) {
-        lastIdentifiedRef.current = null;
-        client.reset();
-      } else {
-        client.resetIfIdentified();
-      }
-      onAuthSettled(true);
-      return;
-    }
-    if (optedOut || client.optedOut) {
-      onAuthSettled(true);
-      return;
+      return { settled: true, distinctId: null };
     }
     // Never fall back to non-unique display labels (e.g. "Apple account") that merge unrelated users.
-    const id = account?.userId || account?.id || account?._id;
-    if (
-      id &&
-      (lastIdentifiedRef.current?.client !== client || lastIdentifiedRef.current?.id !== id)
-    ) {
-      lastIdentifiedRef.current = { client, id };
-      client.identify(id, {
-        ...(account?.email ? { email: account.email } : {}),
-        ...(account?.username ? { username: account.username } : {}),
-        ...(account?.label ? { name: account.label } : {}),
-      });
+    const id = account?.userId || account?.id || account?._id || null;
+    const userProperties = id
+      ? {
+          ...(account?.email ? { email: account.email } : {}),
+          ...(account?.username ? { username: account.username } : {}),
+          ...(account?.label ? { name: account.label } : {}),
+        }
+      : undefined;
+    return { settled: true, distinctId: id, userProperties };
+  }, [isAuthenticated, isLoading, account]);
+
+  return <>{render(authState)}</>;
+}
+
+function AnalyticsLifecycleSync({
+  client,
+  optedOut,
+  authState,
+}: {
+  client: AnalyticsClient;
+  optedOut: boolean;
+  authState: AnalyticsAuthState;
+}) {
+  const lastIdentifiedRef = useRef<{
+    client: AnalyticsClient;
+    id: string;
+    propsKey: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!client.enabled) return;
+
+    // 1. Always reconcile/reset stale persisted identity BEFORE optIn() can emit boot/crash/replay events.
+    if (authState.settled) {
+      if (authState.distinctId === null) {
+        if (lastIdentifiedRef.current?.client === client) {
+          lastIdentifiedRef.current = null;
+          client.reset();
+        } else {
+          lastIdentifiedRef.current = null;
+          client.resetIfIdentified();
+        }
+      } else if (typeof authState.distinctId === "string") {
+        const currentId = client.getDistinctId();
+        if (
+          (lastIdentifiedRef.current?.client === client &&
+            lastIdentifiedRef.current.id !== authState.distinctId) ||
+          (currentId && currentId !== authState.distinctId)
+        ) {
+          lastIdentifiedRef.current = null;
+          client.resetIfIdentified();
+        }
+      }
     }
-    onAuthSettled(true);
-  }, [client, optedOut, isAuthenticated, isLoading, account, onAuthSettled]);
+
+    // 2. Sync consent state (optOut / optIn) AFTER any stale identity has been cleared.
+    if (optedOut && !client.optedOut) {
+      consumeCrashMarker();
+      clearBreadcrumbs();
+      client.optOut();
+    } else if (!optedOut && client.optedOut) {
+      client.optIn();
+    }
+
+    // 3. Identify settled signed-in user AFTER optIn() is active.
+    if (
+      authState.settled &&
+      typeof authState.distinctId === "string" &&
+      !optedOut &&
+      !client.optedOut
+    ) {
+      const propsKey = safeAnalyticsPropsKey(authState.userProperties);
+      if (
+        lastIdentifiedRef.current?.client !== client ||
+        lastIdentifiedRef.current.id !== authState.distinctId ||
+        lastIdentifiedRef.current.propsKey !== propsKey
+      ) {
+        lastIdentifiedRef.current = {
+          client,
+          id: authState.distinctId,
+          propsKey,
+        };
+        client.identify(authState.distinctId, authState.userProperties);
+      }
+    }
+  }, [client, optedOut, authState]);
 
   return null;
 }
@@ -258,10 +267,12 @@ function ConvexAnalyticsIdentitySync({
 function AnalyticsRouteTracker({
   client,
   optedOut,
+  authSettled,
   excludePaths,
 }: {
   client: AnalyticsClient;
   optedOut: boolean;
+  authSettled: boolean;
   excludePaths?: readonly string[];
 }) {
   const pathname = usePathname();
@@ -270,12 +281,12 @@ function AnalyticsRouteTracker({
   useEffect(() => {
     const cleanPath = pathname || "/";
     if (isSensitiveAnalyticsPath(cleanPath, excludePaths)) return;
+    if (!authSettled || optedOut || client.optedOut) return;
     if (prevRef.current?.client === client && prevRef.current.path === cleanPath) return;
-    if (optedOut || client.optedOut) return;
     prevRef.current = { client, path: cleanPath };
     client.addBreadcrumb("navigation", `Route -> ${cleanPath}`);
     client.screen(cleanPath);
-  }, [client, optedOut, pathname, excludePaths]);
+  }, [client, optedOut, authSettled, pathname, excludePaths]);
 
   return null;
 }
@@ -319,7 +330,15 @@ function useIsClient(): boolean {
   );
 }
 
-export function AnalyticsProvider({
+type AnalyticsProviderCoreProps = AnalyticsProviderProps & {
+  isClient: boolean;
+  optedOut: boolean;
+  convexAvailable: boolean;
+  remoteConfig: AnalyticsPublicConfig | undefined;
+  convexAuthState: AnalyticsAuthState | undefined;
+};
+
+function AnalyticsProviderCore({
   configQuery,
   accountQuery,
   distinctId,
@@ -334,18 +353,26 @@ export function AnalyticsProvider({
   excludePaths,
   errorBoundary = true,
   children,
-}: AnalyticsProviderProps) {
-  const isClient = useIsClient();
+  isClient,
+  optedOut,
+  convexAvailable,
+  remoteConfig,
+  convexAuthState,
+}: AnalyticsProviderCoreProps) {
   const pathname = usePathname();
-  const convexAvailable = useConvexAvailable();
-  const [remoteConfig, setRemoteConfig] = useState<AnalyticsPublicConfig | undefined>(undefined);
   const needsAuthSettlement = Boolean(convexAvailable && accountQuery && distinctId === undefined);
-  const [authSettled, setAuthSettled] = useState(!needsAuthSettlement);
-  const optedOut = useSyncExternalStore(
-    subscribeAnalyticsOptOut,
-    () => (isClient ? readAnalyticsOptOut() : false),
-    () => false,
-  );
+  const authState = useMemo<AnalyticsAuthState>(() => {
+    if (distinctId !== undefined) {
+      const cleanId = typeof distinctId === "string" ? distinctId.trim() || null : null;
+      return { settled: true, distinctId: cleanId, userProperties };
+    }
+    if (needsAuthSettlement && convexAuthState) return convexAuthState;
+    return { settled: !needsAuthSettlement, distinctId: undefined };
+  }, [distinctId, userProperties, needsAuthSettlement, convexAuthState]);
+  const authStateRef = useRef(authState);
+  authStateRef.current = authState;
+  const optedOutRef = useRef(optedOut);
+  optedOutRef.current = optedOut;
   const excludePathsKey = excludePaths?.join("\0") ?? "";
   const stableExcludePaths = useMemo<readonly string[] | undefined>(
     () => (excludePathsKey ? excludePathsKey.split("\0") : undefined),
@@ -393,9 +420,31 @@ export function AnalyticsProvider({
   }, [disabled, explicitToken, explicitHost, convexAvailable, configQuery, remoteConfig, buildConfig]);
 
   const [client, setClient] = useState<AnalyticsClient>(() => defaultNoop);
+  const adapterKey =
+    isClient && resolved.enabled && resolved.projectToken && !onSensitiveRoute
+      ? JSON.stringify([
+          resolved.projectToken,
+          resolved.host,
+          appName,
+          appVersion ?? "",
+          enableSessionReplay,
+          enableConsoleLogs,
+          excludePathsKey,
+        ])
+      : null;
+  // Latch adapter creation per active config/route key once auth has settled so boot/crash/flags
+  // never fire under a stale persisted user, while later token refreshes keep the adapter alive.
+  const [bootAllowedForKey, setBootAllowedForKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!adapterKey) {
+      setBootAllowedForKey(null);
+    } else if (authState.settled && bootAllowedForKey !== adapterKey) {
+      setBootAllowedForKey(adapterKey);
+    }
+  }, [adapterKey, authState.settled, bootAllowedForKey]);
 
   useEffect(() => {
-    if (!isClient || !resolved.enabled || !resolved.projectToken || onSensitiveRoute) {
+    if (!adapterKey || bootAllowedForKey !== adapterKey || !resolved.projectToken) {
       setClient(defaultNoop);
       return;
     }
@@ -404,7 +453,9 @@ export function AnalyticsProvider({
       host: resolved.host,
       appName,
       appVersion,
-      optedOut: readAnalyticsOptOut(),
+      optedOut: optedOutRef.current,
+      initialDistinctId: authStateRef.current.distinctId,
+      initialUserProperties: authStateRef.current.userProperties,
       tracingHosts: extractConvexTracingHosts(),
       enableSessionReplay,
       enableConsoleLogs,
@@ -415,15 +466,14 @@ export function AnalyticsProvider({
       adapter.destroy();
     };
   }, [
-    isClient,
-    resolved.enabled,
+    adapterKey,
+    bootAllowedForKey,
     resolved.projectToken,
     resolved.host,
     appName,
     appVersion,
     enableSessionReplay,
     enableConsoleLogs,
-    onSensitiveRoute,
     stableExcludePaths,
   ]);
 
@@ -436,10 +486,10 @@ export function AnalyticsProvider({
       }
       if (client.enabled) {
         if (next) client.optOut();
-        else client.optIn();
+        else if (authState.settled) client.optIn();
       }
     },
-    [client],
+    [client, authState.settled],
   );
 
   const ctxValue = useMemo<AnalyticsContextValue>(
@@ -462,34 +512,65 @@ export function AnalyticsProvider({
 
   return (
     <AnalyticsContext.Provider value={ctxValue}>
-      <AnalyticsConsentSync client={client} optedOut={optedOut} />
-      {convexAvailable && configQuery && (
-        <ConvexAnalyticsConfigSync configQuery={configQuery} onConfig={setRemoteConfig} />
-      )}
-      {convexAvailable && accountQuery && distinctId === undefined && (
-        <ConvexAnalyticsIdentitySync
-          client={client}
-          optedOut={optedOut}
-          accountQuery={accountQuery}
-          onAuthSettled={setAuthSettled}
-        />
-      )}
-      <ExplicitAnalyticsIdentitySync
-        client={client}
-        optedOut={optedOut}
-        distinctId={distinctId}
-        userProperties={userProperties}
-      />
-      {isClient && client.enabled && !onSensitiveRoute && (!needsAuthSettlement || authSettled) && (
+      <AnalyticsLifecycleSync client={client} optedOut={optedOut} authState={authState} />
+      {isClient && client.enabled && !onSensitiveRoute && (
         <AnalyticsRouteTracker
           client={client}
           optedOut={optedOut}
+          authSettled={authState.settled}
           excludePaths={stableExcludePaths}
         />
       )}
       {content}
     </AnalyticsContext.Provider>
   );
+}
+
+export function AnalyticsProvider(props: AnalyticsProviderProps) {
+  const isClient = useIsClient();
+  const convexAvailable = useConvexAvailable();
+  const optedOut = useSyncExternalStore(
+    subscribeAnalyticsOptOut,
+    () => (isClient ? readAnalyticsOptOut() : false),
+    () => false,
+  );
+
+  const renderCore = (
+    remoteConfig: AnalyticsPublicConfig | undefined,
+    convexAuthState: AnalyticsAuthState | undefined,
+  ) => (
+    <AnalyticsProviderCore
+      {...props}
+      isClient={isClient}
+      optedOut={optedOut}
+      convexAvailable={convexAvailable}
+      remoteConfig={remoteConfig}
+      convexAuthState={convexAuthState}
+    />
+  );
+
+  const renderWithAuth = (remoteConfig: AnalyticsPublicConfig | undefined) => {
+    if (convexAvailable && props.accountQuery && props.distinctId === undefined) {
+      return (
+        <ConvexAuthLayer
+          accountQuery={props.accountQuery}
+          render={(convexAuthState) => renderCore(remoteConfig, convexAuthState)}
+        />
+      );
+    }
+    return renderCore(remoteConfig, undefined);
+  };
+
+  if (convexAvailable && props.configQuery) {
+    return (
+      <ConvexConfigLayer
+        configQuery={props.configQuery}
+        render={(remoteConfig) => renderWithAuth(remoteConfig)}
+      />
+    );
+  }
+
+  return renderWithAuth(undefined);
 }
 
 export function useAnalytics(): AnalyticsClient {
