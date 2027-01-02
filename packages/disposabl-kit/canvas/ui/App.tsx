@@ -2342,16 +2342,25 @@ function CanvasApp() {
     return () => clearInterval(t);
   }, [scheduleLoadState, sseConnected, data?.syncing]);
 
+  const balanceRefreshSeqRef = useRef(0);
   const refreshSandboxBalance = useCallback(
     async (force = true) => {
+      const seq = ++balanceRefreshSeqRef.current;
       setRefreshingBalance(true);
       try {
-        await api<{ sandbox: SandboxState }>(`/api/sandbox/status${force ? "?refresh=1" : ""}`);
-        await loadState();
+        const res = await api<{ sandbox?: SandboxState }>(
+          `/api/sandbox/status${force ? "?refresh=1" : ""}`,
+        );
+        if (seq !== balanceRefreshSeqRef.current) return;
+        if (res?.sandbox) {
+          setData((prev) => (prev ? { ...prev, sandbox: res.sandbox! } : prev));
+        } else {
+          await loadState();
+        }
       } catch {
         /* keep current state */
       } finally {
-        setRefreshingBalance(false);
+        if (seq === balanceRefreshSeqRef.current) setRefreshingBalance(false);
       }
     },
     [loadState],
@@ -2360,7 +2369,7 @@ function CanvasApp() {
   useEffect(() => {
     if (!sandboxModalOpen) return;
     if (data?.sandbox && !data.sandbox.localSandbox && data.sandbox.signedIn) {
-      void refreshSandboxBalance(true);
+      void refreshSandboxBalance(Boolean(data.sandbox.balanceChecked));
     }
   }, [
     sandboxModalOpen,
@@ -2372,7 +2381,7 @@ function CanvasApp() {
   useEffect(() => {
     if (!loginModalOpen) return;
     if (data?.sandbox && !data.sandbox.localSandbox && data.sandbox.signedIn) {
-      void refreshSandboxBalance(true);
+      void refreshSandboxBalance(Boolean(data.sandbox.balanceChecked));
     }
   }, [loginModalOpen, data?.sandbox?.localSandbox, data?.sandbox?.signedIn, refreshSandboxBalance]);
 
@@ -7207,10 +7216,7 @@ function CanvasApp() {
                       <Button
                         variant={isOutOfCredits ? "secondary" : "default"}
                         disabled={Boolean(
-                          sb?.connecting ||
-                          connectingSandbox ||
-                          (!sb?.signedIn && sb?.loggingIn) ||
-                          refreshingBalance,
+                          sb?.connecting || connectingSandbox || (!sb?.signedIn && sb?.loggingIn),
                         )}
                         onClick={() => void handleConnectSandbox()}
                       >

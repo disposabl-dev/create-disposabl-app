@@ -12,6 +12,7 @@ Connecting Disposabl Cloud mobile simulators and capturing multi-route signed-in
 - Starts cloud mobile sandboxes directly in parallel with local dev server startup and credit balance checks instead of waiting on sequential status and balance roundtrips.
 - Preserves query-string routes (such as `/?demo=1`) on native iOS, Android, and macOS captures, skips redundant navigation polling and per-route simulator setup roundtrips on warm slots, and avoids rebooting simulators after a single soft route error.
 - Adds a brief post-auth settle window on macOS and mobile signed-in transitions so authenticated data finishes painting before capture, and filters benign Chromium `ResizeObserver loop` WebView warnings out of mobile runtime error banners.
+- Fixes `auth:mintCanvasSession` access-token lifetime (`3600s` max required by `@convex-dev/auth`), keeps the Connect Mobile Sandbox button responsive during background credit checks, and centers the folded iPhone Duo animation in the sandbox modal.
 
 ### PostHog analytics, feature flags, session replay, crash tracking, and privacy controls
 Platforms: Web, iOS, Android, Mac, CLI

@@ -239,6 +239,8 @@ function createMintCanvasSession(components: SharedComponents, env: AuthEnv, ena
         });
       }
 
+      // @convex-dev/auth enforces MAX_ACCESS_TOKEN_TTL_SECONDS = 3600 (1 hour);
+      // refreshToken keeps the Canvas session alive for CANVAS_SESSION_TTL_SECONDS (24h).
       const tokens = await ctx.runMutation(components.auth.public._internal_dangerous_signIn, {
         claims: {
           method: "canvas",
@@ -246,7 +248,7 @@ function createMintCanvasSession(components: SharedComponents, env: AuthEnv, ena
         },
         componentPath: "canvas",
         userId,
-        accessTokenTtlSeconds: 14400,
+        accessTokenTtlSeconds: 3600,
         refreshInactivityTimeoutSeconds: CANVAS_SESSION_TTL_SECONDS,
         sessionMaxLifetimeSeconds: CANVAS_SESSION_TTL_SECONDS,
       });

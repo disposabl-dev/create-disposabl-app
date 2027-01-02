@@ -763,7 +763,7 @@ export function createSandboxManager(callbacks = {}) {
     const myBalGen = ++balanceGen;
     const reqPromise = (async () => {
       try {
-        const res = await apiCall("/api/payments/balance", {}, 20_000);
+        const res = await apiCall("/api/payments/balance", {}, 10_000);
         if (myBalGen !== balanceGen) return getStatus();
         const rawCredits =
           typeof res?.credits === "number" && Number.isFinite(res.credits)

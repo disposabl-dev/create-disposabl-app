@@ -87,8 +87,7 @@ async function loadBundledWebAuthModule(nodeEnv: "development" | "production") {
             loader: "js",
           }));
           b.onLoad({ filter: /^one-values-stub$/, namespace: "stub" }, () => ({
-            contents:
-              "export const useCurrent = (v) => v; export const useDerive = (fn) => fn();",
+            contents: "export const useCurrent = (v) => v; export const useDerive = (fn) => fn();",
             loader: "js",
           }));
           b.onLoad({ filter: /^convex-react-stub$/, namespace: "stub" }, () => ({
@@ -116,7 +115,11 @@ async function loadBundledWebAuthModule(nodeEnv: "development" | "production") {
   const tmpDir = mkdtempSync(join(tmpdir(), "canvas-web-mod-"));
   const outPath = join(tmpDir, `web-${nodeEnv}.mjs`);
   writeFileSync(outPath, code, "utf8");
-  return { code, mod: await import(outPath), cleanup: () => rmSync(tmpDir, { recursive: true, force: true }) };
+  return {
+    code,
+    mod: await import(outPath),
+    cleanup: () => rmSync(tmpDir, { recursive: true, force: true }),
+  };
 }
 
 function makeJwt(expSeconds: number): string {
@@ -155,7 +158,11 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
         mkdirSync(join(wt, "macos"), { recursive: true });
         writeFileSync(
           join(wt, "disposabl.json"),
-          JSON.stringify({ name: "Demo", scheme: "demo", platforms: ["web", "ios", "android", "macos"] }),
+          JSON.stringify({
+            name: "Demo",
+            scheme: "demo",
+            platforms: ["web", "ios", "android", "macos"],
+          }),
         );
         writeFileSync(join(wt, "routes", "index.tsx"), "export default () => 'home';\n");
         writeFileSync(join(wt, "web", "landing.web.tsx"), "export default () => 'web';\n");
@@ -430,8 +437,11 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
     }
   });
 
-  test("server/auth/setup mintCanvasSession uses 4h (14400s) dev-only accessTokenTtlSeconds", async () => {
-    const proxy: any = new Proxy({}, { get: (_t, p) => (typeof p === "symbol" ? undefined : proxy) });
+  test("server/auth/setup mintCanvasSession uses 1h (3600s) dev-only accessTokenTtlSeconds within convex-auth max", async () => {
+    const proxy: any = new Proxy(
+      {},
+      { get: (_t, p) => (typeof p === "symbol" ? undefined : proxy) },
+    );
     const auth = setupEmailPasswordAuth(
       proxy,
       proxy,
@@ -443,19 +453,20 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
       db: {
         get: async () => null,
         query: () => ({ withIndex: () => ({ first: async () => null }) }),
-        insert: async () => "user_4h_1",
+        insert: async () => "user_1h_1",
       },
       runMutation: async (_fn: unknown, args: any) => {
         seenArgs = args;
         return {
-          accessToken: "jwt-4h",
-          refreshToken: "ref-4h",
+          accessToken: "jwt-1h",
+          refreshToken: "ref-1h",
           refreshTokenExpiresAt: Date.now() + 86_400_000,
         };
       },
     };
-    await (auth.mintCanvasSession as any)._handler(mockCtx, { sessionKey: "signed-in-4h" });
-    expect(seenArgs?.accessTokenTtlSeconds).toBe(14400);
+    await (auth.mintCanvasSession as any)._handler(mockCtx, { sessionKey: "signed-in-1h" });
+    expect(seenArgs?.accessTokenTtlSeconds).toBe(3600);
+    expect(seenArgs?.accessTokenTtlSeconds).toBeLessThanOrEqual(3600);
     expect(seenArgs?.sessionMaxLifetimeSeconds).toBe(24 * 60 * 60);
   });
 
@@ -548,7 +559,10 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ok: true, state: { isAuthenticated: true, pathname: "/settings" } }),
+          body: JSON.stringify({
+            ok: true,
+            state: { isAuthenticated: true, pathname: "/settings" },
+          }),
         },
       );
       expect(ackPost.status).toBe(200);
@@ -730,7 +744,11 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
         isCanvasDevIframe({
           top: fakeParent,
           self: fakeSelf,
-          location: { origin: "http://127.0.0.1:4320", hostname: "127.0.0.1", hash: "" } as Location,
+          location: {
+            origin: "http://127.0.0.1:4320",
+            hostname: "127.0.0.1",
+            hash: "",
+          } as Location,
         }),
       ).toBe(false);
       expect(
@@ -872,7 +890,12 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
       }
       if (url.pathname === "/api/capture") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, files: [{ id: body.slots?.[0] || "ios-17-pro", dataBase64: pngB64 }] }));
+        res.end(
+          JSON.stringify({
+            ok: true,
+            files: [{ id: body.slots?.[0] || "ios-17-pro", dataBase64: pngB64 }],
+          }),
+        );
         return;
       }
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -945,9 +968,17 @@ describe("Disposabl Canvas all-platform signed-in & multi-layer caching", () => 
         },
       ];
 
-      const captured = await captureSandboxBatch(mockMgr, jobs, paths, "PeachAuth", warnings, null, {
-        sessionTokens: { accessToken: "jwt-mobile", refreshToken: "ref-mobile" },
-      });
+      const captured = await captureSandboxBatch(
+        mockMgr,
+        jobs,
+        paths,
+        "PeachAuth",
+        warnings,
+        null,
+        {
+          sessionTokens: { accessToken: "jwt-mobile", refreshToken: "ref-mobile" },
+        },
+      );
       expect(warnings).toEqual([]);
       expect(captured.length).toBe(3);
       // Sorted by (posture, sessionId, theme, route): signed-out first, then signed-in dark /, then signed-in light /settings
