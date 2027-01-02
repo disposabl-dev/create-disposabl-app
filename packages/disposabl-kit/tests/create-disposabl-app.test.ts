@@ -49,7 +49,7 @@ function createNoBunPath(root: string): string {
 }
 
 describe("create-disposabl-app onboarding & CLI wiring", () => {
-  test("prints complete onboarding steps, npx fallback note, and preserves @disposabl/cli in scaffolded package.json", () => {
+  test("prints complete onboarding steps, Canvas dev loop, npx fallback note, and preserves @disposabl/cli in scaffolded package.json", () => {
     const { root, cliEntry } = createPackedHarness();
     try {
       const stdout = execFileSync("node", [cliEntry, "focus-tasks"], {
@@ -61,10 +61,12 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       expect(stdout).toContain("Created ");
       expect(stdout).toContain("(Focus Tasks · dev.disposabl.focustasks).");
       expect(stdout).toContain("1. cd focus-tasks && bun install");
-      expect(stdout).toContain("Check Disposabl auth: `bunx disposabl whoami --no-update`");
+      expect(stdout).toContain("Check Disposabl auth: `bunx disposabl whoami`");
       expect(stdout).toContain("bunx disposabl login status");
       expect(stdout).toContain("bunx disposabl login");
       expect(stdout).toContain("approve from any device");
+      expect(stdout).toContain("Disposabl Canvas");
+      expect(stdout).toContain("bun run dev");
       expect(stdout).toContain(
         "3. Read AGENTS.md and node_modules/@disposabl/kit/docs/get-started.md, then lock final identity/platforms in disposabl.json.",
       );
@@ -72,8 +74,9 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
         "4. Provision the app before writing backend or UI code (update --name/--platforms below if you edited disposabl.json):",
       );
       expect(stdout).toContain(
-        "bunx disposabl apps create --name 'Focus Tasks' --platforms web,android,ios,macos --no-update",
+        "bunx disposabl apps create --name 'Focus Tasks' --platforms web,android,ios,macos",
       );
+      expect(stdout).not.toContain("--no-update");
       expect(stdout).toContain("npx disposabl ...");
       expect(stdout).toContain("npx -y @disposabl/cli ...");
       expect(stdout.indexOf("get-started.md")).toBeLessThan(
@@ -86,9 +89,12 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       expect(pkg.devDependencies["@disposabl/kit"]).toBe("^1.2.3");
 
       const agentsMd = readFileSync(join(appDir, "AGENTS.md"), "utf8");
-      expect(agentsMd).toContain("bunx disposabl whoami --no-update");
+      expect(agentsMd).toContain("bunx disposabl whoami");
       expect(agentsMd).toContain("bunx disposabl login");
       expect(agentsMd).toContain("bunx disposabl apps create");
+      expect(agentsMd).toContain("bun run dev");
+      expect(agentsMd).toContain("Disposabl Canvas");
+      expect(agentsMd).not.toContain("--no-update");
       expect(agentsMd).toContain("npx create-disposabl-app@latest");
       expect(agentsMd).toContain("npx -y @disposabl/cli");
       expect(agentsMd).toContain("node_modules/@disposabl/kit/docs/get-started.md");
@@ -114,13 +120,12 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
         });
 
         expect(stdout).toContain("curl -fsSL https://bun.sh/install | bash");
-        expect(stdout).toContain(
-          "Check Disposabl auth: `npx -y @disposabl/cli whoami --no-update`",
-        );
+        expect(stdout).toContain("Check Disposabl auth: `npx -y @disposabl/cli whoami`");
         expect(stdout).toContain("npx -y @disposabl/cli login");
         expect(stdout).toContain(
-          "npx -y @disposabl/cli apps create --name 'Orbit Notes' --platforms web,ios --no-update",
+          "npx -y @disposabl/cli apps create --name 'Orbit Notes' --platforms web,ios",
         );
+        expect(stdout).not.toContain("--no-update");
         expect(stdout).toContain("npx disposabl");
         expect(stdout).not.toContain("bunx disposabl");
       } finally {
@@ -202,8 +207,9 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       expect(inPlaceOut).toContain("1. bun install\n");
       expect(inPlaceOut).not.toContain("cd .");
       expect(inPlaceOut).toContain(
-        "bunx disposabl apps create --name 'Bob'\\''s $App' --platforms web,ios --no-update",
+        "bunx disposabl apps create --name 'Bob'\\''s $App' --platforms web,ios",
       );
+      expect(inPlaceOut).not.toContain("--no-update");
 
       const spacedOut = execFileSync(
         "node",
@@ -224,9 +230,8 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
         },
       );
       expect(spacedOut).toContain("1. cd -- '-my app' && bun install");
-      expect(spacedOut).toContain(
-        "bunx disposabl apps create --name disposabl --platforms web --no-update",
-      );
+      expect(spacedOut).toContain("bunx disposabl apps create --name disposabl --platforms web");
+      expect(spacedOut).not.toContain("--no-update");
 
       // Reserved bin guard: app named "disposabl" must never shadow @disposabl/cli's bin
       const appCliPkg = JSON.parse(
@@ -268,8 +273,9 @@ describe("create-disposabl-app onboarding & CLI wiring", () => {
       );
       expect(trackedManifest.features).toEqual(["authentication", "analytics"]);
       expect(trackedOut).toContain(
-        "bunx disposabl apps create --name 'Tracked App' --platforms web,android,ios,macos --features authentication,analytics --no-update",
+        "bunx disposabl apps create --name 'Tracked App' --platforms web,android,ios,macos --features authentication,analytics",
       );
+      expect(trackedOut).not.toContain("--no-update");
       expect(trackedOut).toContain("disposabl analytics enable --app tracked-app");
 
       const noneOut = execFileSync("node", [cliEntry, "minimal-app", "--features", "none"], {

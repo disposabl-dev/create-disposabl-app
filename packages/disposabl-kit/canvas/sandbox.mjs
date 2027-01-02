@@ -4,7 +4,14 @@ import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
-import { loadSession, loginBrowser, normalizeOrigin, rotateCliApiKey } from "../cli/auth.mjs";
+import {
+  loadSession,
+  normalizeOrigin,
+  openHttpUrl,
+  rotateCliApiKey,
+  startBrowserLogin,
+  waitBrowserLogin,
+} from "../cli/auth.mjs";
 import { normalizeRoutePath } from "./store.mjs";
 
 const DEFAULT_API_ORIGIN = "https://www.disposabl.dev";
@@ -534,6 +541,16 @@ export function createSandboxManager(callbacks = {}) {
     typeof callbacks.hasSession === "function" ? callbacks.hasSession : hasCliSession;
   const runLocalProbe =
     typeof callbacks.probeLocal === "function" ? callbacks.probeLocal : probeLocalPeachRuntime;
+  const startLoginFn =
+    typeof callbacks.startBrowserLogin === "function"
+      ? callbacks.startBrowserLogin
+      : startBrowserLogin;
+  const waitLoginFn =
+    typeof callbacks.waitBrowserLogin === "function"
+      ? callbacks.waitBrowserLogin
+      : waitBrowserLogin;
+  const openUrlFn =
+    typeof callbacks.openHttpUrl === "function" ? callbacks.openHttpUrl : openHttpUrl;
   let state = {
     localSandbox: initialLocalSandbox,
     localMode: initialLocalMode,
@@ -543,6 +560,11 @@ export function createSandboxManager(callbacks = {}) {
     sandboxRunning: initialLocalSandbox,
     disconnectedReason: null, // "stopped" | "credits" | null
     error: null,
+    loggingIn: false,
+    loginUrl: null,
+    loginCode: null,
+    loginExpiresAt: null,
+    loginError: null,
     browserUrl: null,
     canvasUrl: null,
     hostOrigin: null,
@@ -556,21 +578,62 @@ export function createSandboxManager(callbacks = {}) {
 
   let tunnel = null;
   let connectGen = 0;
+  let connectWaitingOnLoginGen = null;
   let balanceGen = 0;
   let inFlightBalance = null;
   let loginController = null;
+  let loginGen = 0;
+  let inFlightLoginStart = null;
+  let inFlightLoginWait = null;
   let balanceCache = null;
   const lastSlotSession = new Map();
-  let lastEmittedKey = `${state.localSandbox}|${state.connected}|${state.connecting}|${state.sandboxRunning}|${state.disconnectedReason ?? ""}`;
+
+  const computeStateKey = () => {
+    const signedIn = state.localSandbox ? true : checkHasSession();
+    const loggingIn = state.localSandbox || signedIn ? false : state.loggingIn;
+    const loginUrl = state.localSandbox || signedIn ? "" : (state.loginUrl ?? "");
+    const loginError = state.localSandbox || signedIn ? "" : (state.loginError ?? "");
+    const credits = state.localSandbox
+      ? ""
+      : signedIn && typeof balanceCache?.credits === "number"
+        ? String(balanceCache.credits)
+        : "";
+    return `${state.localSandbox}|${signedIn}|${state.connected}|${state.connecting}|${state.sandboxRunning}|${state.disconnectedReason ?? ""}|${loggingIn}|${loginUrl}|${loginError}|${credits}`;
+  };
+  let lastEmittedKey = computeStateKey();
 
   const notifyStateChange = () => {
-    const nextKey = `${state.localSandbox}|${state.connected}|${state.connecting}|${state.sandboxRunning}|${state.disconnectedReason ?? ""}`;
+    const nextKey = computeStateKey();
     if (nextKey === lastEmittedKey) return;
     lastEmittedKey = nextKey;
     try {
       callbacks.onStateChange?.(getStatus());
     } catch {
       /* isolate state listener errors */
+    }
+  };
+
+  const abortActiveLogin = ({ clearError = true } = {}) => {
+    loginGen += 1;
+    const lc = loginController;
+    loginController = null;
+    inFlightLoginWait = null;
+    lc?.abort();
+    if (
+      state.loggingIn ||
+      state.loginUrl ||
+      state.loginCode ||
+      state.loginExpiresAt ||
+      (clearError && state.loginError)
+    ) {
+      state = {
+        ...state,
+        loggingIn: false,
+        loginUrl: null,
+        loginCode: null,
+        loginExpiresAt: null,
+        ...(clearError ? { loginError: null } : {}),
+      };
     }
   };
 
@@ -581,6 +644,7 @@ export function createSandboxManager(callbacks = {}) {
       if (!state.localSandbox) {
         connectGen += 1;
         closeTunnel();
+        abortActiveLogin({ clearError: true });
       }
       state = {
         ...state,
@@ -592,6 +656,11 @@ export function createSandboxManager(callbacks = {}) {
         sandboxRunning: true,
         disconnectedReason: null,
         error: null,
+        loggingIn: false,
+        loginUrl: null,
+        loginCode: null,
+        loginExpiresAt: null,
+        loginError: null,
         browserUrl: null,
         canvasUrl: null,
         hostOrigin: null,
@@ -627,13 +696,15 @@ export function createSandboxManager(callbacks = {}) {
     const t = tunnel;
     tunnel = null;
     t?.close();
-    const lc = loginController;
-    loginController = null;
-    lc?.abort();
   };
 
   const getStatus = () => {
     const signedIn = state.localSandbox ? true : checkHasSession();
+    const loggingIn = state.localSandbox || signedIn ? false : state.loggingIn;
+    const loginUrl = state.localSandbox || signedIn ? null : state.loginUrl;
+    const loginCode = state.localSandbox || signedIn ? null : state.loginCode;
+    const loginExpiresAt = state.localSandbox || signedIn ? null : state.loginExpiresAt;
+    const loginError = state.localSandbox || signedIn ? null : state.loginError;
     const credits = state.localSandbox ? null : signedIn ? (balanceCache?.credits ?? null) : null;
     const hasCredits = state.localSandbox ? true : credits === null ? null : credits > 0;
     const plan = state.localSandbox ? null : signedIn ? (balanceCache?.plan ?? null) : null;
@@ -659,6 +730,11 @@ export function createSandboxManager(callbacks = {}) {
       mobileUnlocked: state.localSandbox || state.connected,
       disconnectedReason: effectiveReason,
       error: state.error,
+      loggingIn,
+      loginUrl,
+      loginCode,
+      loginExpiresAt,
+      loginError,
       canvasUrl: state.canvasUrl,
       tunnelPort: state.tunnelPort,
       billingUrl: state.billingUrl,
@@ -930,9 +1006,192 @@ export function createSandboxManager(callbacks = {}) {
   };
 
   /**
+   * Starts (or reuses an unexpired in-flight) Disposabl CLI browser device login without
+   * blocking on user approval, so Canvas can immediately display the approval link & code
+   * and push live SSE updates on completion or error.
+   */
+  const startOrReuseLogin = async ({ openBrowser = true } = {}) => {
+    if (state.localSandbox || checkHasSession()) {
+      abortActiveLogin({ clearError: true });
+      state = { ...state, signedIn: true, ...(state.connected ? {} : { error: null }) };
+      notifyStateChange();
+      if (!state.localSandbox) {
+        void checkBalance({ force: true })
+          .then(() => notifyStateChange())
+          .catch(() => {});
+      }
+      return { status: getStatus(), waitPromise: Promise.resolve() };
+    }
+    if (inFlightLoginStart) {
+      const startWaitGen = loginGen;
+      await inFlightLoginStart.catch(() => null);
+      if (loginGen !== startWaitGen) {
+        throw Object.assign(new Error("Login cancelled."), { code: "CANCELLED" });
+      }
+      if (state.localSandbox || checkHasSession()) {
+        return { status: getStatus(), waitPromise: Promise.resolve() };
+      }
+    }
+    if (
+      state.loggingIn &&
+      state.loginUrl &&
+      inFlightLoginWait &&
+      Date.now() < (state.loginExpiresAt || 0) - 5_000
+    ) {
+      if (openBrowser) {
+        try {
+          openUrlFn(state.loginUrl);
+        } catch {
+          /* ignore browser open failures */
+        }
+      }
+      return { status: getStatus(), waitPromise: inFlightLoginWait };
+    }
+
+    abortActiveLogin({ clearError: true });
+    const myLoginGen = loginGen;
+    const lc = new AbortController();
+    loginController = lc;
+    const { origin, cloudOrigin } = getDisposablOrigins();
+
+    const startPromise = (async () => {
+      let started;
+      try {
+        started = await startLoginFn(origin, {
+          scheme: "disposabl",
+          cloudOrigin,
+        });
+      } catch (err) {
+        if (loginController === lc) loginController = null;
+        if (loginGen === myLoginGen) {
+          const msg = err instanceof Error ? err.message : String(err);
+          state = {
+            ...state,
+            loggingIn: false,
+            loginUrl: null,
+            loginCode: null,
+            loginExpiresAt: null,
+            loginError: msg,
+          };
+          notifyStateChange();
+        }
+        throw err;
+      }
+
+      if (lc.signal.aborted || loginGen !== myLoginGen || state.localSandbox) {
+        throw Object.assign(new Error("Login cancelled."), { code: "CANCELLED" });
+      }
+      const url = typeof started?.url === "string" ? started.url : null;
+      const code = typeof started?.code === "string" ? started.code : null;
+      const expiresAt = typeof started?.expiresAt === "number" ? started.expiresAt : null;
+      state = {
+        ...state,
+        loggingIn: true,
+        loginUrl: url,
+        loginCode: code,
+        loginExpiresAt: expiresAt,
+        loginError: null,
+      };
+      notifyStateChange();
+      if (openBrowser && url) {
+        try {
+          openUrlFn(url);
+        } catch {
+          /* ignore browser open failures; Canvas displays the clickable approval link */
+        }
+      }
+
+      const waitPromise = Promise.resolve()
+        .then(() =>
+          waitLoginFn(origin, {
+            scheme: "disposabl",
+            bin: "disposabl",
+            cloudOrigin,
+            signal: lc.signal,
+          }),
+        )
+        .then(async (res) => {
+          if (loginController === lc) loginController = null;
+          if (inFlightLoginWait === waitPromise) inFlightLoginWait = null;
+          if (loginGen !== myLoginGen || lc.signal.aborted) {
+            throw Object.assign(new Error("Login cancelled."), { code: "CANCELLED" });
+          }
+          state = {
+            ...state,
+            signedIn: true,
+            loggingIn: false,
+            loginUrl: null,
+            loginCode: null,
+            loginExpiresAt: null,
+            loginError: null,
+            ...(state.connected ? {} : { error: null }),
+          };
+          notifyStateChange();
+          await checkBalance({ force: true }).catch(() => null);
+          if (loginGen !== myLoginGen || lc.signal.aborted) {
+            throw Object.assign(new Error("Login cancelled."), { code: "CANCELLED" });
+          }
+          notifyStateChange();
+          return res;
+        })
+        .catch((err) => {
+          if (loginController === lc) loginController = null;
+          if (inFlightLoginWait === waitPromise) inFlightLoginWait = null;
+          if (loginGen === myLoginGen) {
+            const cancelled = err?.code === "CANCELLED" || lc.signal.aborted;
+            const msg = err instanceof Error ? err.message : String(err);
+            state = {
+              ...state,
+              loggingIn: false,
+              loginUrl: null,
+              loginCode: null,
+              loginExpiresAt: null,
+              loginError: cancelled ? null : msg,
+            };
+            notifyStateChange();
+          }
+          throw err;
+        });
+      // Prevent unhandled rejection when login() launches waitPromise in the background
+      waitPromise.catch(() => {});
+      inFlightLoginWait = waitPromise;
+      return { status: getStatus(), waitPromise };
+    })();
+
+    inFlightLoginStart = startPromise;
+    try {
+      return await startPromise;
+    } finally {
+      if (inFlightLoginStart === startPromise) inFlightLoginStart = null;
+    }
+  };
+
+  const login = async ({ openBrowser = true } = {}) => {
+    const { status } = await startOrReuseLogin({ openBrowser });
+    return status;
+  };
+
+  const cancelLogin = () => {
+    const wasConnectingOnLogin = Boolean(
+      (connectWaitingOnLoginGen !== null && connectWaitingOnLoginGen === connectGen) ||
+      (state.connecting &&
+        !state.connected &&
+        (state.loggingIn || inFlightLoginStart || inFlightLoginWait)),
+    );
+    abortActiveLogin({ clearError: true });
+    if (wasConnectingOnLogin) {
+      connectGen += 1;
+      connectWaitingOnLoginGen = null;
+      state = { ...state, connecting: false, error: null };
+    }
+    notifyStateChange();
+    return getStatus();
+  };
+
+  /**
    * Connects mobile simulators using the shared Disposabl CLI session:
    * - Attaches free if already running;
-   * - Runs `loginBrowser` from `@disposabl/kit/cli/auth.mjs` if not signed in;
+   * - Starts/reuses device browser login (`startBrowserLogin` + `waitBrowserLogin`) if not signed in;
    * - Calls `POST /api/canvas/start` and surfaces billing link on 402/out-of-credits.
    */
   const connect = async ({ localDevPort, allowLogin = true } = {}) => {
@@ -943,31 +1202,27 @@ export function createSandboxManager(callbacks = {}) {
     }
     if (!localDevPort)
       throw new Error("Local dev server port is required to connect mobile sandbox.");
+    if (!allowLogin && !checkHasSession()) {
+      throw Object.assign(
+        new Error("Not signed in to Disposabl CLI. Run `disposabl login` or click Connect."),
+        { code: "NOT_SIGNED_IN" },
+      );
+    }
     const myGen = ++connectGen;
     state = { ...state, connecting: true, error: null };
     notifyStateChange();
     try {
       if (!checkHasSession()) {
-        if (!allowLogin)
-          throw new Error(
-            "Not signed in to Disposabl CLI. Run `disposabl login` or click Connect.",
-          );
-        const { origin, cloudOrigin } = getDisposablOrigins();
-        loginController?.abort();
-        const lc = new AbortController();
-        loginController = lc;
+        connectWaitingOnLoginGen = myGen;
         try {
-          await loginBrowser(origin, {
-            scheme: "disposabl",
-            bin: "disposabl",
-            openBrowser: true,
-            cloudOrigin,
-            signal: lc.signal,
-          });
+          const { waitPromise } = await startOrReuseLogin({ openBrowser: true });
+          await waitPromise;
         } finally {
-          if (loginController === lc) loginController = null;
+          if (connectWaitingOnLoginGen === myGen) connectWaitingOnLoginGen = null;
         }
-        if (connectGen !== myGen) throw new Error("Connection cancelled.");
+        if (connectGen !== myGen) {
+          throw Object.assign(new Error("Connection cancelled."), { code: "CANCELLED" });
+        }
       }
       const [status] = await Promise.all([
         apiCall("/api/canvas/status", {}, 12_000).catch(() => null),
@@ -983,14 +1238,25 @@ export function createSandboxManager(callbacks = {}) {
       if (connectGen !== myGen) throw new Error("Connection cancelled.");
       return await attachToRemote(info, localDevPort, myGen);
     } catch (err) {
-      const reason = err?.code === "OUT_OF_CREDITS" ? "credits" : "stopped";
+      if (err?.code === "CANCELLED" || err?.code === "NOT_SIGNED_IN") {
+        if (connectGen === myGen) {
+          state = { ...state, connecting: false, error: null };
+          notifyStateChange();
+        }
+        throw err;
+      }
+      const reason =
+        err?.code === "OUT_OF_CREDITS" ? "credits" : checkHasSession() ? "stopped" : null;
       const msg = err instanceof Error ? err.message : String(err);
       if (connectGen === myGen) markDisconnected(reason, msg);
       throw err;
     }
   };
 
-  const disconnect = () => markDisconnected(null, null);
+  const disconnect = () => {
+    abortActiveLogin({ clearError: false });
+    markDisconnected(null, null);
+  };
 
   const composeSignal = (timeoutMs, signal) =>
     signal
@@ -1135,6 +1401,8 @@ export function createSandboxManager(callbacks = {}) {
     getHealth: () => remoteGet("/health", 5_000),
     checkBalance,
     checkRunning,
+    login,
+    cancelLogin,
     connect,
     disconnect,
     markDisconnected,

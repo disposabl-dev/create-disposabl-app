@@ -238,7 +238,6 @@ const formatRootHelp = (m, pkg, tree, cmds, pwAuth) => {
     "",
     "Global options:",
     "  --origin <url>         Override the API origin URL",
-    "  --no-update            Skip automatic update check",
     "  -v, --version          Print CLI version",
     "  -h, --help             Show help",
   ].join("\n");

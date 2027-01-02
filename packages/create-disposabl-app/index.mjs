@@ -383,7 +383,6 @@ try {
     ...(includeFeaturesFlag
       ? [`--features ${provisionFeatures.length ? provisionFeatures.join(',') : quoteShell('[]')}`]
       : []),
-    '--no-update',
   ].join(' ')
   const fallbackNote = hasBun
     ? '  (If `bun` is unavailable, run `npx disposabl ...` after install or `npx -y @disposabl/cli ...` anywhere.)'
@@ -394,8 +393,8 @@ try {
       '',
       'Next steps:',
       `  1. ${installStep}${hasBun ? '' : '  # requires Bun: curl -fsSL https://bun.sh/install | bash'}`,
-      `  2. Check Disposabl auth: \`${cliRunner} whoami --no-update\` (or \`${cliRunner} login status\` on CLI builds that support it)`,
-      `     If signed out, run \`${cliRunner} login\` and share the approval link so the user can approve from any device.`,
+      `  2. Check Disposabl auth: \`${cliRunner} whoami\` (or \`${cliRunner} login status\`)`,
+      `     If signed out, run \`${cliRunner} login\` (approve from any device) — or use one-click Sign in inside Disposabl Canvas when you run \`bun run dev\`.`,
       '  3. Read AGENTS.md and node_modules/@disposabl/kit/docs/get-started.md, then lock final identity/platforms in disposabl.json.',
       `  4. Provision the app before writing backend or UI code (update --name/--platforms${includeFeaturesFlag ? '/--features' : ''} below if you edited disposabl.json):`,
       `     ${createCmd}`,
@@ -404,6 +403,7 @@ try {
             `     Analytics requested: connect PostHog in Disposabl (or run \`${cliRunner} analytics enable --app ${quoteShell(slug)}\`) to provision PostHog tokens and streams automatically.`,
           ]
         : []),
+      '  5. Run `bun run dev` to launch your app and Disposabl Canvas (one-click Sign in for the CLI, live all-platform preview, and visual comments).',
       fallbackNote,
     ].join('\n'),
   )

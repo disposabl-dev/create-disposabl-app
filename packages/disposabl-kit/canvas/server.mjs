@@ -3167,6 +3167,52 @@ export async function startCanvasBoardServer(paths, opts = {}) {
         return sendJson(res, 200, { sandbox: sandboxManager.getStatus() });
       }
 
+      if (p === "/api/sandbox/login" && method === "POST") {
+        const body = await readJsonBody(req);
+        if (typeof sandboxManager.login !== "function") {
+          const status = sandboxManager.getStatus();
+          return sendJson(res, 501, {
+            ok: false,
+            error: "Disposabl CLI sign-in is not supported by this sandbox manager.",
+            status,
+            sandbox: status,
+          });
+        }
+        try {
+          const status = await sandboxManager.login({
+            openBrowser: body.openBrowser !== false,
+          });
+          emitSseUpdate("sandbox", null, { immediate: true });
+          return sendJson(res, 200, { ok: true, status, sandbox: status });
+        } catch (err) {
+          const status = sandboxManager.getStatus();
+          emitSseUpdate("sandbox", null, { immediate: true });
+          if (err?.code === "CANCELLED") {
+            return sendJson(res, 200, {
+              ok: false,
+              cancelled: true,
+              status,
+              sandbox: status,
+            });
+          }
+          return sendJson(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+            status,
+            sandbox: status,
+          });
+        }
+      }
+
+      if (p === "/api/sandbox/login/cancel" && method === "POST") {
+        const status =
+          typeof sandboxManager.cancelLogin === "function"
+            ? sandboxManager.cancelLogin()
+            : sandboxManager.getStatus();
+        emitSseUpdate("sandbox", null, { immediate: true });
+        return sendJson(res, 200, { ok: true, status, sandbox: status });
+      }
+
       if (p === "/api/sandbox/connect" && method === "POST") {
         const body = await readJsonBody(req);
         if (body.theme === "light" || body.theme === "dark") activeTheme = body.theme;
@@ -3238,6 +3284,15 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           releaseSandboxLease();
           const latestSandbox = sandboxManager.getStatus();
           const errMsg = err instanceof Error ? err.message : String(err);
+          if (err?.code === "CANCELLED") {
+            emitSseUpdate("sandbox", null, { immediate: true });
+            return sendJson(res, 200, {
+              ok: false,
+              cancelled: true,
+              error: errMsg,
+              sandbox: latestSandbox,
+            });
+          }
           const isOutOfCredits =
             err?.code === "OUT_OF_CREDITS" ||
             latestSandbox.disconnectedReason === "credits" ||
@@ -3265,6 +3320,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           ctrl.abort();
         }
         activeStreamAborts.clear();
+        sandboxManager.cancelLogin?.();
         sandboxManager.disconnect();
         releaseSandboxLease();
         for (const tid of Object.keys(TARGET_SPECS)) {
@@ -3742,6 +3798,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
       activeStreamAborts.clear();
       for (const w of watcherMap.values()) w.close();
       watcherMap.clear();
+      sandboxManager.cancelLogin?.();
       sandboxManager.disconnect();
       releaseSandboxLease();
       setLiveLease(false);

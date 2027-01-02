@@ -10,7 +10,7 @@ import {
   resolveTelemetryCommandName,
   runCli,
 } from "./commands.mjs";
-import { maybeSelfUpdate } from "./update.mjs";
+import { BG_UPDATE_ARG, maybeSelfUpdate } from "./update.mjs";
 
 export * from "./analytics.mjs";
 export * from "./auth.mjs";
@@ -28,6 +28,15 @@ function findPackageDir(startDir) {
   return startDir;
 }
 
+function fallbackBinName(pkg) {
+  if (typeof pkg?.bin === "string") return pkg.name?.split("/").pop() || "disposabl";
+  if (pkg?.bin && typeof pkg.bin === "object") {
+    const first = Object.keys(pkg.bin)[0];
+    if (first) return first;
+  }
+  return "disposabl";
+}
+
 function tryResolveCliOrigins({ flagOrigin, manifest, pkg, pkgDir, env }) {
   try {
     const origin = resolveOrigin({ flagOrigin, manifest, pkg, pkgDir, env });
@@ -42,13 +51,43 @@ function tryResolveCliOrigins({ flagOrigin, manifest, pkg, pkgDir, env }) {
 }
 
 export async function runCliMain(entryUrl, options = {}) {
+  const argv = options.argv ?? process.argv.slice(2);
+  const env = options.env ?? process.env;
+  const isBgUpdate = argv[0] === BG_UPDATE_ARG && env.DISPOSABL_BG_UPDATE === "1";
   const resolvedEntry =
     options.entryPath ?? (entryUrl.startsWith("file:") ? fileURLToPath(entryUrl) : entryUrl);
   const pkgDir = options.pkgDir ?? findPackageDir(dirname(resolvedEntry));
+
+  if (isBgUpdate) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+      let bin = options.manifest?.bin;
+      if (!bin) {
+        try {
+          bin = loadManifest(pkgDir).bin;
+        } catch {
+          bin = fallbackBinName(pkg);
+        }
+      }
+      const u = await maybeSelfUpdate({
+        pkg,
+        pkgDir,
+        entryPath: resolvedEntry,
+        bin,
+        argv,
+        env,
+        flags: {},
+        cacheOnly: false,
+      });
+      if (u.updated) process.exit(u.exitCode ?? 0);
+      process.exit(0);
+    } catch {
+      process.exit(0);
+    }
+  }
+
   const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
-  const manifest = loadManifest(pkgDir);
-  const argv = options.argv ?? process.argv.slice(2);
-  const env = options.env ?? process.env;
+  const manifest = options.manifest ?? loadManifest(pkgDir);
 
   let parsedFlags = null;
   try {
@@ -178,6 +217,7 @@ export async function runCliMain(entryUrl, options = {}) {
         entryPath: resolvedEntry,
         bin: manifest.bin,
         argv,
+        env,
         flags,
         cacheOnly: Boolean(flags.version || flags.help || flags.rest[0] === "help"),
       });
