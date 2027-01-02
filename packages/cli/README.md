@@ -33,4 +33,4 @@ Or pass a personal API key via `DISPOSABL_API_KEY` (or `<BIN>_API_KEY`). Overrid
 
 ## Automatic updates
 
-Published CLIs check npm for a newer version on every run and self-update automatically—including project-local `node_modules` installs (via a user-level cache, without modifying your repository's `package.json` or lockfile). Pass `--no-update` or set `DISPOSABL_NO_AUTO_UPDATE=1` to skip the check, or run `update` manually.
+Published CLIs stay up to date automatically with zero startup delay: update checks and downloads run silently in a detached background process (at most once every 5 minutes), and staged updates activate immediately on the next run—including project-local `node_modules` and `bunx`/`npx` runs (via a user-level cache, without modifying your repository's `package.json` or lockfile). Run `update` to check and install immediately in the foreground, or optionally opt out with `--no-update` or `DISPOSABL_NO_AUTO_UPDATE=1`.

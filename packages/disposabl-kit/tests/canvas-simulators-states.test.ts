@@ -7,7 +7,11 @@ import { resolveInteractiveTargetUrl, runCanvasSync } from "../canvas/capture.mj
 import { launchCdpBrowser } from "../canvas/cdp.mjs";
 import { createCanvasControlServer } from "../canvas/macos-driver.mjs";
 import { buildSyncPlan } from "../canvas/planner.mjs";
-import { isSandboxEnvironment, readLocalPeachDaemon } from "../canvas/sandbox.mjs";
+import {
+  createSandboxManager,
+  isSandboxEnvironment,
+  readLocalPeachDaemon,
+} from "../canvas/sandbox.mjs";
 import { startCanvasBoardServer } from "../canvas/server.mjs";
 import {
   addSavedState,
@@ -408,6 +412,484 @@ describe("Canvas cloud sandbox default, derived dev bridge, frameless Peach, COO
               expect(after.tabs).toEqual(before.tabs);
             }
             await ctx.close();
+          } finally {
+            await browser.close();
+          }
+        }
+      } finally {
+        await board.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("sandboxManager.login() starts non-blockingly, reuses in-flight login, updates signedIn + balance on approval, cancels cleanly, and is hidden in localSandbox", async () => {
+    // 1. localSandbox === true never initiates device login and always exposes false/null login fields
+    let localStartCalls = 0;
+    const localMgr = createSandboxManager({
+      localSandbox: true,
+      startBrowserLogin: async () => {
+        localStartCalls += 1;
+        throw new Error("should not call startBrowserLogin in localSandbox mode");
+      },
+    });
+    const localInit = localMgr.getStatus();
+    expect(localInit.localSandbox).toBe(true);
+    expect(localInit.signedIn).toBe(true);
+    expect(localInit.loggingIn).toBe(false);
+    expect(localInit.loginUrl).toBeNull();
+    expect(localInit.loginCode).toBeNull();
+    expect(localInit.loginExpiresAt).toBeNull();
+    expect(localInit.loginError).toBeNull();
+    const localAfterLogin = await localMgr.login();
+    expect(localStartCalls).toBe(0);
+    expect(localAfterLogin.loggingIn).toBe(false);
+    expect(localAfterLogin.loginUrl).toBeNull();
+
+    // 2. Non-blocking start, reuse in-flight without aborting, approve -> signedIn + balance check + state notifications
+    let signedIn = false;
+    let startCalls = 0;
+    let waitCalls = 0;
+    let balanceCalls = 0;
+    const openedUrls: string[] = [];
+    const waitSignals: AbortSignal[] = [];
+    const transitions: Array<ReturnType<typeof localMgr.getStatus>> = [];
+    let resolveWait!: (v: { origin: string; userId: string }) => void;
+
+    const mgr = createSandboxManager({
+      localSandbox: false,
+      hasSession: () => signedIn,
+      callApi: async (path: string) => {
+        if (path === "/api/payments/balance") {
+          balanceCalls += 1;
+          return { credits: 420, plan: "pro" };
+        }
+        return {};
+      },
+      startBrowserLogin: async () => {
+        startCalls += 1;
+        return {
+          status: "pending",
+          origin: "https://www.disposabl.dev",
+          request: `req_${startCalls}`,
+          code: "ABCD-1234",
+          url: `https://www.disposabl.dev/device?request=req_${startCalls}&code=ABCD1234`,
+          expiresAt: Date.now() + 300_000,
+        };
+      },
+      waitBrowserLogin: async (_origin: string, opts: { signal?: AbortSignal }) => {
+        waitCalls += 1;
+        if (opts?.signal) waitSignals.push(opts.signal);
+        return await new Promise<{ origin: string; userId: string }>((res) => {
+          resolveWait = res;
+        });
+      },
+      openHttpUrl: (url: string) => {
+        openedUrls.push(url);
+        return true;
+      },
+      onStateChange: (st: any) => {
+        transitions.push(st);
+      },
+    });
+
+    const initial = mgr.getStatus();
+    expect(initial.signedIn).toBe(false);
+    expect(initial.loggingIn).toBe(false);
+    expect(initial.loginUrl).toBeNull();
+    expect(initial.loginCode).toBeNull();
+    expect(initial.loginExpiresAt).toBeNull();
+    expect(initial.loginError).toBeNull();
+
+    const started = await mgr.login({ openBrowser: true });
+    expect(started.signedIn).toBe(false);
+    expect(started.loggingIn).toBe(true);
+    expect(started.loginCode).toBe("ABCD-1234");
+    expect(started.loginUrl).toBe("https://www.disposabl.dev/device?request=req_1&code=ABCD1234");
+    expect(typeof started.loginExpiresAt).toBe("number");
+    expect(started.loginError).toBeNull();
+    expect(startCalls).toBe(1);
+    expect(waitCalls).toBe(1);
+    expect(openedUrls).toEqual([started.loginUrl!]);
+    expect(transitions.some((t) => t.loggingIn && t.loginUrl === started.loginUrl)).toBe(true);
+
+    // Calling login() again while unexpired reuses in-flight login without aborting or restarting
+    const reused = await mgr.login({ openBrowser: true });
+    expect(startCalls).toBe(1);
+    expect(waitCalls).toBe(1);
+    expect(waitSignals[0]?.aborted).toBe(false);
+    expect(openedUrls).toHaveLength(2);
+    expect(reused.loginUrl).toBe(started.loginUrl);
+
+    const reusedSilent = await mgr.login({ openBrowser: false });
+    expect(openedUrls).toHaveLength(2);
+    expect(reusedSilent.loggingIn).toBe(true);
+
+    // Approving browser login flips signedIn -> true, clears login fields, checks balance, notifies state change
+    signedIn = true;
+    resolveWait({ origin: "https://www.disposabl.dev", userId: "usr_1" });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const approved = mgr.getStatus();
+    expect(approved.signedIn).toBe(true);
+    expect(approved.loggingIn).toBe(false);
+    expect(approved.loginUrl).toBeNull();
+    expect(approved.loginCode).toBeNull();
+    expect(approved.loginExpiresAt).toBeNull();
+    expect(approved.loginError).toBeNull();
+    expect(balanceCalls).toBe(1);
+    expect(approved.credits).toBe(420);
+    expect(approved.plan).toBe("pro");
+    expect(transitions.some((t) => t.signedIn && !t.loggingIn)).toBe(true);
+
+    // 3. cancelLogin() aborts cleanly with no loginError; non-cancel rejection records loginError
+    let rejectWait2!: (err: Error) => void;
+    let lastSignal: AbortSignal | undefined;
+    const cancelMgr = createSandboxManager({
+      localSandbox: false,
+      hasSession: () => false,
+      startBrowserLogin: async () => ({
+        status: "pending",
+        origin: "https://www.disposabl.dev",
+        request: "req_cancel",
+        code: "EFGH-5678",
+        url: "https://www.disposabl.dev/device?request=req_cancel&code=EFGH5678",
+        expiresAt: Date.now() + 300_000,
+      }),
+      waitBrowserLogin: async (_origin: string, opts: { signal?: AbortSignal }) => {
+        lastSignal = opts?.signal;
+        return await new Promise((_res, rej) => {
+          rejectWait2 = rej;
+        });
+      },
+      openHttpUrl: () => true,
+    });
+
+    await cancelMgr.login({ openBrowser: false });
+    expect(cancelMgr.getStatus().loggingIn).toBe(true);
+    const cancelledSt = cancelMgr.cancelLogin();
+    expect(lastSignal?.aborted).toBe(true);
+    expect(cancelledSt.loggingIn).toBe(false);
+    expect(cancelledSt.loginUrl).toBeNull();
+    expect(cancelledSt.loginCode).toBeNull();
+    expect(cancelledSt.loginError).toBeNull();
+    rejectWait2(Object.assign(new Error("Login cancelled."), { code: "CANCELLED" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(cancelMgr.getStatus().loginError).toBeNull();
+
+    // Non-cancel failure stores loginError and clears loggingIn
+    await cancelMgr.login({ openBrowser: false });
+    rejectWait2(new Error("Sign-in request expired. Try again."));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(cancelMgr.getStatus().loggingIn).toBe(false);
+    expect(cancelMgr.getStatus().loginUrl).toBeNull();
+    expect(cancelMgr.getStatus().loginError).toBe("Sign-in request expired. Try again.");
+
+    // 4. connect() when signed out also surfaces loginUrl/loginCode and cancels cleanly via cancelLogin()
+    let rejectConnectWait!: (err: Error) => void;
+    const connectMgr = createSandboxManager({
+      localSandbox: false,
+      hasSession: () => false,
+      startBrowserLogin: async () => ({
+        status: "pending",
+        origin: "https://www.disposabl.dev",
+        request: "req_conn",
+        code: "WXYZ-9876",
+        url: "https://www.disposabl.dev/device?request=req_conn&code=WXYZ9876",
+        expiresAt: Date.now() + 300_000,
+      }),
+      waitBrowserLogin: async (_origin: string, opts: { signal?: AbortSignal }) =>
+        await new Promise((_res, rej) => {
+          rejectConnectWait = rej;
+          opts?.signal?.addEventListener(
+            "abort",
+            () => rej(Object.assign(new Error("Login cancelled."), { code: "CANCELLED" })),
+            { once: true },
+          );
+        }),
+      openHttpUrl: () => true,
+    });
+    const connectPromise = connectMgr.connect({ localDevPort: 3000, allowLogin: true });
+    await new Promise((r) => setTimeout(r, 20));
+    const midConnect = connectMgr.getStatus();
+    expect(midConnect.connecting).toBe(true);
+    expect(midConnect.loggingIn).toBe(true);
+    expect(midConnect.loginCode).toBe("WXYZ-9876");
+    expect(midConnect.loginUrl).toBe(
+      "https://www.disposabl.dev/device?request=req_conn&code=WXYZ9876",
+    );
+    connectMgr.cancelLogin();
+    await expect(connectPromise).rejects.toThrow(/Login cancelled/i);
+    const postCancel = connectMgr.getStatus();
+    expect(postCancel.connecting).toBe(false);
+    expect(postCancel.loggingIn).toBe(false);
+    expect(postCancel.disconnectedReason).toBeNull();
+    expect(postCancel.error).toBeNull();
+    void rejectConnectWait;
+  });
+
+  test("POST /api/sandbox/login & /api/sandbox/login/cancel enforce X-Canvas-Token, push SSE updates, and render Sign in pill/modal cleanly with 0px desktop tab shift", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-local-login-srv-"));
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({ name: "LoginApp", platforms: ["web", "ios", "android"] }),
+      );
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default function Home() {}");
+      const paths = resolveCanvasPaths("LoginApp", dir);
+      ensureCanvasDirs(paths);
+
+      let signedIn = false;
+      let startSeq = 0;
+      let resolveActiveWait: ((v: { origin: string; userId: string }) => void) | null = null;
+      const loginUrlFor = (seq: number) =>
+        `https://www.disposabl.dev/device?request=req_${seq}&code=LIVE4242`;
+
+      const sandboxMgr = createSandboxManager({
+        localSandbox: false,
+        hasSession: () => signedIn,
+        callApi: async (path: string) => {
+          if (path === "/api/payments/balance") return { credits: 325, plan: "starter" };
+          if (path === "/api/canvas/status") return { running: false };
+          return {};
+        },
+        startBrowserLogin: async () => {
+          startSeq += 1;
+          return {
+            status: "pending",
+            origin: "https://www.disposabl.dev",
+            request: `req_${startSeq}`,
+            code: "LIVE-4242",
+            url: loginUrlFor(startSeq),
+            expiresAt: Date.now() + 300_000,
+          };
+        },
+        waitBrowserLogin: async (_origin: string, opts: { signal?: AbortSignal }) =>
+          await new Promise<{ origin: string; userId: string }>((res, rej) => {
+            resolveActiveWait = res;
+            opts?.signal?.addEventListener(
+              "abort",
+              () => rej(Object.assign(new Error("Login cancelled."), { code: "CANCELLED" })),
+              { once: true },
+            );
+          }),
+        openHttpUrl: () => true,
+      });
+
+      const board = await startCanvasBoardServer(paths, {
+        port: 0,
+        noSync: true,
+        watch: false,
+        devPort: 3000,
+        sandboxManager: sandboxMgr,
+      });
+      try {
+        const hdrs = { "X-Canvas-Token": board.authToken, "Content-Type": "application/json" };
+
+        // 1. CSRF / token enforcement on both login endpoints
+        const unauthLogin = await fetch(`${board.url}/api/sandbox/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ openBrowser: false }),
+        });
+        expect(unauthLogin.status).toBe(401);
+
+        const unauthCancel = await fetch(`${board.url}/api/sandbox/login/cancel`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        expect(unauthCancel.status).toBe(401);
+
+        // 2. Open SSE stream and verify immediate "sandbox" updates on login & cancel
+        const sseAbort = new AbortController();
+        const sseRes = await fetch(`${board.url}/api/events`, {
+          headers: { "X-Canvas-Token": board.authToken },
+          signal: sseAbort.signal,
+        });
+        expect(sseRes.status).toBe(200);
+        const reader = sseRes.body!.getReader();
+        const decoder = new TextDecoder();
+        const readSseUntil = async (predicate: (chunk: string) => boolean, timeoutMs = 2000) => {
+          let buf = "";
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            const next = await Promise.race([
+              reader.read(),
+              new Promise<null>((r) => setTimeout(() => r(null), 150)),
+            ]);
+            if (next && !next.done && next.value) {
+              buf += decoder.decode(next.value, { stream: true });
+              if (predicate(buf)) return buf;
+            }
+          }
+          return buf;
+        };
+
+        // Drain initial "connected" event
+        await readSseUntil((s) => s.includes('"connected"'));
+
+        const loginRes = await fetch(`${board.url}/api/sandbox/login`, {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({ openBrowser: false }),
+        });
+        expect(loginRes.status).toBe(200);
+        const loginJson = (await loginRes.json()) as any;
+        expect(loginJson.ok).toBe(true);
+        expect(loginJson.status.loggingIn).toBe(true);
+        expect(loginJson.status.loginCode).toBe("LIVE-4242");
+        expect(loginJson.status.loginUrl).toBe(loginUrlFor(1));
+
+        const sseAfterLogin = await readSseUntil((s) => s.includes('"sandbox"'));
+        expect(sseAfterLogin).toContain('"sandbox"');
+
+        const cancelRes = await fetch(`${board.url}/api/sandbox/login/cancel`, {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify({}),
+        });
+        expect(cancelRes.status).toBe(200);
+        const cancelJson = (await cancelRes.json()) as any;
+        expect(cancelJson.ok).toBe(true);
+        expect(cancelJson.status.loggingIn).toBe(false);
+        expect(cancelJson.status.loginUrl).toBeNull();
+
+        const sseAfterCancel = await readSseUntil((s) => s.includes('"sandbox"'));
+        expect(sseAfterCancel).toContain('"sandbox"');
+        sseAbort.abort();
+
+        // 3. Headless Chromium check: "Sign in" pill -> dialog -> waiting -> approved -> "Connect Mobile"
+        // with 0px desktop topbar tab shift, plus hidden local login when localSandbox === true
+        const browser = await launchCdpBrowser().catch(() => null);
+        if (browser) {
+          try {
+            const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+            const page = await ctx.newPage();
+            const pageErrors: string[] = [];
+            const consoleErrors: string[] = [];
+            page.on("pageerror", (err: Error) => pageErrors.push(err?.message || String(err)));
+            page.on("console", (msg: { type: () => string; text: () => string }) => {
+              if (msg.type() === "error") consoleErrors.push(msg.text());
+            });
+            await page.goto(`${board.url}/`, { waitUntil: "domcontentloaded" });
+            await page.getByText("Sign in", { exact: true }).first().waitFor({
+              state: "visible",
+              timeout: 8000,
+            });
+
+            const measureHeader = () =>
+              page.evaluate(() => {
+                const header = document.querySelector("header.lg\\:block");
+                const tabs = [...document.querySelectorAll("header.lg\\:block nav button")].map(
+                  (b) => {
+                    const r = b.getBoundingClientRect();
+                    return {
+                      text: b.textContent?.trim(),
+                      x: Math.round(r.x),
+                      y: Math.round(r.y),
+                      w: Math.round(r.width),
+                    };
+                  },
+                );
+                const leftButtons = [
+                  ...document.querySelectorAll(
+                    "header.lg\\:block > div:first-child > div:first-child button",
+                  ),
+                ].map((b) => b.textContent?.trim());
+                return {
+                  headerH: header ? Math.round(header.getBoundingClientRect().height) : 0,
+                  tabs,
+                  leftButtons,
+                };
+              });
+
+            const before = await measureHeader();
+            expect(before.leftButtons).toContain("Sign in");
+            expect(before.leftButtons).not.toContain("Connect Mobile");
+
+            // Open Sign in dialog and start browser login
+            await page.getByText("Sign in", { exact: true }).first().click();
+            await page.getByText("Sign in with Disposabl").first().waitFor({
+              state: "visible",
+              timeout: 5000,
+            });
+            await page.getByText("Sign in with Disposabl").first().click();
+
+            // Approval code & clickable link render immediately
+            await page.getByText("LIVE-4242").first().waitFor({ state: "visible", timeout: 5000 });
+            const approvalHref = await page.evaluate(() => {
+              const link = [...document.querySelectorAll("a")].find((a) =>
+                a.textContent?.includes("Open approval link"),
+              );
+              return link?.getAttribute("href") ?? null;
+            });
+            expect(approvalHref).toBe(loginUrlFor(2));
+
+            // Topbar pill transitions to "Signing in…" with 0px shift on platform tabs!
+            const whileSigningIn = await measureHeader();
+            expect(whileSigningIn.leftButtons).toContain("Signing in…");
+            expect(whileSigningIn.headerH).toBe(before.headerH);
+            expect(whileSigningIn.tabs).toEqual(before.tabs);
+
+            // Approve login -> dialog smoothly celebrates and shows credits; topbar transitions to "Connect Mobile" with 0px shift!
+            signedIn = true;
+            resolveActiveWait?.({ origin: "https://www.disposabl.dev", userId: "usr_ui" });
+            await page.getByText("Signed in to Disposabl").first().waitFor({
+              state: "visible",
+              timeout: 6000,
+            });
+            await page.getByText("325 credits available").first().waitFor({
+              state: "visible",
+              timeout: 6000,
+            });
+            await page.getByText("Done", { exact: true }).first().click();
+            await page.getByText("Connect Mobile", { exact: true }).first().waitFor({
+              state: "visible",
+              timeout: 5000,
+            });
+
+            const afterSignedIn = await measureHeader();
+            expect(afterSignedIn.leftButtons).toContain("Connect Mobile");
+            expect(afterSignedIn.leftButtons).not.toContain("Sign in");
+            expect(afterSignedIn.headerH).toBe(before.headerH);
+            expect(afterSignedIn.tabs).toEqual(before.tabs);
+            expect(pageErrors).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+            await ctx.close();
+
+            // 4. Verify localSandbox === true completely hides local Sign in & Connect Mobile UI
+            const localBoard = await startCanvasBoardServer(paths, {
+              port: 0,
+              noSync: true,
+              watch: false,
+              devPort: 3000,
+              sandboxManager: createSandboxManager({ localSandbox: true }),
+            });
+            try {
+              const ctxLocal = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+              const pageLocal = await ctxLocal.newPage();
+              await pageLocal.goto(`${localBoard.url}/`, { waitUntil: "domcontentloaded" });
+              await pageLocal.getByText("Comments").first().waitFor({
+                state: "visible",
+                timeout: 8000,
+              });
+              const localHeaderButtons = await pageLocal.evaluate(() =>
+                [
+                  ...document.querySelectorAll(
+                    "header.lg\\:block > div:first-child > div:first-child button",
+                  ),
+                ].map((b) => b.textContent?.trim()),
+              );
+              expect(localHeaderButtons).not.toContain("Sign in");
+              expect(localHeaderButtons).not.toContain("Signing in…");
+              expect(localHeaderButtons).not.toContain("Connect Mobile");
+              await ctxLocal.close();
+            } finally {
+              await localBoard.close();
+            }
           } finally {
             await browser.close();
           }

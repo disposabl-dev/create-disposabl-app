@@ -130,6 +130,11 @@ type SandboxState = {
   mobileUnlocked: boolean;
   disconnectedReason: "stopped" | "credits" | null;
   error: string | null;
+  loggingIn?: boolean;
+  loginUrl?: string | null;
+  loginCode?: string | null;
+  loginExpiresAt?: number | null;
+  loginError?: string | null;
   browserUrl?: string | null;
   billingUrl: string;
   origin?: string;
@@ -652,6 +657,76 @@ function AlertCircleIcon({ size = 18 }: { size?: number }) {
   );
 }
 
+function CheckCircleIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="10" cy="10" r="7.5" />
+      <path d="m6.8 10.2 2.2 2.2 4.3-4.6" />
+    </svg>
+  );
+}
+
+function DeviceLoginApprovalCard({
+  loginUrl,
+  loginCode,
+  copied,
+  onCopy,
+}: {
+  loginUrl: string;
+  loginCode?: string | null;
+  copied: boolean;
+  onCopy: (url: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-border bg-secondary/40 p-4">
+      {loginCode && (
+        <div className="flex flex-col items-center gap-1 rounded-lg border border-border bg-background px-4 py-3 text-center">
+          <span className="text-[11px] font-medium text-muted-foreground">Confirmation code</span>
+          <span
+            data-testid="disposabl-login-code"
+            className="font-mono text-2xl font-semibold tracking-[0.2em] text-foreground tabular-nums select-all"
+          >
+            {loginCode}
+          </span>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <a
+          href={loginUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground no-underline transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
+          <span>Open approval link ↗</span>
+        </a>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => onCopy(loginUrl)}
+          className="h-9 shrink-0 gap-1.5 px-3 text-xs"
+        >
+          <CopyIcon size={13} />
+          <span>{copied ? "Copied" : "Copy link"}</span>
+        </Button>
+      </div>
+      <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
+        <Spinner size="sm" className="h-3.5 w-3.5 shrink-0" />
+        <span>Waiting for browser approval…</span>
+      </div>
+    </div>
+  );
+}
+
 function defaultOrientationFor(targetId: string, orientations?: string[]) {
   if (orientations && orientations.length > 0) return orientations[0];
   if (targetId === "web-desktop" || targetId === "macos") return "landscape";
@@ -821,6 +896,12 @@ function CanvasApp() {
   const [jumpIndex, setJumpIndex] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sandboxModalOpen, setSandboxModalOpen] = useState(false);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [startingLogin, setStartingLogin] = useState(false);
+  const [cancellingLogin, setCancellingLogin] = useState(false);
+  const [copiedLoginLink, setCopiedLoginLink] = useState(false);
+  const [localLoginError, setLocalLoginError] = useState<string | null>(null);
+  const [connectingSandbox, setConnectingSandbox] = useState(false);
   const [pendingMobileTarget, setPendingMobileTarget] = useState<string | null>(null);
   const [refreshingBalance, setRefreshingBalance] = useState(false);
   const [appIconFailed, setAppIconFailed] = useState(false);
@@ -962,6 +1043,12 @@ function CanvasApp() {
   const closeSandboxModal = useCallback(() => {
     pendingLiveRequestRef.current = null;
     setSandboxModalOpen(false);
+  }, []);
+
+  const closeLoginModal = useCallback(() => {
+    setLoginModalOpen(false);
+    setLocalLoginError(null);
+    setCopiedLoginLink(false);
   }, []);
 
   const applyAndPersistBoardConfig = useCallback((patch: Partial<BoardConfig>) => {
@@ -2282,6 +2369,124 @@ function CanvasApp() {
     refreshSandboxBalance,
   ]);
 
+  useEffect(() => {
+    if (!loginModalOpen) return;
+    if (data?.sandbox && !data.sandbox.localSandbox && data.sandbox.signedIn) {
+      void refreshSandboxBalance(true);
+    }
+  }, [loginModalOpen, data?.sandbox?.localSandbox, data?.sandbox?.signedIn, refreshSandboxBalance]);
+
+  useEffect(() => {
+    if (data?.sandbox?.localSandbox && loginModalOpen) {
+      setLoginModalOpen(false);
+    }
+  }, [data?.sandbox?.localSandbox, loginModalOpen]);
+
+  // Belt-and-suspenders fallback polling while device browser login is in flight alongside SSE
+  useEffect(() => {
+    if (data?.sandbox?.localSandbox) return;
+    if (!data?.sandbox?.loggingIn && !connectingSandbox) return;
+    const t = window.setInterval(() => void scheduleLoadState(), 2500);
+    return () => window.clearInterval(t);
+  }, [data?.sandbox?.localSandbox, data?.sandbox?.loggingIn, connectingSandbox, scheduleLoadState]);
+
+  const prevLoggingInRef = useRef(false);
+  const prevSignedInRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    const curSignedIn = Boolean(data?.sandbox?.signedIn);
+    const curLoggingIn = Boolean(data?.sandbox?.loggingIn);
+    if (
+      prevSignedInRef.current === false &&
+      prevLoggingInRef.current &&
+      curSignedIn &&
+      !data?.sandbox?.localSandbox
+    ) {
+      setLocalLoginError(null);
+      if (!loginModalOpen && !sandboxModalOpen) {
+        showToast("Signed in to Disposabl");
+      }
+    }
+    prevLoggingInRef.current = curLoggingIn;
+    if (data?.sandbox) prevSignedInRef.current = curSignedIn;
+  }, [
+    data?.sandbox?.signedIn,
+    data?.sandbox?.loggingIn,
+    data?.sandbox?.localSandbox,
+    loginModalOpen,
+    sandboxModalOpen,
+    showToast,
+  ]);
+
+  const handleStartDisposablLogin = useCallback(
+    async (opts?: { openBrowser?: boolean }) => {
+      setStartingLogin(true);
+      setLocalLoginError(null);
+      try {
+        const res = await api<{
+          ok: boolean;
+          cancelled?: boolean;
+          status?: SandboxState;
+          sandbox?: SandboxState;
+          error?: string;
+        }>("/api/sandbox/login", {
+          method: "POST",
+          body: JSON.stringify({ openBrowser: opts?.openBrowser !== false }),
+        });
+        const nextSb = res.status ?? res.sandbox;
+        if (nextSb) {
+          setData((prev) => (prev ? { ...prev, sandbox: { ...prev.sandbox, ...nextSb } } : prev));
+        }
+        if (res.cancelled) {
+          setLocalLoginError(null);
+        }
+        await loadState();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to start Disposabl sign-in";
+        setLocalLoginError(msg);
+        showToast(msg);
+        await loadState();
+      } finally {
+        setStartingLogin(false);
+      }
+    },
+    [loadState, showToast],
+  );
+
+  const handleCancelDisposablLogin = useCallback(async () => {
+    setCancellingLogin(true);
+    setLocalLoginError(null);
+    try {
+      const res = await api<{
+        ok: boolean;
+        status?: SandboxState;
+        sandbox?: SandboxState;
+      }>("/api/sandbox/login/cancel", { method: "POST" });
+      const nextSb = res.status ?? res.sandbox;
+      if (nextSb) {
+        setData((prev) => (prev ? { ...prev, sandbox: { ...prev.sandbox, ...nextSb } } : prev));
+      }
+      await loadState();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to cancel sign-in");
+    } finally {
+      setCancellingLogin(false);
+    }
+  }, [loadState, showToast]);
+
+  const handleCopyLoginUrl = useCallback(
+    async (url: string) => {
+      try {
+        await navigator.clipboard.writeText(url);
+        setCopiedLoginLink(true);
+        showToast("Approval link copied");
+        window.setTimeout(() => setCopiedLoginLink(false), 1800);
+      } catch {
+        showToast("Copy failed — open the approval link directly");
+      }
+    },
+    [showToast],
+  );
+
   const sendMobileSteps = useCallback(
     async (steps: Record<string, unknown>[], extra?: { navigateRoute?: boolean }) => {
       if (!liveCard || liveCard.kind !== "mobile-remote") return;
@@ -2824,6 +3029,10 @@ function CanvasApp() {
           setEditingId(null);
           return;
         }
+        if (loginModalOpen) {
+          closeLoginModal();
+          return;
+        }
         if (sandboxModalOpen) {
           closeSandboxModal();
           return;
@@ -2874,6 +3083,8 @@ function CanvasApp() {
     editSavedState,
     composer,
     editingId,
+    loginModalOpen,
+    closeLoginModal,
     sandboxModalOpen,
     closeSandboxModal,
     mobileMenuOpen,
@@ -2962,9 +3173,11 @@ function CanvasApp() {
       const preferredOrientation =
         pendingLive?.orientation || preferredSpec?.orientations[0] || "portrait";
       const preferredTheme = pendingLive?.theme || theme;
+      setConnectingSandbox(true);
       try {
         const res = await api<{
           ok: boolean;
+          cancelled?: boolean;
           sandbox: SandboxState;
           code?: string;
           billingUrl?: string;
@@ -2978,6 +3191,9 @@ function CanvasApp() {
           }),
         });
         const refreshed = await loadState();
+        if (res.cancelled) {
+          return false;
+        }
         if (res.sandbox?.mobileUnlocked) {
           setSandboxModalOpen(false);
           const liveReq = pendingLive;
@@ -3044,6 +3260,8 @@ function CanvasApp() {
           showToast(err instanceof Error ? err.message : "Failed to connect sandbox");
         }
         return false;
+      } finally {
+        setConnectingSandbox(false);
       }
     },
     [
@@ -4831,6 +5049,25 @@ function CanvasApp() {
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {sb && !sb.localSandbox && !sb.signedIn && (
+            <button
+              type="button"
+              onClick={() => {
+                pendingLiveRequestRef.current = null;
+                setMobileMenuOpen(false);
+                setLocalLoginError(null);
+                setLoginModalOpen(true);
+              }}
+              className="mr-0.5 hidden h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-primary/35 bg-primary/10 px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-primary/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:inline-flex"
+            >
+              {sb.loggingIn ? (
+                <Spinner size="sm" className="h-3 w-3 shrink-0" />
+              ) : (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+              )}
+              <span>{sb.loggingIn ? "Signing in…" : "Sign in"}</span>
+            </button>
+          )}
           <Button
             size="sm"
             variant={jumpOpen ? "secondary" : "ghost"}
@@ -4904,38 +5141,58 @@ function CanvasApp() {
                   </Badge>
                 )}
               </div>
-              {sb && !sb.localSandbox && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    pendingLiveRequestRef.current = null;
-                    setMobileMenuOpen(false);
-                    setSandboxModalOpen(true);
-                  }}
-                  className={cn(
-                    "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                    sb.connected
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
-                      : isRedSandbox
-                        ? "border-destructive/40 bg-destructive/15 text-destructive"
-                        : "border-border bg-secondary text-muted-foreground",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      sb.connected
-                        ? "bg-emerald-500"
-                        : isRedSandbox
-                          ? "bg-destructive"
-                          : sb.sandboxRunning
-                            ? "bg-amber-400"
-                            : "bg-muted-foreground/50",
+              {sb &&
+                !sb.localSandbox &&
+                (!sb.signedIn ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pendingLiveRequestRef.current = null;
+                      setMobileMenuOpen(false);
+                      setLocalLoginError(null);
+                      setLoginModalOpen(true);
+                    }}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:bg-primary/15"
+                  >
+                    {sb.loggingIn ? (
+                      <Spinner size="sm" className="h-2.5 w-2.5 shrink-0" />
+                    ) : (
+                      <span className="h-1.5 w-1.5 rounded-full bg-primary" />
                     )}
-                  />
-                  {sb.connected ? "Mobile Live" : isRedSandbox ? "Sandbox Off" : "Connect"}
-                </button>
-              )}
+                    <span>{sb.loggingIn ? "Signing in…" : "Sign in"}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pendingLiveRequestRef.current = null;
+                      setMobileMenuOpen(false);
+                      setSandboxModalOpen(true);
+                    }}
+                    className={cn(
+                      "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                      sb.connected
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+                        : isRedSandbox
+                          ? "border-destructive/40 bg-destructive/15 text-destructive"
+                          : "border-border bg-secondary text-muted-foreground",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        sb.connected
+                          ? "bg-emerald-500"
+                          : isRedSandbox
+                            ? "bg-destructive"
+                            : sb.sandboxRunning
+                              ? "bg-amber-400"
+                              : "bg-muted-foreground/50",
+                      )}
+                    />
+                    {sb.connected ? "Mobile Live" : isRedSandbox ? "Sandbox Off" : "Connect"}
+                  </button>
+                ))}
             </div>
 
             <div className="grid grid-cols-2 gap-1">
@@ -5126,6 +5383,37 @@ function CanvasApp() {
             {sb &&
               !sb.localSandbox &&
               (() => {
+                if (!sb.signedIn) {
+                  const isLoggingIn = Boolean(sb.loggingIn);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingLiveRequestRef.current = null;
+                        setLocalLoginError(null);
+                        setLoginModalOpen(true);
+                      }}
+                      data-tip={
+                        isLoggingIn
+                          ? "Waiting for Disposabl browser approval — click to view link & code"
+                          : "Sign in to Disposabl CLI on this machine"
+                      }
+                      className={cn(
+                        "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium text-foreground transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                        isLoggingIn
+                          ? "border-primary/45 bg-primary/15"
+                          : "border-primary/35 bg-primary/10 hover:bg-primary/15",
+                      )}
+                    >
+                      {isLoggingIn ? (
+                        <Spinner size="sm" className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                      )}
+                      <span>{isLoggingIn ? "Signing in…" : "Sign in"}</span>
+                    </button>
+                  );
+                }
                 const hasCreditCount = sb.signedIn && typeof sb.credits === "number";
                 const rawCredits = hasCreditCount ? (sb.credits as number) : null;
                 const creditShort =
@@ -6857,9 +7145,21 @@ function CanvasApp() {
                     )}
                   </div>
 
-                  {sb?.error && (
+                  {!sb?.signedIn &&
+                    sb?.loggingIn &&
+                    sb.loginUrl &&
+                    /^https?:\/\//i.test(sb.loginUrl) && (
+                      <DeviceLoginApprovalCard
+                        loginUrl={sb.loginUrl}
+                        loginCode={sb.loginCode}
+                        copied={copiedLoginLink}
+                        onCopy={(url) => void handleCopyLoginUrl(url)}
+                      />
+                    )}
+
+                  {(sb?.error || (!sb?.signedIn && sb?.loginError)) && (
                     <p className="m-0 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                      {sb.error}
+                      {sb.error || sb.loginError}
                     </p>
                   )}
 
@@ -6890,30 +7190,278 @@ function CanvasApp() {
                         Add Credits ↗
                       </Button>
                     )}
-                    <Button variant="outline" onClick={closeSandboxModal}>
-                      {sb?.connected ? "Done" : "Keep Using Web"}
-                    </Button>
+                    {!sb?.signedIn && sb?.loggingIn ? (
+                      <Button
+                        variant="outline"
+                        disabled={cancellingLogin}
+                        onClick={() => void handleCancelDisposablLogin()}
+                      >
+                        {cancellingLogin ? "Cancelling…" : "Cancel"}
+                      </Button>
+                    ) : (
+                      <Button variant="outline" onClick={closeSandboxModal}>
+                        {sb?.connected ? "Done" : "Keep Using Web"}
+                      </Button>
+                    )}
                     {!sb?.connected && (
                       <Button
                         variant={isOutOfCredits ? "secondary" : "default"}
-                        disabled={Boolean(sb?.connecting || refreshingBalance)}
+                        disabled={Boolean(
+                          sb?.connecting ||
+                          connectingSandbox ||
+                          (!sb?.signedIn && sb?.loggingIn) ||
+                          refreshingBalance,
+                        )}
                         onClick={() => void handleConnectSandbox()}
                       >
-                        {sb?.connecting
-                          ? isResuming
-                            ? "Reconnecting…"
-                            : "Connecting…"
-                          : isOutOfCredits
-                            ? "Recheck & Connect"
-                            : !sb?.signedIn
-                              ? "Sign in & Connect"
-                              : isResuming
-                                ? "Resume Mobile Sandbox"
-                                : "Connect Mobile Sandbox"}
+                        {!sb?.signedIn && sb?.loggingIn
+                          ? "Waiting for approval…"
+                          : sb?.connecting || connectingSandbox
+                            ? isResuming
+                              ? "Reconnecting…"
+                              : "Connecting…"
+                            : isOutOfCredits
+                              ? "Recheck & Connect"
+                              : !sb?.signedIn
+                                ? "Sign in & Connect"
+                                : isResuming
+                                  ? "Resume Mobile Sandbox"
+                                  : "Connect Mobile Sandbox"}
                       </Button>
                     )}
                   </DialogFooter>
                 </div>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* Local Disposabl CLI Sign-in Dialog (never boots or bills a mobile sandbox) */}
+      <Dialog
+        open={loginModalOpen && !sb?.localSandbox}
+        onOpenChange={(open) => {
+          if (open) setLoginModalOpen(true);
+          else closeLoginModal();
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          {(() => {
+            const isSignedIn = Boolean(sb?.signedIn);
+            const isLoggingIn = !isSignedIn && Boolean(sb?.loggingIn);
+            const safeLoginUrl =
+              sb?.loginUrl && /^https?:\/\//i.test(sb.loginUrl) ? sb.loginUrl : null;
+            const effectiveLoginError = !isSignedIn
+              ? localLoginError || sb?.loginError || null
+              : null;
+            const rawCredits =
+              isSignedIn && typeof sb?.credits === "number" ? (sb.credits as number) : null;
+            const creditsExhausted =
+              isSignedIn && ((rawCredits !== null && rawCredits <= 0) || sb?.hasCredits === false);
+            const creditDisplay =
+              rawCredits !== null
+                ? rawCredits > 0 && rawCredits < 1
+                  ? "< 1 credit available"
+                  : `${Math.floor(rawCredits).toLocaleString()} credits available`
+                : null;
+            const safeBillingUrl =
+              sb?.billingUrl && /^https?:\/\//i.test(sb.billingUrl) ? sb.billingUrl : null;
+
+            if (isSignedIn) {
+              return (
+                <>
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center text-emerald-500">
+                        <CheckCircleIcon size={18} />
+                      </span>
+                      <span>Signed in to Disposabl</span>
+                    </DialogTitle>
+                    <DialogDescription>
+                      The{" "}
+                      <code className="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground">
+                        disposabl
+                      </code>{" "}
+                      CLI is now authenticated on this machine. Local Web stays free, and cloud
+                      mobile simulators are ready whenever you connect.
+                    </DialogDescription>
+                  </DialogHeader>
+
+                  <div className="flex items-center justify-between gap-2.5 rounded-xl border border-border bg-secondary/40 px-3.5 py-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={cn(
+                          "h-2.5 w-2.5 shrink-0 rounded-full",
+                          creditsExhausted || refreshingBalance ? "bg-amber-400" : "bg-emerald-500",
+                        )}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                          <span className="truncate tabular-nums">
+                            {refreshingBalance && rawCredits === null
+                              ? "Checking credit balance…"
+                              : creditsExhausted
+                                ? "0 credits remaining"
+                                : creditDisplay
+                                  ? creditDisplay
+                                  : sb?.balanceError
+                                    ? "Could not load credits"
+                                    : "Account connected"}
+                          </span>
+                          {sb?.plan && (
+                            <Badge
+                              variant="secondary"
+                              className="px-1.5 py-0 text-[10px] capitalize"
+                            >
+                              {sb.plan}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                          Disposabl CLI · {sb?.origin || "www.disposabl.dev"}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={refreshingBalance}
+                        aria-label="Refresh credit balance"
+                        data-tip="Refresh credit balance"
+                        onClick={() => void refreshSandboxBalance(true)}
+                        className="h-7 w-7 shrink-0 p-0 text-xs"
+                      >
+                        {refreshingBalance ? <Spinner size="sm" /> : "↻"}
+                      </Button>
+                    </div>
+                  </div>
+
+                  <DialogFooter className="mt-1 items-center">
+                    <Button
+                      variant={sb?.connected ? "default" : "outline"}
+                      onClick={closeLoginModal}
+                    >
+                      Done
+                    </Button>
+                    {!sb?.connected && !creditsExhausted && (
+                      <Button
+                        variant="default"
+                        onClick={() => {
+                          pendingLiveRequestRef.current = null;
+                          closeLoginModal();
+                          setSandboxModalOpen(true);
+                        }}
+                      >
+                        Connect Mobile Simulators
+                      </Button>
+                    )}
+                    {creditsExhausted && safeBillingUrl && (
+                      <Button
+                        variant="default"
+                        onClick={() => window.open(safeBillingUrl, "_blank", "noopener,noreferrer")}
+                      >
+                        Add Credits ↗
+                      </Button>
+                    )}
+                  </DialogFooter>
+                </>
+              );
+            }
+
+            if (isLoggingIn) {
+              return (
+                <>
+                  <DialogHeader>
+                    <DialogTitle>Approve sign-in in your browser</DialogTitle>
+                    <DialogDescription>
+                      Verify the confirmation code in your browser to authenticate the{" "}
+                      <code className="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground">
+                        disposabl
+                      </code>{" "}
+                      CLI on this machine.
+                    </DialogDescription>
+                  </DialogHeader>
+
+                  {safeLoginUrl ? (
+                    <DeviceLoginApprovalCard
+                      loginUrl={safeLoginUrl}
+                      loginCode={sb?.loginCode}
+                      copied={copiedLoginLink}
+                      onCopy={(url) => void handleCopyLoginUrl(url)}
+                    />
+                  ) : (
+                    <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-secondary/40 p-4 text-xs text-muted-foreground">
+                      <Spinner size="sm" className="h-3.5 w-3.5 shrink-0" />
+                      <span>Waiting for browser approval…</span>
+                    </div>
+                  )}
+
+                  <DialogFooter className="mt-1 items-center">
+                    <Button
+                      variant="outline"
+                      disabled={cancellingLogin}
+                      onClick={() => void handleCancelDisposablLogin()}
+                    >
+                      {cancellingLogin ? "Cancelling…" : "Cancel"}
+                    </Button>
+                  </DialogFooter>
+                </>
+              );
+            }
+
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle>Sign in to Disposabl</DialogTitle>
+                  <DialogDescription>
+                    Sign in once to authenticate the{" "}
+                    <code className="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground">
+                      disposabl
+                    </code>{" "}
+                    CLI on this machine and unlock cloud mobile simulators.
+                  </DialogDescription>
+                </DialogHeader>
+
+                <div className="flex items-center gap-2.5 rounded-xl border border-border bg-secondary/40 px-3.5 py-3">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-muted-foreground/50" />
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-foreground">
+                      Disposabl CLI · {sb?.origin || "www.disposabl.dev"}
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      Shared session for Canvas and terminal commands — does not start a sandbox
+                    </div>
+                  </div>
+                </div>
+
+                {effectiveLoginError && (
+                  <p className="m-0 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                    {effectiveLoginError}
+                  </p>
+                )}
+
+                <DialogFooter className="mt-1 items-center">
+                  <Button variant="outline" onClick={closeLoginModal}>
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="default"
+                    disabled={startingLogin}
+                    onClick={() => void handleStartDisposablLogin({ openBrowser: true })}
+                  >
+                    {startingLogin ? (
+                      <>
+                        <Spinner size="sm" className="mr-1.5 h-3.5 w-3.5" />
+                        <span>Starting…</span>
+                      </>
+                    ) : effectiveLoginError ? (
+                      "Retry Sign in"
+                    ) : (
+                      "Sign in with Disposabl"
+                    )}
+                  </Button>
+                </DialogFooter>
               </>
             );
           })()}

@@ -10,10 +10,11 @@ Complete this checklist **before writing UI** so every app ships functional end-
    - **Games:** Follow [native-and-games.md](./native-and-games.md#platform-split-default-heuristic-single-source-of-truth).
    - Set a real product `name` (ASCII letter start; never `"Disposabl"`), unique lowercase reverse-DNS `id` (never `dev.disposabl.starter`), `scheme`, `iconBackgroundColor`, and `orientation` (`"default"` unless fixed orientation is needed).
 3. **Authenticate & provision immediately before coding:** `bun install` installs `@disposabl/cli` locally (`bunx disposabl`; without `bun`, use `npx disposabl ...` after install or `npx -y @disposabl/cli ...` anywhere). Skip only if already provisioned or if the user explicitly asks to stay offline/local-only — never skip just because the shell starts signed out:
-   - Check auth: `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on supporting CLI builds).
-   - If signed out, run `bunx disposabl login`, share the approval link so the user can approve from any device, and wait for login to complete.
-   - Run `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update` using final `disposabl.json` values before writing backend or UI code (then upload your custom icon via `bunx disposabl apps update --app-id <id> --icon-data-url ... --no-update`).
+   - Check auth: `bunx disposabl whoami` (or `bunx disposabl login status`).
+   - If signed out, run `bunx disposabl login`, share the approval link so the user can approve from any device, and wait for login to complete (users can also click one-click **Sign in** for the CLI right inside Disposabl Canvas when running `bun run dev`).
+   - Run `bunx disposabl apps create --name "<Name>" --platforms <platforms>` using final `disposabl.json` values before writing backend or UI code (then upload your custom icon via `bunx disposabl apps update --app-id <id> --icon-data-url ...`).
 4. **Replace the starter app icon:** Replace `apps/app/public/app-icon.png` per [setup-and-theme.md](./setup-and-theme.md#icon--logos) and visually inspect it.
+5. **Run & iterate with Disposabl Canvas:** `bun run dev` launches your app together with **Disposabl Canvas** (one-click CLI Sign in, live all-platform preview across Web, iOS, Android, and macOS, plus pinned visual comments) for an effortless run/test/verify loop.
 
 ## 2. End-to-End Product Completeness Contract
 

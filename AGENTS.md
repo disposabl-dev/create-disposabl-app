@@ -4,9 +4,10 @@
 
 Scaffold with `bunx create-disposabl-app@latest <dir>` (if `bun` is not installed, use `npx create-disposabl-app@latest <dir>`, then install [Bun](https://bun.com) via `curl -fsSL https://bun.sh/install | bash`) and run `bun install` (installs `@disposabl/cli` locally). Without `bun`, substitute `npx disposabl ...` after install or `npx -y @disposabl/cli ...` anywhere:
 
-1. Check auth with `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it). If signed out, run `bunx disposabl login` and share the approval link with the user so they can click **Approve** from any device.
+1. Check auth with `bunx disposabl whoami` (or `bunx disposabl login status`). If signed out, run `bunx disposabl login` and share the approval link with the user so they can click **Approve** from any device (or click one-click **Sign in** for the CLI right inside Disposabl Canvas when `bun run dev` is open).
 2. Read `node_modules/@disposabl/kit/docs/get-started.md` and lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json` (for example, web-only games use `["web"]`).
-3. Immediately provision the app before writing backend or UI code using your final `disposabl.json` values: `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update` (skip if the app is already provisioned, or if the user explicitly asks to stay offline/local-only).
+3. Immediately provision the app before writing backend or UI code using your final `disposabl.json` values: `bunx disposabl apps create --name "<Name>" --platforms <platforms>` (skip if the app is already provisioned, or if the user explicitly asks to stay offline/local-only).
+4. Run `bun run dev` to launch your app alongside **Disposabl Canvas** (one-click CLI Sign in, live all-platform preview, and visual comments) for an effortless run/test/verify loop.
 
 ## Disposabl Docs
 
