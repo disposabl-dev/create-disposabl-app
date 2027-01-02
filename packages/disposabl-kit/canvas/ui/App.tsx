@@ -2342,16 +2342,27 @@ function CanvasApp() {
     return () => clearInterval(t);
   }, [scheduleLoadState, sseConnected, data?.syncing]);
 
+  const balanceRefreshSeqRef = useRef(0);
+  const balanceCheckedRef = useRef(false);
+  balanceCheckedRef.current = Boolean(data?.sandbox?.balanceChecked);
   const refreshSandboxBalance = useCallback(
     async (force = true) => {
+      const seq = ++balanceRefreshSeqRef.current;
       setRefreshingBalance(true);
       try {
-        await api<{ sandbox: SandboxState }>(`/api/sandbox/status${force ? "?refresh=1" : ""}`);
-        await loadState();
+        const res = await api<{ sandbox?: SandboxState }>(
+          `/api/sandbox/status${force ? "?refresh=1" : ""}`,
+        );
+        if (seq !== balanceRefreshSeqRef.current) return;
+        if (res?.sandbox) {
+          setData((prev) => (prev ? { ...prev, sandbox: res.sandbox! } : prev));
+        } else {
+          await loadState();
+        }
       } catch {
         /* keep current state */
       } finally {
-        setRefreshingBalance(false);
+        if (seq === balanceRefreshSeqRef.current) setRefreshingBalance(false);
       }
     },
     [loadState],
@@ -2360,7 +2371,7 @@ function CanvasApp() {
   useEffect(() => {
     if (!sandboxModalOpen) return;
     if (data?.sandbox && !data.sandbox.localSandbox && data.sandbox.signedIn) {
-      void refreshSandboxBalance(true);
+      void refreshSandboxBalance(balanceCheckedRef.current);
     }
   }, [
     sandboxModalOpen,
@@ -2372,7 +2383,7 @@ function CanvasApp() {
   useEffect(() => {
     if (!loginModalOpen) return;
     if (data?.sandbox && !data.sandbox.localSandbox && data.sandbox.signedIn) {
-      void refreshSandboxBalance(true);
+      void refreshSandboxBalance(balanceCheckedRef.current);
     }
   }, [loginModalOpen, data?.sandbox?.localSandbox, data?.sandbox?.signedIn, refreshSandboxBalance]);
 
@@ -3173,6 +3184,8 @@ function CanvasApp() {
       const preferredOrientation =
         pendingLive?.orientation || preferredSpec?.orientations[0] || "portrait";
       const preferredTheme = pendingLive?.theme || theme;
+      balanceRefreshSeqRef.current += 1;
+      setRefreshingBalance(false);
       setConnectingSandbox(true);
       try {
         const res = await api<{
@@ -7168,12 +7181,14 @@ function CanvasApp() {
                       <Button
                         variant="outline"
                         className="mr-auto text-destructive hover:text-destructive"
-                        onClick={() =>
+                        onClick={() => {
+                          balanceRefreshSeqRef.current += 1;
+                          setRefreshingBalance(false);
                           void api("/api/sandbox/disconnect", { method: "POST" }).then(() => {
                             closeSandboxModal();
                             void loadState();
-                          })
-                        }
+                          });
+                        }}
                       >
                         Disconnect
                       </Button>
@@ -7207,10 +7222,7 @@ function CanvasApp() {
                       <Button
                         variant={isOutOfCredits ? "secondary" : "default"}
                         disabled={Boolean(
-                          sb?.connecting ||
-                          connectingSandbox ||
-                          (!sb?.signedIn && sb?.loggingIn) ||
-                          refreshingBalance,
+                          sb?.connecting || connectingSandbox || (!sb?.signedIn && sb?.loggingIn),
                         )}
                         onClick={() => void handleConnectSandbox()}
                       >
