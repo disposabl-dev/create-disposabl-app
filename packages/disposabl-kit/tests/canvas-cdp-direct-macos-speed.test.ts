@@ -17,7 +17,9 @@ import {
   captureWebGroup,
   capturePeachDisplay,
   computeWorkerCount,
+  createWarmCaptureRuntime,
   extractMacosJobRuntimeErrors,
+  isTransientBundleLoadError,
   runCanvasInteract,
   runLocalPeachGroups,
 } from "../canvas/capture.mjs";
@@ -1477,5 +1479,135 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       dummyDev.close();
       rmSync(proj3.dir, { recursive: true, force: true });
     }
+  });
+
+  test("createWarmCaptureRuntime proactively reuses local Peach SPKI and never closes an in-use browser on SPKI change", async () => {
+    const launched: Array<{
+      id: number;
+      spki: string | null;
+      connected: boolean;
+      closed: boolean;
+    }> = [];
+    const makeFakeBrowser = (spki: string | null, closeDelayMs = 0) => {
+      const rec = { id: launched.length + 1, spki, connected: true, closed: false };
+      launched.push(rec);
+      return {
+        id: rec.id,
+        spki,
+        isConnected: () => rec.connected,
+        close: async () => {
+          if (closeDelayMs > 0) await new Promise((r) => setTimeout(r, closeDelayMs));
+          rec.connected = false;
+          rec.closed = true;
+        },
+        newContext: async () => ({
+          close: async () => {},
+        }),
+      };
+    };
+    const fakeDev = {
+      url: "http://127.0.0.1:4321",
+      port: 4321,
+      isLoopback: true,
+      owned: false,
+      alive: () => true,
+      stop: () => {},
+    };
+
+    // Case 1: proactive default SPKI lets web (spki: null) and Peach (spki: "peach-spki-1") share 1 browser.
+    const rt1 = createWarmCaptureRuntime({
+      idleMs: 60_000,
+      readDefaultSpki: () => "peach-spki-1",
+      resolveDevImpl: async () => fakeDev,
+      launchBrowserImpl: async (_dirs: string[], spki: string | null) => makeFakeBrowser(spki),
+    });
+    try {
+      const webLease = await rt1.acquire("/tmp", "/tmp", { spki: null });
+      const peachLease = await rt1.acquire("/tmp", "/tmp", { spki: "peach-spki-1" });
+      expect(launched).toHaveLength(1);
+      expect(webLease.browser).toBe(peachLease.browser);
+      expect(launched[0]!.spki).toBe("peach-spki-1");
+      expect(launched[0]!.closed).toBe(false);
+      webLease.release();
+      peachLease.release();
+    } finally {
+      await rt1.close();
+    }
+    expect(launched[0]!.closed).toBe(true);
+
+    // Case 2: if a second caller requests a new SPKI while caller 1 still holds an active lease,
+    // browser #1 stays open until caller 1 finishes and releases its lease.
+    launched.length = 0;
+    const rt2 = createWarmCaptureRuntime({
+      idleMs: 60_000,
+      readDefaultSpki: () => null,
+      resolveDevImpl: async () => fakeDev,
+      launchBrowserImpl: async (_dirs: string[], spki: string | null) => makeFakeBrowser(spki),
+    });
+    try {
+      const webLease = await rt2.acquire("/tmp", "/tmp", { spki: null });
+      expect(launched).toHaveLength(1);
+      const b1 = webLease.browser;
+      const webCtx = await rt2.acquireContext(
+        "web-desktop|dark|landscape|signed-out|http://127.0.0.1:4321",
+        () => b1.newContext(),
+        b1,
+      );
+
+      // Concurrent Peach acquire with a new SPKI must NOT kill b1 while webLease holds it.
+      const peachLease = await rt2.acquire("/tmp", "/tmp", { spki: "new-spki-2" });
+      expect(launched).toHaveLength(2);
+      expect(launched[0]!.closed).toBe(false);
+      expect(b1.isConnected()).toBe(true);
+      expect(peachLease.browser).not.toBe(b1);
+
+      // Releasing web context and web lease retires & closes b1 cleanly while b2 remains live.
+      await rt2.releaseContext(
+        "web-desktop|dark|landscape|signed-out|http://127.0.0.1:4321",
+        { broken: false },
+      );
+      expect(webCtx.pooled).toBe(true);
+      webLease.release();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(launched[0]!.closed).toBe(true);
+      expect(launched[1]!.closed).toBe(false);
+      peachLease.release();
+    } finally {
+      await rt2.close();
+    }
+    expect(launched[1]!.closed).toBe(true);
+
+    // Case 3: close() waits for an in-flight retired browser close to settle before resolving.
+    launched.length = 0;
+    let launchIdx = 0;
+    const rt3 = createWarmCaptureRuntime({
+      idleMs: 60_000,
+      readDefaultSpki: () => null,
+      resolveDevImpl: async () => fakeDev,
+      launchBrowserImpl: async (_dirs: string[], spki: string | null) =>
+        makeFakeBrowser(spki, launchIdx++ === 0 ? 80 : 5),
+    });
+    const slowLease = await rt3.acquire("/tmp", "/tmp", { spki: null });
+    const fastLease = await rt3.acquire("/tmp", "/tmp", { spki: "new-spki-3" });
+    slowLease.release();
+    fastLease.release();
+    await rt3.close();
+    expect(launched[0]!.closed).toBe(true);
+    expect(launched[1]!.closed).toBe(true);
+  });
+
+  test("isTransientBundleLoadError detects Peach dev-server load errors without matching app errors", () => {
+    expect(
+      isTransientBundleLoadError(
+        "[03:43:03 +0s] [peach] failed to load native bundle: could not load Expo manifest from http://127.0.0.1:4320/: HTTP 500",
+      ),
+    ).toBe(true);
+    expect(isTransientBundleLoadError("PEACH failed to load app")).toBe(true);
+    expect(isTransientBundleLoadError("[peach] failed to load app: HTTP 500")).toBe(true);
+    expect(isTransientBundleLoadError("Failed to load apps")).toBe(false);
+    expect(isTransientBundleLoadError("Failed to load app settings")).toBe(false);
+    expect(isTransientBundleLoadError("Failed to load appointments")).toBe(false);
+    expect(isTransientBundleLoadError("ReferenceError: foo is not defined")).toBe(false);
+    expect(isTransientBundleLoadError(null)).toBe(false);
   });
 });
