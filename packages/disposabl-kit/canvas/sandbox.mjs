@@ -1,3 +1,4 @@
+import { LOOPBACK_HOSTS } from "./loopback.mjs";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
@@ -10,7 +11,6 @@ const DEFAULT_API_ORIGIN = "https://www.disposabl.dev";
 const DEFAULT_CLOUD_ORIGIN = "https://patient-giraffe-483.convex.cloud";
 const BILLING_URL = "https://www.disposabl.dev/pricing";
 const MAX_TUNNEL_RESPONSE_BYTES = 50 * 1024 * 1024;
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const SANDBOX_DAEMON_PATH = "/run/peachd/daemon.json";
 
 export function formatUrlHost(host) {
@@ -1066,27 +1066,6 @@ export function createSandboxManager(callbacks = {}) {
     return headers;
   };
 
-  const normalizeReportedRoute = (raw) => {
-    if (typeof raw !== "string" || !raw.trim()) return null;
-    try {
-      return normalizeRoutePath(raw);
-    } catch {
-      return null;
-    }
-  };
-
-  const extractCapturedFrame = (cap, slotId) => {
-    const list = Array.isArray(cap?.files)
-      ? cap.files
-      : Array.isArray(cap?.frames)
-        ? cap.frames
-        : [];
-    const hit = list.find((f) => f?.id === slotId || f?.slot === slotId) || list[0];
-    const b64 = hit?.dataBase64 || hit?.base64;
-    if (!b64) throw new Error(`Sandbox did not return a frame for ${slotId}.`);
-    return Buffer.from(b64, "base64");
-  };
-
   const remoteGet = async (path, timeoutMs = 8_000, signal = null) => {
     if (!state.connected || !state.hostOrigin || signal?.aborted) return null;
     const url = `${state.hostOrigin}${path}${state.authMode === "boat_cookie" ? state.query : ""}`;
@@ -1124,386 +1103,22 @@ export function createSandboxManager(callbacks = {}) {
     return res;
   };
 
-  const applyRemoteCanvasAuth = async ({
-    slotId,
-    sessionId = "signed-out",
-    sessionTag = null,
-    tokens = null,
-    alreadyLoaded = false,
-    slotSessionId = null,
-    slotSessionTag = null,
-    signal = null,
-  }) => {
-    const wantSignedIn = sessionId === "signed-in";
-    const effectiveTag = wantSignedIn ? sessionTag || "signed-in" : "signed-out";
-    const prevTag = lastSlotSession.get(slotId) ?? null;
-    if (wantSignedIn) {
-      const alreadyMatching =
-        alreadyLoaded &&
-        slotSessionId === "signed-in" &&
-        (!sessionTag || slotSessionTag === sessionTag) &&
-        prevTag === effectiveTag;
-      if (alreadyMatching) return;
-      try {
-        await remotePost(
-          "/api/canvas-auth",
-          {
-            id: slotId,
-            sessionId: "signed-in",
-            sessionTag: effectiveTag,
-            tokens: tokens ?? null,
-          },
-          20_000,
-          { signal },
-        );
-        lastSlotSession.set(slotId, effectiveTag);
-      } catch (err) {
-        if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
-          throw new Error(
-            "Mobile sandbox daemon does not expose /api/canvas-auth for Signed-in sessions yet.",
-          );
-        }
-        throw err;
-      }
-      return;
-    }
-
-    const needsClear =
-      slotSessionId === "signed-in" || (prevTag !== null && prevTag !== "signed-out");
-    if (!needsClear) {
-      lastSlotSession.set(slotId, "signed-out");
-      return;
-    }
-    const clearRes = await remotePost(
-      "/api/canvas-auth",
-      {
-        id: slotId,
-        sessionId: "signed-out",
-        sessionTag: "signed-out",
-        tokens: null,
-      },
-      15_000,
-      { signal },
-    );
-    if (clearRes?.ok === false) {
-      throw new Error(
-        clearRes?.error || clearRes?.output || `Failed clearing Signed-in session on ${slotId}.`,
-      );
-    }
-    lastSlotSession.set(slotId, "signed-out");
-  };
-
-  const ensureRemoteSlotReady = async ({
-    slotId,
-    theme,
-    posture,
-    appName,
-    route = "/",
-    sessionId = "signed-out",
-    sessionTag = null,
-    tokens = null,
-    preserveSession = false,
-    navigateRoute = false,
-    health: providedHealth = null,
-    signal = null,
-  }) => {
-    throwIfAborted(signal);
-    let alreadyLoaded = false;
-    let slotPosture = null;
-    let slotTheme = null;
-    let slotRoute = null;
-    let slotSessionId = null;
-    let slotSessionTag = null;
-    let health = providedHealth;
-    if (preserveSession) {
-      if (!health) {
-        health = await remoteGet("/health", 6_000, signal);
-        throwIfAborted(signal);
-      }
-      const item = Array.isArray(health?.items)
-        ? health.items.find((it) => it?.id === slotId)
-        : null;
-      if (
-        item &&
-        item.status === "ready" &&
-        item.simId &&
-        String(item.appTarget || "") === String(state.tunnelPort)
-      ) {
-        alreadyLoaded = true;
-        slotPosture = item.currentPosture ?? item.posture ?? null;
-        slotTheme = item.currentTheme ?? null;
-        slotRoute = normalizeReportedRoute(item.currentRoute);
-        slotSessionId = typeof item.currentSessionId === "string" ? item.currentSessionId : null;
-        slotSessionTag =
-          typeof item.currentSessionTag === "string" ? item.currentSessionTag : null;
-      }
-    }
-    if (!alreadyLoaded) {
-      await remotePost(
-        "/api/load",
-        { target: String(state.tunnelPort), slots: [slotId], appName },
-        60_000,
-        { signal },
-      );
-      lastSlotSession.delete(slotId);
-    }
-    throwIfAborted(signal);
-    if (posture && (!alreadyLoaded || slotPosture !== posture)) {
-      await remotePost(
-        "/api/sim",
-        { id: slotId, args: ["device", "posture", posture], skipCapture: true },
-        15_000,
-        { signal },
-      );
-    }
-    throwIfAborted(signal);
-    if (theme && (!alreadyLoaded || slotTheme !== theme)) {
-      await remotePost(
-        "/api/sim",
-        { id: slotId, args: ["settings", "--theme", theme], skipCapture: true },
-        15_000,
-        { signal },
-      );
-    }
-    throwIfAborted(signal);
-    await applyRemoteCanvasAuth({
-      slotId,
-      sessionId,
-      sessionTag,
-      tokens,
-      alreadyLoaded,
-      slotSessionId,
-      slotSessionTag,
-      signal,
-    });
-    throwIfAborted(signal);
-    const cleanRoute = route ? normalizeRoutePath(route) : "/";
-    const shouldNavigate = navigateRoute
-      ? slotRoute !== cleanRoute
-      : !preserveSession
-        ? (cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute
-        : !alreadyLoaded && cleanRoute !== "/";
-    if (shouldNavigate) {
-      const navRes = await remotePost(
-        "/api/sim",
-        { id: slotId, args: ["canvas-route", cleanRoute], skipCapture: true },
-        20_000,
-        { allowSoftFailure: true, signal },
-      );
-      if (navRes?.ok === false && cleanRoute !== "/") {
-        throw new Error(
-          navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
-        );
-      }
-    }
-    return { alreadyLoaded, health };
-  };
-
-  const captureRemoteFrameWithDiagnostics = async ({
-    slotId,
-    theme,
-    posture,
-    appName,
-    route = "/",
-    sessionId = "signed-out",
-    sessionTag = null,
-    tokens = null,
-    preserveSession = false,
-    navigateRoute = false,
-  }) => {
-    await ensureRemoteSlotReady({
-      slotId,
-      theme,
-      posture,
-      appName,
-      route,
-      sessionId,
-      sessionTag,
-      tokens,
-      preserveSession,
-      navigateRoute,
-    });
-    const [cap, errRes] = await Promise.all([
-      remotePost("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
-      remotePost(
-        "/api/sim",
-        { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
-        12_000,
-        { allowSoftFailure: true },
-      ).catch(() => null),
-    ]);
-    return {
-      png: extractCapturedFrame(cap, slotId),
-      errors: typeof errRes?.output === "string" ? errRes.output.trim() : "",
-    };
-  };
+  const {
+    ensureSlotReady: ensureRemoteSlotReady,
+    dispatchLiveInput: dispatchRemoteLiveInput,
+    captureFrameWithDiagnostics: captureRemoteFrameWithDiagnostics,
+    interact: interactRemote,
+  } = createSimulatorClient({
+    post: remotePost,
+    getHealth: (signal) => remoteGet("/health", 6_000, signal),
+    getPort: () => state.tunnelPort,
+    lastSlotSession,
+    service: "Mobile sandbox daemon",
+  });
 
   const captureRemoteFrame = async (opts) => {
     const { png } = await captureRemoteFrameWithDiagnostics(opts);
     return png;
-  };
-
-  const dispatchRemoteLiveInput = async ({ slotId, steps = [] }) => {
-    const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-    const stepResults = [];
-    let usedMode = "batch";
-    let pending = [];
-
-    const flushBatch = async () => {
-      if (pending.length === 0) return true;
-      const chunk = pending;
-      pending = [];
-      const commands = chunk.map((c) => c.cmd);
-      if (usedMode === "batch") {
-        try {
-          const res = await remotePost(
-            "/api/sim/batch",
-            {
-              id: slotId,
-              commands,
-              skipCapture: true,
-              capture: false,
-              includeErrors: false,
-            },
-            15_000,
-            { allowSoftFailure: true },
-          );
-          const results = Array.isArray(res?.results) ? res.results : null;
-          if (results) {
-            for (let i = 0; i < chunk.length; i++) {
-              const r = results[i];
-              const ok = r?.ok !== false;
-              stepResults.push({
-                action: chunk[i].step.action,
-                ok,
-                output:
-                  typeof r?.output === "string"
-                    ? r.output
-                    : typeof r?.error === "string"
-                      ? r.error
-                      : "",
-              });
-              if (!ok) return false;
-            }
-            return res?.ok !== false;
-          }
-          const ok = res?.ok !== false;
-          for (const c of chunk) {
-            stepResults.push({ action: c.step.action, ok });
-          }
-          return ok;
-        } catch (err) {
-          if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
-            usedMode = "sequential";
-          } else {
-            throw err;
-          }
-        }
-      }
-      for (const c of chunk) {
-        const res = await remotePost(
-          "/api/sim",
-          { id: slotId, args: c.cmd, skipCapture: true },
-          15_000,
-          { allowSoftFailure: true },
-        );
-        const ok = res?.ok !== false;
-        stepResults.push({
-          action: c.step.action,
-          ok,
-          output:
-            typeof res?.output === "string"
-              ? res.output
-              : typeof res?.error === "string"
-                ? res.error
-                : "",
-        });
-        if (!ok) return false;
-      }
-      return true;
-    };
-
-    for (const entry of mapped) {
-      if (!Array.isArray(entry.cmd) && typeof entry.cmd?.waitMs === "number") {
-        const ok = await flushBatch();
-        if (!ok) break;
-        await new Promise((r) => setTimeout(r, entry.cmd.waitMs));
-        stepResults.push({ action: entry.step.action, ok: true });
-        continue;
-      }
-      pending.push(entry);
-    }
-    if (pending.length > 0) await flushBatch();
-    return {
-      ok: stepResults.every((r) => r.ok !== false),
-      stepResults,
-      mode: usedMode,
-    };
-  };
-
-  const interactRemote = async ({
-    slotId,
-    theme,
-    posture,
-    appName,
-    route = "/",
-    sessionId = "signed-out",
-    sessionTag = null,
-    tokens = null,
-    navigateRoute = false,
-    steps = [],
-    preserveSession = false,
-  }) => {
-    const mapped = steps.map((s) => ({ step: s, cmd: mapMobileSimStep(s) }));
-    await ensureRemoteSlotReady({
-      slotId,
-      theme,
-      posture,
-      appName,
-      route,
-      sessionId,
-      sessionTag,
-      tokens,
-      preserveSession,
-      navigateRoute,
-    });
-    const stepResults = [];
-    for (const { step, cmd } of mapped) {
-      if (!Array.isArray(cmd) && typeof cmd?.waitMs === "number") {
-        await new Promise((r) => setTimeout(r, cmd.waitMs));
-        stepResults.push({ action: step.action, ok: true });
-        continue;
-      }
-      const res = await remotePost(
-        "/api/sim",
-        { id: slotId, args: cmd, skipCapture: true },
-        25_000,
-        { allowSoftFailure: true },
-      );
-      const ok = res?.ok !== false;
-      const output =
-        typeof res?.output === "string"
-          ? res.output
-          : typeof res?.error === "string"
-            ? res.error
-            : "";
-      stepResults.push({ action: step.action, ok, output });
-      if (!ok) break;
-    }
-    const [cap, errRes] = await Promise.all([
-      remotePost("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
-      remotePost(
-        "/api/sim",
-        { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
-        15_000,
-        { allowSoftFailure: true },
-      ).catch(() => null),
-    ]);
-    return {
-      png: extractCapturedFrame(cap, slotId),
-      stepResults,
-      errors: typeof errRes?.output === "string" ? errRes.output.trim() : "",
-    };
   };
 
   return {
@@ -1525,4 +1140,459 @@ export function createSandboxManager(callbacks = {}) {
     captureRemoteFrameWithDiagnostics,
     interactRemote,
   };
+}
+
+
+// Share the simulator protocol, never the auth cache, across daemon connections.
+export function createSimulatorClient({ post, getHealth, getPort, lastSlotSession = new Map(), service }) {
+  const normalizeReportedRoute = (raw) => {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    try {
+      return normalizeRoutePath(raw);
+    } catch {
+      return null;
+    }
+  };
+
+  const extractCapturedFrame = (cap, slotId) => {
+    const list = Array.isArray(cap?.files)
+      ? cap.files
+      : Array.isArray(cap?.frames)
+        ? cap.frames
+        : [];
+    const hit = list.find((f) => f?.id === slotId || f?.slot === slotId) || list[0];
+    const b64 = hit?.dataBase64 || hit?.base64;
+    if (!b64) throw new Error(`${service} did not return a frame for ${slotId}.`);
+    return Buffer.from(b64, "base64");
+  };
+
+  const applyCanvasAuth = async ({
+    slotId,
+    sessionId = "signed-out",
+    sessionTag = null,
+    tokens = null,
+    alreadyLoaded = false,
+    slotSessionId = null,
+    slotSessionTag = null,
+    signal = null,
+  }) => {
+    const wantSignedIn = sessionId === "signed-in";
+    const effectiveTag = wantSignedIn ? sessionTag || "signed-in" : "signed-out";
+    const prevTag = lastSlotSession.get(slotId) ?? null;
+    if (wantSignedIn) {
+      const alreadyMatching =
+        alreadyLoaded &&
+        slotSessionId === "signed-in" &&
+        (!sessionTag || slotSessionTag === sessionTag) &&
+        prevTag === effectiveTag;
+      if (alreadyMatching) return;
+      try {
+        await post(
+          "/api/canvas-auth",
+          {
+            id: slotId,
+            sessionId: "signed-in",
+            sessionTag: effectiveTag,
+            tokens: tokens ?? null,
+          },
+          20_000,
+          { signal },
+        );
+        lastSlotSession.set(slotId, effectiveTag);
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
+          throw new Error(
+            `${service} does not expose /api/canvas-auth for Signed-in sessions yet.`,
+          );
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const needsClear =
+      slotSessionId === "signed-in" || (prevTag !== null && prevTag !== "signed-out");
+    if (!needsClear) {
+      lastSlotSession.set(slotId, "signed-out");
+      return;
+    }
+    const clearRes = await post(
+      "/api/canvas-auth",
+      {
+        id: slotId,
+        sessionId: "signed-out",
+        sessionTag: "signed-out",
+        tokens: null,
+      },
+      15_000,
+      { signal },
+    );
+    if (clearRes?.ok === false) {
+      throw new Error(
+        clearRes?.error || clearRes?.output || `Failed clearing Signed-in session on ${slotId}.`,
+      );
+    }
+    lastSlotSession.set(slotId, "signed-out");
+  };
+
+  const ensureSlotReady = async ({
+    port,
+    slotId,
+    theme,
+    posture,
+    appName,
+    route = "/",
+    sessionId = "signed-out",
+    sessionTag = null,
+    tokens = null,
+    preserveSession = false,
+    navigateRoute = false,
+    health: providedHealth = null,
+    signal = null,
+  }) => {
+    signal?.throwIfAborted();
+    let alreadyLoaded = false;
+    let slotPosture = null;
+    let slotTheme = null;
+    let slotRoute = null;
+    let slotSessionId = null;
+    let slotSessionTag = null;
+    let health = providedHealth;
+    if (preserveSession) {
+      if (!health) {
+        health = await getHealth(signal);
+        signal?.throwIfAborted();
+      }
+      const item = Array.isArray(health?.items)
+        ? health.items.find((it) => it?.id === slotId)
+        : null;
+      if (
+        item &&
+        item.status === "ready" &&
+        item.simId &&
+        String(item.appTarget || "") === String(getPort(port))
+      ) {
+        alreadyLoaded = true;
+        slotPosture = item.currentPosture ?? item.posture ?? null;
+        slotTheme = item.currentTheme ?? null;
+        slotRoute = normalizeReportedRoute(item.currentRoute);
+        slotSessionId = typeof item.currentSessionId === "string" ? item.currentSessionId : null;
+        slotSessionTag =
+          typeof item.currentSessionTag === "string" ? item.currentSessionTag : null;
+      }
+    }
+    if (!alreadyLoaded) {
+      await post(
+        "/api/load",
+        { target: String(getPort(port)), slots: [slotId], appName },
+        60_000,
+        { signal },
+      );
+      lastSlotSession.delete(slotId);
+    }
+    signal?.throwIfAborted();
+    if (posture && (!alreadyLoaded || slotPosture !== posture)) {
+      await post(
+        "/api/sim",
+        { id: slotId, args: ["device", "posture", posture], skipCapture: true },
+        15_000,
+        { signal },
+      );
+    }
+    signal?.throwIfAborted();
+    if (theme && (!alreadyLoaded || slotTheme !== theme)) {
+      await post(
+        "/api/sim",
+        { id: slotId, args: ["settings", "--theme", theme], skipCapture: true },
+        15_000,
+        { signal },
+      );
+    }
+    signal?.throwIfAborted();
+    await applyCanvasAuth({
+      slotId,
+      sessionId,
+      sessionTag,
+      tokens,
+      alreadyLoaded,
+      slotSessionId,
+      slotSessionTag,
+      signal,
+    });
+    signal?.throwIfAborted();
+    const cleanRoute = route ? normalizeRoutePath(route) : "/";
+    const shouldNavigate = navigateRoute
+      ? slotRoute !== cleanRoute
+      : !preserveSession
+        ? (cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute
+        : !alreadyLoaded && cleanRoute !== "/";
+    if (shouldNavigate) {
+      const navRes = await post(
+        "/api/sim",
+        { id: slotId, args: ["canvas-route", cleanRoute], skipCapture: true },
+        20_000,
+        { allowSoftFailure: true, signal },
+      );
+      if (navRes?.ok === false && cleanRoute !== "/") {
+        throw new Error(
+          navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
+        );
+      }
+    }
+    return { alreadyLoaded, health };
+  };
+
+  const capture = async (slotId, diagnosticsTimeoutMs = 12_000, signal = null) => {
+    signal?.throwIfAborted();
+    const [cap, errRes] = await Promise.all([
+      post("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000, { signal }),
+      post(
+        "/api/sim",
+        { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
+        diagnosticsTimeoutMs,
+        { allowSoftFailure: true, signal },
+      ).catch(() => null),
+    ]);
+    return {
+      png: extractCapturedFrame(cap, slotId),
+      errors: typeof errRes?.output === "string" ? errRes.output.trim() : "",
+    };
+  };
+
+  const captureFrameWithDiagnostics = async (opts) => {
+    await ensureSlotReady(opts);
+    return capture(opts.slotId, 12_000, opts.signal ?? null);
+  };
+
+  const MAX_BATCH_HTTP_TIMEOUT_MS = 55_000;
+  const BATCH_TIMEOUT_OVERHEAD_MS = 5_000;
+  const MAX_COALESCED_DO_GROUP = 8;
+  const canCoalesceDo = (cmd) =>
+    Array.isArray(cmd) && cmd[0] === "do" && cmd.length > 1 && !cmd.includes("--then");
+  const splitBatchChunks = (entries, stepTimeoutMs, coalesceDo) => {
+    const groups = [];
+    for (const entry of entries) {
+      const prev = groups.at(-1);
+      if (
+        coalesceDo &&
+        canCoalesceDo(entry.cmd) &&
+        prev?.coalesceDo &&
+        prev.entries.length < MAX_COALESCED_DO_GROUP
+      ) {
+        prev.entries.push(entry);
+      } else {
+        groups.push({ entries: [entry], coalesceDo: coalesceDo && canCoalesceDo(entry.cmd) });
+      }
+    }
+    const maxGroups = Math.max(
+      1,
+      Math.floor((MAX_BATCH_HTTP_TIMEOUT_MS - BATCH_TIMEOUT_OVERHEAD_MS) / stepTimeoutMs),
+    );
+    const batches = [];
+    for (let i = 0; i < groups.length; i += maxGroups) {
+      const slice = groups.slice(i, i + maxGroups);
+      batches.push({
+        entries: slice.flatMap((g) => g.entries),
+        timeoutMs: slice.length * stepTimeoutMs + BATCH_TIMEOUT_OVERHEAD_MS,
+      });
+    }
+    return batches;
+  };
+
+  const isPreDispatchError = (err) => {
+    if (err?.status === 404 || err?.status === 405 || err?.status === 501) return true;
+    const code = err?.code ?? err?.cause?.code;
+    if (code === "ECONNREFUSED" || code === "ENOTFOUND") return true;
+    return typeof err?.message === "string" && err.message.includes("not connected");
+  };
+
+  const sleepWithSignal = (ms, signal) => {
+    if (signal?.aborted) {
+      return Promise.reject(
+        signal.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" }),
+      );
+    }
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" }));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+
+  const mapSteps = (steps) => steps.map((step) => ({ step, cmd: mapMobileSimStep(step) }));
+  const dispatchLiveInput = ({ slotId, steps = [], signal = null }) =>
+    dispatch(slotId, mapSteps(steps), true, 15_000, false, { returnPartialOnError: true, signal });
+  const dispatch = async (
+    slotId,
+    mapped,
+    useBatch,
+    stepTimeoutMs,
+    coalesceDo = false,
+    { returnPartialOnError = false, signal = null } = {},
+  ) => {
+    signal?.throwIfAborted();
+    const stepResults = [];
+    let usedMode = useBatch ? "batch" : "sequential";
+    let batchSucceeded = false;
+    let dispatchedToDaemon = false;
+    let dispatchError = null;
+    let pending = [];
+
+    const recordPostError = (action, err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      dispatchError = msg;
+      stepResults.push({ action: action || "step", ok: false, output: msg });
+      return false;
+    };
+
+    const flushBatch = async () => {
+      if (pending.length === 0) return true;
+      const chunk = pending;
+      pending = [];
+      const batches =
+        usedMode === "batch"
+          ? splitBatchChunks(chunk, stepTimeoutMs, coalesceDo)
+          : [{ entries: chunk, timeoutMs: stepTimeoutMs }];
+      for (const batch of batches) {
+        signal?.throwIfAborted();
+        if (usedMode === "batch") {
+          try {
+            const res = await post(
+              "/api/sim/batch",
+              {
+                id: slotId,
+                commands: batch.entries.map((c) => c.cmd),
+                skipCapture: true,
+                capture: false,
+                includeErrors: false,
+              },
+              batch.timeoutMs,
+              { allowSoftFailure: true, signal },
+            );
+            batchSucceeded = true;
+            dispatchedToDaemon = true;
+            const results = Array.isArray(res?.results) ? res.results : null;
+            if (results) {
+              for (let i = 0; i < batch.entries.length; i++) {
+                const r = results[i];
+                const ok = r?.ok === true && (i < batch.entries.length - 1 || res?.ok !== false);
+                stepResults.push({
+                  action: batch.entries[i].step.action,
+                  ok,
+                  output:
+                    typeof r?.output === "string"
+                      ? r.output
+                      : typeof r?.error === "string"
+                        ? r.error
+                        : "",
+                });
+                if (!ok) return false;
+              }
+              if (res?.ok === false) return false;
+              continue;
+            }
+            const ok = res?.ok === true;
+            for (const c of batch.entries) {
+              stepResults.push({ action: c.step.action, ok });
+            }
+            if (!ok) return false;
+            continue;
+          } catch (err) {
+            if (signal?.aborted) throw signal.reason ?? err;
+            if (!batchSucceeded && (err?.status === 404 || err?.status === 405 || err?.status === 501)) {
+              usedMode = "sequential";
+            } else if (
+              returnPartialOnError &&
+              (dispatchedToDaemon || !isPreDispatchError(err))
+            ) {
+              return recordPostError(batch.entries[0]?.step?.action, err);
+            } else {
+              throw err;
+            }
+          }
+        }
+        for (const c of batch.entries) {
+          signal?.throwIfAborted();
+          let res;
+          try {
+            res = await post(
+              "/api/sim",
+              { id: slotId, args: c.cmd, skipCapture: true },
+              stepTimeoutMs,
+              { allowSoftFailure: true, signal },
+            );
+          } catch (err) {
+            if (signal?.aborted) throw signal.reason ?? err;
+            if (returnPartialOnError && (dispatchedToDaemon || !isPreDispatchError(err))) {
+              return recordPostError(c.step?.action, err);
+            }
+            throw err;
+          }
+          dispatchedToDaemon = true;
+          const ok = res?.ok !== false;
+          stepResults.push({
+            action: c.step.action,
+            ok,
+            output:
+              typeof res?.output === "string"
+                ? res.output
+                : typeof res?.error === "string"
+                  ? res.error
+                  : "",
+          });
+          if (!ok) return false;
+        }
+      }
+      return true;
+    };
+
+    for (const entry of mapped) {
+      signal?.throwIfAborted();
+      if (!Array.isArray(entry.cmd) && typeof entry.cmd?.waitMs === "number") {
+        const ok = await flushBatch();
+        if (!ok) break;
+        await sleepWithSignal(entry.cmd.waitMs, signal);
+        stepResults.push({ action: entry.step.action, ok: true });
+        continue;
+      }
+      pending.push(entry);
+    }
+    if (pending.length > 0) await flushBatch();
+    return {
+      ok: !dispatchError && stepResults.every((r) => r.ok !== false),
+      ...(dispatchError ? { error: dispatchError } : {}),
+      stepResults,
+      mode: usedMode,
+    };
+  };
+
+  const interact = async ({ steps = [], ...opts }) => {
+    const signal = opts.signal ?? null;
+    const mapped = mapSteps(steps);
+    const { health } = await ensureSlotReady(opts);
+    // Legacy batch endpoints run later commands even after an earlier step fails.
+    const batchStopsOnError =
+      mapped.length > 1
+        ? (health ?? (await getHealth(signal)))?.batchStopsOnError === true
+        : health?.batchStopsOnError === true;
+    const useBatch = mapped.length <= 1 || batchStopsOnError;
+    const { stepResults } = await dispatch(
+      opts.slotId,
+      mapped,
+      useBatch,
+      25_000,
+      batchStopsOnError,
+      { returnPartialOnError: true, signal },
+    );
+    return { ...(await capture(opts.slotId, 15_000, signal)), stepResults };
+  };
+
+  return { ensureSlotReady, dispatchLiveInput, captureFrameWithDiagnostics, interact };
 }

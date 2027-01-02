@@ -15,6 +15,7 @@ import {
   attachConvexWsAuthTracker,
   buildBrowserArgs,
   captureWebGroup,
+  capturePeachDisplay,
   computeWorkerCount,
   extractMacosJobRuntimeErrors,
   runCanvasInteract,
@@ -411,6 +412,14 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
       }
       const dir = mkdtempSync(join(tmpdir(), "canvas-cdp-live-"));
       const srv = http.createServer((req, res) => {
+        if (req.url === "/loading") {
+          res.end('<!doctype html><img src="/slow-image">');
+          return;
+        }
+        if (req.url === "/slow-image") {
+          setTimeout(() => res.end(), 240);
+          return;
+        }
         if (req.url === "/about") {
           res.writeHead(200, { "Content-Type": "text/html" });
           res.end("<!doctype html><html><title>About</title><body><h1>About Page</h1></body></html>");
@@ -458,6 +467,33 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           const ctx = await browser.newContext({ viewport: { width: 800, height: 600 } });
           const page = await ctx.newPage();
           await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "load" });
+
+          await page.goto(`http://127.0.0.1:${port}/loading`, { waitUntil: "domcontentloaded" });
+          await page.waitForLoadState("domcontentloaded", { timeout: 100 });
+          await page.waitForLoadState();
+          expect(await page.evaluate("document.readyState")).toBe("complete");
+          await page.goto(`http://127.0.0.1:${port}/`);
+          await page.bringToFront();
+          await page.setViewportSize({ width: 720, height: 480 });
+          expect(await page.evaluate("window.innerWidth")).toBe(720);
+          const jpeg = await page.screenshot({ type: "jpeg", quality: 80 });
+          expect(jpeg.subarray(0, 2).toString("hex")).toBe("ffd8");
+          const stream = await ctx.newCDPSession(page);
+          const frame = new Promise((resolve) => stream.on("Page.screencastFrame", resolve));
+          await stream.send("Page.startScreencast", { format: "jpeg" });
+          expect(await frame).toMatchObject({ data: expect.any(String) });
+          await stream.send("Page.stopScreencast");
+          await stream.detach();
+          await expect(stream.send("Page.enable")).rejects.toThrow(/detached/);
+          const device = { width: 402, height: 874 };
+          await page.setViewportSize({ width: 1280, height: 960 });
+          expect(await capturePeachDisplay(page, device)).toBeNull();
+          await page.evaluate(`document.body.insertAdjacentHTML("beforeend", '<div data-sootsim-canvas-host="true" style="position:fixed;left:300px;top:20px;width:402px;height:874px"></div>')`);
+          const display = await capturePeachDisplay(page, device);
+          expect([display?.readUInt32BE(16), display?.readUInt32BE(20)]).toEqual([402, 874]);
+          expect(await capturePeachDisplay(page, { width: 860, height: 605 })).toBeNull();
+          await page.evaluate('document.querySelector("[data-sootsim-canvas-host]").remove()');
+          await page.setViewportSize({ width: 800, height: 600 });
 
           // Same-document hash navigation resolves promptly on live Chromium
           const tHash = performance.now();
@@ -544,7 +580,7 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         rmSync(dir, { recursive: true, force: true });
       }
     },
-    20_000,
+    45_000,
   );
 
   test("DirectOneMacosDriver runs dark+light in parallel over Unix sockets, uses -NSWindow Frame main & PEACH_NO_KEYCHAIN_PROMPT, supports open -g handoffs, falls back on error unhandled, and cleans up on abort", async () => {

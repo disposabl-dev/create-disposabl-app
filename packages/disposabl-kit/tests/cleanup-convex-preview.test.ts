@@ -17,7 +17,7 @@ import {
   parseMaxAgeDays,
   parsePreviewDeployKey,
   validateConvexCloudOrigin,
-} from "../../../.github/scripts/cleanup-convex-preview.mjs";
+} from "../scripts/cleanup-convex-preview.mjs";
 
 const repoRoot = resolve(import.meta.dir, "../../..");
 
@@ -1089,7 +1089,7 @@ describe("cleanupPreviewDeployment flows", () => {
 
     const cliOut = execFileSync(
       "node",
-      [join(repoRoot, ".github/scripts/cleanup-convex-preview.mjs")],
+      [join(repoRoot, "node_modules/@disposabl/kit/scripts/cleanup-convex-preview.mjs")],
       {
         encoding: "utf8",
         env: {
@@ -1418,7 +1418,7 @@ describe("cleanupPreviewDeployment flows", () => {
 });
 
 describe("starter.tar packaging via pack.mjs", () => {
-  test("includes cleanup-preview.yml and cleanup-convex-preview.mjs while keeping repo-only files excluded", () => {
+  test("includes cleanup-preview.yml without vendoring the cleanup engine while keeping repo-only files excluded", () => {
     const tmpRepo = mkdtempSync(join(tmpdir(), "cda-pack-cleanup-"));
     try {
       const copyIn = (relPath: string) => {
@@ -1432,7 +1432,7 @@ describe("starter.tar packaging via pack.mjs", () => {
       copyIn("packages/disposabl-kit/package.json");
       copyIn(".github/workflows/cleanup-preview.yml");
       copyIn(".github/workflows/pipeline.yml");
-      copyIn(".github/scripts/cleanup-convex-preview.mjs");
+      copyIn("packages/disposabl-kit/scripts/cleanup-convex-preview.mjs");
 
       // Seed repo-only paths that pack.mjs must continue excluding from starter.tar.
       for (const excluded of [
@@ -1468,7 +1468,7 @@ describe("starter.tar packaging via pack.mjs", () => {
         .filter(Boolean);
 
       expect(entries).toContain(".github/workflows/cleanup-preview.yml");
-      expect(entries).toContain(".github/scripts/cleanup-convex-preview.mjs");
+      expect(entries).not.toContain(".github/scripts/cleanup-convex-preview.mjs");
       expect(entries).toContain(".github/workflows/pipeline.yml");
 
       expect(entries).not.toContain(".github/workflows/create-disposabl-app.yml");

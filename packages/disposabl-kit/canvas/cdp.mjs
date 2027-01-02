@@ -1,3 +1,4 @@
+import { killProcessGroup } from "./process.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -388,45 +389,6 @@ function createTinyEmitter() {
   };
 }
 
-function killProcessGroup(child) {
-  if (!child || !child.pid || child.exitCode !== null) return;
-  if (IS_WIN) {
-    try {
-      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-    } catch {
-      try {
-        child.kill();
-      } catch {
-        /* ignore */
-      }
-    }
-    return;
-  }
-  try {
-    process.kill(-child.pid, "SIGTERM");
-  } catch {
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      /* ignore */
-    }
-  }
-  const timer = setTimeout(() => {
-    if (child.exitCode === null) {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }, 1500);
-  timer.unref?.();
-}
-
 function formatRemoteObject(arg) {
   if (!arg || typeof arg !== "object") return "";
   if ("value" in arg && arg.value !== undefined) {
@@ -622,7 +584,7 @@ const LOCATOR_RESOLVER_FN = `function __resolveDisposablLocator(spec) {
   };
 }`;
 
-export class CdpLocator {
+class CdpLocator {
   constructor(page, spec, { firstOnly = false } = {}) {
     this._page = page;
     this._spec = spec;
@@ -795,7 +757,7 @@ export class CdpLocator {
   }
 }
 
-export class CdpPage {
+class CdpPage {
   constructor(context, { targetId, sessionId, viewport, deviceScaleFactor = 1 }) {
     this._context = context;
     this._browser = context._browser;
@@ -809,10 +771,9 @@ export class CdpPage {
     this._wsByRequestId = new Map();
     this._inFlight = new Map();
     this._idleWaiters = new Set();
+    this._readyState = "loading";
     this._loadWaiters = new Set();
     this._domContentWaiters = new Set();
-    this._loadFired = false;
-    this._domContentFired = false;
     this._mainFrameId = targetId || null;
     this._pendingLoaderId = null;
     this._lastNavStatus = null;
@@ -915,6 +876,7 @@ export class CdpPage {
     if (method === "Page.frameNavigated") {
       const frame = params.frame;
       if (frame && !frame.parentId) {
+        this._readyState = "loading";
         this._mainFrameId = frame.id;
         if (typeof frame.url === "string") this._url = frame.url;
       }
@@ -927,13 +889,13 @@ export class CdpPage {
       return;
     }
     if (method === "Page.domContentEventFired") {
-      this._domContentFired = true;
+      this._readyState = "interactive";
       for (const fn of [...this._domContentWaiters]) fn();
       this._domContentWaiters.clear();
       return;
     }
     if (method === "Page.loadEventFired") {
-      this._loadFired = true;
+      this._readyState = "complete";
       for (const fn of [...this._loadWaiters]) fn();
       this._loadWaiters.clear();
       return;
@@ -1038,44 +1000,22 @@ export class CdpPage {
 
   async waitForLoadState(state = "load", { timeout = 5000 } = {}) {
     const ms = Math.max(50, Number(timeout) || 5000);
-    if (state === "domcontentloaded") {
-      if (this._domContentFired) return;
-      const waitPromise = new Promise((resolve, reject) => {
-        let settled = false;
+    if (this._closed) throw new Error("CDP page closed.");
+    if (state === "load" || state === "domcontentloaded") {
+      const dom = state === "domcontentloaded";
+      if (this._readyState === "complete" || (dom && this._readyState === "interactive")) return;
+      const waiters = dom ? this._domContentWaiters : this._loadWaiters;
+      return new Promise((resolve, reject) => {
         const finish = (err) => {
-          if (settled) return;
-          settled = true;
           clearTimeout(timer);
-          this._domContentWaiters.delete(onEvent);
+          waiters.delete(finish);
           if (err) reject(err);
           else resolve();
         };
-        const onEvent = (err) => finish(err);
-        const timer = setTimeout(() => finish(new Error("Timed out waiting for domcontentloaded")), ms);
+        const timer = setTimeout(() => finish(new Error(`Timed out waiting for ${state}`)), ms);
         timer.unref?.();
-        this._domContentWaiters.add(onEvent);
+        waiters.add(finish);
       });
-      await waitPromise;
-      return;
-    }
-    if (state === "load") {
-      if (this._loadFired) return;
-      await new Promise((resolve, reject) => {
-        let done = false;
-        const finish = (err) => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          this._loadWaiters.delete(onEvent);
-          if (err) reject(err);
-          else resolve();
-        };
-        const onEvent = (err) => finish(err);
-        const timer = setTimeout(() => finish(new Error("Timed out waiting for load")), ms);
-        timer.unref?.();
-        this._loadWaiters.add(onEvent);
-      });
-      return;
     }
     if (state === "networkidle") {
       const quietMs = Math.min(500, ms);
@@ -1115,8 +1055,6 @@ export class CdpPage {
 
   async goto(url, { waitUntil = "load", timeout = 12_000 } = {}) {
     const ms = Math.max(500, Number(timeout) || 12_000);
-    this._loadFired = false;
-    this._domContentFired = false;
     this._lastNavStatus = null;
     this._pendingLoaderId = null;
 
@@ -1169,16 +1107,11 @@ export class CdpPage {
     // and do NOT emit `Page.loadEventFired` / `Page.domContentEventFired`.
     if (!nav?.loaderId) {
       cancelWait();
-      if (waitUntil === "networkidle") {
-        await this.waitForLoadState("networkidle", { timeout: Math.min(3000, ms) }).catch(() => {});
-      }
-    } else if (waitUntil === "networkidle") {
-      await waitPromise.catch(() => {});
-      await this.waitForLoadState("networkidle", { timeout: Math.min(3000, ms) }).catch(() => {});
     } else {
       await waitPromise;
     }
 
+    if (waitUntil === "networkidle") await this.waitForLoadState("networkidle", { timeout: ms });
     const liveHref = await this.evaluate("window.location.href").catch(() => null);
     if (typeof liveHref === "string" && liveHref) this._url = liveHref;
 
@@ -1195,14 +1128,15 @@ export class CdpPage {
     return typeof val === "string" ? val : "";
   }
 
-  async addStyleTag({ content }) {
-    await this.evaluate(
-      `(css => {
-        const s = document.createElement("style");
-        s.textContent = css;
-        (document.head || document.documentElement).appendChild(s);
-      })(${JSON.stringify(String(content || ""))})`,
-    );
+  async bringToFront() {
+    await this._send("Page.bringToFront");
+  }
+
+  async setViewportSize({ width, height }) {
+    await this._send("Emulation.setDeviceMetricsOverride", {
+      width, height, deviceScaleFactor: this._dpr, mobile: Boolean(this._context._opts.isMobile),
+    });
+    this._viewport = { width, height };
   }
 
   async evaluate(fnOrExpr, arg) {
@@ -1232,18 +1166,20 @@ export class CdpPage {
     });
   }
 
-  async screenshot({ fullPage = false, clip = null, animations, optimizeForSpeed } = {}) {
-    if (animations === "disabled") {
-      await this.evaluate(
-        `((id, css) => {
-          if (document.getElementById(id)) return;
-          const s = document.createElement("style");
-          s.id = id;
-          s.textContent = css;
-          (document.head || document.documentElement).appendChild(s);
-        })(${JSON.stringify(FREEZE_STYLE_ID)}, ${JSON.stringify(FREEZE_CSS)})`,
-      ).catch(() => {});
-    }
+  async freezeAnimations() {
+    await this.evaluate(
+      `((id, css) => {
+        if (document.getElementById(id)) return;
+        const s = document.createElement("style");
+        s.id = id;
+        s.textContent = css;
+        (document.head || document.documentElement).appendChild(s);
+      })(${JSON.stringify(FREEZE_STYLE_ID)}, ${JSON.stringify(FREEZE_CSS)})`,
+    ).catch(() => {});
+  }
+
+  async screenshot({ type = "png", quality, fullPage = false, clip = null, animations, optimizeForSpeed } = {}) {
+    if (animations === "disabled") await this.freezeAnimations();
     const optSpeed =
       typeof optimizeForSpeed === "boolean"
         ? optimizeForSpeed
@@ -1296,6 +1232,10 @@ export class CdpPage {
       };
     }
 
+    if (type === "jpeg") {
+      params.format = "jpeg";
+      if (quality !== undefined) params.quality = quality;
+    }
     const res = await this._send("Page.captureScreenshot", params);
     if (!res?.data) throw new Error("Page.captureScreenshot returned empty image data.");
     return Buffer.from(res.data, "base64");
@@ -1353,7 +1293,7 @@ export class CdpPage {
   }
 }
 
-export class CdpContext {
+class CdpContext {
   constructor(browser, browserContextId, opts = {}) {
     this._browser = browser;
     this._browserContextId = browserContextId;
@@ -1361,6 +1301,41 @@ export class CdpContext {
     this._pages = new Set();
     this._hadPages = false;
     this._closed = false;
+  }
+
+  async newCDPSession(page) {
+    if (this._closed || !this._pages.has(page)) throw new Error("CDP page is closed or foreign.");
+    const browser = this._browser;
+    const { sessionId } = await browser.send("Target.attachToTarget", {
+      targetId: page._targetId, flatten: true,
+    });
+    const events = createTinyEmitter();
+    const unsubscribe = browser._registerSession(sessionId, (method, params) => events.emit(method, params));
+    let detached = false;
+    const release = () => {
+      detached = true;
+      unsubscribe();
+      events.clear();
+      page.off("close", release);
+    };
+    const detach = async () => {
+      if (detached) return;
+      release();
+      await browser.send("Target.detachFromTarget", { sessionId }, null, 3_000);
+    };
+    if (this._closed || page._closed) {
+      await detach().catch(() => {});
+      throw new Error("CDP page closed during attach.");
+    }
+    page.on("close", release);
+    return {
+      on: (method, fn) => events.on(method, fn),
+      send: async (method, params) => {
+        if (detached) throw new Error("CDP session detached.");
+        return browser.send(method, params, sessionId);
+      },
+      detach,
+    };
   }
 
   async newPage() {
@@ -1390,12 +1365,7 @@ export class CdpContext {
         page._send("Page.enable"),
         page._send("Runtime.enable"),
         page._send("Network.enable"),
-        page._send("Emulation.setDeviceMetricsOverride", {
-          width: vp.width,
-          height: vp.height,
-          deviceScaleFactor: dpr,
-          mobile: Boolean(this._opts.isMobile),
-        }),
+        page.setViewportSize(vp),
       ];
       if (this._opts.hasTouch) {
         setupCalls.push(page._send("Emulation.setTouchEmulationEnabled", { enabled: true }));
@@ -1570,6 +1540,16 @@ export class CdpBrowser {
         return;
       }
       if (typeof msg.method === "string") {
+        if (msg.method === "Target.detachedFromTarget" && msg.params?.sessionId) {
+          const { sessionId } = msg.params;
+          this._sessionHandlers.delete(sessionId);
+          for (const [id, entry] of this._pending) {
+            if (entry.sessionId !== sessionId) continue;
+            clearTimeout(entry.timer);
+            this._pending.delete(id);
+            entry.reject(new Error("CDP session detached."));
+          }
+        }
         if (msg.method === "Target.targetDestroyed" && msg.params?.targetId) {
           for (const ctx of this._contexts) {
             for (const page of [...ctx._pages]) {
@@ -1658,7 +1638,7 @@ export class CdpBrowser {
         }
       }, timeoutMs);
       timer.unref?.();
-      this._pending.set(id, { resolve, reject, timer });
+      this._pending.set(id, { resolve, reject, timer, sessionId });
       try {
         this._ws.send(JSON.stringify(payload));
       } catch (err) {

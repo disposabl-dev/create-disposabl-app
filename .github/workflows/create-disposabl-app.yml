@@ -48,7 +48,7 @@ jobs:
         env:
           PINNED_ONE_VERSION: '${{ vars.ONE_VERSION }}'
         run: |
-          ver="${PINNED_ONE_VERSION:-$(curl -fsSL --max-time 5 https://r2.rnxsim.com/one-cli/channels/latest | tr -d '[:space:]' || true)}"
+          ver="${PINNED_ONE_VERSION:-$(curl -fsSL --max-time 5 https://r2.peachsim.com/one-cli/channels/latest | tr -d '[:space:]' || true)}"
           echo "version=${ver:-latest}" >> "$GITHUB_OUTPUT"
       - name: Cache One CLI
         uses: actions/cache@v5

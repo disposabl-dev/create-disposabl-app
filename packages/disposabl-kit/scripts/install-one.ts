@@ -19,7 +19,7 @@ const bgWorker = process.argv.includes("--background-worker"),
   bgTrigger = process.argv.includes("--background");
 const offline =
   process.env.npm_config_offline === "true" || process.env.ONE_NO_AUTO_UPGRADE === "1";
-const ORIGIN = (process.env.ONE_CLI_ORIGIN || "https://r2.rnxsim.com/one-cli").replace(/\/+$/, ""),
+const ORIGIN = (process.env.ONE_CLI_ORIGIN || "https://r2.peachsim.com/one-cli").replace(/\/+$/, ""),
   CHANNEL = process.env.ONE_CHANNEL?.trim() || "latest";
 const VER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const cliPath = join(process.env.ONE_CLI_PREFIX || join(homedir(), ".local"), "bin", "one");

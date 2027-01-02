@@ -60,6 +60,7 @@
     "./scripts/_semver": "./scripts/_semver.mjs",
     "./scripts/semver": "./scripts/semver.mjs",
     "./scripts/semver.mjs": "./scripts/semver.mjs",
+    "./scripts/cleanup-convex-preview": "./scripts/cleanup-convex-preview.mjs",
     "./scripts/*": "./scripts/*.ts",
     "./client/ui": "./client/ui/index.ts",
     "./client/ui/utils": "./client/ui/utils.ts",

@@ -4,6 +4,11 @@
 
 ## 2027-01-02
 
+### Faster Canvas interactions and more room for mobile forms
+Platforms: Web, Android
+
+Canvas sends consecutive simulator actions together and reuses the open browser for local captures. On Android browsers that support keyboard resizing, forms can use the visible space above the keyboard.
+
 ### Automatic iOS Smart App Banners for generated web apps
 Platforms: Web, iOS
 

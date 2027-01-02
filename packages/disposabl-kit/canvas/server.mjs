@@ -1,3 +1,4 @@
+import { LOOPBACK_HOSTS } from "./loopback.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync, watch } from "node:fs";
@@ -55,7 +56,6 @@ const CANVAS_DIR = dirname(fileURLToPath(import.meta.url));
 const KIT_DIR = dirname(CANVAS_DIR);
 const BUILD_SCRIPT = join(KIT_DIR, "scripts", "build-canvas-ui.ts");
 const SAFE_FILE_RE = /^[a-f0-9]{16,64}\.(png|json)$/;
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -2170,13 +2170,37 @@ export async function startCanvasBoardServer(paths, opts = {}) {
             });
           }
         }
+        if (shutdownController.signal.aborted) {
+          return sendJson(res, 503, { ok: false, error: "Canvas server is shutting down." });
+        }
         try {
-          const result = localMode
-            ? await dispatchLocalLiveInput({ slotId, steps: body.steps })
-            : await sandboxManager.dispatchRemoteLiveInput({ slotId, steps: body.steps });
+          const result = await withMobileLock(async () => {
+            if (shutdownController.signal.aborted) {
+              throw Object.assign(new Error("Canvas server is shutting down."), {
+                name: "AbortError",
+                status: 503,
+              });
+            }
+            const isLocal = sandboxManager.isLocalSandbox();
+            if (!isLocal && !sandboxManager.getStatus().connected) {
+              throw Object.assign(new Error("Mobile sandbox is not connected."), { status: 404 });
+            }
+            return isLocal
+              ? dispatchLocalLiveInput({
+                  slotId,
+                  steps: body.steps,
+                  signal: shutdownController.signal,
+                })
+              : sandboxManager.dispatchRemoteLiveInput({
+                  slotId,
+                  steps: body.steps,
+                  signal: shutdownController.signal,
+                });
+          }, slotId);
           return sendJson(res, 200, { ...result, slotId });
         } catch (err) {
-          return sendJson(res, 502, {
+          const status = err?.status === 404 ? 404 : shutdownController.signal.aborted ? 503 : 502;
+          return sendJson(res, status, {
             ok: false,
             error: err instanceof Error ? err.message : String(err),
           });

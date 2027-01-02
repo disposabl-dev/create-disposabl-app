@@ -1053,7 +1053,7 @@ export function classifySurfaceForPath(relPath) {
   return { web: true, mobile: true, macos: true };
 }
 
-export function fingerprintTree(dirs, worktreeRoot = null, filterFn = null) {
+function collectFileHashes(dirs, worktreeRoot, filterFn = null) {
   const seen = new Map();
   const root = worktreeRoot ? resolve(worktreeRoot) : null;
   const recordFile = (full, st) => {
@@ -1102,6 +1102,11 @@ export function fingerprintTree(dirs, worktreeRoot = null, filterFn = null) {
       /* ignore */
     }
   }
+  return seen;
+}
+
+export function fingerprintTree(dirs, worktreeRoot = null, filterFn = null) {
+  const seen = collectFileHashes(dirs, worktreeRoot, filterFn);
   const entries = [...seen.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([rel, hash]) => `${rel}:${hash}`);
@@ -1109,52 +1114,7 @@ export function fingerprintTree(dirs, worktreeRoot = null, filterFn = null) {
 }
 
 function fingerprintTreeBySurface(dirs, worktreeRoot) {
-  const seen = new Map();
-  const root = resolve(worktreeRoot);
-  const recordFile = (full, st) => {
-    const rel = relative(root, full).replaceAll("\\", "/");
-    if (seen.has(rel)) return;
-    seen.set(rel, hashFileContentMemoized(full, st));
-  };
-  const walk = (dir, depth = 0) => {
-    if (depth > 6 || !existsSync(dir)) return;
-    for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
-      a.name.localeCompare(b.name),
-    )) {
-      if (
-        ent.name.startsWith(".") ||
-        ent.name === "node_modules" ||
-        ent.name === "_generated" ||
-        ent.name === "dist" ||
-        ent.name === "routes.d.ts" ||
-        ent.name.endsWith(".d.swift.ts") ||
-        ent.name.endsWith(".d.kt.ts")
-      ) {
-        continue;
-      }
-      const full = join(dir, ent.name);
-      if (ent.isDirectory()) {
-        walk(full, depth + 1);
-      } else {
-        try {
-          recordFile(full, statSync(full));
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  };
-  for (const d of dirs) {
-    if (!existsSync(d)) continue;
-    try {
-      const st = statSync(d);
-      if (st.isDirectory()) walk(d);
-      else recordFile(d, st);
-    } catch {
-      /* ignore */
-    }
-  }
-
+  const seen = collectFileHashes(dirs, worktreeRoot);
   const allEntries = [];
   const webEntries = [];
   const mobileEntries = [];

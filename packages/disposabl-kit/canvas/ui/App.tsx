@@ -1010,7 +1010,8 @@ function CanvasApp() {
       // uses isolated `InMemoryStorage` and syncs Signed-in/Signed-out live over `postMessage`
       // without touching `localhost:3000` localStorage. Fall back to `/api/dev-server/ensure`
       // bootstrap proxy when cookie-only manual sessions (no Convex tokens) are active.
-      if (!isPeach && data?.devUrl && isLoopbackUrl(data.devUrl)) {
+      const tryOpenWebLiveBridge = async (devUrl?: string | null) => {
+        if (!devUrl || !isLoopbackUrl(devUrl)) return false;
         let canUseLiveBridge = effectiveAuthSession !== "signed-in";
         if (effectiveAuthSession === "signed-in") {
           try {
@@ -1030,7 +1031,7 @@ function CanvasApp() {
           }
         }
         if (canUseLiveBridge) {
-          const optimisticUrl = appendCanvasLiveHash(data.devUrl, screen.route);
+          const optimisticUrl = appendCanvasLiveHash(devUrl, screen.route);
           setHoverNode(null);
           setLiveCard({
             sessionId: nextSessionId,
@@ -1046,6 +1047,14 @@ function CanvasApp() {
             width: frame?.viewportWidth || fallback.w,
             height: frame?.viewportHeight || fallback.h,
           });
+          return true;
+        }
+        return false;
+      };
+      if (!isPeach && data?.devUrl) {
+        const opened = await tryOpenWebLiveBridge(data.devUrl);
+        if (liveSessionSeqRef.current !== nextSessionId) return false;
+        if (opened) {
           void api("/api/live", {
             method: "POST",
             body: JSON.stringify({ active: true, target: tgt, orientation: orient }),
@@ -1074,43 +1083,9 @@ function CanvasApp() {
         });
         if (liveSessionSeqRef.current !== nextSessionId) return false;
         if (!isPeach && effectiveAuthSession === "signed-in") {
-          const resolvedDevUrl = res.devUrl || res.liveUrl;
-          let useLiveBridge = false;
-          if (resolvedDevUrl && isLoopbackUrl(resolvedDevUrl)) {
-            try {
-              const tokRes = await api<{
-                hasSession?: boolean;
-                email?: string | null;
-                fingerprint?: string;
-                tokens?: { accessToken: string; refreshToken: string } | null;
-              }>("/api/session/tokens?auto=1");
-              if (liveSessionSeqRef.current !== nextSessionId) return false;
-              useLiveBridge = Boolean(tokRes.hasSession && tokRes.tokens);
-              if (useLiveBridge) {
-                markSignedInSessionAvailable(tokRes.email ?? null, tokRes.fingerprint);
-              }
-            } catch {
-              useLiveBridge = false;
-            }
-          }
-          if (useLiveBridge && resolvedDevUrl) {
-            setHoverNode(null);
-            setLiveCard({
-              sessionId: nextSessionId,
-              authSessionId: effectiveAuthSession,
-              screenKey,
-              screenId: screen.id,
-              route: screen.route,
-              target: tgt,
-              theme: th,
-              orientation: orient,
-              kind: "iframe",
-              url: appendCanvasLiveHash(resolvedDevUrl, screen.route),
-              width: frame?.viewportWidth || fallback.w,
-              height: frame?.viewportHeight || fallback.h,
-            });
-            return true;
-          }
+          const opened = await tryOpenWebLiveBridge(res.devUrl || res.liveUrl);
+          if (liveSessionSeqRef.current !== nextSessionId) return false;
+          if (opened) return true;
           res = await api<{
             devUrl?: string | null;
             liveKind: string;
@@ -1473,6 +1448,7 @@ function CanvasApp() {
       try {
         const res = await api<{
           ok: boolean;
+          error?: string;
           frameFile?: string;
           viewportWidth?: number;
           viewportHeight?: number;
@@ -1480,6 +1456,7 @@ function CanvasApp() {
           devicePtH?: number;
           runtimeError?: string | null;
           errors?: string;
+          stepResults?: Array<{ action?: string; ok?: boolean; output?: string }>;
         }>("/api/interact", {
           method: "POST",
           body: JSON.stringify({
@@ -1512,6 +1489,15 @@ function CanvasApp() {
               }
             : prev,
         );
+        const failedStep = Array.isArray(res?.stepResults)
+          ? res.stepResults.find((r) => r && r.ok === false)
+          : undefined;
+        if (
+          liveSessionSeqRef.current === reqSessionId &&
+          (res.ok === false || Boolean(failedStep))
+        ) {
+          showToast(res.error || failedStep?.output || "Mobile simulator interaction failed");
+        }
       } catch (err) {
         if (liveSessionSeqRef.current === reqSessionId) {
           showToast(err instanceof Error ? err.message : "Mobile simulator interaction failed");
@@ -2381,6 +2367,12 @@ function CanvasApp() {
     return best;
   };
 
+  function toggleSignedInSession() {
+    if (sessionId === "signed-in") setSessionId("signed-out");
+    else if (signedInSessionInfo?.hasSession) setSessionId("signed-in");
+    else void handleAutoSignIn();
+  }
+
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-background text-foreground select-none">
       {/* Compact Mobile Top Bar (< lg) — single slim 44px row, never wraps over the canvas */}
@@ -2604,15 +2596,7 @@ function CanvasApp() {
                 variant={sessionId === "signed-in" ? "secondary" : "ghost"}
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  if (sessionId === "signed-in") {
-                    setSessionId("signed-out");
-                    return;
-                  }
-                  if (signedInSessionInfo?.hasSession) {
-                    setSessionId("signed-in");
-                    return;
-                  }
-                  void handleAutoSignIn();
+                  toggleSignedInSession();
                 }}
                 className="h-8 gap-1.5 px-2.5 text-xs"
               >
@@ -2827,17 +2811,7 @@ function CanvasApp() {
                   : "Viewing Signed in — click for Signed out"
                 : "Switch to Signed in (auto-creates dev Canvas user)"
             }
-            onClick={() => {
-              if (sessionId === "signed-in") {
-                setSessionId("signed-out");
-                return;
-              }
-              if (signedInSessionInfo?.hasSession) {
-                setSessionId("signed-in");
-                return;
-              }
-              void handleAutoSignIn();
-            }}
+            onClick={toggleSignedInSession}
             className="h-8 gap-1.5 px-2.5 text-xs"
           >
             {signingIn ? <Spinner size="sm" /> : null}
