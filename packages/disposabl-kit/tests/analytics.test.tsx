@@ -1558,6 +1558,16 @@ describe("CLI analytics opt-out & safe initialization", () => {
       cli.captureException(new Error('Unexpected argument "direct_secret_email@example.com".'), {
         cli_command: "login",
       });
+      // Trailing backslash in raw template-interpolated paths must not escape the closing quote,
+      // and repeated unpunctuated parser prefixes must stay linear-time.
+      cli.captureException(
+        new Error('Unexpected argument "C:\\Users\\alice_win\\secret_proj\\".'),
+        { cli_command: "login" },
+      );
+      const t0 = Date.now();
+      const repeated = sanitizeCliError(new Error('Unexpected argument "x" '.repeat(4000)));
+      expect(Date.now() - t0).toBeLessThan(250);
+      expect(repeated.message).not.toContain('"x"');
       const cliCirc: Record<string, unknown> = { secret: "Bearer cli_circ_secret_8888" };
       cliCirc.self = cliCirc;
       let cliDeep: Record<string, unknown> = { email: "deep_cli@example.com" };
@@ -1585,6 +1595,8 @@ describe("CLI analytics opt-out & safe initialization", () => {
         "multiline_secret_999",
         "line2_secret_888",
         "my_private_note_single",
+        "alice_win",
+        "secret_proj",
         "direct_secret_email@example.com",
         "alice@example.com",
         "cli_bearer_secret_999",

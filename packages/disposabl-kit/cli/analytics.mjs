@@ -97,16 +97,14 @@ const SAFE_CLI_ARG_TOKENS = new Set([
 const PARSER_PREFIX_RE =
   /\b(?:Unexpected\s+argument|Unknown\s+(?:option|command|(?:[a-z0-9_-]+\s+)?subcommand)|Invalid\s+(?:number|boolean|value|target\s+version)(?:\s+for\s+--?[A-Za-z0-9_-]+)?|Expected\s+an?\s+integer\s+for\s+--?[A-Za-z0-9_-]+)\s*:?\s*(["'])/gi;
 
-function findParserEchoClosingQuote(text, valueStart, quote) {
-  let firstUnescaped = -1;
+function findParserEchoClosingQuote(text, valueStart, quote, exhaustedBoundaryQuotes) {
+  if (exhaustedBoundaryQuotes.has(quote)) {
+    return text.indexOf(quote, valueStart);
+  }
+  let firstQuote = -1;
   for (let i = valueStart; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === "\\" && i + 1 < text.length) {
-      i += 1;
-      continue;
-    }
-    if (ch !== quote) continue;
-    if (firstUnescaped === -1) firstUnescaped = i;
+    if (text[i] !== quote) continue;
+    if (firstQuote === -1) firstQuote = i;
     const after = text.slice(i + 1);
     if (
       after.length === 0 ||
@@ -117,19 +115,21 @@ function findParserEchoClosingQuote(text, valueStart, quote) {
       return i;
     }
   }
-  return firstUnescaped;
+  exhaustedBoundaryQuotes.add(quote);
+  return firstQuote;
 }
 
 function redactCliParserEchoes(text) {
   if (typeof text !== "string" || !text) return "";
   PARSER_PREFIX_RE.lastIndex = 0;
+  const exhaustedBoundaryQuotes = new Set();
   let out = "";
   let cursor = 0;
   let match;
   while ((match = PARSER_PREFIX_RE.exec(text)) !== null) {
     const quote = match[1];
     const valueStart = match.index + match[0].length;
-    const closeIdx = findParserEchoClosingQuote(text, valueStart, quote);
+    const closeIdx = findParserEchoClosingQuote(text, valueStart, quote, exhaustedBoundaryQuotes);
     if (closeIdx === -1) continue;
     out += text.slice(cursor, valueStart) + "[redacted-arg]" + quote;
     cursor = closeIdx + 1;
