@@ -2202,6 +2202,14 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           };
         } else {
           const captureLive = Boolean(body.captureLive);
+          const steps = Array.isArray(body.steps) ? body.steps : [];
+          if (captureLive && spec.engine === "web" && steps.length === 0) {
+            return sendJson(res, 422, {
+              ok: false,
+              error:
+                "Live web iframe state cannot be captured directly without interaction steps. Use a connected mobile simulator or pass interaction steps.",
+            });
+          }
           const localMode = sandboxManager.getStatus().localMode;
           let captured = null;
           try {
@@ -3628,6 +3636,20 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           themes: startupThemes,
           sessions: startupSessions,
         });
+        return;
+      }
+      const hasUncachedMobile = startupSessions.some((sess) =>
+        startupSnap.targets.some(
+          (t) =>
+            t.engine === "peach" &&
+            hasUncachedForTarget(startupSnap, {
+              target: t.id,
+              themes: startupThemes,
+              sessionId: sess,
+            }),
+        ),
+      );
+      if (!hasUncachedMobile && !autoMobile) {
         return;
       }
       const st = await sandboxManager

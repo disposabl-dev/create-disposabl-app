@@ -2714,6 +2714,9 @@ async function findActiveLocalPeachSim({
       const hit = matchPeachSimDevice(sim, spec.device);
       if (!hit) continue;
       const { parsedUrl } = hit;
+      if (devPort !== null && devPort !== undefined) {
+        if (parsedUrl?.pathname !== `/rn/${devPort}`) continue;
+      }
       let score = 0;
       if (devPort && parsedUrl?.pathname === `/rn/${devPort}`) score += 100;
       const bundleParam = parsedUrl?.searchParams?.get("bundle") || "";
@@ -2774,6 +2777,14 @@ export async function syncLocalPeachLiveIframe({
     const meta = readPeachBridgeMeta();
     if (!meta || !(await isPeachBridgeAlive(meta))) {
       return { ok: false, simId: null, error: "Local Peach daemon is not reachable." };
+    }
+
+    if (wantSession === SIGNED_IN_SESSION_ID && (devPort === null || devPort === undefined)) {
+      return {
+        ok: false,
+        simId: null,
+        error: "Local devPort is required before sending Signed-in credentials to a Peach simulator.",
+      };
     }
 
     simId = await findActiveLocalPeachSim({

@@ -694,6 +694,7 @@ export function addComment(paths, input) {
       interactionState: input.interactionState
         ? String(input.interactionState).trim().slice(0, 160)
         : null,
+      savedStateId: input.savedStateId ? String(input.savedStateId).trim().slice(0, 80) : null,
       body: body.slice(0, 4000),
       author: input.author === "agent" ? "agent" : "user",
       status: "open",

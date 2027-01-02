@@ -112,6 +112,7 @@ type CommentItem = {
   selector: string | null;
   label: string | null;
   interactionState?: string | null;
+  savedStateId?: string | null;
   body: string;
   author: "user" | "agent";
   status: "open" | "resolved";
@@ -885,6 +886,7 @@ function CanvasApp() {
     label: string | null;
     sourceLocation: string | null;
     liveInteractive?: boolean;
+    savedStateId?: string | null;
     savedStateName?: string | null;
   } | null>(null);
   const [draftBody, setDraftBody] = useState("");
@@ -2427,11 +2429,14 @@ function CanvasApp() {
     const signedInCleared =
       liveAuthSess === "signed-in" &&
       data?.snapshot.sessions.find((s) => s.id === "signed-in")?.hasSession === false;
+    const liveGroupKey = `${liveCard.target}:state:${liveCard.theme}:${liveAuthSess}`;
+    const groupCollapsed = boardLayoutMode === "grouped" && collapsedGroups.includes(liveGroupKey);
     const structuralChange =
       (target !== "all" && liveCard.target !== target) ||
       !activeThemes.includes(liveCard.theme) ||
       liveCard.orientation !== curOrient ||
-      signedInCleared;
+      signedInCleared ||
+      groupCollapsed;
     if (structuralChange) {
       exitLiveCard();
       return;
@@ -2484,6 +2489,8 @@ function CanvasApp() {
     target,
     activeThemes,
     activeSessions,
+    boardLayoutMode,
+    collapsedGroups,
     getOrientation,
     exitLiveCard,
     pushIframeSession,
@@ -3313,6 +3320,7 @@ function CanvasApp() {
           interactionState: hasInteractionState
             ? draftInteractionState.trim() || composer.savedStateName || "Live interactive state"
             : null,
+          savedStateId: composer.savedStateId ?? null,
           body: draftBody.trim(),
           author: "user",
         }),
@@ -3375,17 +3383,19 @@ function CanvasApp() {
         : target === "all"
           ? orderedAllTargets[0]?.id || "web-desktop"
           : target;
-      const matchingSaved = c.interactionState
-        ? savedStates.find(
-            (st) =>
-              st.target === nextTarget &&
-              st.screenId === c.screenId &&
-              st.name === c.interactionState &&
-              st.theme === c.theme &&
-              st.sessionId === wantSess &&
-              (!validOrientation || st.orientation === validOrientation),
-          )
-        : undefined;
+      const matchingSaved = c.savedStateId
+        ? savedStates.find((st) => st.id === c.savedStateId)
+        : c.interactionState
+          ? savedStates.find(
+              (st) =>
+                st.target === nextTarget &&
+                st.screenId === c.screenId &&
+                st.name === c.interactionState &&
+                st.theme === c.theme &&
+                st.sessionId === wantSess &&
+                (!validOrientation || st.orientation === validOrientation),
+            )
+          : undefined;
 
       if (tgtInfo?.engine === "peach" && tgtInfo.locked) {
         const targetOrient = validOrientation || getOrientation(tgtInfo.id, tgtInfo.orientations);
@@ -3765,18 +3775,16 @@ function CanvasApp() {
     const staleFrame = !frame && secSyncing ? lastFramesRef.current[frameCacheKey] : undefined;
     const displayFrame = frame ?? staleFrame;
     const canLive = targetSupportsLive(secTarget);
-    const savedNamesForCard = new Set(
-      visibleSavedStates
-        .filter(
-          (st) =>
-            st.target === secTarget.id &&
-            st.orientation === secOrient &&
-            st.screenId === screen.id &&
-            st.theme === state.theme &&
-            st.sessionId === state.sessionId,
-        )
-        .map((st) => st.name),
+    const savedForCard = savedStates.filter(
+      (st) =>
+        st.target === secTarget.id &&
+        st.orientation === secOrient &&
+        st.screenId === screen.id &&
+        st.theme === state.theme &&
+        st.sessionId === state.sessionId,
     );
+    const savedIdsForCard = new Set(savedForCard.map((st) => st.id));
+    const savedNamesForCard = new Set(savedForCard.map((st) => st.name));
     const cardComments = (data?.comments ?? []).filter(
       (c) =>
         c.screenId === screen.id &&
@@ -3785,7 +3793,8 @@ function CanvasApp() {
         c.orientation === secOrient &&
         c.sessionId === state.sessionId &&
         c.status !== "resolved" &&
-        (!c.interactionState || !savedNamesForCard.has(c.interactionState)),
+        (!c.savedStateId || !savedIdsForCard.has(c.savedStateId)) &&
+        (!c.interactionState || c.savedStateId || !savedNamesForCard.has(c.interactionState)),
     );
     const isLive = liveCard?.cardKey === cardKey;
     const isMobileRemoteLive = isLive && liveCard?.kind === "mobile-remote";
@@ -3935,23 +3944,25 @@ function CanvasApp() {
                 >
                   Comment
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  data-card-interactive="1"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  data-tip="Save this interactive state as a snapshot card on the board"
-                  className="relative h-6 gap-1 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
-                  onClick={() => {
-                    setSaveStateName("");
-                    setSaveStateGroup("");
-                    setSaveStateOpen(true);
-                  }}
-                >
-                  <BookmarkIcon size={11} />
-                  Save state
-                </Button>
+                {(liveCard?.kind === "mobile-remote" || liveCard?.liveKind === "peach") && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-card-interactive="1"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    data-tip="Save this interactive simulator state as a snapshot card on the board"
+                    className="relative h-6 gap-1 px-2 text-[11px] before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
+                    onClick={() => {
+                      setSaveStateName("");
+                      setSaveStateGroup("");
+                      setSaveStateOpen(true);
+                    }}
+                  >
+                    <BookmarkIcon size={11} />
+                    Save state
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="secondary"
@@ -4541,16 +4552,18 @@ function CanvasApp() {
       sourceFile: null,
       variants: {},
     };
-    const cardComments = (data?.comments ?? []).filter(
-      (c) =>
+    const cardComments = (data?.comments ?? []).filter((c) => {
+      if (c.status === "resolved") return false;
+      if (c.savedStateId) return c.savedStateId === savedSt.id;
+      return (
         c.screenId === savedSt.screenId &&
         c.target === savedSt.target &&
         c.theme === savedSt.theme &&
         c.orientation === savedSt.orientation &&
         c.sessionId === savedSt.sessionId &&
-        c.interactionState === savedSt.name &&
-        c.status !== "resolved",
-    );
+        c.interactionState === savedSt.name
+      );
+    });
     const metaLabel = `${savedSt.theme === "dark" ? "Dark" : "Light"} · ${
       savedSt.sessionId === "signed-in" ? "Signed in" : "Signed out"
     }`;
@@ -4674,6 +4687,7 @@ function CanvasApp() {
               selector: hit?.selector ?? null,
               label: hit?.label ?? null,
               sourceLocation: hit?.source ?? resolvedScreen.sourceFile ?? null,
+              savedStateId: savedSt.id,
               savedStateName: savedSt.name,
             });
             setDraftBody("");
@@ -6296,18 +6310,25 @@ function CanvasApp() {
                     </button>
                   </div>
                 </div>
-                {(c.sourceLocation || c.label || c.interactionState) && (
-                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-                    {c.interactionState && (
-                      <Badge variant="secondary" className="px-1.5 py-0 font-sans text-[10px]">
-                        {c.interactionState}
-                      </Badge>
-                    )}
-                    {(c.sourceLocation || c.label) && (
-                      <span className="truncate">{c.sourceLocation || c.label}</span>
-                    )}
-                  </div>
-                )}
+                {(() => {
+                  const stateLabel =
+                    (c.savedStateId
+                      ? savedStates.find((st) => st.id === c.savedStateId)?.name
+                      : null) || c.interactionState;
+                  if (!c.sourceLocation && !c.label && !stateLabel) return null;
+                  return (
+                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                      {stateLabel && (
+                        <Badge variant="secondary" className="px-1.5 py-0 font-sans text-[10px]">
+                          {stateLabel}
+                        </Badge>
+                      )}
+                      {(c.sourceLocation || c.label) && (
+                        <span className="truncate">{c.sourceLocation || c.label}</span>
+                      )}
+                    </div>
+                  );
+                })()}
                 {editingId === c.id ? (
                   <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
                     <Textarea
