@@ -13,6 +13,15 @@ Added opt-in PostHog analytics across web, mobile, desktop, backend, API, and co
 - Supports turning analytics on or off dynamically after an app is already live without requiring a new client build, plus backend event, feature flag, API, tool-call, and AI usage tracking.
 - Adds command-line usage and crash diagnostics that respect do-not-track settings, and automatically shows a usage analytics and crash reports privacy toggle in app settings whenever analytics is enabled.
 
+### Cloud mobile simulators, frameless captures, multi-state views, and locked topbar in Canvas
+Platforms: Web, iOS, Android, Mac
+
+Disposabl Canvas now connects mobile simulators through Disposabl's cloud sandbox by default, removes dark bezel borders around mobile captures, renders Signed-in mobile screens automatically during local `one dev`, locks the topbar in place, and lets you view and persist multiple screen states at once.
+
+- Routes local machines to Disposabl Cloud Sandbox for interactive iPhone, Android, and iPhone Duo simulators (with seamless sign-in, credit balance checks, and top-up prompts when clicking a screen), while serving unchanged screens straight from cache without spinning up simulators.
+- Captures edge-to-edge frameless iPhone, Android, and iPhone Duo screens with no black corners or border slivers, and enables Signed-in mobile captures automatically during local `one dev` without any extra dev environment variable.
+- Locks the Canvas topbar into a fixed two-tier layout so platform tabs stay completely still when switching platforms or auth states, and adds persistent **Stack** and **Group** multi-state views (Signed out, Signed in, Light, Dark, and saved interactive states).
+
 ### Cleaner all-platform Canvas overview and reliable multi-device capture
 Platforms: Web, iOS, Android, Mac
 

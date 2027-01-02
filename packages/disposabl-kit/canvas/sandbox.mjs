@@ -29,10 +29,11 @@ function isPidAlive(pid) {
 }
 
 export function readLocalPeachDaemon(opts = {}) {
-  const peachHome = opts.peachHome ?? join(os.homedir(), ".peach");
   const candidates = Array.isArray(opts.daemonPaths)
     ? opts.daemonPaths
-    : [SANDBOX_DAEMON_PATH, join(peachHome, "daemon.json")];
+    : opts.peachHome
+      ? [SANDBOX_DAEMON_PATH, join(opts.peachHome, "daemon.json")]
+      : [SANDBOX_DAEMON_PATH];
   for (const filePath of candidates) {
     if (!filePath || !existsSync(filePath)) continue;
     const isLinuxSandboxFile = filePath === SANDBOX_DAEMON_PATH;
@@ -53,8 +54,7 @@ export function readLocalPeachDaemon(opts = {}) {
     if (!Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) {
       if (!isLinuxSandboxFile) continue;
     }
-    const port =
-      Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 7668;
+    const port = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 7668;
     const rawPid = Number(data?.pid);
     const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null;
     if (!isLinuxSandboxFile && pid && opts.checkPid !== false && !isPidAlive(pid)) {
@@ -66,8 +66,7 @@ export function readLocalPeachDaemon(opts = {}) {
         : typeof data?.authToken === "string" && data.authToken.trim()
           ? data.authToken.trim()
           : null;
-    const activeRuntime =
-      typeof data?.activeRuntime === "string" ? data.activeRuntime.trim() : "";
+    const activeRuntime = typeof data?.activeRuntime === "string" ? data.activeRuntime.trim() : "";
     return {
       source: isLinuxSandboxFile ? "sandbox" : "local-peach",
       path: filePath,
@@ -912,7 +911,13 @@ export function createSandboxManager(callbacks = {}) {
           }
         }
       }
-      if (!isRunning && wasConnected && state.connected && !state.connecting && connectGen === startGen) {
+      if (
+        !isRunning &&
+        wasConnected &&
+        state.connected &&
+        !state.connecting &&
+        connectGen === startGen
+      ) {
         markDisconnected("stopped", "Mobile sandbox stopped.");
       }
       return getStatus();
@@ -1142,9 +1147,14 @@ export function createSandboxManager(callbacks = {}) {
   };
 }
 
-
 // Share the simulator protocol, never the auth cache, across daemon connections.
-export function createSimulatorClient({ post, getHealth, getPort, lastSlotSession = new Map(), service }) {
+export function createSimulatorClient({
+  post,
+  getHealth,
+  getPort,
+  lastSlotSession = new Map(),
+  service,
+}) {
   const normalizeReportedRoute = (raw) => {
     if (typeof raw !== "string" || !raw.trim()) return null;
     try {
@@ -1277,17 +1287,13 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
         slotTheme = item.currentTheme ?? null;
         slotRoute = normalizeReportedRoute(item.currentRoute);
         slotSessionId = typeof item.currentSessionId === "string" ? item.currentSessionId : null;
-        slotSessionTag =
-          typeof item.currentSessionTag === "string" ? item.currentSessionTag : null;
+        slotSessionTag = typeof item.currentSessionTag === "string" ? item.currentSessionTag : null;
       }
     }
     if (!alreadyLoaded) {
-      await post(
-        "/api/load",
-        { target: String(getPort(port)), slots: [slotId], appName },
-        60_000,
-        { signal },
-      );
+      await post("/api/load", { target: String(getPort(port)), slots: [slotId], appName }, 60_000, {
+        signal,
+      });
       lastSlotSession.delete(slotId);
     }
     signal?.throwIfAborted();
@@ -1506,12 +1512,12 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
             continue;
           } catch (err) {
             if (signal?.aborted) throw signal.reason ?? err;
-            if (!batchSucceeded && (err?.status === 404 || err?.status === 405 || err?.status === 501)) {
-              usedMode = "sequential";
-            } else if (
-              returnPartialOnError &&
-              (dispatchedToDaemon || !isPreDispatchError(err))
+            if (
+              !batchSucceeded &&
+              (err?.status === 404 || err?.status === 405 || err?.status === 501)
             ) {
+              usedMode = "sequential";
+            } else if (returnPartialOnError && (dispatchedToDaemon || !isPreDispatchError(err))) {
               return recordPostError(batch.entries[0]?.step?.action, err);
             } else {
               throw err;

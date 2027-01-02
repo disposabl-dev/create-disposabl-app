@@ -60,6 +60,15 @@
     color: var(--background);
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
   }
+  [data-tip][data-tip-align="start"]:hover::after {
+    left: 0;
+    transform: none;
+  }
+  [data-tip][data-tip-align="end"]:hover::after {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
 }
 
 /* 3D iPhone Duo Showcase Hero inside Connect Mobile Sandbox Modal */
