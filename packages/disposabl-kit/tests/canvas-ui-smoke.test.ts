@@ -218,6 +218,33 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
       expect(pageErrors).toEqual([]);
       expect(consoleErrors).toEqual([]);
 
+      // Verify initial "All" view exposes all enabled platforms in viewport with zero per-platform/per-card spinners
+      await page.getByText("All", { exact: true }).first().click({ timeout: 5000 });
+      await page.waitForTimeout(150);
+      const overview = await page.evaluate(() => {
+        const vh = window.innerHeight;
+        const sections = [...document.querySelectorAll("[data-platform-section]")].map((el) => {
+          const r = el.getBoundingClientRect();
+          return {
+            id: el.getAttribute("data-platform-section"),
+            visible: r.bottom > 0 && r.top < vh,
+          };
+        });
+        const sectionSpinners = document.querySelectorAll(
+          "[data-platform-section] [role='status'], [data-platform-section] .animate-spin",
+        ).length;
+        return {
+          sections,
+          sectionSpinners,
+          initialTheme: (window as unknown as { __CANVAS_INITIAL_THEME__?: string })
+            .__CANVAS_INITIAL_THEME__,
+        };
+      });
+      expect(overview.sections.map((s) => s.id)).toEqual(["web-desktop", "web-mobile"]);
+      expect(overview.sections.every((s) => s.visible)).toBe(true);
+      expect(overview.sectionSpinners).toBe(0);
+      expect(["light", "dark"]).toContain(overview.initialTheme ?? "");
+
       await ctx.close();
     } finally {
       if (browser) {

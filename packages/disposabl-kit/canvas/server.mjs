@@ -93,17 +93,20 @@ function loadBoardHtmlTemplate(paths, appDir) {
   throw new Error(`Canvas UI bundle could not be compiled. Run \`bun run build:canvas\`.`);
 }
 
-function renderHtmlWithTheme(template, { appName, themeCss, authToken }) {
+function renderHtmlWithTheme(template, { appName, themeCss, authToken, initialTheme }) {
   const safeTheme = String(themeCss || "").replace(/<\/style/gi, "<\\/style");
   const title = `${String(appName || "App").replace(/[<>&"]/g, "")} · Disposabl Canvas`;
-  const tokenScript = authToken
-    ? `<script>window.__CANVAS_TOKEN__=${JSON.stringify(authToken)};</script>\n`
-    : "";
+  const bootParts = [];
+  if (authToken) bootParts.push(`window.__CANVAS_TOKEN__=${JSON.stringify(authToken)};`);
+  if (initialTheme === "light" || initialTheme === "dark") {
+    bootParts.push(`window.__CANVAS_INITIAL_THEME__=${JSON.stringify(initialTheme)};`);
+  }
+  const bootScript = bootParts.length ? `<script>${bootParts.join("")}</script>\n` : "";
   return template
     .replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`)
     .replace(
       "</head>",
-      `${tokenScript}${safeTheme ? `<style id="canvas-app-theme">${safeTheme}</style>\n` : ""}</head>`,
+      `${bootScript}${safeTheme ? `<style id="canvas-app-theme">${safeTheme}</style>\n` : ""}</head>`,
     );
 }
 
@@ -1624,6 +1627,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           appName: snap.appName,
           themeCss: snap.themeCss,
           authToken,
+          initialTheme: activeTheme,
         });
         const buf = Buffer.from(html, "utf8");
         res.writeHead(200, {
@@ -1689,6 +1693,7 @@ export async function startCanvasBoardServer(paths, opts = {}) {
           sandbox,
           view: viewState,
           viewEvents: viewLog,
+          activeTheme,
           devUrl: getDevUrl(),
           syncing: isAnySyncing(),
           syncingTargets: getSyncingTargets(),

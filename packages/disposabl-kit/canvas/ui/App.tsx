@@ -417,9 +417,12 @@ function targetSupportsLive(targetInfo?: TargetInfo | null): boolean {
 function CanvasApp() {
   const [data, setData] = useState<ApiState | null>(null);
   const [target, setTarget] = useState("all");
-  const [theme, setTheme] = useState<Theme>(() =>
-    window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark",
-  );
+  const [theme, setTheme] = useState<Theme>(() => {
+    const bootTheme = (window as unknown as { __CANVAS_INITIAL_THEME__?: string })
+      .__CANVAS_INITIAL_THEME__;
+    if (bootTheme === "light" || bootTheme === "dark") return bootTheme;
+    return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  });
   const [orientationsByTarget, setOrientationsByTarget] = useState<Record<string, string>>({
     "web-desktop": "landscape",
     "web-mobile": "portrait",
@@ -499,7 +502,10 @@ function CanvasApp() {
   const [view, setView] = useState({ zoom: 0.72, x: 48, y: 88 });
   const zoom = view.zoom;
   const mainRef = useRef<HTMLElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const hasAutoFitRef = useRef(false);
+  const userAdjustedViewRef = useRef(false);
+  const prevMobileUnlockedRef = useRef<boolean | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -556,11 +562,12 @@ function CanvasApp() {
   } | null>(null);
 
   const zoomAt = useCallback((factor: number, cx?: number, cy?: number) => {
+    userAdjustedViewRef.current = true;
     const el = mainRef.current;
     const fx = cx ?? (el ? el.clientWidth / 2 : window.innerWidth / 2);
     const fy = cy ?? (el ? el.clientHeight / 2 : window.innerHeight / 2);
     setView((v) => {
-      const nextZoom = Math.max(0.15, Math.min(2.5, v.zoom * factor));
+      const nextZoom = Math.max(0.12, Math.min(2.5, v.zoom * factor));
       if (nextZoom === v.zoom) return v;
       const ratio = nextZoom / v.zoom;
       return {
@@ -573,20 +580,20 @@ function CanvasApp() {
 
   const orderedAllTargets = useMemo(() => {
     const list = data?.snapshot.targets ?? [];
-    const hasUnlockedMobile = list.some((t) => t.engine === "peach" && !t.locked);
-    if (!hasUnlockedMobile) return list;
     const rank = (id: string) =>
-      id === "ios"
+      id === "web-desktop"
         ? 0
-        : id === "android"
+        : id === "macos"
           ? 1
-          : id === "ios-duo"
+          : id === "ios"
             ? 2
-            : id === "macos"
+            : id === "android"
               ? 3
-              : id === "web-mobile"
+              : id === "ios-duo"
                 ? 4
-                : 5;
+                : id === "web-mobile"
+                  ? 5
+                  : 6;
     return [...list].sort((a, b) => rank(a.id) - rank(b.id));
   }, [data]);
 
@@ -623,6 +630,30 @@ function CanvasApp() {
       };
     });
   }, [data, target, orderedAllTargets, activeTargetInfo, getOrientation, sessionId, theme]);
+
+  // Group native mobile targets side-by-side in one horizontal band in "All" view so
+  // Web, macOS, Mobile (iPhone · Android · Duo), and Mobile Web are all visible together.
+  const boardRows = useMemo(() => {
+    if (target !== "all") return boardSections.map((sec) => [sec]);
+    const rows: (typeof boardSections)[] = [];
+    const mobileRow: typeof boardSections = [];
+    const flushMobile = () => {
+      if (mobileRow.length > 0) {
+        rows.push([...mobileRow]);
+        mobileRow.length = 0;
+      }
+    };
+    for (const sec of boardSections) {
+      if (sec.targetInfo.engine === "peach") {
+        mobileRow.push(sec);
+      } else {
+        flushMobile();
+        rows.push([sec]);
+      }
+    }
+    flushMobile();
+    return rows;
+  }, [target, boardSections]);
 
   useEffect(() => {
     const measureHeader = () => {
@@ -671,7 +702,7 @@ function CanvasApp() {
       const isCompact = vw < 1024;
       const topInset = getHeaderTopInset(vw);
       const bottomInset = isCompact ? 76 : 92;
-      const availW = Math.max(240, vw - (isCompact ? 24 : 96));
+      const availW = Math.max(240, vw - (isCompact ? 24 : 80));
       const availH = Math.max(240, vh - topInset - bottomInset);
       const effectiveTarget = targetOverride ?? target;
       const primaryTarget =
@@ -680,6 +711,47 @@ function CanvasApp() {
           : effectiveTarget;
       const primaryOrient = getOrientation(primaryTarget);
       const dims = defaultCardDimensions(primaryTarget, primaryOrient);
+
+      if (effectiveTarget === "all" && !isCompact && orderedAllTargets.length > 1) {
+        // Compute stacked row heights matching boardRows so every enabled platform fits in view.
+        const rowHeights: number[] = [];
+        let mobileBandMaxH = 0;
+        const flushMobileBand = () => {
+          if (mobileBandMaxH > 0) {
+            rowHeights.push(mobileBandMaxH);
+            mobileBandMaxH = 0;
+          }
+        };
+        for (const t of orderedAllTargets) {
+          const orient = getOrientation(t.id, t.orientations);
+          const isLocked = t.engine === "peach" && t.locked;
+          const cardH = isLocked ? 220 : defaultCardDimensions(t.id, orient).h + 32;
+          if (t.engine === "peach") {
+            mobileBandMaxH = Math.max(mobileBandMaxH, cardH);
+          } else {
+            flushMobileBand();
+            rowHeights.push(cardH);
+          }
+        }
+        flushMobileBand();
+
+        let fitZoom = 0.25;
+        for (let pass = 0; pass < 3; pass++) {
+          const hdrScale = Math.min(3.6, Math.max(1, 0.78 / Math.max(fitZoom, 0.12)));
+          const hdrH = Math.ceil(38 * hdrScale) + 12;
+          const totalH =
+            rowHeights.reduce((sum, rh) => sum + rh + hdrH, 0) +
+            Math.max(0, rowHeights.length - 1) * 40 +
+            48;
+          fitZoom = Math.max(
+            0.12,
+            Math.min(0.82, Math.min(availH / totalH, availW / (dims.w + 48))),
+          );
+        }
+        setView({ zoom: fitZoom, x: 32, y: topInset });
+        return;
+      }
+
       const fitW = availW / (dims.w + 32);
       const fitH = availH / (dims.h + (effectiveTarget === "all" ? 96 : 56));
       const fitZoom = Math.max(0.2, Math.min(isCompact ? 0.9 : 0.82, Math.min(fitW, fitH)));
@@ -692,10 +764,26 @@ function CanvasApp() {
   );
 
   useEffect(() => {
-    if (!data || hasAutoFitRef.current) return;
-    hasAutoFitRef.current = true;
-    resetView();
-  }, [data, resetView]);
+    if (!data) return;
+    const unlockedNow = Boolean(data.sandbox?.mobileUnlocked);
+    if (!hasAutoFitRef.current) {
+      hasAutoFitRef.current = true;
+      prevMobileUnlockedRef.current = unlockedNow;
+      resetView();
+      return;
+    }
+    if (
+      prevMobileUnlockedRef.current !== null &&
+      prevMobileUnlockedRef.current !== unlockedNow &&
+      target === "all" &&
+      !userAdjustedViewRef.current
+    ) {
+      prevMobileUnlockedRef.current = unlockedNow;
+      resetView("all");
+      return;
+    }
+    prevMobileUnlockedRef.current = unlockedNow;
+  }, [data, target, resetView]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -804,11 +892,20 @@ function CanvasApp() {
       if (!el) return false;
       const viewportW = mainRef.current?.clientWidth || window.innerWidth;
       const topInset = getHeaderTopInset(viewportW);
-      setView((v) => ({
-        ...v,
-        x: Math.round(viewportW / 2 - (el.offsetLeft + el.offsetWidth / 2) * v.zoom),
-        y: Math.round(topInset - el.offsetTop * v.zoom),
-      }));
+      const stageRect = stageRef.current?.getBoundingClientRect() ?? null;
+      const elRect = el.getBoundingClientRect();
+      userAdjustedViewRef.current = true;
+      setView((v) => {
+        const worldX = stageRect ? (elRect.left - stageRect.left) / v.zoom : el.offsetLeft;
+        const worldY = stageRect ? (elRect.top - stageRect.top) / v.zoom : el.offsetTop;
+        const worldW = stageRect ? elRect.width / v.zoom : el.offsetWidth;
+        const nextZoom = v.zoom < 0.45 ? 0.65 : v.zoom;
+        return {
+          zoom: nextZoom,
+          x: Math.round(viewportW / 2 - (worldX + worldW / 2) * nextZoom),
+          y: Math.round(topInset - worldY * nextZoom),
+        };
+      });
       return true;
     },
     [data, target, orderedAllTargets, getHeaderTopInset],
@@ -1617,6 +1714,7 @@ function CanvasApp() {
     async (
       opts: {
         fresh?: boolean;
+        background?: boolean;
         targetOverride?: string;
         orientOverride?: string;
         themeOverride?: Theme;
@@ -1625,12 +1723,14 @@ function CanvasApp() {
     ) => {
       const tgt = opts.targetOverride ?? target;
       const th = opts.themeOverride ?? theme;
+      const background = opts.background !== false;
       try {
         if (tgt === "all") {
           await api("/api/sync", {
             method: "POST",
             body: JSON.stringify({
               all: true,
+              background,
               fresh: Boolean(opts.fresh),
               theme: th,
               themes: [th],
@@ -1643,6 +1743,7 @@ function CanvasApp() {
           await api("/api/sync", {
             method: "POST",
             body: JSON.stringify({
+              background,
               fresh: Boolean(opts.fresh),
               targets: [tgt],
               theme: th,
@@ -1747,8 +1848,10 @@ function CanvasApp() {
             : Math.max(-40, Math.min(40, dy));
         zoomAt(Math.exp(-clampedDy * 0.01), cx, cy);
       } else if (e.shiftKey && dx === 0) {
+        userAdjustedViewRef.current = true;
         setView((v) => ({ ...v, x: v.x - dy }));
       } else {
+        userAdjustedViewRef.current = true;
         setView((v) => ({ ...v, x: v.x - dx, y: v.y - dy }));
       }
     };
@@ -1887,6 +1990,7 @@ function CanvasApp() {
   const handleSelectAllPlatforms = useCallback(() => {
     exitLiveCard();
     setMobileMenuOpen(false);
+    userAdjustedViewRef.current = false;
     setTarget("all");
     resetView("all");
   }, [exitLiveCard, resetView]);
@@ -2151,7 +2255,7 @@ function CanvasApp() {
         }).then(() => loadState()),
       deleteComment: (id: string) =>
         api(`/api/comments/${id}`, { method: "DELETE" }).then(() => loadState()),
-      refresh: (fresh = true) => triggerSync({ fresh }),
+      refresh: (fresh = true) => triggerSync({ fresh, background: false }),
       interact: (opts: Record<string, unknown>) =>
         api("/api/interact", {
           method: "POST",
@@ -2557,7 +2661,6 @@ function CanvasApp() {
               {(data?.snapshot.targets ?? []).map((t) => {
                 const active = t.id === target;
                 const isNative = t.engine === "peach";
-                const isTargetSyncing = syncingTargetsSet.has(t.id);
                 return (
                   <Button
                     key={t.id}
@@ -2568,9 +2671,7 @@ function CanvasApp() {
                   >
                     <PlatformIcon id={t.id} />
                     <span className="truncate">{t.shortLabel}</span>
-                    {isTargetSyncing ? (
-                      <Spinner size="sm" />
-                    ) : isNative ? (
+                    {isNative ? (
                       <span
                         className={cn(
                           "ml-auto h-1.5 w-1.5 shrink-0 rounded-full",
@@ -2733,7 +2834,7 @@ function CanvasApp() {
                     ? `${t.label} — Sandbox disconnected, click to reconnect`
                     : `${t.label} — Click to connect mobile simulator`
                   : isTargetSyncing
-                    ? `${t.label} — Loading in background`
+                    ? `${t.label} — Updating`
                     : t.label;
               return (
                 <Button
@@ -2746,9 +2847,7 @@ function CanvasApp() {
                 >
                   <PlatformIcon id={t.id} />
                   <span>{t.shortLabel}</span>
-                  {isTargetSyncing ? (
-                    <Spinner size="sm" />
-                  ) : isNative ? (
+                  {isNative ? (
                     <span
                       className={cn(
                         "h-1.5 w-1.5 shrink-0 rounded-full",
@@ -2940,8 +3039,9 @@ function CanvasApp() {
             const mx = (pts[0]!.x + pts[1]!.x) / 2 - rect.left;
             const my = (pts[0]!.y + pts[1]!.y) / 2 - rect.top;
             const start = pinchRef.current;
-            const nextZoom = Math.max(0.15, Math.min(2.5, start.zoom * (dist / start.dist)));
+            const nextZoom = Math.max(0.12, Math.min(2.5, start.zoom * (dist / start.dist)));
             const ratio = nextZoom / start.zoom;
+            userAdjustedViewRef.current = true;
             setView({
               zoom: nextZoom,
               x: mx - (start.cx - start.x) * ratio,
@@ -2968,6 +3068,7 @@ function CanvasApp() {
             }
             const nextX = dragRef.current.px + dx;
             const nextY = dragRef.current.py + dy;
+            userAdjustedViewRef.current = true;
             setView((v) => ({ ...v, x: nextX, y: nextY }));
           }
         }}
@@ -3009,82 +3110,112 @@ function CanvasApp() {
         }}
       >
         <div
+          ref={stageRef}
           style={{
             transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})`,
             transformOrigin: "0 0",
           }}
-          className="inline-flex w-max flex-col items-start gap-16 p-5 sm:p-8"
+          className="inline-flex w-max flex-col items-start gap-10 p-5 sm:p-6"
         >
-          {boardSections.map((section) => {
-            const secTarget = section.targetInfo;
-            const secOrient = section.orientation;
-            const secSession = section.sessionId;
-            const secVk = section.vk;
-            const secSyncing = syncingTargetsSet.has(secTarget.id);
-            const isSectionLocked = secTarget.engine === "peach" && secTarget.locked;
-            const showSectionHeader = target === "all";
+          {boardRows.map((row) => (
+            <div
+              key={row.map((s) => s.targetInfo.id).join("+")}
+              className="inline-flex w-max flex-nowrap items-start gap-16"
+            >
+              {row.map((section) => {
+                const secTarget = section.targetInfo;
+                const secOrient = section.orientation;
+                const secSession = section.sessionId;
+                const secVk = section.vk;
+                const secSyncing = syncingTargetsSet.has(secTarget.id);
+                const isSectionLocked = secTarget.engine === "peach" && secTarget.locked;
+                const showSectionHeader = target === "all";
+                const secCardDims = defaultCardDimensions(secTarget.id, secOrient);
+                const secWorldW = isSectionLocked
+                  ? 390
+                  : section.screens.length * secCardDims.w +
+                    Math.max(0, section.screens.length - 1) * 40;
+                const desiredHdrScale = showSectionHeader
+                  ? Math.min(3.6, Math.max(1, 0.78 / Math.max(zoom, 0.12)))
+                  : 1;
+                const secHdrScale = Math.min(
+                  desiredHdrScale,
+                  Math.max(1, (secWorldW - 16) / 230),
+                );
 
-            return (
-              <section
-                key={secTarget.id}
-                data-platform-section={secTarget.id}
-                className="flex flex-col gap-4"
-              >
-                {showSectionHeader && (
-                  <div className="flex items-center gap-3 px-1">
-                    <button
-                      type="button"
-                      data-card-interactive="1"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={() => void handleSelectPlatform(secTarget)}
-                      className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border/80 bg-card/85 px-3 py-1.5 text-sm font-semibold text-foreground shadow-xs backdrop-blur-sm transition-colors hover:bg-accent"
-                    >
-                      <PlatformIcon id={secTarget.id} />
-                      <span>{secTarget.label}</span>
-                      <span className="font-mono text-xs font-normal text-muted-foreground">
-                        {section.screens.length} {section.screens.length === 1 ? "screen" : "screens"}
-                      </span>
-                      {secSyncing ? (
-                        <Spinner size="sm" />
-                      ) : secTarget.engine === "peach" ? (
-                        <span
-                          className={cn(
-                            "h-2 w-2 rounded-full",
-                            !secTarget.locked
-                              ? "bg-emerald-500"
-                              : isRedSandbox
-                                ? "bg-destructive"
-                                : sb?.sandboxRunning
-                                  ? "bg-amber-400"
-                                  : "bg-muted-foreground/45",
-                          )}
-                        />
-                      ) : null}
-                    </button>
-
-                    {!isSectionLocked && secTarget.orientations.length > 1 && (
-                      <div
-                        data-card-interactive="1"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onMouseDown={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-0.5 rounded-lg border border-border/80 bg-card/80 p-0.5 backdrop-blur-sm"
-                      >
-                        {secTarget.orientations.map((o) => (
-                          <Button
-                            key={o}
-                            size="sm"
-                            variant={secOrient === o ? "secondary" : "ghost"}
-                            onClick={() => setTargetOrientation(secTarget.id, o)}
-                            className="h-7 px-2 text-[11px] capitalize"
+                return (
+                  <section
+                    key={secTarget.id}
+                    data-platform-section={secTarget.id}
+                    className="flex flex-col gap-3"
+                  >
+                    {showSectionHeader && (
+                      <div style={{ height: Math.ceil(38 * secHdrScale) }} className="relative">
+                        <div
+                          style={{
+                            transform: `scale(${secHdrScale})`,
+                            transformOrigin: "0 0",
+                          }}
+                          className="flex w-max items-center gap-3 px-1"
+                        >
+                          <button
+                            type="button"
+                            data-card-interactive="1"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={() => void handleSelectPlatform(secTarget)}
+                            className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border/80 bg-card/85 px-3 py-1.5 text-sm font-semibold text-foreground shadow-xs backdrop-blur-sm transition-colors hover:bg-accent"
                           >
-                            {o}
-                          </Button>
-                        ))}
+                            <PlatformIcon id={secTarget.id} />
+                            <span>{secTarget.label}</span>
+                            <span className="font-mono text-xs font-normal text-muted-foreground">
+                              {section.screens.length}{" "}
+                              {section.screens.length === 1 ? "screen" : "screens"}
+                            </span>
+                            {secTarget.engine === "peach" ? (
+                              <span
+                                className={cn(
+                                  "h-2 w-2 rounded-full",
+                                  !secTarget.locked
+                                    ? "bg-emerald-500"
+                                    : isRedSandbox
+                                      ? "bg-destructive"
+                                      : sb?.sandboxRunning
+                                        ? "bg-amber-400"
+                                        : "bg-muted-foreground/45",
+                                )}
+                              />
+                            ) : null}
+                            {secSyncing ? (
+                              <span className="text-[11px] font-normal text-muted-foreground">
+                                Updating
+                              </span>
+                            ) : null}
+                          </button>
+
+                          {!isSectionLocked && secTarget.orientations.length > 1 && (
+                            <div
+                              data-card-interactive="1"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-0.5 rounded-lg border border-border/80 bg-card/80 p-0.5 backdrop-blur-sm"
+                            >
+                              {secTarget.orientations.map((o) => (
+                                <Button
+                                  key={o}
+                                  size="sm"
+                                  variant={secOrient === o ? "secondary" : "ghost"}
+                                  onClick={() => setTargetOrientation(secTarget.id, o)}
+                                  className="h-7 px-2 text-[11px] capitalize"
+                                >
+                                  {o}
+                                </Button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
-                  </div>
-                )}
 
                 {isSectionLocked && showSectionHeader ? (
                   <div
@@ -3653,28 +3784,21 @@ function CanvasApp() {
                                 )}
                               </>
                             ) : displayFrame ? (
-                              <>
-                                <img
-                                  src={`/api/objects/${encodeURIComponent(displayFrame.frameFile)}`}
-                                  alt={screen.label}
-                                  draggable={false}
-                                  decoding="async"
-                                  className={cn(
-                                    secTarget.engine !== "web"
-                                      ? "block h-full w-full object-contain"
-                                      : "block w-full",
-                                    !frame && staleFrame && "opacity-75 transition-opacity",
-                                  )}
-                                />
-                                {!frame && staleFrame && (
-                                  <div className="pointer-events-none absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm backdrop-blur-md">
-                                    <Spinner size="sm" />
-                                    <span>Updating…</span>
-                                  </div>
+                              <img
+                                key={displayFrame.frameFile}
+                                src={`/api/objects/${encodeURIComponent(displayFrame.frameFile)}`}
+                                alt={screen.label}
+                                draggable={false}
+                                decoding="async"
+                                className={cn(
+                                  secTarget.engine !== "web"
+                                    ? "block h-full w-full object-contain"
+                                    : "block w-full",
+                                  !frame && staleFrame && "opacity-80 transition-opacity",
                                 )}
-                              </>
+                              />
                             ) : (
-                              <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+                              <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-2.5 bg-muted/25 p-6 text-center text-sm text-muted-foreground">
                                 {isSectionLocked ? (
                                   <>
                                     <PlatformIcon id={secTarget.id} />
@@ -3698,15 +3822,11 @@ function CanvasApp() {
                                   </>
                                 ) : (
                                   <>
-                                    {secSyncing ? <Spinner /> : null}
-                                    <span>
-                                      {secSyncing
-                                        ? secTarget.engine === "macos"
-                                          ? `Building & capturing ${secTarget.label} (${screen.label})…`
-                                          : secTarget.engine === "peach"
-                                            ? `Loading ${secTarget.label} (${secOrient})…`
-                                            : `Capturing ${screen.label}…`
-                                        : "Not captured yet — click Refresh"}
+                                    <span className="opacity-45">
+                                      <PlatformIcon id={secTarget.id} />
+                                    </span>
+                                    <span className="text-xs text-muted-foreground/80">
+                                      {secSyncing ? "Waiting for capture…" : "Not captured yet"}
                                     </span>
                                   </>
                                 )}
@@ -3794,8 +3914,10 @@ function CanvasApp() {
                   </div>
                 )}
               </section>
-            );
-          })}
+                );
+              })}
+            </div>
+          ))}
         </div>
       </main>
 
