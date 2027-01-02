@@ -72,6 +72,31 @@ export function resolveApp(
     !process.env.GITHUB_ACTIONS;
   const canvasDev = process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV === "1";
   const nativeCanvasBridge = canvasDev || isOneDev;
+  const disposablEnv = process.env.DISPOSABL_ENV?.trim().toLowerCase() ?? "";
+  const convexDeployment = process.env.CONVEX_DEPLOYMENT?.trim().split(/\s+/)[0] ?? "";
+  const isSimulatorBuild =
+    process.env.ONE_PLATFORM === "ios-simulator" ||
+    process.argv.some(
+      (arg, i, arr) =>
+        arg === "ios-simulator" ||
+        arg === "--target=ios-simulator" ||
+        (arg === "--target" && arr[i + 1] === "ios-simulator"),
+    );
+  const githubRef = process.env.GITHUB_REF?.trim() ?? "";
+  const isNonMainCi =
+    process.env.GITHUB_ACTIONS === "true" &&
+    Boolean(githubRef) &&
+    githubRef !== "refs/heads/main" &&
+    !githubRef.startsWith("refs/tags/");
+  const nonProductionEnv: string | null = process.env.CONVEX_PREVIEW_NAME?.trim()
+    ? "preview"
+    : disposablEnv && disposablEnv !== "production"
+      ? disposablEnv
+      : /^(dev|local):/i.test(convexDeployment) || isSimulatorBuild || nativeCanvasBridge
+        ? "development"
+        : isNonMainCi && disposablEnv !== "production"
+          ? "preview"
+          : null;
   const mobile = android || targets.includes("ios");
   const notifications = features?.includes("notifications") && mobile && !desktop;
   const googleServicesFile = process.env.DISPOSABL_GOOGLE_SERVICES_FILE,
@@ -97,6 +122,7 @@ export function resolveApp(
         name,
         ...(version && { version }),
         scheme: resolvedScheme,
+        ...(nonProductionEnv ? { meta: { environment: nonProductionEnv } } : {}),
         icon: {
           source: icon,
           backgroundColor: iconBackgroundColor,
@@ -120,6 +146,9 @@ export function resolveApp(
           "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_EPHEMERAL": JSON.stringify(
             canvasDev && desktop ? "1" : "0",
           ),
+          ...(nonProductionEnv
+            ? { "process.env.DISPOSABL_ENV": JSON.stringify(nonProductionEnv) }
+            : {}),
         } as Record<string, string>,
       },
       web: { defaultRenderMode: "ssg", linkPrefetch: "intent", skewProtection: true },

@@ -1870,25 +1870,68 @@ describe("CLI analytics opt-out & safe initialization", () => {
     });
   });
 
-  test("PostHog is strictly production-only across client, server, CLI, and one.ts preview builds", async () => {
+  test("PostHog is strictly production-only across client, server, CLI, native simulator, and one.ts builds", async () => {
     const { isAnalyticsSuppressed } = await import("../client/analytics");
     const { captureOtlpLog, isAnalyticsServerDisabled } = await import("../server/analytics");
+    const { One } = await import("one");
 
-    // 1. Client suppression in dev, __DEV__, preview, loopback Convex URL, and localhost web origin
+    // 1. Client suppression in dev, __DEV__, app.meta.environment, DISPOSABL_ENV, preview,
+    //    dev/local CONVEX_DEPLOYMENT, loopback Convex URL, and localhost web origin
     const prevNodeEnv = process.env.NODE_ENV;
     const prevPreview = process.env.CONVEX_PREVIEW_NAME;
+    const prevDisposablEnv = process.env.DISPOSABL_ENV;
+    const prevConvexDeployment = process.env.CONVEX_DEPLOYMENT;
     const prevConvexUrl = process.env.VITE_CONVEX_URL;
+    const prevGithubActions = process.env.GITHUB_ACTIONS;
+    const prevGithubRef = process.env.GITHUB_REF;
+    const prevOnePlatform = process.env.ONE_PLATFORM;
+    const prevCanvasDev = process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV;
+    const prevArgv = [...process.argv];
     const prevDev = (globalThis as { __DEV__?: boolean }).__DEV__;
     const prevWin = (globalThis as { window?: unknown }).window;
+    const oneAppInfo = One.AppInfo as unknown as { meta?: Record<string, unknown> };
+    const prevMeta = oneAppInfo.meta;
     try {
       delete process.env.CONVEX_PREVIEW_NAME;
+      delete process.env.DISPOSABL_ENV;
+      delete process.env.CONVEX_DEPLOYMENT;
       delete process.env.VITE_CONVEX_URL;
+      delete process.env.GITHUB_ACTIONS;
+      delete process.env.GITHUB_REF;
+      delete process.env.ONE_PLATFORM;
+      delete process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV;
       delete (globalThis as { __DEV__?: boolean }).__DEV__;
+      oneAppInfo.meta = undefined;
       process.env.NODE_ENV = "production";
       (globalThis as { window?: unknown }).window = {
         location: { hostname: "app.example.com", protocol: "https:", hash: "" },
       };
       expect(isAnalyticsSuppressed(true)).toBe(false);
+
+      oneAppInfo.meta = { environment: "preview" };
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      expect(isAnalyticsSuppressed(false)).toBe(true);
+      oneAppInfo.meta = { environment: "staging" };
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      oneAppInfo.meta = { environment: "development" };
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      oneAppInfo.meta = { environment: "production" };
+      expect(isAnalyticsSuppressed(true)).toBe(false);
+      oneAppInfo.meta = undefined;
+
+      process.env.DISPOSABL_ENV = "staging";
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      process.env.DISPOSABL_ENV = "production";
+      expect(isAnalyticsSuppressed(true)).toBe(false);
+      delete process.env.DISPOSABL_ENV;
+
+      process.env.CONVEX_DEPLOYMENT = "dev:happy-otter-123";
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      process.env.CONVEX_DEPLOYMENT = "local:default";
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      process.env.CONVEX_DEPLOYMENT = "prod:happy-otter-123";
+      expect(isAnalyticsSuppressed(true)).toBe(false);
+      delete process.env.CONVEX_DEPLOYMENT;
 
       process.env.NODE_ENV = "development";
       expect(isAnalyticsSuppressed(true)).toBe(true);
@@ -1917,13 +1960,101 @@ describe("CLI analytics opt-out & safe initialization", () => {
         location: { hostname: "127.0.0.1", protocol: "http:", hash: "" },
       };
       expect(isAnalyticsSuppressed(true)).toBe(true);
+
+      // 1b. resolveApp() propagates non-production environments into app.meta & nativeCompiler.define
+      //     without introducing any PostHog-specific env var, while keeping production builds clean
+      //     (including when `one export` evaluates one.config.ts with NODE_ENV=development).
+      process.argv = ["bun", "one", "export"];
+      process.env.NODE_ENV = "development";
+      const prodExport = resolveApp({ ...baseApp, platforms: ["web", "ios"] });
+      expect((prodExport.options.app as { meta?: unknown }).meta).toBeUndefined();
+      expect(prodExport.options.nativeCompiler.define["process.env.DISPOSABL_ENV"]).toBeUndefined();
+      expect(
+        Object.keys(prodExport.options.nativeCompiler.define).some((k) => /posthog/i.test(k)),
+      ).toBe(false);
+
+      process.env.GITHUB_ACTIONS = "true";
+      process.env.GITHUB_REF = "refs/heads/main";
+      expect(
+        (resolveApp({ ...baseApp, platforms: ["web", "ios"] }).options.app as { meta?: unknown })
+          .meta,
+      ).toBeUndefined();
+      process.env.GITHUB_REF = "refs/tags/macos-v1.0.0";
+      expect(
+        (resolveApp({ ...baseApp, platforms: ["web", "macos"] }).options.app as { meta?: unknown })
+          .meta,
+      ).toBeUndefined();
+      process.env.GITHUB_REF = "refs/pull/182/merge";
+      const prCi = resolveApp({ ...baseApp, platforms: ["web", "ios"] });
+      expect((prCi.options.app as { meta?: { environment?: string } }).meta).toEqual({
+        environment: "preview",
+      });
+      expect(prCi.options.nativeCompiler.define["process.env.DISPOSABL_ENV"]).toBe('"preview"');
+      delete process.env.GITHUB_ACTIONS;
+      delete process.env.GITHUB_REF;
+
+      process.env.CONVEX_PREVIEW_NAME = "pr-182";
+      const previewApp = resolveApp({ ...baseApp, platforms: ["web", "ios"] });
+      expect((previewApp.options.app as { meta?: { environment?: string } }).meta).toEqual({
+        environment: "preview",
+      });
+      expect(previewApp.options.nativeCompiler.define["process.env.DISPOSABL_ENV"]).toBe(
+        '"preview"',
+      );
+      delete process.env.CONVEX_PREVIEW_NAME;
+
+      process.env.DISPOSABL_ENV = "staging";
+      const stagingApp = resolveApp({ ...baseApp, platforms: ["web", "ios"] });
+      expect((stagingApp.options.app as { meta?: { environment?: string } }).meta).toEqual({
+        environment: "staging",
+      });
+      expect(stagingApp.options.nativeCompiler.define["process.env.DISPOSABL_ENV"]).toBe(
+        '"staging"',
+      );
+      delete process.env.DISPOSABL_ENV;
+
+      process.env.CONVEX_DEPLOYMENT = "dev:happy-otter-123";
+      const devConvexApp = resolveApp({ ...baseApp, platforms: ["web", "ios"] });
+      expect((devConvexApp.options.app as { meta?: { environment?: string } }).meta).toEqual({
+        environment: "development",
+      });
+      delete process.env.CONVEX_DEPLOYMENT;
+
+      process.argv = ["bun", "one", "build", "--target", "ios-simulator"];
+      const simApp = resolveApp({ ...baseApp, platforms: ["web", "ios"] });
+      expect((simApp.options.app as { meta?: { environment?: string } }).meta).toEqual({
+        environment: "development",
+      });
+      expect(simApp.options.nativeCompiler.define["process.env.DISPOSABL_ENV"]).toBe(
+        '"development"',
+      );
+
+      process.argv = ["bun", "one", "build", "--target=ios-simulator"];
+      const simEqApp = resolveApp({ ...baseApp, platforms: ["web", "ios"] });
+      expect((simEqApp.options.app as { meta?: { environment?: string } }).meta).toEqual({
+        environment: "development",
+      });
     } finally {
+      oneAppInfo.meta = prevMeta;
+      process.argv = prevArgv;
       if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = prevNodeEnv;
       if (prevPreview === undefined) delete process.env.CONVEX_PREVIEW_NAME;
       else process.env.CONVEX_PREVIEW_NAME = prevPreview;
+      if (prevDisposablEnv === undefined) delete process.env.DISPOSABL_ENV;
+      else process.env.DISPOSABL_ENV = prevDisposablEnv;
+      if (prevConvexDeployment === undefined) delete process.env.CONVEX_DEPLOYMENT;
+      else process.env.CONVEX_DEPLOYMENT = prevConvexDeployment;
       if (prevConvexUrl === undefined) delete process.env.VITE_CONVEX_URL;
       else process.env.VITE_CONVEX_URL = prevConvexUrl;
+      if (prevGithubActions === undefined) delete process.env.GITHUB_ACTIONS;
+      else process.env.GITHUB_ACTIONS = prevGithubActions;
+      if (prevGithubRef === undefined) delete process.env.GITHUB_REF;
+      else process.env.GITHUB_REF = prevGithubRef;
+      if (prevOnePlatform === undefined) delete process.env.ONE_PLATFORM;
+      else process.env.ONE_PLATFORM = prevOnePlatform;
+      if (prevCanvasDev === undefined) delete process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV;
+      else process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV = prevCanvasDev;
       if (prevDev === undefined) delete (globalThis as { __DEV__?: boolean }).__DEV__;
       else (globalThis as { __DEV__?: boolean }).__DEV__ = prevDev;
       if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
@@ -2345,6 +2476,95 @@ describe("CLI analytics opt-out & safe initialization", () => {
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
       rmSync(cliTmp, { recursive: true, force: true });
+    }
+  });
+
+  test("AnalyticsProvider suppresses PostHog on native simulators via One.Device.getInfo()", async () => {
+    const { Window } = await import("happy-dom");
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    const { One } = await import("one");
+    const { useAnalytics } = await import("../client/analytics");
+
+    const win = new Window({ url: "https://app.example.com/" });
+    const oneAny = One as unknown as {
+      platform: string;
+      Device?: { getInfo: () => Promise<{ isSimulator: boolean }> };
+    };
+    const prevPlatform = oneAny.platform;
+    const prevDevice = oneAny.Device;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevGlobals = {
+      window: globalThis.window,
+      document: globalThis.document,
+      navigator: globalThis.navigator,
+      actEnv: (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+        .IS_REACT_ACT_ENVIRONMENT,
+    };
+    (globalThis as unknown as { window: unknown }).window = win;
+    (globalThis as unknown as { document: unknown }).document = win.document;
+    (globalThis as unknown as { navigator: unknown }).navigator = win.navigator;
+    (
+      globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    process.env.NODE_ENV = "production";
+    oneAny.platform = "ios";
+
+    let simEnabled: boolean | undefined;
+    let deviceEnabled: boolean | undefined;
+    function Probe({ onState }: { onState: (enabled: boolean) => void }) {
+      const client = useAnalytics();
+      onState(client.enabled);
+      return null;
+    }
+
+    try {
+      // 1. Simulator must stay permanently suppressed (enabled: false)
+      oneAny.Device = { getInfo: async () => ({ isSimulator: true }) };
+      const c1 = win.document.createElement("div");
+      win.document.body.appendChild(c1);
+      const r1 = createRoot(c1);
+      await act(async () => {
+        r1.render(
+          <AnalyticsProvider appName="SimApp" projectToken="phc_sim_test">
+            <Probe onState={(e) => (simEnabled = e)} />
+          </AnalyticsProvider>,
+        );
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(simEnabled).toBe(false);
+      await act(async () => {
+        r1.unmount();
+      });
+
+      // 2. Physical hardware device enables analytics once One.Device.getInfo resolves isSimulator: false
+      oneAny.Device = { getInfo: async () => ({ isSimulator: false }) };
+      const c2 = win.document.createElement("div");
+      win.document.body.appendChild(c2);
+      const r2 = createRoot(c2);
+      await act(async () => {
+        r2.render(
+          <AnalyticsProvider appName="DevApp" projectToken="phc_dev_test">
+            <Probe onState={(e) => (deviceEnabled = e)} />
+          </AnalyticsProvider>,
+        );
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(deviceEnabled).toBe(true);
+      await act(async () => {
+        r2.unmount();
+      });
+    } finally {
+      oneAny.platform = prevPlatform;
+      oneAny.Device = prevDevice;
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      (globalThis as unknown as { window: unknown }).window = prevGlobals.window;
+      (globalThis as unknown as { document: unknown }).document = prevGlobals.document;
+      (globalThis as unknown as { navigator: unknown }).navigator = prevGlobals.navigator;
+      (
+        globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      ).IS_REACT_ACT_ENVIRONMENT = prevGlobals.actEnv;
     }
   });
 });
