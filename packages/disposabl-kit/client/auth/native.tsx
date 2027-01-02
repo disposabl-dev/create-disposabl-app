@@ -90,9 +90,8 @@ function normalizeBridgeQuery(rawQuery: string, sortKeys = false): string {
     }
   }
   if (sortKeys) {
-    pairs.sort((a, b) =>
-      a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0,
-    );
+    // Sort stably by key only so repeated keys preserve their value order (/?step=a&step=b != /?step=b&step=a).
+    pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   }
   return pairs.map(([, , encoded]) => encoded).join("&");
 }

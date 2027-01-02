@@ -1184,6 +1184,26 @@ describe("Canvas fast connect, query-string navigation, warm slot batching & Res
       });
       expect(skipped).toEqual({ supported: true, skipped: true });
       expect(evalCount).toBe(1);
+
+      // Repeated query keys with different value ordering MUST NOT compare equal!
+      current = "/?step=first&step=second";
+      let navTargetSeen: string | null = null;
+      (globalThis as any).__disposablCanvasBridge = {
+        currentRoute: () => current,
+        navigate: (target: string) => {
+          navTargetSeen = target;
+          current = target;
+          return { ok: true };
+        },
+      };
+      const diffOrder = await navigateViaCanvasBridge({
+        route: "/?step=second&step=first",
+        pollIntervalMs: 10,
+        maxPolls: 5,
+        evalTenantJs: async (expr: string) => ({ ok: true, value: (0, eval)(expr) }),
+      });
+      expect(diffOrder).toEqual({ supported: true, skipped: false });
+      expect(navTargetSeen).toBe("/?step=second&step=first");
     } finally {
       if (savedBridge === undefined) delete (globalThis as any).__disposablCanvasBridge;
       else (globalThis as any).__disposablCanvasBridge = savedBridge;
@@ -1410,5 +1430,43 @@ describe("Canvas fast connect, query-string navigation, warm slot batching & Res
       localApp.stop(true);
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("regression: connect() stops newly booted cloud sandbox if lazy getDevPort() fails", async () => {
+    const apiCalls: string[] = [];
+    let resolveStart!: (v: unknown) => void;
+    const mgr = createSandboxManager({
+      localSandbox: false,
+      hasSession: () => true,
+      callApi: async (p: string) => {
+        apiCalls.push(p);
+        if (p === "/api/canvas/start") {
+          return new Promise((res) => {
+            resolveStart = res;
+          });
+        }
+        return { ok: true, credits: 100 };
+      },
+    });
+
+    const err = await mgr
+      .connect({
+        getDevPort: async () => {
+          throw new Error("one dev exited early");
+        },
+        allowLogin: false,
+      })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain("one dev exited early");
+
+    // Once the in-flight /api/canvas/start finishes, orphaned cloud box is cleaned up via /api/canvas/stop
+    resolveStart({
+      canvasUrl: "https://sandbox.example.test",
+      previewToken: "tok-orphan",
+      authMode: "cubicle_token",
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(apiCalls).toContain("/api/canvas/stop");
   });
 });

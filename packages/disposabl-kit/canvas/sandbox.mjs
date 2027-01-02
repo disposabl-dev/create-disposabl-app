@@ -1217,8 +1217,10 @@ export function createSandboxManager(callbacks = {}) {
       );
     }
     const myGen = ++connectGen;
+    const wasAlreadyRunning = Boolean(state.sandboxRunning);
     state = { ...state, connecting: true, error: null };
     notifyStateChange();
+    let startPromise = null;
     try {
       if (!checkHasSession()) {
         connectWaitingOnLoginGen = myGen;
@@ -1232,7 +1234,7 @@ export function createSandboxManager(callbacks = {}) {
           throw Object.assign(new Error("Connection cancelled."), { code: "CANCELLED" });
         }
       }
-      const startPromise = apiCall("/api/canvas/start", {}, 240_000);
+      startPromise = apiCall("/api/canvas/start", {}, 240_000);
       const devPortPromise = localDevPort
         ? Promise.resolve(localDevPort)
         : typeof getDevPort === "function"
@@ -1256,6 +1258,20 @@ export function createSandboxManager(callbacks = {}) {
       }
       return await attachToRemote(info, resolvedDevPort, myGen);
     } catch (err) {
+      if (startPromise && !wasAlreadyRunning) {
+        const orphanedStart = startPromise;
+        // If local dev-server startup, attach, or cancellation fails after we kicked off
+        // /api/canvas/start for a previously stopped sandbox, stop it once start resolves
+        // so unused cloud boxes don't keep burning credits (non-forced stop preserves active
+        // agents/other tunnels, and the state guard protects any newer Connect attempt).
+        void orphanedStart
+          .then((startedInfo) => {
+            if (startedInfo && !state.connected && !state.connecting) {
+              return apiCall("/api/canvas/stop", {}, 15_000).catch(() => null);
+            }
+          })
+          .catch(() => null);
+      }
       if (err?.code === "CANCELLED" || err?.code === "NOT_SIGNED_IN") {
         if (connectGen === myGen) {
           state = { ...state, connecting: false, error: null };
