@@ -207,6 +207,10 @@ describe("One-click device approval UI", () => {
           expect(container.textContent).toContain("alice@example.com");
           expect(readStoredDeviceCode("req_1")).toBe("AB12CD34");
 
+          const codeEl = container.querySelector('[data-testid="device-confirmation-code"]');
+          expect(codeEl?.hasAttribute("data-ph-block")).toBe(true);
+          expect(codeEl?.hasAttribute("data-ph-mask")).toBe(true);
+
           const submitBtn = container.querySelector('button[type="submit"]') as HTMLButtonElement;
           expect(submitBtn).toBeTruthy();
           expect(submitBtn.disabled).toBe(false);
@@ -445,6 +449,8 @@ describe("One-click device approval UI", () => {
         ]);
         expect(container.textContent).toContain("CAFE-1234");
         expect(container.textContent).not.toContain("Enter this code");
+        const blockedCode = container.querySelector("[data-ph-block][data-ph-mask]");
+        expect(blockedCode?.textContent).toContain("CAFE-1234");
       } finally {
         await act(async () => {
           root.unmount();

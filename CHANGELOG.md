@@ -4,6 +4,15 @@
 
 ## 2027-01-02
 
+### PostHog analytics, feature flags, session replay, crash tracking, and privacy controls
+Platforms: Web, iOS, Android, Mac, CLI
+
+Added opt-in PostHog analytics across web, mobile, desktop, backend, API, and command-line surfaces with built-in privacy controls and zero overhead when disabled.
+
+- Adds web session replay, heatmaps, dead-click detection, web performance metrics, surveys, product tours, error tracking, structured logs, and metrics alongside native mobile and desktop analytics, lifecycle tracking, crash recovery context, and feature flags.
+- Supports turning analytics on or off dynamically after an app is already live without requiring a new client build, plus backend event, feature flag, API, tool-call, and AI usage tracking.
+- Adds command-line usage and crash diagnostics that respect do-not-track settings, and automatically shows a usage analytics and crash reports privacy toggle in app settings whenever analytics is enabled.
+
 ### Instant background CLI updates and one-click local Disposabl sign-in in Canvas
 Platforms: Web, iOS, Android, Mac, CLI
 

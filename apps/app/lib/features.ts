@@ -3,6 +3,7 @@ import app from '../../../disposabl.json'
 
 export const features = resolveFeatures(app)
 export const {
+  analyticsEnabled,
   apiEnabled,
   appleAppId,
   authenticationEnabled,

@@ -1,6 +1,7 @@
 import { One } from "one";
 import { Scroll } from "one/ui";
 import { Children, Fragment, isValidElement, useEffect, useState, type ReactNode } from "react";
+import { AnalyticsPrivacyRow, useAnalyticsOptOut } from "../analytics";
 import {
   maskIdentity as maskIdentityValue,
   useAuthClientConfig,
@@ -412,6 +413,16 @@ function PurchasesSection({
   );
 }
 
+function AnalyticsPrivacySection() {
+  const { enabled } = useAnalyticsOptOut();
+  if (!enabled) return null;
+  return (
+    <SettingsSection title="Privacy">
+      <AnalyticsPrivacyRow />
+    </SettingsSection>
+  );
+}
+
 export type SettingsSheetProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -628,6 +639,7 @@ export function SettingsSheet({
               ) : null}
             </SettingsSection>
           )}
+          <AnalyticsPrivacySection />
           <SettingsSection>
             {legal.canOpen && (
               <>

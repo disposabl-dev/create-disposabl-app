@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { AnalyticsPrivacyCard } from "../../analytics";
 import {
   Avatar,
   AvatarFallback,
@@ -265,6 +266,7 @@ export function AccountPanel({
         <AuthStatus>Password changed. Other sessions have been signed out.</AuthStatus>
       )}
       {payments && !state.changingPassword && !state.confirmingDelete ? payments : null}
+      {!state.changingPassword && !state.confirmingDelete ? <AnalyticsPrivacyCard /> : null}
       {state.changingPassword ? (
         <Form className="gap-3.5" onFormSubmit={() => void state.savePassword()}>
           <PasswordField
@@ -339,9 +341,17 @@ export function DesktopSignInPanel({
             Approve sign-in in your browser within five minutes, or copy the link to approve from
             another device.
           </p>
-          <div className="flex flex-col items-center gap-1 rounded-xl bg-muted/60 px-4 py-3 text-center">
+          <div
+            data-ph-block=""
+            data-ph-mask=""
+            className="flex flex-col items-center gap-1 rounded-xl bg-muted/60 px-4 py-3 text-center"
+          >
             <span className="text-xs text-muted-foreground">Confirmation code</span>
-            <span className="font-mono text-xl font-semibold tracking-[0.2em] text-foreground tabular-nums">
+            <span
+              data-ph-block=""
+              data-ph-mask=""
+              className="font-mono text-xl font-semibold tracking-[0.2em] text-foreground tabular-nums"
+            >
               {formatDeviceCode(desktop.request.code) || desktop.request.code}
             </span>
           </div>

@@ -26,12 +26,8 @@ export default [
       {
         kind: 'layout',
         file: './routes/_layout.web.tsx',
-        children: [
-          ...webRoutes(accountPaths, './web/account.web.tsx'),
-          ...(features.notificationsEnabled ? standaloneWeb : []),
-        ],
+        children: [...webRoutes(accountPaths, './web/account.web.tsx'), ...standaloneWeb],
       },
-      ...(features.notificationsEnabled ? [] : standaloneWeb),
     ],
   },
 ] satisfies RouteConfig

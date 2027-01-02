@@ -199,10 +199,16 @@ export function DesktopApprovalSection({
           </p>
         </div>
         {formattedCode && (
-          <div className="flex flex-col items-center gap-1 rounded-xl bg-muted/50 px-4 py-3 text-center">
+          <div
+            data-ph-block=""
+            data-ph-mask=""
+            className="flex flex-col items-center gap-1 rounded-xl bg-muted/50 px-4 py-3 text-center"
+          >
             <span className="text-xs text-muted-foreground">Confirmation code</span>
             <span
               data-testid="device-confirmation-code"
+              data-ph-block=""
+              data-ph-mask=""
               className="font-mono text-lg font-semibold tracking-[0.2em] text-foreground tabular-nums"
             >
               {formattedCode}

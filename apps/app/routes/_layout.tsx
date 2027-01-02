@@ -1,3 +1,4 @@
+import { AnalyticsProvider } from '@disposabl/kit/client/analytics'
 import {
   NativeAuthProvider,
   NativeRootLayout,
@@ -13,10 +14,17 @@ const notificationsApi = buildNotificationsApi(api.notifications, api.pushWorker
 export default function Layout() {
   return (
     <NativeAuthProvider auth={api.auth} deleteAccount={api.users.deleteAccount} features={features}>
-      {features.notificationsEnabled && isMobilePlatform && (
-        <NotificationListener api={notificationsApi} environment={environment} />
-      )}
-      <NativeRootLayout installMacMenu={Boolean(app.platforms?.includes('macos'))} />
+      <AnalyticsProvider
+        configQuery={api.analytics.config}
+        accountQuery={features.authenticationEnabled ? api.auth.account : undefined}
+        appName={app.name}
+        appVersion={features.appVersion}
+      >
+        {features.notificationsEnabled && isMobilePlatform && (
+          <NotificationListener api={notificationsApi} environment={environment} />
+        )}
+        <NativeRootLayout installMacMenu={Boolean(app.platforms?.includes('macos'))} />
+      </AnalyticsProvider>
     </NativeAuthProvider>
   )
 }

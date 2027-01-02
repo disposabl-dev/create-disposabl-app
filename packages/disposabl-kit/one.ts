@@ -72,6 +72,14 @@ export function resolveApp(
     !process.env.GITHUB_ACTIONS;
   const canvasDev = process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV === "1";
   const nativeCanvasBridge = canvasDev || isOneDev;
+  const disposablEnv = process.env.DISPOSABL_ENV?.trim().toLowerCase() ?? "";
+  const convexDeployment = process.env.CONVEX_DEPLOYMENT?.trim().split(/\s+/)[0] ?? "";
+  const posthogDisabled =
+    process.env.ONE_PUBLIC_POSTHOG_DISABLED === "1" ||
+    Boolean(process.env.CONVEX_PREVIEW_NAME) ||
+    Boolean(disposablEnv && disposablEnv !== "production") ||
+    /^(dev|local):/i.test(convexDeployment) ||
+    nativeCanvasBridge;
   const mobile = android || targets.includes("ios");
   const notifications = features?.includes("notifications") && mobile && !desktop;
   const googleServicesFile = process.env.DISPOSABL_GOOGLE_SERVICES_FILE,
@@ -120,10 +128,13 @@ export function resolveApp(
           "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_EPHEMERAL": JSON.stringify(
             canvasDev && desktop ? "1" : "0",
           ),
+          ...(posthogDisabled
+            ? { "process.env.ONE_PUBLIC_POSTHOG_DISABLED": JSON.stringify("1") }
+            : {}),
         } as Record<string, string>,
       },
       web: { defaultRenderMode: "ssg", linkPrefetch: "intent", skewProtection: true },
-      build: { securityScan: { level: "error" } },
+      build: { securityScan: { level: "error", safePatterns: ["phc_"] as string[] } },
       native:
         apple || android
           ? {

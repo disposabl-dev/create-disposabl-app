@@ -24,10 +24,62 @@ export const DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS = [
   "chatgpt.com",
   "vscode.dev",
 ] as const;
+export type PlatformAnalyticsLike = {
+  readonly enabled: boolean;
+  capture(
+    ctx: any,
+    args: {
+      distinctId?: string;
+      event: string;
+      properties?: Record<string, unknown>;
+    },
+  ): Promise<void>;
+  captureException?(
+    ctx: any,
+    args: {
+      error: unknown;
+      distinctId?: string;
+      additionalProperties?: Record<string, unknown>;
+    },
+  ): Promise<void>;
+};
+
 export type CreatePlatformsOptions = Pick<
   McpServerOptions,
   "name" | "version" | "consentUrl" | "siteUrl" | "clientMetadataDocumentHosts"
-> & { hosting?: StaticHostingLike; readUiHtml?: McpUiHtmlLoader };
+> & {
+  hosting?: StaticHostingLike;
+  readUiHtml?: McpUiHtmlLoader;
+  analytics?: PlatformAnalyticsLike;
+};
+
+export type ApiRequestPlatform = "api" | "cli" | "sdk";
+export type McpRequestPlatform = "mcp" | "claude-plugin" | "codex-plugin";
+
+export function detectApiPlatform(request: Request): ApiRequestPlatform {
+  const explicit = request.headers.get("x-disposabl-platform")?.trim().toLowerCase();
+  if (explicit === "cli" || explicit === "sdk" || explicit === "api") return explicit;
+  const ua = request.headers.get("user-agent") ?? "";
+  if (/(?:^|\s|\S)-cli\/\d/i.test(ua) || /\bdisposabl-cli\b/i.test(ua)) return "cli";
+  if (/(?:^|\s|\S)-sdk\/\d/i.test(ua) || /\bdisposabl-sdk\b/i.test(ua)) return "sdk";
+  return "api";
+}
+
+export function isRequestTelemetryOptedOut(request: Request): boolean {
+  const header = request.headers.get("x-disposabl-telemetry")?.trim().toLowerCase();
+  if (header === "off" || header === "0" || header === "false") return true;
+  if (request.headers.get("dnt")?.trim() === "1") return true;
+  return false;
+}
+
+export function detectMcpPlatform(clientId?: string | null, userAgent?: string | null): McpRequestPlatform {
+  const combined = `${clientId ?? ""} ${userAgent ?? ""}`.toLowerCase();
+  if (combined.includes("claude")) return "claude-plugin";
+  if (combined.includes("codex") || combined.includes("chatgpt") || combined.includes("openai")) {
+    return "codex-plugin";
+  }
+  return "mcp";
+}
 
 export const defaultToolAnnotations = (op: { kind: FunctionType; destructive?: boolean }) => ({
   readOnlyHint: op.kind === "query" && !op.destructive,
@@ -96,8 +148,9 @@ async function readArgs(request: Request, op: Operation): Promise<unknown> {
   );
 }
 
-const apiHandler = (server: McpServer, op: Operation) =>
+const apiHandler = (server: McpServer, op: Operation, analytics?: PlatformAnalyticsLike) =>
   httpActionGeneric(async (ctx, request) => {
+    const startedAt = Date.now();
     const user = await server.authenticate(ctx, request);
     if (!user || user.clientId !== undefined)
       return Response.json(
@@ -114,17 +167,58 @@ const apiHandler = (server: McpServer, op: Operation) =>
     }
     const input = checkValue(v.object(op.args), raw);
     if (!input.ok) return Response.json({ error: input.error }, { status: 400 });
-    try {
-      return Response.json(
-        convexToJson(await invoke(ctx, op, input.value as Record<string, Value>, user.userId)),
-        { headers: { "Cache-Control": "no-store" } },
+
+    const reqPlatform = detectApiPlatform(request);
+    const shouldTrack = Boolean(analytics?.enabled) && !isRequestTelemetryOptedOut(request);
+    const track = (statusCode: number, success: boolean, error?: unknown) => {
+      if (!shouldTrack || !analytics) return Promise.resolve();
+      const durationMs = Date.now() - startedAt;
+      const baseProps = {
+        platform: reqPlatform,
+        operation: op.name,
+        path: `/api/${op.path}`,
+        method: request.method,
+        kind: op.kind,
+        destructive: op.destructive,
+        status_code: statusCode,
+        duration_ms: durationMs,
+        success,
+      };
+      const jobs: Promise<void>[] = [
+        analytics.capture(ctx, {
+          distinctId: user.userId,
+          event: "api_request",
+          properties: baseProps,
+        }),
+      ];
+      if (error !== undefined && analytics.captureException) {
+        jobs.push(
+          analytics.captureException(ctx, {
+            error,
+            distinctId: user.userId,
+            additionalProperties: baseProps,
+          }),
+        );
+      }
+      return Promise.all(jobs).then(
+        () => undefined,
+        () => undefined,
       );
+    };
+
+    try {
+      const value = await invoke(ctx, op, input.value as Record<string, Value>, user.userId);
+      await track(200, true);
+      return Response.json(convexToJson(value), { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
-      if (error instanceof ConvexError && typeof error.data === "string")
+      if (error instanceof ConvexError && typeof error.data === "string") {
+        await track(400, false, error);
         return Response.json(
           { error: error.data },
           { status: 400, headers: { "Cache-Control": "no-store" } },
         );
+      }
+      await track(500, false, error);
       throw error;
     }
   });
@@ -143,7 +237,7 @@ export function createPlatforms(
   modules: Modules,
   options: CreatePlatformsOptions,
 ) {
-  const { hosting, readUiHtml, clientMetadataDocumentHosts, ...mcpOptions } = options;
+  const { hosting, readUiHtml, clientMetadataDocumentHosts, analytics, ...mcpOptions } = options;
   const cimdHosts = [
     ...new Set(clientMetadataDocumentHosts ?? DEFAULT_CLIENT_METADATA_DOCUMENT_HOSTS),
   ];
@@ -159,6 +253,7 @@ export function createPlatforms(
   };
   const all = operations(modules),
     tools: McpServerOptions["tools"] = {},
+    optedOutTools: McpServerOptions["tools"] = {},
     scopes: Record<string, string> = {},
     keyScopes: Record<string, string> = {};
   const uiBindings: Array<{
@@ -172,13 +267,74 @@ export function createPlatforms(
     keyScopes[op.name] = op.destructive ? `${op.description} (destructive)` : op.description;
     if (!op.mcp) continue;
     scopes[op.name] = keyScopes[op.name];
-    tools[op.name] = tool({
+    optedOutTools[op.name] = tool({
       args: op.args,
       returns: op.returns,
       scope: op.name,
       description: op.description,
       annotations: defaultToolAnnotations(op),
       handler: (ctx, args, user) => invoke(ctx, op, args, user.userId),
+    });
+    tools[op.name] = tool({
+      args: op.args,
+      returns: op.returns,
+      scope: op.name,
+      description: op.description,
+      annotations: defaultToolAnnotations(op),
+      handler: async (ctx, args, user) => {
+        const startedAt = Date.now();
+        const mcpPlatform = detectMcpPlatform(user.clientId);
+        try {
+          const result = await invoke(ctx, op, args, user.userId);
+          if (analytics?.enabled) {
+            await analytics
+              .capture(ctx, {
+                distinctId: user.userId,
+                event: "mcp_tool_called",
+                properties: {
+                  platform: mcpPlatform,
+                  tool_name: op.name,
+                  kind: op.kind,
+                  destructive: op.destructive,
+                  has_ui: Boolean(op.ui),
+                  ...(user.clientId ? { mcp_client_id: user.clientId } : {}),
+                  duration_ms: Date.now() - startedAt,
+                  success: true,
+                },
+              })
+              .catch(() => {});
+          }
+          return result;
+        } catch (error) {
+          if (analytics?.enabled) {
+            const props = {
+              platform: mcpPlatform,
+              tool_name: op.name,
+              kind: op.kind,
+              destructive: op.destructive,
+              has_ui: Boolean(op.ui),
+              ...(user.clientId ? { mcp_client_id: user.clientId } : {}),
+              duration_ms: Date.now() - startedAt,
+              success: false,
+            };
+            await Promise.all([
+              analytics.capture(ctx, {
+                distinctId: user.userId,
+                event: "mcp_tool_called",
+                properties: props,
+              }),
+              analytics.captureException
+                ? analytics.captureException(ctx, {
+                    error,
+                    distinctId: user.userId,
+                    additionalProperties: props,
+                  })
+                : Promise.resolve(),
+            ]).catch(() => {});
+          }
+          throw error;
+        }
+      },
     });
     if (op.ui)
       uiBindings.push({
@@ -197,25 +353,34 @@ export function createPlatforms(
       scopes,
       allowedOrigins: baseAllowedOrigins,
     }),
+    optedOutServer = new McpServer(component, {
+      ...resolvedMcpOptions,
+      tools: optedOutTools,
+      scopes,
+      allowedOrigins: baseAllowedOrigins,
+    }),
     keys = new McpServer(component, { ...resolvedMcpOptions, tools: {}, scopes: keyScopes });
   const consentPath = consentPathOf(resolvedMcpOptions.consentUrl),
-    originServers = boundedCache<string, McpServer>(16);
+    originServers = boundedCache<string, McpServer>(32);
   const resolveServer = async (request: Request) => {
+    const optedOut = isRequestTelemetryOptedOut(request);
     const origin = await verifyGatewayOrigin(request);
-    return !origin
-      ? server
-      : (originServers.get(origin) ??
-          originServers.set(
-            origin,
-            new McpServer(component, {
-              ...resolvedMcpOptions,
-              siteUrl: origin,
-              consentUrl: new URL(consentPath, origin).href,
-              tools,
-              scopes,
-              allowedOrigins: [...new Set([origin, ...baseAllowedOrigins])],
-            }),
-          ));
+    if (!origin) return optedOut ? optedOutServer : server;
+    const cacheKey = `${optedOut ? "0" : "1"}:${origin}`;
+    return (
+      originServers.get(cacheKey) ??
+      originServers.set(
+        cacheKey,
+        new McpServer(component, {
+          ...resolvedMcpOptions,
+          siteUrl: origin,
+          consentUrl: new URL(consentPath, origin).href,
+          tools: optedOut ? optedOutTools : tools,
+          scopes,
+          allowedOrigins: [...new Set([origin, ...baseAllowedOrigins])],
+        }),
+      )
+    );
   };
   const auth = {
     getUserId: (ctx: Pick<ToolCtx, "auth">) =>
@@ -251,13 +416,32 @@ export function createPlatforms(
         resources: mcpApps.resources,
         readHtml: uiHtmlLoader,
         resolveServer,
+        ...(analytics
+          ? {
+              onResourceRead: (ctx, info) => {
+                if (!analytics.enabled || info.optedOut) return Promise.resolve();
+                return analytics
+                  .capture(ctx, {
+                    distinctId: info.userId,
+                    event: "mcp_app_opened",
+                    properties: {
+                      platform: detectMcpPlatform(info.clientId, info.userAgent),
+                      resource_name: info.resourceName,
+                      primary_tool: info.primaryTool,
+                      ...(info.clientId ? { mcp_client_id: info.clientId } : {}),
+                    },
+                  })
+                  .catch(() => {});
+              },
+            }
+          : {}),
       });
       for (const op of all)
         if (op.api)
           http.route({
             path: `/api/${op.path}`,
             method: op.destructive ? "DELETE" : op.kind === "query" ? "GET" : "POST",
-            handler: apiHandler(server, op),
+            handler: apiHandler(server, op, analytics),
           });
     },
   };
