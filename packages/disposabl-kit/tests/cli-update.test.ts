@@ -544,13 +544,13 @@ describe("CLI zero-latency background self-update and managed cache", () => {
       expect(bg4.calls).toHaveLength(1);
       expect(JSON.parse(cap4.invocations[0].stdout).version).toBe("1.2.0");
 
-      // Background worker stages 1.3.0
+      // Background worker stages 1.3.0 (once check interval elapses)
       const bgResult2 = await runBackgroundUpdate({
         pkg,
         pkgDir: localPkgDir,
         entryPath: localEntry,
         bin: binName,
-        env: baseEnv,
+        env: { ...baseEnv, DISPOSABL_UPDATE_CHECK_INTERVAL_MS: "0" },
       });
       expect(bgResult2).toEqual({
         updated: true,
@@ -934,7 +934,19 @@ console.log(JSON.stringify({ version: "1.0.0", argv: process.argv.slice(2), upda
       expect(fetchCount).toBe(1);
       expect(existsSync(lockPath)).toBe(false);
 
-      // Simultaneous concurrent runBackgroundUpdate calls: only one wins the lock
+      // Queued worker running immediately after fresh state is skipped inside the lock (0 extra fetches)
+      const queuedFresh = await runBackgroundUpdate({
+        pkg,
+        pkgDir: "/usr/local/lib/node_modules/@disposabl/cli",
+        entryPath: "/usr/local/lib/node_modules/@disposabl/cli/dist/index.mjs",
+        bin: "disposabl",
+        env,
+        fetchImpl: countingFetch,
+      });
+      expect(queuedFresh).toEqual({ updated: false, skipped: "fresh", latest: "1.0.0" });
+      expect(fetchCount).toBe(1);
+
+      // Simultaneous concurrent runBackgroundUpdate calls (when TTL elapsed): only one wins the lock
       let slowFetchHits = 0;
       const slowFetch = (async () => {
         slowFetchHits += 1;
@@ -947,7 +959,7 @@ console.log(JSON.stringify({ version: "1.0.0", argv: process.argv.slice(2), upda
           pkgDir: "/usr/local/lib/node_modules/@disposabl/cli",
           entryPath: "/usr/local/lib/node_modules/@disposabl/cli/dist/index.mjs",
           bin: "disposabl",
-          env,
+          env: { ...env, DISPOSABL_UPDATE_CHECK_INTERVAL_MS: "0" },
           fetchImpl: slowFetch,
         }),
         runBackgroundUpdate({
@@ -955,7 +967,7 @@ console.log(JSON.stringify({ version: "1.0.0", argv: process.argv.slice(2), upda
           pkgDir: "/usr/local/lib/node_modules/@disposabl/cli",
           entryPath: "/usr/local/lib/node_modules/@disposabl/cli/dist/index.mjs",
           bin: "disposabl",
-          env,
+          env: { ...env, DISPOSABL_UPDATE_CHECK_INTERVAL_MS: "0" },
           fetchImpl: slowFetch,
         }),
       ]);
@@ -1086,7 +1098,9 @@ console.log(JSON.stringify({ version: "1.0.0", argv: process.argv.slice(2), upda
       expect(installerCalls[0].args).toContain("@disposabl/cli@2.0.0");
       expect(installerCalls[0].opts.env.DISPOSABL_UPDATED).toBe("1");
       expect(installerCalls[0].opts.env.DISPOSABL_BG_UPDATE).toBeUndefined();
+      expect(installerCalls[0].opts.timeout).toBe(240_000);
       expect(readUpdateState(pkg.name, { env })?.latest).toBe("2.0.0");
+      expect(readUpdateState(pkg.name, { env })?.failedAt).toBeUndefined();
 
       // Offline network failure fails open silently and records checkedAt with latest: null
       const offlineRes = await runBackgroundUpdate({
@@ -1094,7 +1108,7 @@ console.log(JSON.stringify({ version: "1.0.0", argv: process.argv.slice(2), upda
         pkgDir,
         entryPath,
         bin: "disposabl",
-        env,
+        env: { ...env, DISPOSABL_UPDATE_CHECK_INTERVAL_MS: "0" },
         fetchImpl: (async () => {
           throw new Error("ENOTFOUND");
         }) as unknown as typeof fetch,
@@ -1103,7 +1117,7 @@ console.log(JSON.stringify({ version: "1.0.0", argv: process.argv.slice(2), upda
       expect(offlineRes).toEqual({ updated: false, latest: null });
       expect(readUpdateState(pkg.name, { env })?.latest).toBeNull();
 
-      // Installer throwing synchronously fails open silently and releases lock
+      // Installer throwing synchronously fails open silently, releases lock, and backs off for intervalMs
       const throwingSpawn = (() => {
         const e: any = new Error("spawnSync npm.cmd EINVAL");
         e.code = "EINVAL";
@@ -1114,7 +1128,7 @@ console.log(JSON.stringify({ version: "1.0.0", argv: process.argv.slice(2), upda
         pkgDir,
         entryPath,
         bin: "disposabl",
-        env,
+        env: { ...env, DISPOSABL_UPDATE_CHECK_INTERVAL_MS: "0" },
         fetchImpl: (async () =>
           new Response(JSON.stringify({ version: "2.0.0" }), {
             status: 200,
@@ -1122,18 +1136,55 @@ console.log(JSON.stringify({ version: "1.0.0", argv: process.argv.slice(2), upda
         spawnImpl: throwingSpawn,
       });
       expect(failOpenRes).toEqual({ updated: false, latest: "2.0.0" });
+      const failedState = readUpdateState(pkg.name, { env });
+      expect(typeof failedState?.failedAt).toBe("number");
+      expect(failedState?.checkedAt).toBe(failedState?.failedAt);
       expect(
         existsSync(join(cacheRootFor(pkg.name, "https://registry.npmjs.org", env), "update.lock")),
       ).toBe(false);
 
-      // DISPOSABL_UPDATE_COMMAND override invokes custom command in background
+      // Foreground run and queued worker both respect failedAt backoff within intervalMs
+      const backoffBg = captureBgSpawns();
+      const fgDuringBackoff = await maybeSelfUpdate({
+        pkg,
+        pkgDir,
+        entryPath,
+        bin: "disposabl",
+        argv: ["whoami"],
+        env,
+        spawnBackgroundImpl: backoffBg.spawnBackgroundImpl,
+      });
+      expect(fgDuringBackoff).toEqual({ updated: false });
+      expect(backoffBg.calls).toHaveLength(0);
+
+      let queuedRetryFetches = 0;
+      const queuedRetry = await runBackgroundUpdate({
+        pkg,
+        pkgDir,
+        entryPath,
+        bin: "disposabl",
+        env,
+        fetchImpl: (async () => {
+          queuedRetryFetches += 1;
+          return new Response(JSON.stringify({ version: "2.0.0" }), { status: 200 });
+        }) as unknown as typeof fetch,
+        spawnImpl: throwingSpawn,
+      });
+      expect(queuedRetry).toEqual({ updated: false, skipped: "fresh", latest: "2.0.0" });
+      expect(queuedRetryFetches).toBe(0);
+
+      // DISPOSABL_UPDATE_COMMAND override invokes custom command in background (once interval elapses) and clears failedAt
       const customCalls: Array<{ cmd: string; args: string[] }> = [];
       const customRes = await runBackgroundUpdate({
         pkg,
         pkgDir,
         entryPath,
         bin: "disposabl",
-        env: { ...env, DISPOSABL_UPDATE_COMMAND: JSON.stringify(["/bin/custom-up", "--quiet"]) },
+        env: {
+          ...env,
+          DISPOSABL_UPDATE_CHECK_INTERVAL_MS: "0",
+          DISPOSABL_UPDATE_COMMAND: JSON.stringify(["/bin/custom-up", "--quiet"]),
+        },
         fetchImpl: (async () =>
           new Response(JSON.stringify({ version: "2.1.0" }), {
             status: 200,
@@ -1149,6 +1200,7 @@ console.log(JSON.stringify({ version: "1.0.0", argv: process.argv.slice(2), upda
         latest: "2.1.0",
         location: "global",
       });
+      expect(readUpdateState(pkg.name, { env })?.failedAt).toBeUndefined();
       expect(customCalls).toEqual([
         { cmd: "/bin/custom-up", args: ["--quiet", "@disposabl/cli@2.1.0"] },
       ]);

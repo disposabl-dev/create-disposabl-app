@@ -1112,7 +1112,9 @@ export function createSandboxManager(callbacks = {}) {
         .then(async (res) => {
           if (loginController === lc) loginController = null;
           if (inFlightLoginWait === waitPromise) inFlightLoginWait = null;
-          if (loginGen !== myLoginGen || lc.signal.aborted) return res;
+          if (loginGen !== myLoginGen || lc.signal.aborted) {
+            throw Object.assign(new Error("Login cancelled."), { code: "CANCELLED" });
+          }
           state = {
             ...state,
             signedIn: true,
@@ -1166,7 +1168,12 @@ export function createSandboxManager(callbacks = {}) {
   };
 
   const cancelLogin = () => {
+    const wasConnectingOnLogin = Boolean(state.connecting && !state.connected && state.loggingIn);
     abortActiveLogin({ clearError: true });
+    if (wasConnectingOnLogin) {
+      connectGen += 1;
+      state = { ...state, connecting: false, error: null };
+    }
     notifyStateChange();
     return getStatus();
   };
@@ -1185,21 +1192,17 @@ export function createSandboxManager(callbacks = {}) {
     }
     if (!localDevPort)
       throw new Error("Local dev server port is required to connect mobile sandbox.");
+    if (!allowLogin && !checkHasSession()) {
+      throw Object.assign(
+        new Error("Not signed in to Disposabl CLI. Run `disposabl login` or click Connect."),
+        { code: "NOT_SIGNED_IN" },
+      );
+    }
     const myGen = ++connectGen;
     state = { ...state, connecting: true, error: null };
     notifyStateChange();
     try {
       if (!checkHasSession()) {
-        if (!allowLogin) {
-          if (connectGen === myGen) {
-            state = { ...state, connecting: false, error: null };
-            notifyStateChange();
-          }
-          throw Object.assign(
-            new Error("Not signed in to Disposabl CLI. Run `disposabl login` or click Connect."),
-            { code: "NOT_SIGNED_IN" },
-          );
-        }
         const { waitPromise } = await startOrReuseLogin({ openBrowser: true });
         await waitPromise;
         if (connectGen !== myGen) throw new Error("Connection cancelled.");

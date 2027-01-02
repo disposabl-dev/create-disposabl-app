@@ -22,6 +22,7 @@ const STALE_TMP_MS = 10 * 60 * 1000;
 const CACHE_PRUNE_GRACE_MS = 10 * 60 * 1000;
 const DEFAULT_UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const STALE_LOCK_MS = 5 * 60 * 1000;
+const BG_INSTALL_TIMEOUT_MS = 240_000; // Strictly < STALE_LOCK_MS so a slow install never outlives its lock.
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
 const SHELL_META_RE = /[\r\n\0\s&|;<>^%!"'`$()]/;
 
@@ -317,7 +318,8 @@ function resolveWindowsNodeScript(relPath) {
   return existsSync(candidate) ? candidate : null;
 }
 
-const runInstaller = (inst, spec, env, spawnImpl) => {
+const runInstaller = (inst, spec, env, spawnImpl, { timeoutMs } = {}) => {
+  const timeoutOpt = typeof timeoutMs === "number" && timeoutMs > 0 ? { timeout: timeoutMs } : {};
   if (env.DISPOSABL_UPDATE_COMMAND) {
     const parsed = parseJsonCommand(env.DISPOSABL_UPDATE_COMMAND);
     if (!parsed) {
@@ -334,6 +336,7 @@ const runInstaller = (inst, spec, env, spawnImpl) => {
       env,
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
+      ...timeoutOpt,
     });
   }
   const installArgs = inst.installArgs(spec);
@@ -344,6 +347,7 @@ const runInstaller = (inst, spec, env, spawnImpl) => {
         env,
         stdio: ["ignore", "pipe", "pipe"],
         encoding: "utf8",
+        ...timeoutOpt,
       });
     }
   }
@@ -361,6 +365,7 @@ const runInstaller = (inst, spec, env, spawnImpl) => {
     env,
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
+    ...timeoutOpt,
     ...(needsWinShell ? { shell: true } : {}),
   });
 };
@@ -517,7 +522,15 @@ export function pruneOldCacheVersions(versionsDir, keepVersion, graceMs = CACHE_
   }
 }
 
-function installIntoManagedCache({ pkgName, preferredBin, version, registry, env, spawnImpl }) {
+function installIntoManagedCache({
+  pkgName,
+  preferredBin,
+  version,
+  registry,
+  env,
+  spawnImpl,
+  timeoutMs,
+}) {
   if (!isSafeSemver(version)) throw new Error(`Invalid target version "${version}".`);
   const cacheRoot = ensureTrustedCacheRoot(pkgName, registry, env);
   if (!cacheRoot) throw new Error("No trusted user cache directory available.");
@@ -544,6 +557,7 @@ function installIntoManagedCache({ pkgName, preferredBin, version, registry, env
   const installEnv = { ...env, npm_config_update_notifier: "false", DISPOSABL_UPDATED: "1" };
   delete installEnv.DISPOSABL_BG_UPDATE;
 
+  const timeoutOpt = typeof timeoutMs === "number" && timeoutMs > 0 ? { timeout: timeoutMs } : {};
   try {
     writeFileSync(
       join(stagingDir, "package.json"),
@@ -561,7 +575,13 @@ function installIntoManagedCache({ pkgName, preferredBin, version, registry, env
         ...(explicitReg ? [`--registry=${explicitReg}`] : []),
         spec,
       ],
-      { cwd: stagingDir, env: installEnv, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
+      {
+        cwd: stagingDir,
+        env: installEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+        ...timeoutOpt,
+      },
     );
     if (result.error?.code === "ENOENT") {
       const npmArgs = [
@@ -580,6 +600,7 @@ function installIntoManagedCache({ pkgName, preferredBin, version, registry, env
           env: installEnv,
           stdio: ["ignore", "pipe", "pipe"],
           encoding: "utf8",
+          ...timeoutOpt,
         });
       } else {
         const needsWinShell = process.platform === "win32";
@@ -591,6 +612,7 @@ function installIntoManagedCache({ pkgName, preferredBin, version, registry, env
           env: installEnv,
           stdio: ["ignore", "pipe", "pipe"],
           encoding: "utf8",
+          ...timeoutOpt,
           ...(needsWinShell ? { shell: true } : {}),
         });
       }
@@ -785,6 +807,18 @@ export function detectInstaller(entryPath, env = process.env) {
   };
 }
 
+function shouldCheckForUpdate(state, effectiveVersion, intervalMs, now = Date.now()) {
+  if (!state) return true;
+  if (now - state.checkedAt >= intervalMs || state.checkedAt - now > 60_000) return true;
+  const failedRecently = Boolean(
+    typeof state.failedAt === "number" &&
+    now - state.failedAt < intervalMs &&
+    state.failedAt - now <= 60_000,
+  );
+  if (failedRecently) return false;
+  return Boolean(state.latest && compareSemver(state.latest, effectiveVersion) > 0);
+}
+
 export async function runBackgroundUpdate({
   pkg,
   pkgDir,
@@ -795,6 +829,8 @@ export async function runBackgroundUpdate({
   fetchImpl = globalThis.fetch,
   spawnImpl = spawnSync,
   staleLockMs = STALE_LOCK_MS,
+  respectInterval = true,
+  installTimeoutMs = BG_INSTALL_TIMEOUT_MS,
 }) {
   if (!canRunAutoUpdate({ pkg, pkgDir, env, flags })) {
     return { updated: false, skipped: "disabled" };
@@ -820,6 +856,15 @@ export async function runBackgroundUpdate({
         ? cached.version
         : pkg.version;
 
+    // Recheck persisted timestamps inside the lock so queued workers don't repeat checks or failed installs.
+    if (respectInterval) {
+      const existingState = readUpdateState(pkg.name, { env, registry });
+      const intervalMs = resolveUpdateCheckIntervalMs(env);
+      if (!shouldCheckForUpdate(existingState, effectiveVersion, intervalMs, Date.now())) {
+        return { updated: false, skipped: "fresh", latest: existingState?.latest ?? null };
+      }
+    }
+
     const latest = await fetchLatestVersion(pkg.name, { env, fetchImpl });
     const checkedAt = Date.now();
     writeUpdateState(pkg.name, registry, { checkedAt, latest }, env);
@@ -840,19 +885,22 @@ export async function runBackgroundUpdate({
           registry,
           env: installEnv,
           spawnImpl,
+          timeoutMs: installTimeoutMs,
         });
         writeUpdateState(pkg.name, registry, { checkedAt: Date.now(), latest }, env);
         return { updated: true, previous: effectiveVersion, latest, location: "cache" };
       } catch {
-        writeUpdateState(pkg.name, registry, { checkedAt, latest, failedAt: Date.now() }, env);
+        const failedAt = Date.now();
+        writeUpdateState(pkg.name, registry, { checkedAt: failedAt, latest, failedAt }, env);
         return { updated: false, latest };
       }
     }
 
     const spec = `${pkg.name}@${latest}`;
-    const r = runInstaller(inst, spec, installEnv, spawnImpl);
+    const r = runInstaller(inst, spec, installEnv, spawnImpl, { timeoutMs: installTimeoutMs });
     if (r.error || r.status !== 0) {
-      writeUpdateState(pkg.name, registry, { checkedAt, latest, failedAt: Date.now() }, env);
+      const failedAt = Date.now();
+      writeUpdateState(pkg.name, registry, { checkedAt: failedAt, latest, failedAt }, env);
       return { updated: false, latest };
     }
     writeUpdateState(pkg.name, registry, { checkedAt: Date.now(), latest }, env);
@@ -912,19 +960,7 @@ export async function maybeSelfUpdate({
     const state = readUpdateState(pkg.name, { env, registry });
     const intervalMs = resolveUpdateCheckIntervalMs(env);
     const now = Date.now();
-    const failedRecently = Boolean(
-      typeof state?.failedAt === "number" &&
-      now - state.failedAt < intervalMs &&
-      state.failedAt - now <= 60_000,
-    );
-    const hasPendingNewer = Boolean(
-      state?.latest && compareSemver(state.latest, effectiveVersion) > 0 && !failedRecently,
-    );
-    const isStale =
-      !state ||
-      now - state.checkedAt >= intervalMs ||
-      state.checkedAt - now > 60_000 ||
-      hasPendingNewer;
+    const isStale = shouldCheckForUpdate(state, effectiveVersion, intervalMs, now);
     if (isStale && !isUpdateLockActive(cacheRoot, now)) {
       backgroundScheduled = triggerBackgroundUpdate({
         entryPath,

@@ -712,20 +712,31 @@ describe("Canvas cloud sandbox default, derived dev bridge, frameless Peach, COO
         expect(sseRes.status).toBe(200);
         const reader = sseRes.body!.getReader();
         const decoder = new TextDecoder();
+        let sseBuf = "";
+        let pendingRead: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
         const readSseUntil = async (predicate: (chunk: string) => boolean, timeoutMs = 2000) => {
-          let buf = "";
+          const startIdx = sseBuf.length;
           const deadline = Date.now() + timeoutMs;
           while (Date.now() < deadline) {
+            const slice = sseBuf.slice(startIdx);
+            if (predicate(slice)) return slice;
+            if (!pendingRead) pendingRead = reader.read();
+            const remaining = Math.max(1, deadline - Date.now());
             const next = await Promise.race([
-              reader.read(),
-              new Promise<null>((r) => setTimeout(() => r(null), 150)),
+              pendingRead.then((r) => ({ kind: "read" as const, r })),
+              new Promise<{ kind: "timeout" }>((resolve) =>
+                setTimeout(() => resolve({ kind: "timeout" }), Math.min(150, remaining)),
+              ),
             ]);
-            if (next && !next.done && next.value) {
-              buf += decoder.decode(next.value, { stream: true });
-              if (predicate(buf)) return buf;
+            if (next.kind === "read") {
+              pendingRead = null;
+              if (next.r.done) break;
+              if (next.r.value) {
+                sseBuf += decoder.decode(next.r.value, { stream: true });
+              }
             }
           }
-          return buf;
+          return sseBuf.slice(startIdx);
         };
 
         // Drain initial "connected" event
