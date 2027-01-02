@@ -1156,10 +1156,62 @@ export function isTransientBundleLoadError(errorText) {
   return typeof errorText === "string" && TRANSIENT_BUNDLE_LOAD_ERROR_RE.test(errorText);
 }
 
-function normalizeRuntimeError(raw) {
+const PEACH_ERRORS_HEADER_RE = /^\d+\s+error\(s\):[ \t]*(?:\r?\n)*/i;
+const PEACH_TIMESTAMP_LINE_RE = /^\s*\[\d{1,2}:\d{2}:\d{2}(?:[ \t]+[^\s\]][^\]]*)?\]/;
+const BENIGN_RESIZE_OBSERVER_LINE_RE =
+  /^(?:\[[^\]]+\]\s*)?(?:(?:uncaught\s+)?(?:error:\s*)?)?resizeobserver\s+loop\s+(?:completed\s+with\s+undelivered\s+notifications|limit\s+exceeded)\.?(?:\s+(?:https?:\S+|file:\S+|\S+:\d+(?::\d+)?))?$/i;
+
+function isBenignResizeObserverEntry(entry) {
+  const lines = String(entry || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+  if (!BENIGN_RESIZE_OBSERVER_LINE_RE.test(lines[0])) return false;
+  return lines.slice(1).every((l) => /^(?:at\s+|https?:|file:|\S+:\d+(?::\d+)?)/i.test(l));
+}
+
+function splitPeachErrorEntries(body) {
+  const entries = [];
+  let current = [];
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (current.length > 0) {
+        entries.push(current.join("\n"));
+        current = [];
+      }
+      continue;
+    }
+    if (PEACH_TIMESTAMP_LINE_RE.test(line) && current.length > 0) {
+      entries.push(current.join("\n"));
+      current = [line];
+      continue;
+    }
+    current.push(line);
+  }
+  if (current.length > 0) {
+    entries.push(current.join("\n"));
+  }
+  return entries;
+}
+
+export function normalizeRuntimeError(raw) {
   const text = String(raw || "").trim();
   if (!text) return null;
   if (/^\(?(?:no errors(?: captured)?|standby — no errors captured)\)?\.?$/i.test(text)) {
+    return null;
+  }
+  if (PEACH_ERRORS_HEADER_RE.test(text)) {
+    const body = text.replace(PEACH_ERRORS_HEADER_RE, "");
+    if (!body.trim()) return null;
+    const entries = splitPeachErrorEntries(body);
+    const remaining = entries.filter((entry) => !isBenignResizeObserverEntry(entry));
+    if (remaining.length === 0) return null;
+    if (remaining.length === entries.length) return text.slice(0, 600);
+    return `${remaining.length} error(s):\n\n${remaining.join("\n\n")}`.slice(0, 600);
+  }
+  if (isBenignResizeObserverEntry(text)) {
     return null;
   }
   return text.slice(0, 600);
@@ -2337,6 +2389,50 @@ export async function captureWebGroup(
   return results;
 }
 
+const FATAL_SLOT_NET_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CLOSED",
+]);
+
+export function isFatalSlotError(err) {
+  const status = Number(err?.status);
+  if (
+    status === 401 ||
+    status === 402 ||
+    status === 404 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return true;
+  }
+  if (err?.name === "AbortError" || err?.name === "TimeoutError") return true;
+  const code = String(err?.code ?? err?.cause?.code ?? "");
+  if (code && FATAL_SLOT_NET_CODES.has(code)) return true;
+  const msg = String(err instanceof Error ? err.message : err || "").toLowerCase();
+  if (!msg) return false;
+  return (
+    msg.includes("not connected") ||
+    msg.includes("unreachable") ||
+    msg.includes("out of disposabl credits") ||
+    msg.includes("failed to activate") ||
+    msg.includes("aborted") ||
+    msg.includes("timed out") ||
+    msg.includes("did not return a frame") ||
+    msg.includes("fetch failed") ||
+    msg.includes("/api/load") ||
+    msg.includes("failed to load") ||
+    msg.includes("econnrefused") ||
+    msg.includes("econnreset") ||
+    msg.includes("socket hang up")
+  );
+}
+
 export async function captureSandboxBatch(
   sandboxManager,
   jobs,
@@ -2432,25 +2528,37 @@ export async function captureSandboxBatch(
     sandboxManager.getTunnelPort?.() ?? sandboxManager.getStatus?.()?.tunnelPort ?? "",
   );
 
-  // Reconcile loaded state with authoritative /health items when available
-  if (Array.isArray(health?.items)) {
-    const readyNow = new Map();
-    for (const item of health.items) {
-      if (item?.id && item.status === "ready" && item.simId && item.appTarget) {
-        readyNow.set(item.id, { targetUrl: String(item.appTarget), at: Date.now() });
-      }
+  const knownSlotStates = new Map();
+  const reconcileSlotFromHealth = (slotId, h) => {
+    if (!Array.isArray(h?.items)) return;
+    const match = h.items.find(
+      (item) => item?.id === slotId && item.status === "ready" && item.simId && item.appTarget,
+    );
+    if (match) {
+      loadedMap.set(slotId, { targetUrl: String(match.appTarget), at: Date.now() });
+      knownSlotStates.set(slotId, { ...match });
+    } else {
+      loadedMap.delete(slotId);
+      knownSlotStates.delete(slotId);
     }
+  };
+  // Only seed pre-lock health when no per-slot lock can be contended by concurrent live/interact ops.
+  if (typeof withMobileLock !== "function" && Array.isArray(health?.items)) {
     for (const slotId of slotGroups.keys()) {
-      if (readyNow.has(slotId)) {
-        loadedMap.set(slotId, readyNow.get(slotId));
-      } else {
-        loadedMap.delete(slotId);
-      }
+      reconcileSlotFromHealth(slotId, health);
     }
   }
 
   const runSlotGroup = async ([slotId, slotJobs]) => {
     const execGroup = async () => {
+      let groupHealth = health;
+      if (typeof withMobileLock === "function" && typeof sandboxManager.getHealth === "function") {
+        const lockedHealth = await sandboxManager.getHealth().catch(() => null);
+        if (lockedHealth) {
+          groupHealth = lockedHealth;
+          reconcileSlotFromHealth(slotId, lockedHealth);
+        }
+      }
       for (const job of slotJobs) {
         if (signal?.aborted) break;
         const posture = job.target === "ios-duo" ? job.orientation : null;
@@ -2461,6 +2569,14 @@ export async function captureSandboxBatch(
           cachedSlot.targetUrl === currentTargetUrl &&
           Date.now() - cachedSlot.at < LOADED_SLOT_TTL_MS,
         );
+        const knownSlot = reuseSlot ? knownSlotStates.get(slotId) : null;
+        const slotHealth =
+          knownSlot && String(knownSlot.appTarget || "") === currentTargetUrl
+            ? {
+                ...(groupHealth && typeof groupHealth === "object" ? groupHealth : {}),
+                items: [knownSlot],
+              }
+            : null;
         const jobSessionId = job.sessionId || DEFAULT_SESSION_ID;
         const jobTokens = jobSessionId === SIGNED_IN_SESSION_ID ? resolvedTokens : null;
         const jobSessionTag =
@@ -2468,41 +2584,52 @@ export async function captureSandboxBatch(
             ? job.sessionFingerprint || SIGNED_IN_SESSION_ID
             : DEFAULT_SESSION_ID;
         try {
+          const captureArgs = {
+            slotId,
+            theme: job.theme,
+            posture,
+            appName,
+            route: job.route,
+            sessionId: jobSessionId,
+            sessionTag: jobSessionTag,
+            tokens: jobTokens,
+            preserveSession: reuseSlot,
+            navigateRoute: reuseSlot || job.route !== "/",
+            ...(slotHealth ? { health: slotHealth } : {}),
+            ...(signal ? { signal } : {}),
+          };
           const captured =
             typeof sandboxManager.captureRemoteFrameWithDiagnostics === "function"
-              ? await sandboxManager.captureRemoteFrameWithDiagnostics({
-                  slotId,
-                  theme: job.theme,
-                  posture,
-                  appName,
-                  route: job.route,
-                  sessionId: jobSessionId,
-                  sessionTag: jobSessionTag,
-                  tokens: jobTokens,
-                  preserveSession: reuseSlot,
-                  navigateRoute: reuseSlot || job.route !== "/",
-                })
+              ? await sandboxManager.captureRemoteFrameWithDiagnostics(captureArgs)
               : {
-                  png: await sandboxManager.captureRemoteFrame({
-                    slotId,
-                    theme: job.theme,
-                    posture,
-                    appName,
-                    route: job.route,
-                    sessionId: jobSessionId,
-                    sessionTag: jobSessionTag,
-                    tokens: jobTokens,
-                    preserveSession: reuseSlot,
-                    navigateRoute: reuseSlot || job.route !== "/",
-                  }),
+                  png: await sandboxManager.captureRemoteFrame(captureArgs),
                   errors: "",
                 };
           loadedMap.set(slotId, { targetUrl: currentTargetUrl, at: Date.now() });
+          if (captured?.slotState && typeof captured.slotState === "object") {
+            knownSlotStates.set(slotId, { ...captured.slotState });
+          } else {
+            const prevKnown = knownSlotStates.get(slotId);
+            const cleanJobRoute = job.route ? normalizeRoutePath(job.route) : "/";
+            knownSlotStates.set(slotId, {
+              ...(prevKnown || {}),
+              id: slotId,
+              status: "ready",
+              simId: prevKnown?.simId || slotId,
+              appTarget: currentTargetUrl,
+              currentPosture: posture ?? prevKnown?.currentPosture ?? prevKnown?.posture ?? null,
+              currentTheme: job.theme ?? prevKnown?.currentTheme ?? null,
+              currentRoute: cleanJobRoute,
+              currentSessionId: jobSessionId,
+              currentSessionTag: jobSessionTag,
+            });
+          }
           const png = captured.png;
           if (signal?.aborted) break;
           const runtimeError = normalizeRuntimeError(captured.errors);
           if (runtimeError && isTransientBundleLoadError(runtimeError)) {
             loadedMap.delete(slotId);
+            knownSlotStates.delete(slotId);
             warnings.push(
               `Mobile bundle load failed for ${job.route} (${job.variantKey}): ${runtimeError.split("\n")[0]}`,
             );
@@ -2524,13 +2651,17 @@ export async function captureSandboxBatch(
           onFrameCaptured?.({ job, entry });
           results.push({ job, entry });
         } catch (err) {
-          loadedMap.delete(slotId);
+          knownSlotStates.delete(slotId);
+          const stillConnected = Boolean(sandboxManager.getStatus?.().connected);
+          if (!stillConnected || isFatalSlotError(err)) {
+            loadedMap.delete(slotId);
+          }
           if (!signal?.aborted) {
             warnings.push(
               `Mobile capture failed for ${job.route} (${job.variantKey}): ${err instanceof Error ? err.message : String(err)}`,
             );
           }
-          if (!sandboxManager.getStatus().connected) break;
+          if (!stillConnected) break;
         }
       }
     };
@@ -2783,7 +2914,8 @@ export async function syncLocalPeachLiveIframe({
       return {
         ok: false,
         simId: null,
-        error: "Local devPort is required before sending Signed-in credentials to a Peach simulator.",
+        error:
+          "Local devPort is required before sending Signed-in credentials to a Peach simulator.",
       };
     }
 
@@ -4259,7 +4391,7 @@ export async function runCanvasSync(paths, opts = {}) {
                       getTunnelPort: () => String(dev.port),
                       getHealth: () => getLocalCanvasHealth(4000),
                       captureRemoteFrameWithDiagnostics: (args) =>
-                        runLocalCanvasServiceInteract({ ...args, port: dev.port, steps: [] }),
+                        captureLocalFrameWithDiagnostics({ ...args, port: dev.port }),
                     };
                 await captureSandboxBatch(
                   service,
@@ -4495,6 +4627,7 @@ async function postLocalCanvas(
 export const {
   ensureSlotReady: ensureLocalSlotReady,
   dispatchLiveInput: dispatchLocalLiveInput,
+  captureFrameWithDiagnostics: captureLocalFrameWithDiagnostics,
   interact: runLocalCanvasServiceInteract,
 } = createSimulatorClient({
   post: postLocalCanvas,

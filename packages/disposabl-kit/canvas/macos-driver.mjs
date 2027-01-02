@@ -398,11 +398,16 @@ export function buildSingleLaunchMacosTestScript({
   controlPort,
   testPrefix,
   stderrMarkerPrefix,
+  postAuthSettleMs = 400,
 }) {
   const first = runnable[0];
   const firstHandoff = handoffs[0] ?? null;
   const initialRoute = firstHandoff ? "/" : first.cleanRoute;
   const initialTheme = first.job.theme;
+  const effectivePostAuthSettleMs =
+    Number.isFinite(Number(postAuthSettleMs)) && Number(postAuthSettleMs) > 0
+      ? Math.trunc(Number(postAuthSettleMs))
+      : 0;
   const lines = [
     'import { execFileSync } from "node:child_process";',
     'import { open, test } from "one/test";',
@@ -420,7 +425,9 @@ export function buildSingleLaunchMacosTestScript({
     `  const app = await open({ path: ${JSON.stringify(initialRoute)}, appearance: ${JSON.stringify(initialTheme)} });`,
   ];
 
+  let prevSessionId = null;
   for (let idx = 0; idx < runnable.length; idx++) {
+    const { job } = runnable[idx];
     const handoff = handoffs[idx] ?? null;
     const shotName = `${testPrefix}-${idx}`;
     lines.push(`  process.stderr.write(${JSON.stringify(`\n${stderrMarkerPrefix}${idx}__\n`)});`);
@@ -430,6 +437,12 @@ export function buildSingleLaunchMacosTestScript({
         `  await deliverCanvasControl(${JSON.stringify(controlUrl)}, ${JSON.stringify(handoff.nonce)});`,
       );
     }
+    const transitioningToSignedIn =
+      job?.sessionId === SIGNED_IN_SESSION_ID && prevSessionId !== SIGNED_IN_SESSION_ID;
+    if (transitioningToSignedIn && effectivePostAuthSettleMs > 0) {
+      lines.push(`  await new Promise((r) => setTimeout(r, ${effectivePostAuthSettleMs}));`);
+    }
+    prevSessionId = job?.sessionId ?? null;
     lines.push(
       `  await app.clock.settle({ timeoutMs: 4000 }).catch(() => app.clock.advance(250));`,
     );
@@ -478,6 +491,7 @@ export function createOneTestMacosDriver({
   oneBin = null,
   env = process.env,
   runCommand = null,
+  postAuthSettleMs = 400,
   spawnCommandWithCapture,
   parseOneTestJsonOutput,
   extractMacosJobRuntimeErrors,
@@ -536,6 +550,7 @@ export function createOneTestMacosDriver({
         controlPort: controlServer.port,
         testPrefix,
         stderrMarkerPrefix,
+        postAuthSettleMs,
       });
     } else {
       script = buildMultiLaunchMacosTestScript({
@@ -854,7 +869,12 @@ export function createDirectOneMacosDriver(opts) {
     sendSocketCommand = sendOneTestSocketCommand,
     socketReadyTimeoutMs = 15_000,
     settleTimeoutMs = 4000,
+    postAuthSettleMs = 400,
   } = opts;
+  const effectivePostAuthSettleMs =
+    Number.isFinite(Number(postAuthSettleMs)) && Number(postAuthSettleMs) > 0
+      ? Math.trunc(Number(postAuthSettleMs))
+      : 0;
 
   const effectiveScheme = scheme
     ? canvasDev
@@ -1119,6 +1139,7 @@ export function createDirectOneMacosDriver(opts) {
       const sess = spawnDirectSession({ execPath, theme, sockPath, signal });
       try {
         await waitForSocketReady(sess, signal);
+        let prevSessionId = null;
         for (let idx = 0; idx < themeJobs.length; idx++) {
           if (signal?.aborted) break;
           const entry = themeJobs[idx];
@@ -1142,10 +1163,28 @@ export function createDirectOneMacosDriver(opts) {
               if (!ack?.ok) {
                 throw new Error(ack?.error || "macOS Canvas control ack reported failure.");
               }
+              const transitioningToSignedIn =
+                job.sessionId === SIGNED_IN_SESSION_ID && prevSessionId !== SIGNED_IN_SESSION_ID;
+              prevSessionId = job.sessionId;
+              if (transitioningToSignedIn && effectivePostAuthSettleMs > 0) {
+                await new Promise((resolve) => {
+                  if (signal?.aborted) return resolve();
+                  const onAbort = () => {
+                    clearTimeout(timer);
+                    resolve();
+                  };
+                  const timer = setTimeout(() => {
+                    signal?.removeEventListener("abort", onAbort);
+                    resolve();
+                  }, effectivePostAuthSettleMs);
+                  signal?.addEventListener("abort", onAbort, { once: true });
+                });
+              }
             } else if (cleanRoute !== "/" && effectiveScheme) {
               await openBackgroundUrl(`${effectiveScheme}://${cleanRoute}`, signal);
               await new Promise((r) => setTimeout(r, 150));
             }
+            if (signal?.aborted) break;
             await waitForSettle(sockPath, signal).catch((err) => {
               if (err instanceof DirectOneFallbackError) throw err;
             });

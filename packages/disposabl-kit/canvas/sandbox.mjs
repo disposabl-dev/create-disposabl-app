@@ -874,7 +874,9 @@ export function createSandboxManager(callbacks = {}) {
       } catch {
         /* fallback to query param */
       }
-      if (connectGen !== myGen) throw new Error("Connection cancelled.");
+      if (connectGen !== myGen) {
+        throw Object.assign(new Error("Connection cancelled."), { code: "CANCELLED" });
+      }
     }
     const tunnelPort = resolveSandboxTunnelPort(localDevPort);
     const tunnelId = randomUUID();
@@ -908,7 +910,7 @@ export function createSandboxManager(callbacks = {}) {
     });
     if (connectGen !== myGen) {
       opened.close();
-      throw new Error("Connection cancelled.");
+      throw Object.assign(new Error("Connection cancelled."), { code: "CANCELLED" });
     }
     tunnel = opened;
     state = {
@@ -1190,17 +1192,23 @@ export function createSandboxManager(callbacks = {}) {
 
   /**
    * Connects mobile simulators using the shared Disposabl CLI session:
-   * - Attaches free if already running;
    * - Starts/reuses device browser login (`startBrowserLogin` + `waitBrowserLogin`) if not signed in;
-   * - Calls `POST /api/canvas/start` and surfaces billing link on 402/out-of-credits.
+   * - Calls `POST /api/canvas/start` directly (idempotent; backend fast-paths running sandboxes)
+   *   in parallel with `checkBalance({ force: true })` and optional lazy `getDevPort`;
+   * - Surfaces billing link on 402/out-of-credits.
    */
-  const connect = async ({ localDevPort, allowLogin = true } = {}) => {
+  const connect = async ({ localDevPort = null, getDevPort = null, allowLogin = true } = {}) => {
+    // Attach a no-op handler immediately if caller passed an already-in-flight Promise so it
+    // cannot emit an unhandled rejection while probeLocal() or browser login is awaited.
+    if (getDevPort && typeof getDevPort.then === "function") {
+      getDevPort.catch(() => {});
+    }
     if (!explicitLocalSandbox) {
       if (await probeLocal()) return getStatus();
     } else if (state.localSandbox) {
       return getStatus();
     }
-    if (!localDevPort)
+    if (!localDevPort && !getDevPort)
       throw new Error("Local dev server port is required to connect mobile sandbox.");
     if (!allowLogin && !checkHasSession()) {
       throw Object.assign(
@@ -1209,8 +1217,10 @@ export function createSandboxManager(callbacks = {}) {
       );
     }
     const myGen = ++connectGen;
+    const wasAlreadyRunning = Boolean(state.sandboxRunning);
     state = { ...state, connecting: true, error: null };
     notifyStateChange();
+    let startPromise = null;
     try {
       if (!checkHasSession()) {
         connectWaitingOnLoginGen = myGen;
@@ -1224,26 +1234,59 @@ export function createSandboxManager(callbacks = {}) {
           throw Object.assign(new Error("Connection cancelled."), { code: "CANCELLED" });
         }
       }
-      const [status] = await Promise.all([
-        apiCall("/api/canvas/status", {}, 12_000).catch(() => null),
-        checkBalance({ force: true }).catch(() => null),
-      ]);
-      if (connectGen !== myGen) throw new Error("Connection cancelled.");
-      const hasAttachCreds = Boolean(
-        status?.running &&
-        (status.canvasUrl || status.url) &&
-        (status.previewToken || status.token || status.authMode === "boat_cookie"),
-      );
-      const info = hasAttachCreds ? status : await apiCall("/api/canvas/start", {}, 240_000);
-      if (connectGen !== myGen) throw new Error("Connection cancelled.");
-      return await attachToRemote(info, localDevPort, myGen);
+      startPromise = apiCall("/api/canvas/start", {}, 240_000);
+      const devPortPromise = localDevPort
+        ? Promise.resolve(localDevPort)
+        : typeof getDevPort === "function"
+          ? Promise.resolve().then(() => getDevPort())
+          : Promise.resolve(getDevPort);
+      // Avoid unhandled rejections if one promise settles with an error before the other finishes.
+      startPromise.catch(() => {});
+      devPortPromise.catch(() => {});
+      // Refresh credits in parallel without blocking /api/canvas/start (which enforces 402 server-side).
+      void checkBalance({ force: true })
+        .then(() => {
+          if (connectGen === myGen) notifyStateChange();
+        })
+        .catch(() => null);
+      const [info, resolvedDevPort] = await Promise.all([startPromise, devPortPromise]);
+      if (connectGen !== myGen) {
+        throw Object.assign(new Error("Connection cancelled."), { code: "CANCELLED" });
+      }
+      if (!resolvedDevPort) {
+        throw new Error("Local dev server port is required to connect mobile sandbox.");
+      }
+      return await attachToRemote(info, resolvedDevPort, myGen);
     } catch (err) {
+      if (startPromise && !wasAlreadyRunning) {
+        const orphanedStart = startPromise;
+        // If local dev-server startup, attach, or cancellation fails after we kicked off
+        // /api/canvas/start for a previously stopped sandbox, stop it once start resolves
+        // so unused cloud boxes don't keep burning credits (non-forced stop preserves active
+        // agents/other tunnels, and the state guard protects any newer Connect attempt).
+        void orphanedStart
+          .then((startedInfo) => {
+            if (startedInfo && !state.connected && !state.connecting) {
+              return apiCall("/api/canvas/stop", {}, 15_000).catch(() => null);
+            }
+          })
+          .catch(() => null);
+      }
       if (err?.code === "CANCELLED" || err?.code === "NOT_SIGNED_IN") {
         if (connectGen === myGen) {
           state = { ...state, connecting: false, error: null };
           notifyStateChange();
         }
         throw err;
+      }
+      if (connectGen === myGen && err?.code === "OUT_OF_CREDITS") {
+        balanceGen += 1;
+        balanceCache = {
+          credits: 0,
+          plan: balanceCache?.plan ?? null,
+          checkedAt: Date.now(),
+          error: null,
+        };
       }
       const reason =
         err?.code === "OUT_OF_CREDITS" ? "credits" : checkHasSession() ? "stopped" : null;
@@ -1426,7 +1469,10 @@ export function createSimulatorClient({
   const normalizeReportedRoute = (raw) => {
     if (typeof raw !== "string" || !raw.trim()) return null;
     try {
-      return normalizeRoutePath(raw);
+      const norm = normalizeRoutePath(raw);
+      if (norm === "/index") return "/";
+      if (norm.startsWith("/index?")) return `/${norm.slice("/index".length)}`;
+      return norm;
     } catch {
       return null;
     }
@@ -1463,7 +1509,7 @@ export function createSimulatorClient({
         slotSessionId === "signed-in" &&
         (!sessionTag || slotSessionTag === sessionTag) &&
         prevTag === effectiveTag;
-      if (alreadyMatching) return;
+      if (alreadyMatching) return { authChanged: false, transitionedToSignedIn: false };
       try {
         await post(
           "/api/canvas-auth",
@@ -1485,14 +1531,14 @@ export function createSimulatorClient({
         }
         throw err;
       }
-      return;
+      return { authChanged: true, transitionedToSignedIn: true };
     }
 
     const needsClear =
       slotSessionId === "signed-in" || (prevTag !== null && prevTag !== "signed-out");
     if (!needsClear) {
       lastSlotSession.set(slotId, "signed-out");
-      return;
+      return { authChanged: false, transitionedToSignedIn: false };
     }
     const clearRes = await post(
       "/api/canvas-auth",
@@ -1511,6 +1557,7 @@ export function createSimulatorClient({
       );
     }
     lastSlotSession.set(slotId, "signed-out");
+    return { authChanged: true, transitionedToSignedIn: false };
   };
 
   const ensureSlotReady = async ({
@@ -1526,10 +1573,12 @@ export function createSimulatorClient({
     preserveSession = false,
     navigateRoute = false,
     health: providedHealth = null,
+    postAuthSettleMs = 350,
     signal = null,
   }) => {
     signal?.throwIfAborted();
     let alreadyLoaded = false;
+    let slotSimId = null;
     let slotPosture = null;
     let slotTheme = null;
     let slotRoute = null;
@@ -1551,6 +1600,7 @@ export function createSimulatorClient({
         String(item.appTarget || "") === String(getPort(port))
       ) {
         alreadyLoaded = true;
+        slotSimId = item.simId;
         slotPosture = item.currentPosture ?? item.posture ?? null;
         slotTheme = item.currentTheme ?? null;
         slotRoute = normalizeReportedRoute(item.currentRoute);
@@ -1583,7 +1633,7 @@ export function createSimulatorClient({
       );
     }
     signal?.throwIfAborted();
-    await applyCanvasAuth({
+    const { authChanged, transitionedToSignedIn } = await applyCanvasAuth({
       slotId,
       sessionId,
       sessionTag,
@@ -1596,10 +1646,11 @@ export function createSimulatorClient({
     signal?.throwIfAborted();
     const cleanRoute = route ? normalizeRoutePath(route) : "/";
     const shouldNavigate = navigateRoute
-      ? slotRoute !== cleanRoute
+      ? slotRoute !== cleanRoute || authChanged
       : !preserveSession
-        ? (cleanRoute !== "/" || alreadyLoaded) && slotRoute !== cleanRoute
+        ? cleanRoute !== "/" || authChanged
         : !alreadyLoaded && cleanRoute !== "/";
+    let navSucceeded = true;
     if (shouldNavigate) {
       const navRes = await post(
         "/api/sim",
@@ -1607,13 +1658,43 @@ export function createSimulatorClient({
         20_000,
         { allowSoftFailure: true, signal },
       );
-      if (navRes?.ok === false && cleanRoute !== "/") {
-        throw new Error(
-          navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
-        );
+      if (navRes?.ok === false) {
+        navSucceeded = false;
+        if (cleanRoute !== "/") {
+          throw new Error(
+            navRes?.output || navRes?.error || `Failed opening native route ${cleanRoute}.`,
+          );
+        }
       }
     }
-    return { alreadyLoaded, health };
+    const effectivePostAuthSettleMs =
+      Number.isFinite(Number(postAuthSettleMs)) && Number(postAuthSettleMs) > 0
+        ? Math.trunc(Number(postAuthSettleMs))
+        : 0;
+    if (transitionedToSignedIn && effectivePostAuthSettleMs > 0) {
+      await sleepWithSignal(effectivePostAuthSettleMs, signal);
+    }
+    const resolvedSessionId = sessionId === "signed-in" ? "signed-in" : "signed-out";
+    const resolvedSessionTag =
+      resolvedSessionId === "signed-in" ? sessionTag || "signed-in" : "signed-out";
+    const slotState = {
+      id: slotId,
+      status: "ready",
+      simId: slotSimId || slotId,
+      appTarget: String(getPort(port)),
+      currentPosture: posture ?? slotPosture,
+      currentTheme: theme ?? slotTheme,
+      currentRoute: shouldNavigate
+        ? navSucceeded
+          ? cleanRoute
+          : null
+        : authChanged
+          ? null
+          : (slotRoute ?? (alreadyLoaded ? null : "/")),
+      currentSessionId: resolvedSessionId,
+      currentSessionTag: resolvedSessionTag,
+    };
+    return { alreadyLoaded, health, slotState };
   };
 
   const capture = async (slotId, diagnosticsTimeoutMs = 12_000, signal = null) => {
@@ -1634,8 +1715,8 @@ export function createSimulatorClient({
   };
 
   const captureFrameWithDiagnostics = async (opts) => {
-    await ensureSlotReady(opts);
-    return capture(opts.slotId, 12_000, opts.signal ?? null);
+    const { slotState } = await ensureSlotReady(opts);
+    return { ...(await capture(opts.slotId, 12_000, opts.signal ?? null)), slotState };
   };
 
   const MAX_BATCH_HTTP_TIMEOUT_MS = 55_000;
