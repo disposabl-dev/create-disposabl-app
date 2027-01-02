@@ -2356,6 +2356,32 @@ describe("CLI analytics opt-out & safe initialization", () => {
         } finally {
           chmodSync(roDir, 0o700);
         }
+
+        // Unreadable (0o000, simulating root-owned 0o600 after terminated sudo) age-stale .lock and .reclaim
+        // inside a user-writable dir must still recover via file identity so `telemetry off` succeeds.
+        const old = new Date(Date.now() - 15_000);
+        const unreadableDir = join(lockTmp, "unreadable-locktest");
+        mkdirSync(unreadableDir, { recursive: true });
+        const unreadableLock = join(unreadableDir, "analytics.json.lock");
+        const unreadableReclaim = `${unreadableLock}.reclaim`;
+        writeFileSync(unreadableLock, "1:root\n");
+        writeFileSync(unreadableReclaim, "1:root:reclaim\n");
+        utimesSync(unreadableLock, old, old);
+        utimesSync(unreadableReclaim, old, old);
+        chmodSync(unreadableLock, 0o000);
+        chmodSync(unreadableReclaim, 0o000);
+        const startedUnreadable = Date.now();
+        const unreadableRes = setCliTelemetryOptOut("unreadable-locktest", true, {
+          XDG_CONFIG_HOME: lockTmp,
+        });
+        expect(Date.now() - startedUnreadable).toBeLessThan(500);
+        expect(unreadableRes.telemetryDisabled).toBe(true);
+        expect(existsSync(unreadableLock)).toBe(false);
+        expect(existsSync(unreadableReclaim)).toBe(false);
+        const persistedUnreadable = JSON.parse(
+          readFileSync(join(unreadableDir, "analytics.json"), "utf8"),
+        ) as { telemetryDisabled?: boolean };
+        expect(persistedUnreadable.telemetryDisabled).toBe(true);
       } finally {
         rmSync(lockTmp, { recursive: true, force: true });
       }

@@ -346,19 +346,28 @@ function isPidDead(pid) {
 function inspectStaleLock(lockPath) {
   try {
     const st = lstatSync(lockPath);
-    if (!st.isFile()) return { stale: false, notFile: true, raw: null };
+    if (!st.isFile()) return { stale: false, notFile: true, id: null };
     const ageMs = Date.now() - st.mtimeMs;
-    const raw = readFileSync(lockPath, "utf8");
-    if (ageMs >= STATE_LOCK_STALE_MS) return { stale: true, notFile: false, raw };
-    if (ageMs < STATE_LOCK_MIN_RECLAIM_AGE_MS) return { stale: false, notFile: false, raw };
+    const baseId = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+    let raw = null;
+    try {
+      raw = readFileSync(lockPath, "utf8");
+    } catch {
+      /* unreadable (e.g. root-owned 0600 lock in user-writable dir): fall back to file identity */
+    }
+    const id = `${baseId}:${raw ?? ""}`;
+    if (ageMs >= STATE_LOCK_STALE_MS) return { stale: true, notFile: false, id };
+    if (ageMs < STATE_LOCK_MIN_RECLAIM_AGE_MS || raw === null) {
+      return { stale: false, notFile: false, id };
+    }
     const pid = Number.parseInt((raw.trim().split(":")[0] ?? ""), 10);
     return {
       stale: Number.isInteger(pid) && pid > 0 && isPidDead(pid),
       notFile: false,
-      raw,
+      id,
     };
   } catch {
-    return { stale: false, notFile: false, raw: null };
+    return { stale: false, notFile: false, id: null };
   }
 }
 
@@ -387,7 +396,7 @@ function releaseOwnedLockFile(path, expectedToken) {
   }
 }
 
-function tryReclaimAndAcquireLock(lockPath, lockToken, observedRaw) {
+function tryReclaimAndAcquireLock(lockPath, lockToken, observedId) {
   const reclaimPath = `${lockPath}.reclaim`;
   const reclaimToken = `${lockToken.trim()}:reclaim\n`;
   let reclaimStatus = tryCreateLockFile(reclaimPath, reclaimToken);
@@ -405,7 +414,7 @@ function tryReclaimAndAcquireLock(lockPath, lockToken, observedRaw) {
     try {
       const freshReclaim = inspectStaleLock(reclaimPath);
       if (freshReclaim.notFile) return { acquired: false, fatal: true };
-      if (!freshReclaim.stale || freshReclaim.raw !== reclaimInfo.raw) {
+      if (!freshReclaim.stale || freshReclaim.id !== reclaimInfo.id) {
         return { acquired: false, fatal: false };
       }
       unlinkSync(reclaimPath);
@@ -424,7 +433,7 @@ function tryReclaimAndAcquireLock(lockPath, lockToken, observedRaw) {
     const fresh = inspectStaleLock(lockPath);
     if (fresh.notFile) return { acquired: false, fatal: true };
     if (!fresh.stale) return { acquired: false, fatal: false };
-    if (observedRaw !== null && fresh.raw !== observedRaw) {
+    if (observedId !== null && fresh.id !== observedId) {
       return { acquired: false, fatal: false };
     }
     try {
@@ -466,7 +475,7 @@ function withStateLock(statePath, fn, waitMs = STATE_LOCK_WAIT_MS) {
       return { locked: false, result: undefined };
     }
     if (staleInfo.stale) {
-      const reclaim = tryReclaimAndAcquireLock(lockPath, lockToken, staleInfo.raw);
+      const reclaim = tryReclaimAndAcquireLock(lockPath, lockToken, staleInfo.id);
       if (reclaim.acquired) {
         acquired = true;
         break;
