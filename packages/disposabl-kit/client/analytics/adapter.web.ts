@@ -117,7 +117,12 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
       capture_heatmaps: true,
       enable_heatmaps: true,
       capture_dead_clicks: {
-        css_selector_ignorelist: [".ph-no-capture", "[data-ph-mask]", "[data-ph-block]"],
+        css_selector_ignorelist: [
+          ".ph-no-deadclick",
+          ".ph-no-capture",
+          "[data-ph-mask]",
+          "[data-ph-block]",
+        ],
       },
       capture_webmcp: true,
       disable_session_recording: !enableReplay,
@@ -139,6 +144,8 @@ export function createAnalyticsAdapter(options: AnalyticsAdapterOptions): Analyt
           const lower = key.toLowerCase();
           if (
             lower === "aria-label" ||
+            lower === "aria-description" ||
+            lower === "aria-valuetext" ||
             lower === "title" ||
             lower === "alt" ||
             lower === "placeholder" ||
