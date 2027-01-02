@@ -94,9 +94,13 @@ export async function runCliMain(entryUrl, options = {}) {
       analytics.resetIdentity();
     }
   }
-  const resetIfSignedOut = () => {
-    if (!skipDiscovery && !readSavedSessionUserId(origin, resolvedScheme, env)) {
+  const syncPostCommandIdentity = () => {
+    if (skipDiscovery) return;
+    const nextUserId = readSavedSessionUserId(origin, resolvedScheme, env);
+    if (!nextUserId) {
       analytics.resetIdentity();
+    } else if (nextUserId !== savedUserId && analytics.enabled) {
+      analytics.identify(nextUserId);
     }
   };
 
@@ -180,7 +184,7 @@ export async function runCliMain(entryUrl, options = {}) {
       if (u.updated) process.exit(u.exitCode ?? 0);
     }
     await runCli({ ...options, manifest, pkg, pkgDir, entryPath: resolvedEntry, argv, env });
-    resetIfSignedOut();
+    syncPostCommandIdentity();
     if (shouldTrackCommand) {
       const durationMs = Date.now() - startedAt;
       const exitCode = typeof process.exitCode === "number" ? process.exitCode : 0;
@@ -200,7 +204,7 @@ export async function runCliMain(entryUrl, options = {}) {
     span?.end();
   } catch (err) {
     const durationMs = Date.now() - startedAt;
-    resetIfSignedOut();
+    syncPostCommandIdentity();
     const safeErr = sanitizeCliError(err, argv, knownCommands, knownOptions);
     if (analytics.enabled) {
       analytics.capture("cli_command_failed", {

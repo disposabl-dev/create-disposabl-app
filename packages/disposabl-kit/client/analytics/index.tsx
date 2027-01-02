@@ -583,11 +583,11 @@ export function AnalyticsProvider(props: AnalyticsProviderProps) {
   const suppressed = Boolean(props.disabled) || isAnalyticsSuppressed(isClient);
 
   const renderWithAuth = (remoteConfig: AnalyticsPublicConfig | undefined) => {
-    if (convexAvailable && props.accountQuery && props.distinctId === undefined) {
+    if (convexAvailable && props.accountQuery) {
       return (
         <ConvexAuthLayer
           accountQuery={props.accountQuery}
-          skip={suppressed}
+          skip={suppressed || props.distinctId !== undefined}
           render={(convexAuthState) => renderCore(remoteConfig, convexAuthState)}
         />
       );

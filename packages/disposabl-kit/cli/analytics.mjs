@@ -737,6 +737,16 @@ class CliPostHogClient extends PostHogCore {
     return true;
   }
 
+  identifyUser(distinctId, properties) {
+    if (this._detached || !distinctId) return;
+    const currentId = this.getDistinctId?.();
+    if (isIdentifiedSdkState(this._sdkState) && currentId && currentId !== distinctId) {
+      // Switching directly between two signed-in accounts: reset first so PostHog never aliases them.
+      this.reset();
+    }
+    this.identify(distinctId, properties);
+  }
+
   abortInflight() {
     for (const ctrl of this._inflightControllers) {
       try {
@@ -1013,7 +1023,7 @@ export function createCliAnalytics({
           previousClient?.detach();
           if (lastIdentify) {
             try {
-              client.identify(lastIdentify.distinctId, lastIdentify.properties);
+              client.identifyUser(lastIdentify.distinctId, lastIdentify.properties);
             } catch {
               /* ignore */
             }
@@ -1073,7 +1083,7 @@ export function createCliAnalytics({
       const token = { distinctId, properties };
       lastIdentify = token;
       runOrQueue((c) => {
-        if (lastIdentify === token) c.identify(distinctId, properties);
+        if (lastIdentify === token) c.identifyUser(distinctId, properties);
       });
     },
     resetIdentity() {

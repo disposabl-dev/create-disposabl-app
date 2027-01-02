@@ -2057,4 +2057,212 @@ describe("CLI analytics opt-out & safe initialization", () => {
       rmSync(prodOnlyTmp, { recursive: true, force: true });
     }
   });
+
+  test("AnalyticsProvider keeps child tree mounted across distinctId transitions and CLI updates identity on login without aliasing accounts", async () => {
+    // 1. AnalyticsProvider must keep ConvexAuthLayer mounted (using skip) when distinctId flips
+    //    between undefined and settled values so children never unmount/reset state.
+    const { Window } = await import("happy-dom");
+    const win = new Window({ url: "https://app.example.com/" });
+    const prevGlobals = {
+      window: globalThis.window,
+      document: globalThis.document,
+      navigator: globalThis.navigator,
+      actEnv: (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+        .IS_REACT_ACT_ENVIRONMENT,
+    };
+    (globalThis as unknown as { window: unknown }).window = win;
+    (globalThis as unknown as { document: unknown }).document = win.document;
+    (globalThis as unknown as { navigator: unknown }).navigator = win.navigator;
+    (
+      globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const { act, useEffect } = await import("react");
+      const container = win.document.createElement("div");
+      win.document.body.appendChild(container);
+      let mounts = 0;
+      let unmounts = 0;
+      function Child() {
+        useEffect(() => {
+          mounts += 1;
+          return () => {
+            unmounts += 1;
+          };
+        }, []);
+        return <div>form-child</div>;
+      }
+      const root = createRoot(container as unknown as Element);
+      const fakeAccountQuery = { _name: "auth:account" } as never;
+      await act(async () => {
+        root.render(
+          <ConvexAvailableContext.Provider value={true}>
+            <AnalyticsProvider accountQuery={fakeAccountQuery} distinctId={undefined} disabled>
+              <Child />
+            </AnalyticsProvider>
+          </ConvexAvailableContext.Provider>,
+        );
+      });
+      await act(async () => {
+        root.render(
+          <ConvexAvailableContext.Provider value={true}>
+            <AnalyticsProvider accountQuery={fakeAccountQuery} distinctId="user_1" disabled>
+              <Child />
+            </AnalyticsProvider>
+          </ConvexAvailableContext.Provider>,
+        );
+      });
+      await act(async () => {
+        root.render(
+          <ConvexAvailableContext.Provider value={true}>
+            <AnalyticsProvider accountQuery={fakeAccountQuery} distinctId={null} disabled>
+              <Child />
+            </AnalyticsProvider>
+          </ConvexAvailableContext.Provider>,
+        );
+      });
+      await act(async () => {
+        root.render(
+          <ConvexAvailableContext.Provider value={true}>
+            <AnalyticsProvider accountQuery={fakeAccountQuery} distinctId={undefined} disabled>
+              <Child />
+            </AnalyticsProvider>
+          </ConvexAvailableContext.Provider>,
+        );
+      });
+      expect(mounts).toBe(1);
+      expect(unmounts).toBe(0);
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      (globalThis as unknown as { window: unknown }).window = prevGlobals.window;
+      (globalThis as unknown as { document: unknown }).document = prevGlobals.document;
+      (globalThis as unknown as { navigator: unknown }).navigator = prevGlobals.navigator;
+      (
+        globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      ).IS_REACT_ACT_ENVIRONMENT = prevGlobals.actEnv;
+      await win.close();
+    }
+
+    // 2. CLI identifyUser resets before switching between two signed-in accounts, and runCliMain
+    //    re-reads saved session identity after a command finishes (e.g. first login & account switch).
+    const { createServer } = await import("node:http");
+    const { gunzipSync } = await import("node:zlib");
+    const cliTmp = mkdtempSync(join(tmpdir(), "disposabl-cli-login-id-"));
+    const capturedBatches: Array<{ event: string; distinct_id?: string; properties?: Record<string, unknown> }> = [];
+    const srv = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      req.on("end", () => {
+        try {
+          const rawBuf = Buffer.concat(chunks);
+          const body =
+            req.headers["content-encoding"] === "gzip"
+              ? gunzipSync(rawBuf).toString("utf8")
+              : rawBuf.toString("utf8");
+          const parsed = JSON.parse(body);
+          const batch = Array.isArray(parsed?.batch) ? parsed.batch : [];
+          for (const item of batch) capturedBatches.push(item);
+        } catch {
+          /* ignore */
+        }
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ status: 1 }));
+      });
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const port = (srv.address() as import("node:net").AddressInfo).port;
+    const localHost = `http://127.0.0.1:${port}`;
+    try {
+      const { mkdirSync, writeFileSync } = await import("node:fs");
+      const { runCliMain } = await import("../cli/index.mjs");
+      const pkgDir = join(cliTmp, "cli-pkg");
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(
+        join(pkgDir, "package.json"),
+        JSON.stringify({ name: "login-id-cli", version: "1.0.0" }),
+      );
+      writeFileSync(
+        join(pkgDir, "platforms.generated.json"),
+        JSON.stringify({
+          name: "LoginIdApp",
+          bin: "loginid",
+          scheme: "loginid",
+          defaultOrigin: localHost,
+          defaultCloudOrigin: localHost,
+          operations: [],
+        }),
+      );
+      const authDir = join(cliTmp, "loginid");
+      const sessionFile = join(authDir, `session-${Buffer.from(localHost).toString("hex")}.json`);
+      const writeSession = (userId: string) => {
+        mkdirSync(authDir, { recursive: true });
+        writeFileSync(
+          sessionFile,
+          JSON.stringify({
+            userId,
+            accessToken: `tok_${userId}`,
+            expiresAt: Date.now() + 60_000,
+          }),
+        );
+      };
+      const baseEnv = { XDG_CONFIG_HOME: cliTmp, NODE_ENV: "production" };
+
+      // First login (signed out -> user_alice): cli_command_succeeded must be recorded under user_alice
+      await runCliMain(join(pkgDir, "index.mjs"), {
+        pkgDir,
+        argv: ["signin-sim"],
+        env: baseEnv,
+        posthogProjectToken: "phc_login_id_test",
+        posthogHost: localHost,
+        cloudOrigin: localHost,
+        commands: {
+          "signin-sim": {
+            usage: "signin-sim",
+            summary: "simulate login",
+            run: async () => {
+              writeSession("user_alice");
+            },
+          },
+        },
+      });
+      const aliceCmd = capturedBatches.find(
+        (e) => e.event === "cli_command_succeeded" && e.distinct_id === "user_alice",
+      );
+      expect(aliceCmd).toBeTruthy();
+
+      // Switch login (user_alice -> user_bob): must record under user_bob without aliasing user_alice
+      capturedBatches.length = 0;
+      await runCliMain(join(pkgDir, "index.mjs"), {
+        pkgDir,
+        argv: ["signin-sim"],
+        env: baseEnv,
+        posthogProjectToken: "phc_login_id_test",
+        posthogHost: localHost,
+        cloudOrigin: localHost,
+        commands: {
+          "signin-sim": {
+            usage: "signin-sim",
+            summary: "simulate login",
+            run: async () => {
+              writeSession("user_bob");
+            },
+          },
+        },
+      });
+      const bobCmd = capturedBatches.find(
+        (e) => e.event === "cli_command_succeeded" && e.distinct_id === "user_bob",
+      );
+      expect(bobCmd).toBeTruthy();
+      const bobIdentify = capturedBatches.find(
+        (e) => e.event === "$identify" && e.distinct_id === "user_bob",
+      );
+      expect(bobIdentify?.properties?.$anon_distinct_id).not.toBe("user_alice");
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      rmSync(cliTmp, { recursive: true, force: true });
+    }
+  });
 });
