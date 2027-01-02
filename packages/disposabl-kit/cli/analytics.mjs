@@ -12,12 +12,12 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeFileSync,
   writeSync,
@@ -343,17 +343,102 @@ function isPidDead(pid) {
   }
 }
 
-function isLockStale(lockPath) {
+function inspectStaleLock(lockPath) {
   try {
-    const st = statSync(lockPath);
+    const st = lstatSync(lockPath);
+    if (!st.isFile()) return { stale: false, notFile: true, raw: null };
     const ageMs = Date.now() - st.mtimeMs;
-    if (ageMs >= STATE_LOCK_STALE_MS) return true;
-    if (ageMs < STATE_LOCK_MIN_RECLAIM_AGE_MS) return false;
-    const raw = readFileSync(lockPath, "utf8").trim();
-    const pid = Number.parseInt(raw.split(":")[0] ?? "", 10);
-    return Number.isInteger(pid) && pid > 0 && isPidDead(pid);
+    const raw = readFileSync(lockPath, "utf8");
+    if (ageMs >= STATE_LOCK_STALE_MS) return { stale: true, notFile: false, raw };
+    if (ageMs < STATE_LOCK_MIN_RECLAIM_AGE_MS) return { stale: false, notFile: false, raw };
+    const pid = Number.parseInt((raw.trim().split(":")[0] ?? ""), 10);
+    return {
+      stale: Number.isInteger(pid) && pid > 0 && isPidDead(pid),
+      notFile: false,
+      raw,
+    };
   } catch {
-    return false;
+    return { stale: false, notFile: false, raw: null };
+  }
+}
+
+function tryCreateLockFile(path, token) {
+  try {
+    const fd = openSync(path, "wx", 0o600);
+    try {
+      writeSync(fd, token);
+    } finally {
+      closeSync(fd);
+    }
+    return "acquired";
+  } catch (err) {
+    return err?.code === "EEXIST" ? "exists" : "fatal";
+  }
+}
+
+function releaseOwnedLockFile(path, expectedToken) {
+  try {
+    const st = lstatSync(path);
+    if (st.isFile() && readFileSync(path, "utf8") === expectedToken) {
+      unlinkSync(path);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function tryReclaimAndAcquireLock(lockPath, lockToken, observedRaw) {
+  const reclaimPath = `${lockPath}.reclaim`;
+  const reclaimToken = `${lockToken.trim()}:reclaim\n`;
+  let reclaimStatus = tryCreateLockFile(reclaimPath, reclaimToken);
+  if (reclaimStatus === "fatal") {
+    return { acquired: false, fatal: true };
+  }
+  if (reclaimStatus === "exists") {
+    const reclaimInfo = inspectStaleLock(reclaimPath);
+    if (reclaimInfo.notFile) {
+      return { acquired: false, fatal: true };
+    }
+    if (!reclaimInfo.stale) {
+      return { acquired: false, fatal: false };
+    }
+    try {
+      const freshReclaim = inspectStaleLock(reclaimPath);
+      if (freshReclaim.notFile) return { acquired: false, fatal: true };
+      if (!freshReclaim.stale || freshReclaim.raw !== reclaimInfo.raw) {
+        return { acquired: false, fatal: false };
+      }
+      unlinkSync(reclaimPath);
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        return { acquired: false, fatal: true };
+      }
+    }
+    reclaimStatus = tryCreateLockFile(reclaimPath, reclaimToken);
+    if (reclaimStatus !== "acquired") {
+      return { acquired: false, fatal: reclaimStatus === "fatal" };
+    }
+  }
+
+  try {
+    const fresh = inspectStaleLock(lockPath);
+    if (fresh.notFile) return { acquired: false, fatal: true };
+    if (!fresh.stale) return { acquired: false, fatal: false };
+    if (observedRaw !== null && fresh.raw !== observedRaw) {
+      return { acquired: false, fatal: false };
+    }
+    try {
+      unlinkSync(lockPath);
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        return { acquired: false, fatal: true };
+      }
+    }
+    const created = tryCreateLockFile(lockPath, lockToken);
+    if (created === "acquired") return { acquired: true, fatal: false };
+    return { acquired: false, fatal: created === "fatal" };
+  } finally {
+    releaseOwnedLockFile(reclaimPath, reclaimToken);
   }
 }
 
@@ -368,44 +453,38 @@ function withStateLock(statePath, fn, waitMs = STATE_LOCK_WAIT_MS) {
   const deadline = Date.now() + waitMs;
   let acquired = false;
   while (true) {
-    try {
-      const fd = openSync(lockPath, "wx", 0o600);
-      try {
-        writeSync(fd, lockToken);
-      } finally {
-        closeSync(fd);
-      }
+    const status = tryCreateLockFile(lockPath, lockToken);
+    if (status === "acquired") {
       acquired = true;
       break;
-    } catch (err) {
-      if (err?.code !== "EEXIST") {
-        return { locked: false, result: undefined };
-      }
-      if (isLockStale(lockPath)) {
-        try {
-          unlinkSync(lockPath);
-        } catch {
-          /* another waiter already unlinked it */
-        }
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        return { locked: false, result: undefined };
-      }
-      sleepSync(5);
     }
+    if (status === "fatal") {
+      return { locked: false, result: undefined };
+    }
+    const staleInfo = inspectStaleLock(lockPath);
+    if (staleInfo.notFile) {
+      return { locked: false, result: undefined };
+    }
+    if (staleInfo.stale) {
+      const reclaim = tryReclaimAndAcquireLock(lockPath, lockToken, staleInfo.raw);
+      if (reclaim.acquired) {
+        acquired = true;
+        break;
+      }
+      if (reclaim.fatal) {
+        return { locked: false, result: undefined };
+      }
+    }
+    if (Date.now() >= deadline) {
+      return { locked: false, result: undefined };
+    }
+    sleepSync(5);
   }
   try {
     return { locked: true, result: fn() };
   } finally {
     if (acquired) {
-      try {
-        if (readFileSync(lockPath, "utf8") === lockToken) {
-          unlinkSync(lockPath);
-        }
-      } catch {
-        /* ignore */
-      }
+      releaseOwnedLockFile(lockPath, lockToken);
     }
   }
 }

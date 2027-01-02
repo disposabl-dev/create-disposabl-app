@@ -2334,10 +2334,28 @@ describe("CLI analytics opt-out & safe initialization", () => {
         ]);
         expect(codes).toEqual([0, 0, 0, 0]);
         expect(existsSync(staleLockPath)).toBe(false);
+        expect(existsSync(`${staleLockPath}.reclaim`)).toBe(false);
         const finalState = JSON.parse(readFileSync(lockStatePath, "utf8")) as {
           telemetryDisabled?: boolean;
         };
         expect(finalState.telemetryDisabled).toBe(true);
+
+        // Read-only config directory with a pre-existing stale lockfile must bail promptly (zero spin)
+        const { chmodSync } = await import("node:fs");
+        const roDir = join(lockTmp, "ro-locktest");
+        mkdirSync(roDir, { recursive: true });
+        const roLock = join(roDir, "analytics.json.lock");
+        writeFileSync(roLock, "999999:dead\n");
+        utimesSync(roLock, past, past);
+        chmodSync(roDir, 0o500);
+        try {
+          const startedRo = Date.now();
+          const roRes = setCliTelemetryOptOut("ro-locktest", true, { XDG_CONFIG_HOME: lockTmp });
+          expect(Date.now() - startedRo).toBeLessThan(500);
+          expect(roRes.telemetryDisabled).toBe(false);
+        } finally {
+          chmodSync(roDir, 0o700);
+        }
       } finally {
         rmSync(lockTmp, { recursive: true, force: true });
       }
