@@ -586,6 +586,16 @@ class CliPostHogClient extends PostHogCore {
         beforeSpanSend: [
           (span) => {
             if (this._detached || this._isOptedOutFn()) return null;
+            const currentDistinctId = this.getDistinctId?.();
+            const sanitizedAttrs = span.attributes
+              ? sanitizeCliValue(span.attributes)
+              : span.attributes;
+            const nextAttrs = currentDistinctId
+              ? {
+                  ...(sanitizedAttrs && typeof sanitizedAttrs === "object" ? sanitizedAttrs : {}),
+                  posthogDistinctId: currentDistinctId,
+                }
+              : sanitizedAttrs;
             return {
               ...span,
               name:
@@ -602,7 +612,7 @@ class CliPostHogClient extends PostHogCore {
                     },
                   }
                 : {}),
-              attributes: span.attributes ? sanitizeCliValue(span.attributes) : span.attributes,
+              attributes: nextAttrs,
               events: Array.isArray(span.events)
                 ? span.events.map((ev) => ({
                     ...ev,

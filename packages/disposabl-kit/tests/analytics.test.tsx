@@ -2151,6 +2151,7 @@ describe("CLI analytics opt-out & safe initialization", () => {
     const { gunzipSync } = await import("node:zlib");
     const cliTmp = mkdtempSync(join(tmpdir(), "disposabl-cli-login-id-"));
     const capturedBatches: Array<{ event: string; distinct_id?: string; properties?: Record<string, unknown> }> = [];
+    const capturedTraceDistinctIds: string[] = [];
     const srv = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
@@ -2164,6 +2165,18 @@ describe("CLI analytics opt-out & safe initialization", () => {
           const parsed = JSON.parse(body);
           const batch = Array.isArray(parsed?.batch) ? parsed.batch : [];
           for (const item of batch) capturedBatches.push(item);
+          if (req.url?.includes("/i/v1/traces") && Array.isArray(parsed?.resourceSpans)) {
+            for (const rs of parsed.resourceSpans) {
+              for (const ss of rs?.scopeSpans ?? []) {
+                for (const sp of ss?.spans ?? []) {
+                  const attr = (sp?.attributes ?? []).find(
+                    (a: { key?: string }) => a?.key === "posthogDistinctId",
+                  );
+                  if (attr?.value?.stringValue) capturedTraceDistinctIds.push(attr.value.stringValue);
+                }
+              }
+            }
+          }
         } catch {
           /* ignore */
         }
@@ -2182,7 +2195,7 @@ describe("CLI analytics opt-out & safe initialization", () => {
       mkdirSync(pkgDir, { recursive: true });
       writeFileSync(
         join(pkgDir, "package.json"),
-        JSON.stringify({ name: "login-id-cli", version: "1.0.0" }),
+        JSON.stringify({ name: "login-id-cli", version: "1.0.0", private: true }),
       );
       writeFileSync(
         join(pkgDir, "platforms.generated.json"),
@@ -2235,6 +2248,7 @@ describe("CLI analytics opt-out & safe initialization", () => {
 
       // Switch login (user_alice -> user_bob): must record under user_bob without aliasing user_alice
       capturedBatches.length = 0;
+      capturedTraceDistinctIds.length = 0;
       await runCliMain(join(pkgDir, "index.mjs"), {
         pkgDir,
         argv: ["signin-sim"],
@@ -2260,6 +2274,8 @@ describe("CLI analytics opt-out & safe initialization", () => {
         (e) => e.event === "$identify" && e.distinct_id === "user_bob",
       );
       expect(bobIdentify?.properties?.$anon_distinct_id).not.toBe("user_alice");
+      expect(capturedTraceDistinctIds).toContain("user_bob");
+      expect(capturedTraceDistinctIds).not.toContain("user_alice");
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
       rmSync(cliTmp, { recursive: true, force: true });
