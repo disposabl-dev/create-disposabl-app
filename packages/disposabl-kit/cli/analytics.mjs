@@ -557,7 +557,6 @@ function isLoopbackUrl(raw) {
 }
 
 function isNonProductionCliEnv(env = process.env, { origin, cloudOrigin, host } = {}) {
-  if (isTruthyFlag(env.POSTHOG_DISABLED)) return true;
   if (String(env.NODE_ENV ?? "").trim().toLowerCase() === "development") return true;
   const disposablEnv = String(env.DISPOSABL_ENV ?? "").trim().toLowerCase();
   if (disposablEnv && disposablEnv !== "production") return true;
@@ -575,7 +574,6 @@ export function isCliTelemetryOptedOut(
 ) {
   if (isTruthyFlag(env.DO_NOT_TRACK)) return true;
   if (isTruthyFlag(env.DISPOSABL_TELEMETRY_DISABLED)) return true;
-  if (isTruthyFlag(env.ONE_PUBLIC_POSTHOG_DISABLED)) return true;
   if (isNonProductionCliEnv(env, context)) return true;
   const state =
     configState ?? (scheme ? readStateFile(getCliAnalyticsStatePath(scheme, env)) : null);
@@ -644,7 +642,6 @@ export function getCliTelemetryStatus({
   const envOptOut =
     isTruthyFlag(env.DO_NOT_TRACK) ||
     isTruthyFlag(env.DISPOSABL_TELEMETRY_DISABLED) ||
-    isTruthyFlag(env.ONE_PUBLIC_POSTHOG_DISABLED) ||
     isNonProductionCliEnv(env, { origin, cloudOrigin, host: resolvedHost });
   const fileOptOut = state.telemetryDisabled === true;
   const optedOut = envOptOut || fileOptOut;

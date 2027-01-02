@@ -8,10 +8,10 @@ By default, `"analytics"` is **omitted** from `disposabl.json` unless requested,
 
 PostHog analytics is **strictly production-only** across every surface:
 
-- **Local dev & debug builds:** Automatically disabled when `NODE_ENV=development` (`one dev`, Debug native builds), `__DEV__ === true`, `ONE_PUBLIC_DISPOSABL_CANVAS_DEV=1`, `#__canvas_live`, or when running against loopback/local web or Convex origins (`localhost`, `127.0.0.1`, `::1`, `*.local`, `file:`).
-- **PR previews & non-main CI builds:** `pipeline.yml` and `one.ts` omit `ONE_PUBLIC_POSTHOG_KEY` / `ONE_PUBLIC_POSTHOG_HOST` and bake `ONE_PUBLIC_POSTHOG_DISABLED=1` into all PR preview web builds, non-`main` OTA/native builds, and iOS simulator builds.
-- **Convex backend:** Disposabl only provisions `POSTHOG_PROJECT_TOKEN` / `POSTHOG_HOST` / `POSTHOG_PERSONAL_API_KEY` and Convex Pro log/error streams on the **production** Convex deployment (never dev or preview deployments), and the backend runtime also guards against `POSTHOG_DISABLED=1`, `CONVEX_PREVIEW_NAME`, `NODE_ENV=development`, and loopback Convex URLs.
-- **CLI:** Automatically disabled when `NODE_ENV=development`, `CONVEX_PREVIEW_NAME`, `POSTHOG_DISABLED=1`, or targeting a local dev `--origin` (`localhost` / `127.0.0.1`).
+- **Local dev, debug & simulator builds:** Automatically disabled when `NODE_ENV=development` (`one dev`, Debug native builds), `__DEV__ === true`, `ONE_PUBLIC_DISPOSABL_CANVAS_DEV=1`, `#__canvas_live`, iOS Simulator / Android Emulator (`one build --target ios-simulator` at build time and `One.Device.getInfo().isSimulator` at runtime), or when running against loopback/local web or Convex origins (`localhost`, `127.0.0.1`, `::1`, `*.local`, `file:`).
+- **PR previews, staging & non-main CI builds:** `resolveApp()` propagates non-production environments (`CONVEX_PREVIEW_NAME`, non-`production` `DISPOSABL_ENV`, `dev:`/`local:` `CONVEX_DEPLOYMENT`, `ios-simulator`, Canvas dev, and non-`main` GitHub Actions refs) into `app.meta.environment` (available on Web SSG, Web client, iOS, Android, macOS, and OTA via `One.AppInfo.meta`) and `nativeCompiler.define` — with no extra PostHog-specific disable flag to manage. `pipeline.yml` also passes `ONE_PUBLIC_POSTHOG_KEY` / `ONE_PUBLIC_POSTHOG_HOST` only on production `main` (and `macos-v*` release tags).
+- **Convex backend:** Disposabl only provisions `POSTHOG_PROJECT_TOKEN` / `POSTHOG_HOST` / `POSTHOG_PERSONAL_API_KEY` and Convex Pro log/error streams on the **production** Convex deployment (never dev or preview deployments), and the backend runtime also guards against `CONVEX_PREVIEW_NAME`, non-`production` `DISPOSABL_ENV`, `NODE_ENV=development`, and loopback Convex URLs.
+- **CLI:** Automatically disabled when `NODE_ENV=development`, `DISPOSABL_ENV` is non-production, `CONVEX_PREVIEW_NAME` is set, or targeting a local dev `--origin` (`localhost` / `127.0.0.1`).
 
 ## Enabling Analytics
 

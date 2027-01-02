@@ -88,12 +88,44 @@ function isLocalOrNonProductionHost(hostname?: string, protocol?: string): boole
   );
 }
 
+function readAppMetaEnvironment(): string {
+  try {
+    const meta = (One as unknown as { AppInfo?: { meta?: Record<string, unknown> } })?.AppInfo
+      ?.meta;
+    return typeof meta?.environment === "string" ? meta.environment.trim().toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+function getNativeDeviceInfoGetter():
+  | (() => Promise<{ isSimulator?: boolean } | null | undefined>)
+  | null {
+  try {
+    const platform = (One as unknown as { platform?: string })?.platform;
+    if (platform !== "ios" && platform !== "android") return null;
+    const getInfo = (
+      One as unknown as {
+        Device?: { getInfo?: () => Promise<{ isSimulator?: boolean } | null | undefined> };
+      }
+    )?.Device?.getInfo;
+    return typeof getInfo === "function" ? getInfo : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isAnalyticsSuppressed(checkBrowserLocation = true): boolean {
-  if (process.env.ONE_PUBLIC_POSTHOG_DISABLED === "1") return true;
   if (process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV === "1") return true;
-  if (process.env.CONVEX_PREVIEW_NAME) return true;
+  const appMetaEnv = readAppMetaEnvironment();
+  if (appMetaEnv && appMetaEnv !== "production") return true;
+  const disposablEnv = (process.env.DISPOSABL_ENV ?? "").trim().toLowerCase();
+  if (disposablEnv && disposablEnv !== "production") return true;
+  if ((process.env.CONVEX_PREVIEW_NAME ?? "").trim()) return true;
+  const convexDeployment = (process.env.CONVEX_DEPLOYMENT ?? "").trim().split(/\s+/)[0] ?? "";
+  if (/^(dev|local):/i.test(convexDeployment)) return true;
   // PostHog is strictly production-only: never activate in local dev (`one dev`, Debug native builds,
-  // `__DEV__`, preview deployments, or local/loopback web & Convex origins).
+  // `__DEV__`, preview/staging deployments, simulators, or local/loopback web & Convex origins).
   if (process.env.NODE_ENV === "development") return true;
   if ((globalThis as { __DEV__?: boolean }).__DEV__ === true) return true;
   const convexUrl = process.env.VITE_CONVEX_URL;
@@ -566,12 +598,42 @@ export function AnalyticsProvider(props: AnalyticsProviderProps) {
     () => false,
   );
 
+  const syncSuppressed = Boolean(props.disabled) || isAnalyticsSuppressed(isClient);
+  const [nativeSimulatorState, setNativeSimulatorState] = useState<
+    "pending" | "device" | "simulator"
+  >(() => (getNativeDeviceInfoGetter() ? "pending" : "device"));
+
+  useEffect(() => {
+    if (!isClient || syncSuppressed) return;
+    const getInfo = getNativeDeviceInfoGetter();
+    if (!getInfo) {
+      setNativeSimulatorState("device");
+      return;
+    }
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => getInfo())
+      .then((info) => {
+        if (cancelled) return;
+        setNativeSimulatorState(info?.isSimulator === false ? "device" : "simulator");
+      })
+      .catch(() => {
+        if (!cancelled) setNativeSimulatorState("simulator");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isClient, syncSuppressed]);
+
+  const suppressed = syncSuppressed || nativeSimulatorState !== "device";
+
   const renderCore = (
     remoteConfig: AnalyticsPublicConfig | undefined,
     convexAuthState: AnalyticsAuthState | undefined,
   ) => (
     <AnalyticsProviderCore
       {...props}
+      disabled={suppressed}
       isClient={isClient}
       optedOut={optedOut}
       convexAvailable={convexAvailable}
@@ -579,8 +641,6 @@ export function AnalyticsProvider(props: AnalyticsProviderProps) {
       convexAuthState={convexAuthState}
     />
   );
-
-  const suppressed = Boolean(props.disabled) || isAnalyticsSuppressed(isClient);
 
   const renderWithAuth = (remoteConfig: AnalyticsPublicConfig | undefined) => {
     if (convexAvailable && props.accountQuery) {
