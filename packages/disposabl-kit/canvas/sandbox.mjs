@@ -1342,13 +1342,13 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     return { alreadyLoaded, health };
   };
 
-  const capture = async (slotId) => {
+  const capture = async (slotId, diagnosticsTimeoutMs = 12_000) => {
     const [cap, errRes] = await Promise.all([
       post("/api/capture", { slots: [slotId], fresh: true, includeData: true }, 45_000),
       post(
         "/api/sim",
         { id: slotId, args: ["get", "errors", "5"], skipCapture: true },
-        12_000,
+        diagnosticsTimeoutMs,
         { allowSoftFailure: true },
       ).catch(() => null),
     ]);
@@ -1363,9 +1363,45 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     return capture(opts.slotId);
   };
 
+  const MAX_BATCH_HTTP_TIMEOUT_MS = 55_000;
+  const BATCH_TIMEOUT_OVERHEAD_MS = 5_000;
+  const MAX_COALESCED_DO_GROUP = 8;
+  const canCoalesceDo = (cmd) =>
+    Array.isArray(cmd) && cmd[0] === "do" && cmd.length > 1 && !cmd.includes("--then");
+  const splitBatchChunks = (entries, stepTimeoutMs, coalesceDo) => {
+    const groups = [];
+    for (const entry of entries) {
+      const prev = groups.at(-1);
+      if (
+        coalesceDo &&
+        canCoalesceDo(entry.cmd) &&
+        prev?.coalesceDo &&
+        prev.entries.length < MAX_COALESCED_DO_GROUP
+      ) {
+        prev.entries.push(entry);
+      } else {
+        groups.push({ entries: [entry], coalesceDo: coalesceDo && canCoalesceDo(entry.cmd) });
+      }
+    }
+    const maxGroups = Math.max(
+      1,
+      Math.floor((MAX_BATCH_HTTP_TIMEOUT_MS - BATCH_TIMEOUT_OVERHEAD_MS) / stepTimeoutMs),
+    );
+    const batches = [];
+    for (let i = 0; i < groups.length; i += maxGroups) {
+      const slice = groups.slice(i, i + maxGroups);
+      batches.push({
+        entries: slice.flatMap((g) => g.entries),
+        timeoutMs: slice.length * stepTimeoutMs + BATCH_TIMEOUT_OVERHEAD_MS,
+      });
+    }
+    return batches;
+  };
+
   const mapSteps = (steps) => steps.map((step) => ({ step, cmd: mapMobileSimStep(step) }));
-  const dispatchLiveInput = ({ slotId, steps = [] }) => dispatch(slotId, mapSteps(steps), true, 15_000);
-  const dispatch = async (slotId, mapped, useBatch, stepTimeoutMs) => {
+  const dispatchLiveInput = ({ slotId, steps = [] }) =>
+    dispatch(slotId, mapSteps(steps), true, 15_000, false);
+  const dispatch = async (slotId, mapped, useBatch, stepTimeoutMs, coalesceDo = false) => {
     const stepResults = [];
     let usedMode = useBatch ? "batch" : "sequential";
     let pending = [];
@@ -1374,72 +1410,79 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
       if (pending.length === 0) return true;
       const chunk = pending;
       pending = [];
-      const commands = chunk.map((c) => c.cmd);
-      if (usedMode === "batch") {
-        try {
-          const res = await post(
-            "/api/sim/batch",
-            {
-              id: slotId,
-              commands,
-              skipCapture: true,
-              capture: false,
-              includeErrors: false,
-            },
-            30_000,
-            { allowSoftFailure: true },
-          );
-          const results = Array.isArray(res?.results) ? res.results : null;
-          if (results) {
-            for (let i = 0; i < chunk.length; i++) {
-              const r = results[i];
-              const ok = r?.ok === true && (i < chunk.length - 1 || res?.ok !== false);
-              stepResults.push({
-                action: chunk[i].step.action,
-                ok,
-                output:
-                  typeof r?.output === "string"
-                    ? r.output
-                    : typeof r?.error === "string"
-                      ? r.error
-                      : "",
-              });
-              if (!ok) return false;
+      const batches =
+        usedMode === "batch"
+          ? splitBatchChunks(chunk, stepTimeoutMs, coalesceDo)
+          : [{ entries: chunk, timeoutMs: stepTimeoutMs }];
+      for (const batch of batches) {
+        if (usedMode === "batch") {
+          try {
+            const res = await post(
+              "/api/sim/batch",
+              {
+                id: slotId,
+                commands: batch.entries.map((c) => c.cmd),
+                skipCapture: true,
+                capture: false,
+                includeErrors: false,
+              },
+              batch.timeoutMs,
+              { allowSoftFailure: true },
+            );
+            const results = Array.isArray(res?.results) ? res.results : null;
+            if (results) {
+              for (let i = 0; i < batch.entries.length; i++) {
+                const r = results[i];
+                const ok = r?.ok === true && (i < batch.entries.length - 1 || res?.ok !== false);
+                stepResults.push({
+                  action: batch.entries[i].step.action,
+                  ok,
+                  output:
+                    typeof r?.output === "string"
+                      ? r.output
+                      : typeof r?.error === "string"
+                        ? r.error
+                        : "",
+                });
+                if (!ok) return false;
+              }
+              if (res?.ok === false) return false;
+              continue;
             }
-            return res?.ok !== false;
-          }
-          const ok = res?.ok === true;
-          for (const c of chunk) {
-            stepResults.push({ action: c.step.action, ok });
-          }
-          return ok;
-        } catch (err) {
-          if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
-            usedMode = "sequential";
-          } else {
-            throw err;
+            const ok = res?.ok === true;
+            for (const c of batch.entries) {
+              stepResults.push({ action: c.step.action, ok });
+            }
+            if (!ok) return false;
+            continue;
+          } catch (err) {
+            if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
+              usedMode = "sequential";
+            } else {
+              throw err;
+            }
           }
         }
-      }
-      for (const c of chunk) {
-        const res = await post(
-          "/api/sim",
-          { id: slotId, args: c.cmd, skipCapture: true },
-          stepTimeoutMs,
-          { allowSoftFailure: true },
-        );
-        const ok = res?.ok !== false;
-        stepResults.push({
-          action: c.step.action,
-          ok,
-          output:
-            typeof res?.output === "string"
-              ? res.output
-              : typeof res?.error === "string"
-                ? res.error
-                : "",
-        });
-        if (!ok) return false;
+        for (const c of batch.entries) {
+          const res = await post(
+            "/api/sim",
+            { id: slotId, args: c.cmd, skipCapture: true },
+            stepTimeoutMs,
+            { allowSoftFailure: true },
+          );
+          const ok = res?.ok !== false;
+          stepResults.push({
+            action: c.step.action,
+            ok,
+            output:
+              typeof res?.output === "string"
+                ? res.output
+                : typeof res?.error === "string"
+                  ? res.error
+                  : "",
+          });
+          if (!ok) return false;
+        }
       }
       return true;
     };
@@ -1466,10 +1509,19 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     const mapped = mapSteps(steps);
     const { health } = await ensureSlotReady(opts);
     // Legacy batch endpoints run later commands even after an earlier step fails.
-    const useBatch =
-      mapped.length <= 1 || (health ?? (await getHealth()))?.batchStopsOnError === true;
-    const { stepResults } = await dispatch(opts.slotId, mapped, useBatch, 25_000);
-    return { ...await capture(opts.slotId), stepResults };
+    const batchStopsOnError =
+      mapped.length > 1
+        ? (health ?? (await getHealth()))?.batchStopsOnError === true
+        : health?.batchStopsOnError === true;
+    const useBatch = mapped.length <= 1 || batchStopsOnError;
+    const { stepResults } = await dispatch(
+      opts.slotId,
+      mapped,
+      useBatch,
+      25_000,
+      batchStopsOnError,
+    );
+    return { ...(await capture(opts.slotId, 15_000)), stepResults };
   };
 
   return { ensureSlotReady, dispatchLiveInput, captureFrameWithDiagnostics, interact };

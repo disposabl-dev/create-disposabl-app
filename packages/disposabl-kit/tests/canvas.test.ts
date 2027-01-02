@@ -4362,3 +4362,108 @@ test("legacy simulator interactions retain their full timeout after batch fallba
   await client.dispatchLiveInput(opts);
   expect(timeouts).toEqual([25_000, 15_000]);
 });
+
+test("simulator batches budget timeout per command group, split below daemon idle limits, and preserve diagnostics timeouts", async () => {
+  const batches: Array<{ commands: string[][]; timeout: number }> = [];
+  const errorTimeouts: number[] = [];
+  let failBatchCall = -1;
+  let batchCall = 0;
+
+  const client = createSimulatorClient({
+    getPort: () => 3000,
+    getHealth: async () => ({ batchStopsOnError: true }),
+    post: async (path, body, timeout) => {
+      if (path === "/api/sim/batch") {
+        const idx = batchCall++;
+        const commands = (body.commands ?? []) as string[][];
+        batches.push({ commands, timeout });
+        if (idx === failBatchCall) {
+          return { ok: false, results: [{ ok: false, output: "step failed" }] };
+        }
+        return { ok: true, results: commands.map(() => ({ ok: true, output: "ok" })) };
+      }
+      if (path === "/api/sim" && body.args?.[0] === "get" && body.args?.[1] === "errors") {
+        errorTimeouts.push(timeout);
+        return { ok: true, output: "no errors" };
+      }
+      if (path === "/api/capture") return { files: [{ id: "ios", dataBase64: "YQ==" }] };
+      return { ok: true };
+    },
+  });
+
+  // 1. Two separate command groups (goto + tap) share one batch with 2 * 25s + 5s = 55s timeout
+  await client.interact({
+    slotId: "ios",
+    steps: [
+      { action: "goto", route: "/pricing" },
+      { action: "tap", x: 10, y: 20 },
+    ],
+  });
+  expect(batches).toEqual([
+    {
+      commands: [
+        ["canvas-route", "/pricing"],
+        ["do", "tap", "10", "20"],
+      ],
+      timeout: 55_000,
+    },
+  ]);
+
+  // 2. Three command groups (goto, posture, coalesced tap+swipe) split cleanly into <= 55s batches
+  batches.length = 0;
+  await client.interact({
+    slotId: "ios",
+    steps: [
+      { action: "goto", route: "/start" },
+      { action: "posture", posture: "open" },
+      { action: "tap", x: 10, y: 20 },
+      { action: "key", key: "return" },
+    ],
+  });
+  expect(batches).toEqual([
+    {
+      commands: [
+        ["canvas-route", "/start"],
+        ["device", "posture", "open"],
+      ],
+      timeout: 55_000,
+    },
+    {
+      commands: [
+        ["do", "tap", "10", "20"],
+        ["do", "key", "return"],
+      ],
+      timeout: 30_000,
+    },
+  ]);
+
+  // 3. 17 consecutive `do` steps coalesce in groups of 8 (daemon groupSimCommands) and split at the 16-step boundary
+  batches.length = 0;
+  await client.interact({
+    slotId: "ios",
+    steps: Array.from({ length: 17 }, (_, i) => ({ action: "tap", x: i, y: i })),
+  });
+  expect(batches.map((b) => [b.commands.length, b.timeout])).toEqual([
+    [16, 55_000],
+    [1, 30_000],
+  ]);
+
+  // 4. Failure in sub-batch 1 stops immediately without dispatching sub-batch 2
+  batches.length = 0;
+  failBatchCall = batchCall;
+  const failed = await client.interact({
+    slotId: "ios",
+    steps: [
+      { action: "goto", route: "/start" },
+      { action: "posture", posture: "open" },
+      { action: "tap", x: 10, y: 20 },
+    ],
+  });
+  expect(batches).toHaveLength(1);
+  expect(failed.stepResults).toEqual([{ action: "goto", ok: false, output: "step failed" }]);
+
+  // 5. Diagnostics timeout: 15s for interact, 12s default for captureFrameWithDiagnostics
+  failBatchCall = -1;
+  await client.captureFrameWithDiagnostics({ slotId: "ios" });
+  expect(errorTimeouts).toEqual([15_000, 15_000, 15_000, 15_000, 12_000]);
+});

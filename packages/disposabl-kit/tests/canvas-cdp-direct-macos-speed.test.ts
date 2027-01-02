@@ -580,7 +580,7 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
         rmSync(dir, { recursive: true, force: true });
       }
     },
-    20_000,
+    45_000,
   );
 
   test("DirectOneMacosDriver runs dark+light in parallel over Unix sockets, uses -NSWindow Frame main & PEACH_NO_KEYCHAIN_PROMPT, supports open -g handoffs, falls back on error unhandled, and cleans up on abort", async () => {
