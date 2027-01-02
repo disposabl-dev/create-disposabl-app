@@ -160,7 +160,6 @@ jobs:
           APPLE_APP_ID: ${{ secrets.APPLE_APP_ID }}
           ONE_PUBLIC_POSTHOG_KEY: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && secrets.ONE_PUBLIC_POSTHOG_KEY || '' }}
           ONE_PUBLIC_POSTHOG_HOST: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && secrets.ONE_PUBLIC_POSTHOG_HOST || '' }}
-          ONE_PUBLIC_POSTHOG_DISABLED: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && '0' || '1' }}
           PR_NUMBER: ${{ github.event.number }}
           PREVIEW_BRANCH: ${{ github.head_ref || github.ref_name }}
           BASE_REF: ${{ github.base_ref }}
@@ -196,7 +195,6 @@ jobs:
         if: steps.deploy.outputs.deployed != 'true' && steps.deploy.outputs.preview_deployed != 'true'
         env:
           APPLE_APP_ID: ${{ secrets.APPLE_APP_ID }}
-          ONE_PUBLIC_POSTHOG_DISABLED: '1'
         run: bun run build --filter=app
 
   ota:
@@ -231,7 +229,6 @@ jobs:
           CONVEX_SITE_URL: '${{ needs.web.outputs.site_url || needs.plan.outputs.site_url }}'
           ONE_PUBLIC_POSTHOG_KEY: ${{ github.ref == 'refs/heads/main' && secrets.ONE_PUBLIC_POSTHOG_KEY || '' }}
           ONE_PUBLIC_POSTHOG_HOST: ${{ github.ref == 'refs/heads/main' && secrets.ONE_PUBLIC_POSTHOG_HOST || '' }}
-          ONE_PUBLIC_POSTHOG_DISABLED: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
           ONE_UPDATES_PUBLIC_KEY: '${{ needs.plan.outputs.public_key }}'
           OTA_SIGNING_KEY_PEM: '${{ secrets.OTA_SIGNING_KEY_PEM }}'
           ANDROID_DEPS_HASH: '${{ needs.plan.outputs.android_native_deps_hash }}'
@@ -418,7 +415,6 @@ jobs:
           CONVEX_SITE_URL: ${{ needs.plan.outputs.site_url }}
           ONE_PUBLIC_POSTHOG_KEY: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/macos-v')) && secrets.ONE_PUBLIC_POSTHOG_KEY || '' }}
           ONE_PUBLIC_POSTHOG_HOST: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/macos-v')) && secrets.ONE_PUBLIC_POSTHOG_HOST || '' }}
-          ONE_PUBLIC_POSTHOG_DISABLED: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/macos-v')) && '0' || '1' }}
           ONE_UPDATES_PUBLIC_KEY: ${{ contains(needs.plan.outputs.mobile, matrix.platform) && needs.plan.outputs.public_key || '' }}
           ANDROID_KEYSTORE_BASE64: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
           GOOGLE_SERVICES_JSON: ${{ github.ref == 'refs/heads/main' && matrix.platform == 'android' && secrets.GOOGLE_SERVICES_JSON || '' }}
@@ -483,7 +479,7 @@ jobs:
               fi
             done
             zip -qry artifacts/app.ipa Payload
-            if [[ "$BUILD_IOS_SIMULATOR" == "true" ]] && ONE_PUBLIC_POSTHOG_DISABLED=1 ONE_PUBLIC_POSTHOG_KEY= ONE_PUBLIC_POSTHOG_HOST= one build --target ios-simulator; then
+            if [[ "$BUILD_IOS_SIMULATOR" == "true" ]] && ONE_PUBLIC_POSTHOG_KEY= ONE_PUBLIC_POSTHOG_HOST= one build --target ios-simulator; then
               for s in .one/native/ios-simulator/*.app; do
                 if [[ -f "$s/Info.plist" ]] && ! plutil -extract DTPlatformName raw "$s/Info.plist" >/dev/null 2>&1 && ! codesign -v "$s" >/dev/null 2>&1; then
                   plutil -insert DTPlatformName -string iphonesimulator "$s/Info.plist"

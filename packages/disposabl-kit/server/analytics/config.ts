@@ -16,7 +16,6 @@ export type AnalyticsEnvValues = {
   readonly POSTHOG_PERSONAL_API_KEY?: string;
   readonly POSTHOG_FLAGS_POLLING_INTERVAL_SECONDS?: string;
   readonly POSTHOG_DISABLE_LOCAL_EVALUATION?: string;
-  readonly POSTHOG_DISABLED?: string;
   readonly CONVEX_PREVIEW_NAME?: string;
   readonly DISPOSABL_ENV?: string;
   readonly CONVEX_SITE_URL?: string;
@@ -51,8 +50,6 @@ function isLoopbackServerUrl(raw?: string | null): boolean {
 export function isAnalyticsServerDisabled(env?: AnalyticsEnvValues): boolean {
   const source: AnalyticsEnvValues =
     env ?? (typeof process !== "undefined" && process.env ? process.env : {});
-  const disabled = (source.POSTHOG_DISABLED ?? "").trim().toLowerCase();
-  if (disabled === "1" || disabled === "true" || disabled === "yes") return true;
   if ((source.CONVEX_PREVIEW_NAME ?? "").trim()) return true;
   const disposablEnv = (source.DISPOSABL_ENV ?? "").trim().toLowerCase();
   if (disposablEnv && disposablEnv !== "production") return true;
