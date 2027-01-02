@@ -2554,6 +2554,46 @@ describe("CLI analytics opt-out & safe initialization", () => {
       await act(async () => {
         r2.unmount();
       });
+
+      // 3. Failing One.Device.getInfo() on iOS/Android fails closed (stays suppressed)
+      let failedEnabled: boolean | undefined;
+      oneAny.platform = "android";
+      oneAny.Device = { getInfo: async () => Promise.reject(new Error("bridge unavailable")) };
+      const c3 = win.document.createElement("div");
+      win.document.body.appendChild(c3);
+      const r3 = createRoot(c3);
+      await act(async () => {
+        r3.render(
+          <AnalyticsProvider appName="FailApp" projectToken="phc_fail_test">
+            <Probe onState={(e) => (failedEnabled = e)} />
+          </AnalyticsProvider>,
+        );
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(failedEnabled).toBe(false);
+      await act(async () => {
+        r3.unmount();
+      });
+
+      // 4. Desktop macOS has no simulator/emulator and enables without gating on mobile Device.getInfo
+      let macosEnabled: boolean | undefined;
+      oneAny.platform = "macos";
+      oneAny.Device = { getInfo: async () => Promise.reject(new Error("unused on macos")) };
+      const c4 = win.document.createElement("div");
+      win.document.body.appendChild(c4);
+      const r4 = createRoot(c4);
+      await act(async () => {
+        r4.render(
+          <AnalyticsProvider appName="MacApp" projectToken="phc_mac_test">
+            <Probe onState={(e) => (macosEnabled = e)} />
+          </AnalyticsProvider>,
+        );
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(macosEnabled).toBe(true);
+      await act(async () => {
+        r4.unmount();
+      });
     } finally {
       oneAny.platform = prevPlatform;
       oneAny.Device = prevDevice;

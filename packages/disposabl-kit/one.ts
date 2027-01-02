@@ -74,14 +74,12 @@ export function resolveApp(
   const nativeCanvasBridge = canvasDev || isOneDev;
   const disposablEnv = process.env.DISPOSABL_ENV?.trim().toLowerCase() ?? "";
   const convexDeployment = process.env.CONVEX_DEPLOYMENT?.trim().split(/\s+/)[0] ?? "";
-  const isSimulatorBuild =
-    process.env.ONE_PLATFORM === "ios-simulator" ||
-    process.argv.some(
-      (arg, i, arr) =>
-        arg === "ios-simulator" ||
-        arg === "--target=ios-simulator" ||
-        (arg === "--target" && arr[i + 1] === "ios-simulator"),
-    );
+  const isSimulatorBuild = process.argv.some(
+    (arg, i, arr) =>
+      arg === "ios-simulator" ||
+      arg === "--target=ios-simulator" ||
+      (arg === "--target" && arr[i + 1] === "ios-simulator"),
+  );
   const githubRef = process.env.GITHUB_REF?.trim() ?? "";
   const isNonMainCi =
     process.env.GITHUB_ACTIONS === "true" &&

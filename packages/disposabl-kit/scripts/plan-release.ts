@@ -132,6 +132,12 @@ const FAKE_ENV_KEYS = [
   "ONE_UPDATES_PUBLIC_KEY",
   "DISPOSABL_GOOGLE_SERVICES_FILE",
   "DISPOSABL_APNS_ENV",
+  "DISPOSABL_ENV",
+  "CONVEX_DEPLOYMENT",
+  "CONVEX_PREVIEW_NAME",
+  "GITHUB_ACTIONS",
+  "GITHUB_REF",
+  "ONE_PUBLIC_DISPOSABL_CANVAS_DEV",
 ] as const;
 
 const isMacosTagRef = (ref?: string, refName?: string) =>
@@ -253,6 +259,12 @@ function evalSandboxedTs<T>(
       ONE_UPDATES_PUBLIC_KEY: "test",
       DISPOSABL_GOOGLE_SERVICES_FILE: "google-services.json",
       DISPOSABL_APNS_ENV: "production",
+      DISPOSABL_ENV: "",
+      CONVEX_DEPLOYMENT: "",
+      CONVEX_PREVIEW_NAME: "",
+      GITHUB_ACTIONS: "",
+      GITHUB_REF: "",
+      ONE_PUBLIC_DISPOSABL_CANVAS_DEV: "",
     });
     return run(stripped, js);
   } catch {

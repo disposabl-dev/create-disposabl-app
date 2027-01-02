@@ -102,7 +102,8 @@ function getNativeDeviceInfoGetter():
   | (() => Promise<{ isSimulator?: boolean } | null | undefined>)
   | null {
   try {
-    if ((One as unknown as { platform?: string })?.platform === "web") return null;
+    const platform = (One as unknown as { platform?: string })?.platform;
+    if (platform !== "ios" && platform !== "android") return null;
     const getInfo = (
       One as unknown as {
         Device?: { getInfo?: () => Promise<{ isSimulator?: boolean } | null | undefined> };
@@ -610,28 +611,17 @@ export function AnalyticsProvider(props: AnalyticsProviderProps) {
       return;
     }
     let cancelled = false;
-    let resolved = false;
-    const fallbackTimer = setTimeout(() => {
-      if (!cancelled && !resolved) setNativeSimulatorState("device");
-    }, 500);
-    (fallbackTimer as unknown as { unref?: () => void })?.unref?.();
     void Promise.resolve()
       .then(() => getInfo())
       .then((info) => {
-        resolved = true;
         if (cancelled) return;
-        setNativeSimulatorState(info?.isSimulator === true ? "simulator" : "device");
+        setNativeSimulatorState(info?.isSimulator === false ? "device" : "simulator");
       })
       .catch(() => {
-        resolved = true;
-        if (!cancelled) setNativeSimulatorState("device");
-      })
-      .finally(() => {
-        clearTimeout(fallbackTimer);
+        if (!cancelled) setNativeSimulatorState("simulator");
       });
     return () => {
       cancelled = true;
-      clearTimeout(fallbackTimer);
     };
   }, [isClient, syncSuppressed]);
 
