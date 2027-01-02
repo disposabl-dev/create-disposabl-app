@@ -7,9 +7,10 @@ Choose platforms and features at the prompts or pass them directly. For example,
 ## Next steps
 
 1. `cd my-app && bun install` — installs `@disposabl/cli` and `@disposabl/kit` locally (install [Bun](https://bun.com) first via `curl -fsSL https://bun.sh/install | bash` if not present).
-2. Check auth with `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on CLI builds that support it). If signed out, run `bunx disposabl login` and share the approval link so the user can approve from any device. Without `bun`, use `npx disposabl ...` after install or `npx -y @disposabl/cli ...` anywhere.
+2. Check auth with `bunx disposabl whoami` (or `bunx disposabl login status`). If signed out, run `bunx disposabl login` and share the approval link so the user can approve from any device — or click one-click **Sign in** for the CLI right inside Disposabl Canvas when running `bun run dev`. Without `bun`, use `npx disposabl ...` after install or `npx -y @disposabl/cli ...` anywhere.
 3. Read `AGENTS.md` and `node_modules/@disposabl/kit/docs/get-started.md`, then lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json`.
-4. Provision before writing backend or UI code using your final `disposabl.json` values: `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update` (or `npx disposabl apps create ...` / `npx -y @disposabl/cli apps create ...`).
+4. Provision before writing backend or UI code using your final `disposabl.json` values: `bunx disposabl apps create --name "<Name>" --platforms <platforms>` (or `npx disposabl apps create ...` / `npx -y @disposabl/cli apps create ...`).
+5. Run `bun run dev` to launch your app alongside **Disposabl Canvas** (one-click Sign in for the CLI, live all-platform preview, and pinned visual comments) for an effortless run/test/verify loop.
 
 ## Maintaining the starter
 

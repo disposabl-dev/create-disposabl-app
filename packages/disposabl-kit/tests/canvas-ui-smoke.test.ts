@@ -307,7 +307,10 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
       const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const desktopPage = await desktopCtx.newPage();
       await desktopPage.goto(srv.url, { waitUntil: "load", timeout: 15_000 });
-      await desktopPage.getByText("Comments").first().waitFor({ state: "visible", timeout: 10_000 });
+      await desktopPage
+        .getByText("Comments")
+        .first()
+        .waitFor({ state: "visible", timeout: 10_000 });
       await desktopPage.waitForTimeout(250);
 
       const desktopLayout = await desktopPage.evaluate(() => {
@@ -375,19 +378,30 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
       expect(resizedDesktop.every((s) => s.headerInView && s.firstCardVisible)).toBe(true);
 
       await desktopPage.setViewportSize({ width: 390, height: 844 });
-      await desktopPage.waitForTimeout(200);
-      const resizedCompact = await desktopPage.evaluate(() => {
-        return [...document.querySelectorAll("[data-platform-section]")].map((el) => {
-          const r = el.getBoundingClientRect();
-          return {
-            id: el.getAttribute("data-platform-section"),
-            preservedDom:
-              (el as unknown as { __stableSection?: string }).__stableSection ===
-              el.getAttribute("data-platform-section"),
-            left: Math.round(r.left),
-          };
+      let resizedCompact: Array<{ id: string | null; preservedDom: boolean; left: number }> = [];
+      const compactDeadline = Date.now() + 2000;
+      while (Date.now() < compactDeadline) {
+        resizedCompact = await desktopPage.evaluate(() => {
+          return [...document.querySelectorAll("[data-platform-section]")].map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              id: el.getAttribute("data-platform-section"),
+              preservedDom:
+                (el as unknown as { __stableSection?: string }).__stableSection ===
+                el.getAttribute("data-platform-section"),
+              left: Math.round(r.left),
+            };
+          });
         });
-      });
+        if (
+          resizedCompact.length > 0 &&
+          resizedCompact.every((s) => s.preservedDom && s.left >= 0 && s.left < 80)
+        ) {
+          break;
+        }
+        await desktopPage.waitForTimeout(50);
+      }
+      expect(resizedCompact.length).toBeGreaterThan(0);
       expect(resizedCompact.every((s) => s.preservedDom)).toBe(true);
       expect(resizedCompact.every((s) => s.left >= 0 && s.left < 80)).toBe(true);
       await desktopCtx.close();

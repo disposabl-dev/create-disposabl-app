@@ -4,6 +4,15 @@
 
 ## 2027-01-02
 
+### Instant background CLI updates and one-click local Disposabl sign-in in Canvas
+Platforms: Web, iOS, Android, Mac, CLI
+
+Disposabl command-line tools (including apps created from the Disposabl starter) now check for and stage updates quietly in the background without slowing down commands, and local Canvas sessions include built-in one-click Disposabl sign-in.
+
+- Checks for newer CLI releases and stages updates in a background process so commands run immediately with zero startup delay and activate new versions automatically on the next run.
+- Adds a Sign in button and approval dialog directly inside local Disposabl Canvas (showing the one-click approval link, confirmation code, and live credit balance on completion) so signed-out local users can authenticate the CLI and unlock cloud mobile simulators without leaving Canvas.
+- Streamlines new-app onboarding around launching Disposabl Canvas to run, preview, and verify across platforms.
+
 ### Cloud mobile simulators, frameless captures, multi-state views, and locked topbar in Canvas
 Platforms: Web, iOS, Android, Mac
 

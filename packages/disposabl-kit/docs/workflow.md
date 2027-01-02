@@ -20,9 +20,10 @@ REPO="$(basename "$(git rev-parse --show-toplevel)")" && \
   On `bun run dev` inside a fresh linked worktree, `disposabl-kit platforms --dev` and `scripts/dev.ts` auto-provision an expiring per-worktree Convex dev deployment and mirror `VITE_CONVEX_URL` into root `.env.local` (reusing any deployment already created by your worktree tool).
 
 - **Brand-new apps (authenticate & provision before coding):** Scaffold with `bunx create-disposabl-app@latest <dir>` (if `bun` isn't installed, use `npx create-disposabl-app@latest <dir>`, then install [Bun](https://bun.com) via `curl -fsSL https://bun.sh/install | bash`) and run `bun install` (installs `@disposabl/cli` locally). Without `bun`, substitute `npx disposabl ...` after install or `npx -y @disposabl/cli ...` anywhere:
-  1. Check auth with `bunx disposabl whoami --no-update` (or `bunx disposabl login status` on supporting CLI builds). If signed out, run `bunx disposabl login` and share the approval link so the user can approve from any device.
+  1. Check auth with `bunx disposabl whoami` (or `bunx disposabl login status`). If signed out, run `bunx disposabl login` and share the approval link so the user can approve from any device (or click one-click **Sign in** for the CLI right inside Disposabl Canvas when `bun run dev` is running).
   2. Read [get-started.md](./get-started.md) and lock `name`, `id`, `scheme`, and `platforms` in `disposabl.json`.
-  3. Immediately run `bunx disposabl apps create --name "<Name>" --platforms <platforms> --no-update` using your final `disposabl.json` values before writing backend or UI code (skip only if already provisioned or if the user explicitly asks to stay offline/local-only).
+  3. Immediately run `bunx disposabl apps create --name "<Name>" --platforms <platforms>` using your final `disposabl.json` values before writing backend or UI code (skip only if already provisioned or if the user explicitly asks to stay offline/local-only).
+  4. Start `bun run dev` to launch your app together with **Disposabl Canvas** (one-click CLI Sign in, live all-platform preview, and pinned visual comments) for an effortless run/test/verify loop.
 - **Testing `@disposabl/kit` locally:** Use `bun patch @disposabl/kit` inside a worktree, verify Before vs. After, upstream the patch to `create-disposabl-app`, and remove the patch once published.
 
 Keep each branch scoped to one change. Include `Fixes #<number>` in the PR body for tracked issues.
