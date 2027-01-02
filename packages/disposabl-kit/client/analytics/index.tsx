@@ -168,6 +168,8 @@ function ExplicitAnalyticsIdentitySync({
       if (prevExplicitRef.current) {
         prevExplicitRef.current = null;
         client.reset();
+      } else {
+        client.resetIfIdentified();
       }
       return;
     }
@@ -187,10 +189,12 @@ function ConvexAnalyticsIdentitySync({
   client,
   optedOut,
   accountQuery,
+  onAuthSettled,
 }: {
   client: AnalyticsClient;
   optedOut: boolean;
   accountQuery?: Parameters<typeof useQuery>[0];
+  onAuthSettled: (settled: boolean) => void;
 }) {
   const { isAuthenticated, isLoading } = useConvexAuth();
   const account = useQuery(
@@ -210,15 +214,28 @@ function ConvexAnalyticsIdentitySync({
   const lastIdentifiedRef = useRef<{ client: AnalyticsClient; id: string } | null>(null);
 
   useEffect(() => {
-    if (!client.enabled || isLoading) return;
+    if (isLoading || (isAuthenticated && account === undefined)) {
+      onAuthSettled(false);
+      return;
+    }
+    if (!client.enabled) {
+      onAuthSettled(true);
+      return;
+    }
     if (!isAuthenticated) {
       if (lastIdentifiedRef.current) {
         lastIdentifiedRef.current = null;
         client.reset();
+      } else {
+        client.resetIfIdentified();
       }
+      onAuthSettled(true);
       return;
     }
-    if (optedOut || client.optedOut) return;
+    if (optedOut || client.optedOut) {
+      onAuthSettled(true);
+      return;
+    }
     // Never fall back to non-unique display labels (e.g. "Apple account") that merge unrelated users.
     const id = account?.userId || account?.id || account?._id;
     if (
@@ -232,7 +249,8 @@ function ConvexAnalyticsIdentitySync({
         ...(account?.label ? { name: account.label } : {}),
       });
     }
-  }, [client, optedOut, isAuthenticated, isLoading, account]);
+    onAuthSettled(true);
+  }, [client, optedOut, isAuthenticated, isLoading, account, onAuthSettled]);
 
   return null;
 }
@@ -321,6 +339,8 @@ export function AnalyticsProvider({
   const pathname = usePathname();
   const convexAvailable = useConvexAvailable();
   const [remoteConfig, setRemoteConfig] = useState<AnalyticsPublicConfig | undefined>(undefined);
+  const needsAuthSettlement = Boolean(convexAvailable && accountQuery && distinctId === undefined);
+  const [authSettled, setAuthSettled] = useState(!needsAuthSettlement);
   const optedOut = useSyncExternalStore(
     subscribeAnalyticsOptOut,
     () => (isClient ? readAnalyticsOptOut() : false),
@@ -447,7 +467,12 @@ export function AnalyticsProvider({
         <ConvexAnalyticsConfigSync configQuery={configQuery} onConfig={setRemoteConfig} />
       )}
       {convexAvailable && accountQuery && distinctId === undefined && (
-        <ConvexAnalyticsIdentitySync client={client} optedOut={optedOut} accountQuery={accountQuery} />
+        <ConvexAnalyticsIdentitySync
+          client={client}
+          optedOut={optedOut}
+          accountQuery={accountQuery}
+          onAuthSettled={setAuthSettled}
+        />
       )}
       <ExplicitAnalyticsIdentitySync
         client={client}
@@ -455,7 +480,7 @@ export function AnalyticsProvider({
         distinctId={distinctId}
         userProperties={userProperties}
       />
-      {isClient && client.enabled && !onSensitiveRoute && (
+      {isClient && client.enabled && !onSensitiveRoute && (!needsAuthSettlement || authSettled) && (
         <AnalyticsRouteTracker
           client={client}
           optedOut={optedOut}

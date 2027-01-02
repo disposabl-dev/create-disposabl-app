@@ -155,7 +155,7 @@ export function redactAnalyticsSecrets(text: string): string {
     )
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[redacted]")
     .replace(
-      /\b(?:phx_[A-Za-z0-9_-]{12,}|phs_[A-Za-z0-9_-]{12,}|am_sk_(?:test|live)_[A-Za-z0-9_-]+|sk_(?:test|live)_[A-Za-z0-9_-]+|whsec_[A-Za-z0-9_-]{12,}|dsp_(?:(?:publish|feedback|api)_)?[A-Za-z0-9_-]{12,}|dsk_(?:(?:live|test)_)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|(?:prod|preview|dev):[a-z0-9:_-]+\|[A-Za-z0-9+/=_-]{16,})\b/g,
+      /\b(?:phx_[A-Za-z0-9_-]{12,}|phs_[A-Za-z0-9_-]{12,}|mcp_(?:sk|at|rt|ac)_[A-Za-z0-9_-]{12,}|am_sk_(?:test|live)_[A-Za-z0-9_-]+|sk_(?:test|live)_[A-Za-z0-9_-]+|whsec_[A-Za-z0-9_-]{12,}|dsp_(?:(?:publish|feedback|api)_)?[A-Za-z0-9_-]{12,}|dsk_(?:(?:live|test)_)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|(?:prod|preview|dev):[a-z0-9:_-]+\|[A-Za-z0-9+/=_-]{16,})\b/g,
       "[redacted]",
     )
     .replace(
@@ -180,6 +180,7 @@ export function sanitizeAnalyticsUrl(
   if (!raw || typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
+  if (trimmed === "$direct") return "$direct";
   const isRelative = !/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
   try {
     const parsed = new URL(trimmed, "https://invalid.disposabl.local");

@@ -932,7 +932,8 @@ describe("CLI analytics opt-out & safe initialization", () => {
     }
     expect(isSensitiveAnalyticsPath("/custom-secret/step", ["/custom-secret"])).toBe(true);
 
-    // Strips all query/hash on sensitive routes, and strips sensitive params while preserving benign ones elsewhere
+    // Strips all query/hash on sensitive routes, strips sensitive params elsewhere, and preserves PostHog's $direct sentinel
+    expect(sanitizeAnalyticsUrl("$direct")).toBe("$direct");
     expect(sanitizeAnalyticsUrl("https://app.example.com/device?request=req_1&code=ABCD-1234#frag")).toBe(
       "https://app.example.com/device",
     );
@@ -1320,21 +1321,39 @@ describe("CLI analytics opt-out & safe initialization", () => {
           url: "https://app.example.com/?code=SECRET_OAUTH_999&state=CSRF_XYZ&tab=home#access_token=FRAG_TOK",
           settings: { navigator: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" } },
         });
+        Object.defineProperty(win.navigator, "webdriver", { configurable: true, value: false });
         Object.defineProperty(win.document, "referrer", {
           configurable: true,
           value: "https://app.example.com/device?request=req_ref&code=REF-CODE-99",
         });
         const sent = [];
+        const decodeBody = async (rawBody) => {
+          if (typeof rawBody === "string") return rawBody;
+          if (rawBody instanceof ArrayBuffer) {
+            const buf = Buffer.from(rawBody);
+            return buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf).toString("utf8") : buf.toString("utf8");
+          }
+          if (ArrayBuffer.isView(rawBody)) {
+            const buf = Buffer.from(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
+            return buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf).toString("utf8") : buf.toString("utf8");
+          }
+          if (rawBody && typeof rawBody.arrayBuffer === "function") {
+            const buf = Buffer.from(await rawBody.arrayBuffer());
+            return buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf).toString("utf8") : buf.toString("utf8");
+          }
+          return "";
+        };
         const mockFetch = async (url, init) => {
           const u = typeof url === "string" ? url : url?.url ?? String(url);
-          let body = "";
-          if (typeof init?.body === "string") body = init.body;
-          else if (init?.body instanceof Uint8Array) body = Buffer.from(init.body).toString("utf8");
-          else if (init?.body && typeof init.body.text === "function") body = await init.body.text();
+          const body = await decodeBody(init?.body);
           sent.push({ url: u, body });
           return new Response(JSON.stringify({ status: 1, flags: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
         };
         win.fetch = mockFetch;
+        win.navigator.sendBeacon = (url, data) => {
+          void decodeBody(data).then((body) => sent.push({ url: String(url), body }));
+          return true;
+        };
         Object.assign(globalThis, {
           window: win, document: win.document, navigator: win.navigator, location: win.location,
           localStorage: win.localStorage, sessionStorage: win.sessionStorage, HTMLElement: win.HTMLElement,
@@ -1343,6 +1362,9 @@ describe("CLI analytics opt-out & safe initialization", () => {
         });
         const { mock } = await import("bun:test");
         mock.module("one", () => ({ One: { platform: "web" } }));
+        const { default: phLib } = await import("posthog-js");
+        const origPhInit = phLib.init.bind(phLib);
+        phLib.init = (tok, cfg, name) => origPhInit(tok, { ...cfg, request_batching: false }, name);
         const { createAnalyticsAdapter } = await import("./client/analytics/adapter.web");
         const a = createAnalyticsAdapter({
           projectToken: "phc_wire_probe_1",
@@ -1355,7 +1377,7 @@ describe("CLI analytics opt-out & safe initialization", () => {
         a.screen("/");
         a.reset();
         a.screen("/");
-        await new Promise((r) => setTimeout(r, 80));
+        await new Promise((r) => setTimeout(r, 100));
         a.destroy();
         const decoded = sent.map((p) => {
           let d = p.body;
@@ -1368,8 +1390,10 @@ describe("CLI analytics opt-out & safe initialization", () => {
           return p.url + " " + p.body + " " + d;
         }).join("\\n");
         const hasFlags = sent.some((p) => p.url.includes("/flags/"));
+        const hasEvents = sent.some((p) => p.url.includes("/e/"));
         if (!hasFlags) { console.error("NO_FLAGS"); process.exit(2); }
-        for (const bad of ["REF-CODE-99", "req_ref", "SECRET_OAUTH_999", "CSRF_XYZ", "FRAG_TOK"]) {
+        if (!hasEvents) { console.error("NO_EVENTS:" + JSON.stringify(sent.map((x) => x.url))); process.exit(4); }
+        for (const bad of ["REF-CODE-99", "req_ref", "SECRET_OAUTH_999", "CSRF_XYZ", "FRAG_TOK", "/$direct"]) {
           if (decoded.includes(bad)) { console.error("LEAK:" + bad); process.exit(3); }
         }
         process.exit(0);
@@ -1378,6 +1402,9 @@ describe("CLI analytics opt-out & safe initialization", () => {
         cwd: join(import.meta.dir, ".."),
         encoding: "utf8",
       });
+      if (probeRes.status !== 0) {
+        throw new Error(`Live wire probe failed (${probeRes.status}): ${probeRes.stderr}`);
+      }
       expect(probeRes.status).toBe(0);
 
       // 2. AnalyticsProvider suppresses adapter init on /device and /login while keeping AnalyticsPrivacyRow usable on /login
@@ -1423,5 +1450,90 @@ describe("CLI analytics opt-out & safe initialization", () => {
       }
       await win.close();
     }
+  });
+
+  test("CLI exceptions/logs redact PII and secrets, and signed-out relaunch resets expired identity without anonymous churn", async () => {
+    const { createServer } = await import("node:http");
+    const { gunzipSync } = await import("node:zlib");
+    const cliWire: Array<{ url: string; body: string }> = [];
+    const cliSrv = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const rawBuf = Buffer.concat(chunks);
+      const body =
+        req.headers["content-encoding"] === "gzip"
+          ? gunzipSync(rawBuf).toString("utf8")
+          : rawBuf.toString("utf8");
+      cliWire.push({ url: req.url || "", body });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: 1 }));
+    });
+    await new Promise<void>((resolve) => cliSrv.listen(0, "127.0.0.1", resolve));
+    const cliPort = (cliSrv.address() as import("node:net").AddressInfo).port;
+    const cliTmp = mkdtempSync(join(tmpdir(), "disposabl-cli-redact-"));
+    try {
+      const cli = createCliAnalytics({
+        scheme: "demo-redact",
+        bin: "demo-redact",
+        version: "1.0.0",
+        projectToken: "phc_cli_redact_test",
+        host: `http://127.0.0.1:${cliPort}`,
+        skipRemoteDiscovery: true,
+        env: { XDG_CONFIG_HOME: cliTmp },
+      });
+      const err = new Error(
+        'Login failed for alice@example.com with Bearer cli_bearer_secret_999 {"password":"cli_pw_secret"} mcp_sk_secret12345678 /Users/alice/repo',
+      );
+      cli.captureException(err, { cli_command: "login" });
+      cli.log("error", "Direct log alice@example.com phx_personal_key_123456789012");
+      await cli.shutdown(500);
+      expect(cliWire.some((w) => w.url.includes("/batch"))).toBe(true);
+      expect(cliWire.some((w) => w.url.includes("/i/v1/logs"))).toBe(true);
+      const combinedCli = cliWire.map((w) => w.body).join("\n");
+      for (const leaked of [
+        "alice@example.com",
+        "cli_bearer_secret_999",
+        "cli_pw_secret",
+        "mcp_sk_secret12345678",
+        "phx_personal_key_123456789012",
+        "/Users/alice",
+      ]) {
+        expect(combinedCli).not.toContain(leaked);
+      }
+    } finally {
+      await new Promise<void>((resolve) => cliSrv.close(() => resolve()));
+      rmSync(cliTmp, { recursive: true, force: true });
+    }
+
+    const { createAnalyticsAdapter: createNativeAdapter } = await import(
+      "../client/analytics/adapter"
+    );
+    mockOneStorageMap.clear();
+    const firstNative = createNativeAdapter({
+      projectToken: "phc_relaunch_reset_test",
+      host: "https://us.i.posthog.com",
+      appName: "RelaunchApp",
+      optedOut: false,
+      enableConsoleLogs: false,
+    });
+    firstNative.identify("user_alice_expired");
+    expect(firstNative.getDistinctId()).toBe("user_alice_expired");
+    firstNative.destroy();
+
+    const relaunchedNative = createNativeAdapter({
+      projectToken: "phc_relaunch_reset_test",
+      host: "https://us.i.posthog.com",
+      appName: "RelaunchApp",
+      optedOut: false,
+      enableConsoleLogs: false,
+    });
+    expect(relaunchedNative.getDistinctId()).toBe("user_alice_expired");
+    relaunchedNative.resetIfIdentified();
+    const anonIdAfterReset = relaunchedNative.getDistinctId();
+    expect(anonIdAfterReset).toBeTruthy();
+    expect(anonIdAfterReset).not.toBe("user_alice_expired");
+    relaunchedNative.resetIfIdentified();
+    expect(relaunchedNative.getDistinctId()).toBe(anonIdAfterReset);
+    relaunchedNative.destroy();
   });
 });
