@@ -20,6 +20,7 @@ import {
 } from "../server/lib/platforms";
 
 let mockPathname = "/";
+const mockOneStorageMap = new Map<string, string>();
 
 mock.module("convex/react", () => ({
   useConvexAuth: () => ({ isAuthenticated: false, isLoading: false }),
@@ -36,6 +37,15 @@ mock.module("one", () => ({
     AppInfo: { version: "1.2.3", build: "42", name: "Starter" },
     AppState: { subscribe: () => () => {} },
     Haptics: { selection: () => {} },
+    Storage: {
+      getItem: (k: string) => mockOneStorageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mockOneStorageMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        mockOneStorageMap.delete(k);
+      },
+    },
   },
 }));
 mock.module("one/ui", () => ({
@@ -942,10 +952,14 @@ describe("CLI analytics opt-out & safe initialization", () => {
 
     // Redacts secrets BEFORE truncation so partial tail tokens never slip into breadcrumbs or logs
     const padding = "x".repeat(480);
-    const rawLog = `${padding} Authorization: Bearer super_secret_token_987654321 phx_personal_key_abcdef123456 https://app.dev/device?code=SECRET_CODE_42 /Users/alice/project`;
+    const rawLog = `${padding} Authorization: Bearer super_secret_token_987654321 phx_personal_key_abcdef123456 dsp_singleprefix12345 dsk_singleprefix12345 {"token":"json_tok_999","password":"json_pw_888"} https://app.dev/device?code=SECRET_CODE_42 /Users/alice/project`;
     const redacted = redactAnalyticsSecrets(rawLog);
     expect(redacted).not.toContain("super_secret_token_987654321");
     expect(redacted).not.toContain("phx_personal_key_abcdef123456");
+    expect(redacted).not.toContain("dsp_singleprefix12345");
+    expect(redacted).not.toContain("dsk_singleprefix12345");
+    expect(redacted).not.toContain("json_tok_999");
+    expect(redacted).not.toContain("json_pw_888");
     expect(redacted).not.toContain("SECRET_CODE_42");
     expect(redacted).not.toContain("/Users/alice");
     expect(redacted).toContain("Bearer [redacted]");
@@ -984,8 +998,24 @@ describe("CLI analytics opt-out & safe initialization", () => {
         properties: {
           $current_url: "https://app.dev/?code=oauth_secret&state=st_1&tab=home#access_token=abc",
           $referrer: "https://app.dev/login?redirectTo=%2Fconnect%3Frequest%3D123",
+          $session_entry_referrer: "https://app.dev/device?request=req_entry&code=ENTRY-CODE",
+          $session_entry_url: "https://app.dev/?code=entry_oauth&tab=home",
           $pathname: "/",
           $exception_message: "Failed with Bearer secret_jwt_token_123456",
+          $exception_list: [
+            {
+              type: "Error",
+              value: "boom",
+              stacktrace: {
+                frames: [
+                  {
+                    filename: "/Users/alice/secret-app/index.ts",
+                    abs_path: "https://app.dev/device?request=r1&code=STACK_CODE",
+                  },
+                ],
+              },
+            },
+          ],
           $elements: [{ tag_name: "a", attr__href: "https://app.dev/device?code=9999" }],
         },
         $set_once: {
@@ -997,7 +1027,16 @@ describe("CLI analytics opt-out & safe initialization", () => {
     expect(cleaned).not.toBeNull();
     expect(cleaned?.properties.$current_url).toBe("https://app.dev/?tab=home");
     expect(cleaned?.properties.$referrer).toBe("https://app.dev/login");
+    expect(cleaned?.properties.$session_entry_referrer).toBe("https://app.dev/device");
+    expect(cleaned?.properties.$session_entry_url).toBe("https://app.dev/?tab=home");
     expect(cleaned?.properties.$exception_message).toBe("Failed with Bearer [redacted]");
+    const scrubbedFrame = (
+      cleaned?.properties.$exception_list as Array<{
+        stacktrace: { frames: Array<{ filename: string; abs_path: string }> };
+      }>
+    )[0]?.stacktrace.frames[0];
+    expect(scrubbedFrame?.filename).not.toContain("/Users/alice");
+    expect(scrubbedFrame?.abs_path).toBe("https://app.dev/device");
     expect((cleaned?.properties.$elements as Array<{ attr__href: string }>)[0]?.attr__href).toBe(
       "https://app.dev/device",
     );
@@ -1047,6 +1086,66 @@ describe("CLI analytics opt-out & safe initialization", () => {
     }
   });
 
+  test("native adapter emits Application Opened only once across / -> /login -> / recreations", async () => {
+    const { createAnalyticsAdapter } = await import("../client/analytics/adapter");
+    const { gunzipSync } = await import("node:zlib");
+    const origFetch = globalThis.fetch;
+    const batchEvents: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.includes("/batch") && init?.body) {
+        try {
+          let text = "";
+          if (typeof init.body === "string") {
+            text = init.body;
+          } else if (init.body instanceof Blob) {
+            const buf = Buffer.from(await init.body.arrayBuffer());
+            text = buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf).toString("utf8") : buf.toString("utf8");
+          } else if (init.body instanceof Uint8Array) {
+            const buf = Buffer.from(init.body);
+            text = buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf).toString("utf8") : buf.toString("utf8");
+          }
+          const parsed = JSON.parse(text) as { batch?: Array<{ event?: string }> };
+          for (const ev of parsed.batch ?? []) {
+            if (ev.event) batchEvents.push(ev.event);
+          }
+        } catch {}
+      }
+      return new Response(JSON.stringify({ status: 1 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const first = createAnalyticsAdapter({
+        projectToken: "phc_dedup_app_opened_unique",
+        host: "https://us.i.posthog.com",
+        appName: "DedupApp",
+        optedOut: false,
+        enableConsoleLogs: false,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      await first.flush();
+      first.destroy();
+
+      const second = createAnalyticsAdapter({
+        projectToken: "phc_dedup_app_opened_unique",
+        host: "https://us.i.posthog.com",
+        appName: "DedupApp",
+        optedOut: false,
+        enableConsoleLogs: false,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      await second.flush();
+      second.destroy();
+
+      expect(batchEvents.filter((e) => e === "Application Opened")).toHaveLength(1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   test("web adapter & AnalyticsProvider suppress posthog-js on /device and /login while scrubbing OAuth URLs and logs on /", async () => {
     const { Window } = await import("happy-dom");
     const { default: posthog } = await import("posthog-js");
@@ -1058,7 +1157,39 @@ describe("CLI analytics opt-out & safe initialization", () => {
 
     const win = new Window({
       url: "https://app.example.com/?code=SECRET_OAUTH_999&state=CSRF_XYZ&tab=home#access_token=FRAG_TOK",
+      settings: {
+        navigator: {
+          userAgent:
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        },
+      },
     });
+    // Simulate returning to "/" after approving /device?request=req_ref&code=REF-CODE-99
+    Object.defineProperty(win.document, "referrer", {
+      configurable: true,
+      value: "https://app.example.com/device?request=req_ref&code=REF-CODE-99",
+    });
+    const sentPayloads: Array<{ url: string; body: string }> = [];
+    const mockFetch = (async (url: unknown, init?: RequestInit) => {
+      const u =
+        typeof url === "string"
+          ? url
+          : url instanceof URL
+            ? url.toString()
+            : String((url as { url?: string })?.url ?? url);
+      let body = "";
+      if (typeof init?.body === "string") body = init.body;
+      else if (init?.body instanceof Uint8Array) body = Buffer.from(init.body).toString("utf8");
+      else if (init?.body && typeof (init.body as Blob).text === "function") {
+        body = await (init.body as Blob).text();
+      }
+      sentPayloads.push({ url: u, body });
+      return new Response(JSON.stringify({ status: 1, flags: {} }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    (win as unknown as { fetch: typeof fetch }).fetch = mockFetch;
     const prevGlobals = {
       window: globalThis.window,
       document: globalThis.document,
@@ -1089,11 +1220,7 @@ describe("CLI analytics opt-out & safe initialization", () => {
       CustomEvent: win.CustomEvent,
       MutationObserver: win.MutationObserver,
       IS_REACT_ACT_ENVIRONMENT: true,
-      fetch: (async () =>
-        new Response(JSON.stringify({ status: 1 }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })) as unknown as typeof fetch,
+      fetch: mockFetch,
     });
 
     const origInit = posthog.init.bind(posthog);
@@ -1149,6 +1276,24 @@ describe("CLI analytics opt-out & safe initialization", () => {
         })?.name,
       ).toBe("https://app.example.com/api/auth?tab=1");
 
+      // Verify loaded() seeds sanitized $initial_person_info (never raw /device?code=... referrer)
+      const registeredOnce: Record<string, unknown> = {};
+      const registered: Record<string, unknown> = {};
+      cfg.loaded({
+        get_property: (k: string) => registeredOnce[k],
+        register_once: (props: Record<string, unknown>) => Object.assign(registeredOnce, props),
+        register: (props: Record<string, unknown>) => Object.assign(registered, props),
+        opt_in_capturing: () => {},
+        opt_out_capturing: () => {},
+        startSessionRecording: () => {},
+        stopSessionRecording: () => {},
+        capture: () => {},
+      });
+      expect(registeredOnce.$initial_person_info).toEqual({
+        r: "https://app.example.com/device",
+        u: "https://app.example.com/?tab=home",
+      });
+
       // SPA move onto /device -> before_send, logs.beforeSend, and network capture ALL drop immediately
       win.happyDOM.setURL("https://app.example.com/device?request=req_123&code=ABCD-1234");
       expect(
@@ -1165,6 +1310,75 @@ describe("CLI analytics opt-out & safe initialization", () => {
         }),
       ).toBeNull();
       adapter.destroy();
+
+      // Verify live posthog-js /flags/?v=4 and /e/ wire payloads in a fresh process where window precedes posthog-js import
+      const { spawnSync } = await import("node:child_process");
+      const probeScript = `
+        import { Window } from "happy-dom";
+        import { gunzipSync } from "node:zlib";
+        const win = new Window({
+          url: "https://app.example.com/?code=SECRET_OAUTH_999&state=CSRF_XYZ&tab=home#access_token=FRAG_TOK",
+          settings: { navigator: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" } },
+        });
+        Object.defineProperty(win.document, "referrer", {
+          configurable: true,
+          value: "https://app.example.com/device?request=req_ref&code=REF-CODE-99",
+        });
+        const sent = [];
+        const mockFetch = async (url, init) => {
+          const u = typeof url === "string" ? url : url?.url ?? String(url);
+          let body = "";
+          if (typeof init?.body === "string") body = init.body;
+          else if (init?.body instanceof Uint8Array) body = Buffer.from(init.body).toString("utf8");
+          else if (init?.body && typeof init.body.text === "function") body = await init.body.text();
+          sent.push({ url: u, body });
+          return new Response(JSON.stringify({ status: 1, flags: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
+        };
+        win.fetch = mockFetch;
+        Object.assign(globalThis, {
+          window: win, document: win.document, navigator: win.navigator, location: win.location,
+          localStorage: win.localStorage, sessionStorage: win.sessionStorage, HTMLElement: win.HTMLElement,
+          Element: win.Element, Node: win.Node, Event: win.Event, CustomEvent: win.CustomEvent,
+          MutationObserver: win.MutationObserver, fetch: mockFetch,
+        });
+        const { mock } = await import("bun:test");
+        mock.module("one", () => ({ One: { platform: "web" } }));
+        const { createAnalyticsAdapter } = await import("./client/analytics/adapter.web");
+        const a = createAnalyticsAdapter({
+          projectToken: "phc_wire_probe_1",
+          host: "https://us.i.posthog.com",
+          appName: "WireProbe",
+          optedOut: false,
+          enableSessionReplay: false,
+          enableConsoleLogs: false,
+        });
+        a.screen("/");
+        a.reset();
+        a.screen("/");
+        await new Promise((r) => setTimeout(r, 80));
+        a.destroy();
+        const decoded = sent.map((p) => {
+          let d = p.body;
+          try {
+            const rawStr = p.body.startsWith("data=") ? decodeURIComponent(p.body.slice(5)) : p.body;
+            const raw = Buffer.from(rawStr, "base64");
+            if (raw[0] === 0x1f && raw[1] === 0x8b) d = gunzipSync(raw).toString("utf8");
+            else if (raw.toString("utf8").startsWith("{") || raw.toString("utf8").startsWith("[")) d = raw.toString("utf8");
+          } catch {}
+          return p.url + " " + p.body + " " + d;
+        }).join("\\n");
+        const hasFlags = sent.some((p) => p.url.includes("/flags/"));
+        if (!hasFlags) { console.error("NO_FLAGS"); process.exit(2); }
+        for (const bad of ["REF-CODE-99", "req_ref", "SECRET_OAUTH_999", "CSRF_XYZ", "FRAG_TOK"]) {
+          if (decoded.includes(bad)) { console.error("LEAK:" + bad); process.exit(3); }
+        }
+        process.exit(0);
+      `;
+      const probeRes = spawnSync("bun", ["-e", probeScript], {
+        cwd: join(import.meta.dir, ".."),
+        encoding: "utf8",
+      });
+      expect(probeRes.status).toBe(0);
 
       // 2. AnalyticsProvider suppresses adapter init on /device and /login while keeping AnalyticsPrivacyRow usable on /login
       const initCountBefore = capturedConfigs.length;
