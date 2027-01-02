@@ -729,6 +729,51 @@ function CanvasApp() {
     });
   }, [target, boardSections, viewportSize.w, viewportSize.h, getHeaderTopInset]);
 
+  const boardRowsKey = useMemo(
+    () => boardRows.map((row) => row.map((s) => s.targetInfo.id).join("+")).join("|"),
+    [boardRows],
+  );
+
+  // Derive flat layout metadata from boardRows so every <section> keeps a stable parent
+  // and React key across row-wrapping/compact resizes (preserving live iframe/stream previews).
+  const boardLayout = useMemo(() => {
+    const rowStartIds = new Set<string>();
+    const rowIndexByTarget = new Map<string, number>();
+    let maxRowW = 0;
+    for (let rowIdx = 0; rowIdx < boardRows.length; rowIdx += 1) {
+      const row = boardRows[rowIdx]!;
+      let rowW = 0;
+      for (let colIdx = 0; colIdx < row.length; colIdx += 1) {
+        const sec = row[colIdx]!;
+        if (rowIdx > 0 && colIdx === 0) {
+          rowStartIds.add(sec.targetInfo.id);
+        }
+        rowIndexByTarget.set(sec.targetInfo.id, rowIdx);
+        const isLocked = sec.targetInfo.engine === "peach" && sec.targetInfo.locked;
+        const secW = isLocked
+          ? 390
+          : (() => {
+              const defaults = defaultCardDimensions(sec.targetInfo.id, sec.orientation);
+              const cardsW = sec.screens.reduce(
+                (sum, screen) =>
+                  sum + Math.max(defaults.w, screen.variants[sec.vk]?.viewportWidth || 0),
+                0,
+              );
+              return cardsW + Math.max(0, sec.screens.length - 1) * BOARD_CARD_GAP;
+            })();
+        if (colIdx > 0) rowW += BOARD_SECTION_GAP;
+        rowW += secW;
+      }
+      if (rowW > maxRowW) maxRowW = rowW;
+    }
+    return {
+      rowStartIds,
+      rowIndexByTarget,
+      // Add generous buffer above widest row + stage padding so CSS flex-wrap only wraps at explicit breaks.
+      stageWidth: Math.max(640, maxRowW + 512),
+    };
+  }, [boardRows]);
+
   useEffect(() => {
     const measureLayout = () => {
       const desktopEl = desktopHeaderRef.current;
@@ -855,7 +900,7 @@ function CanvasApp() {
 
   useEffect(() => {
     if (!data) return;
-    const layoutSig = `${Boolean(data.sandbox?.mobileUnlocked)}:${viewportSize.w < 1024}:${data.snapshot.screens.length}`;
+    const layoutSig = `${Boolean(data.sandbox?.mobileUnlocked)}:${boardRowsKey}:${viewportSize.w}x${viewportSize.h}:${data.snapshot.screens.length}`;
     if (!hasAutoFitRef.current) {
       hasAutoFitRef.current = true;
       prevLayoutSigRef.current = layoutSig;
@@ -866,14 +911,15 @@ function CanvasApp() {
       prevLayoutSigRef.current !== null &&
       prevLayoutSigRef.current !== layoutSig &&
       target === "all" &&
-      !userAdjustedViewRef.current
+      !userAdjustedViewRef.current &&
+      !liveCard
     ) {
       prevLayoutSigRef.current = layoutSig;
       resetView("all");
       return;
     }
     prevLayoutSigRef.current = layoutSig;
-  }, [data, target, viewportSize.w, resetView]);
+  }, [data, target, boardRowsKey, viewportSize.w, viewportSize.h, liveCard, resetView]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -3205,41 +3251,46 @@ function CanvasApp() {
           style={{
             transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})`,
             transformOrigin: "0 0",
+            width: boardLayout.stageWidth,
+            columnGap: BOARD_SECTION_GAP,
           }}
-          className="inline-flex w-max flex-col items-start gap-10 p-5 sm:p-6"
+          className="flex flex-wrap items-start p-5 sm:p-6"
         >
-          {boardRows.map((row) => (
-            <div
-              key={row.map((s) => s.targetInfo.id).join("+")}
-              className="inline-flex w-max flex-nowrap items-start gap-16"
-            >
-              {row.map((section) => {
-                const secTarget = section.targetInfo;
-                const secOrient = section.orientation;
-                const secSession = section.sessionId;
-                const secVk = section.vk;
-                const secSyncing = syncingTargetsSet.has(secTarget.id);
-                const isSectionLocked = secTarget.engine === "peach" && secTarget.locked;
-                const showSectionHeader = target === "all";
-                const secCardDims = defaultCardDimensions(secTarget.id, secOrient);
-                const secWorldW = isSectionLocked
-                  ? 390
-                  : section.screens.length * secCardDims.w +
-                    Math.max(0, section.screens.length - 1) * 40;
-                const desiredHdrScale = showSectionHeader
-                  ? Math.min(4.2, Math.max(1, 0.78 / Math.max(zoom, MIN_BOARD_ZOOM)))
-                  : 1;
-                const secHdrScale = Math.min(
-                  desiredHdrScale,
-                  Math.max(1, (secWorldW - 16) / 230),
-                );
+          {boardSections.map((section, secIdx) => {
+            const secTarget = section.targetInfo;
+            const secOrient = section.orientation;
+            const secSession = section.sessionId;
+            const secVk = section.vk;
+            const secSyncing = syncingTargetsSet.has(secTarget.id);
+            const isSectionLocked = secTarget.engine === "peach" && secTarget.locked;
+            const showSectionHeader = target === "all";
+            const rowIndex = boardLayout.rowIndexByTarget.get(secTarget.id) ?? 0;
+            const startsNewRow = secIdx > 0 && boardLayout.rowStartIds.has(secTarget.id);
+            const secCardDims = defaultCardDimensions(secTarget.id, secOrient);
+            const secWorldW = isSectionLocked
+              ? 390
+              : section.screens.length * secCardDims.w +
+                Math.max(0, section.screens.length - 1) * BOARD_CARD_GAP;
+            const desiredHdrScale = showSectionHeader
+              ? Math.min(4.2, Math.max(1, 0.78 / Math.max(zoom, MIN_BOARD_ZOOM)))
+              : 1;
+            const secHdrScale = Math.min(
+              desiredHdrScale,
+              Math.max(1, (secWorldW - 16) / 230),
+            );
 
-                return (
-                  <section
-                    key={secTarget.id}
-                    data-platform-section={secTarget.id}
-                    className="flex flex-col gap-3"
-                  >
+            return (
+              <React.Fragment key={secTarget.id}>
+                {secIdx > 0 && (
+                  <div
+                    aria-hidden="true"
+                    className={startsNewRow ? "h-0 basis-full" : "hidden"}
+                  />
+                )}
+                <section
+                  data-platform-section={secTarget.id}
+                  className={cn("flex shrink-0 flex-col gap-3", rowIndex > 0 && "mt-10")}
+                >
                     {showSectionHeader && (
                       <div style={{ height: Math.ceil(38 * secHdrScale) }} className="relative">
                         <div
@@ -4005,10 +4056,9 @@ function CanvasApp() {
                   </div>
                 )}
               </section>
-                );
-              })}
-            </div>
-          ))}
+              </React.Fragment>
+            );
+          })}
         </div>
       </main>
 

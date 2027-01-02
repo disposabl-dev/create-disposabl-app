@@ -292,6 +292,9 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
         port: 0,
         noSync: true,
         watch: false,
+        platform: "darwin",
+        arch: "arm64",
+        initialTheme: "dark",
         sandboxManager: createSandboxManager({ localSandbox: true }),
       });
 
@@ -334,6 +337,59 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
         "web-mobile",
       ]);
       expect(desktopLayout.every((s) => s.headerInView && s.firstCardVisible)).toBe(true);
+
+      // 1b. Resizing across desktop wrap thresholds and compact breakpoint must:
+      //  - keep every section DOM node mounted (no remounting live previews)
+      //  - automatically re-fit the overview so all 6 platforms stay visible on narrower/shorter desktops
+      await desktopPage.evaluate(() => {
+        for (const el of document.querySelectorAll("[data-platform-section]")) {
+          (el as unknown as { __stableSection?: string }).__stableSection =
+            el.getAttribute("data-platform-section") || "yes";
+        }
+      });
+
+      await desktopPage.setViewportSize({ width: 1024, height: 700 });
+      await desktopPage.waitForTimeout(200);
+      const resizedDesktop = await desktopPage.evaluate(() => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        return [...document.querySelectorAll("[data-platform-section]")].map((el) => {
+          const r = el.getBoundingClientRect();
+          const firstCard = el.querySelector("[data-screen-route]")?.getBoundingClientRect();
+          return {
+            id: el.getAttribute("data-platform-section"),
+            preservedDom:
+              (el as unknown as { __stableSection?: string }).__stableSection ===
+              el.getAttribute("data-platform-section"),
+            headerInView: r.left >= 0 && r.left < vw && r.top >= 0 && r.top < vh,
+            firstCardVisible: firstCard
+              ? firstCard.left >= 0 &&
+                firstCard.right <= vw + 2 &&
+                firstCard.bottom > 0 &&
+                firstCard.top < vh
+              : r.left >= 0 && r.right <= vw + 2 && r.bottom > 0 && r.top < vh,
+          };
+        });
+      });
+      expect(resizedDesktop.every((s) => s.preservedDom)).toBe(true);
+      expect(resizedDesktop.every((s) => s.headerInView && s.firstCardVisible)).toBe(true);
+
+      await desktopPage.setViewportSize({ width: 390, height: 844 });
+      await desktopPage.waitForTimeout(200);
+      const resizedCompact = await desktopPage.evaluate(() => {
+        return [...document.querySelectorAll("[data-platform-section]")].map((el) => {
+          const r = el.getBoundingClientRect();
+          return {
+            id: el.getAttribute("data-platform-section"),
+            preservedDom:
+              (el as unknown as { __stableSection?: string }).__stableSection ===
+              el.getAttribute("data-platform-section"),
+            left: Math.round(r.left),
+          };
+        });
+      });
+      expect(resizedCompact.every((s) => s.preservedDom)).toBe(true);
+      expect(resizedCompact.every((s) => s.left >= 0 && s.left < 80)).toBe(true);
       await desktopCtx.close();
 
       // 2. Compact 390x844 mobile viewport: all platforms stack vertically (none pushed offscreen right)
