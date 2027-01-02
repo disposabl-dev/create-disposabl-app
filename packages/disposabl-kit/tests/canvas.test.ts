@@ -2196,6 +2196,18 @@ if (out.png.toString("utf8") !== "fake-png-bytes") process.exit(3);`,
         expect(simCalls2.some((r) => (r.body?.args as string[])?.[0] === "settings")).toBe(false);
         expect(simCalls2.some((r) => (r.body?.args as string[])?.[0] === "device")).toBe(false);
 
+        // Interactive batches require fail-fast support so a missed target cannot
+        // cause the next command to run on the wrong screen on a legacy daemon.
+        seen.length = 0;
+        const multi = await mgr.interactRemote({
+          slotId: "ios-duo-book",
+          preserveSession: true,
+          health: { items: [healthItem], batchStopsOnError: true },
+          steps: [{ action: "tap", x: 10, y: 20 }, { action: "key", key: "return" }],
+        });
+        expect(multi.stepResults.map((r) => r.ok)).toEqual([true, true]);
+        expect(seen.filter((r) => r.path === "/api/sim/batch")).toHaveLength(1);
+
         // 1c. Fast live input uses /api/sim/batch with skipCapture: true, capture: false, includeErrors: false
         seen.length = 0;
         const batchOut = await mgr.dispatchRemoteLiveInput({

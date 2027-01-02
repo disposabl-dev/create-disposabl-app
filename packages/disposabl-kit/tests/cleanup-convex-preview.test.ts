@@ -1089,7 +1089,7 @@ describe("cleanupPreviewDeployment flows", () => {
 
     const cliOut = execFileSync(
       "node",
-      [join(repoRoot, "packages/disposabl-kit/scripts/cleanup-convex-preview.mjs")],
+      [join(repoRoot, "node_modules/@disposabl/kit/scripts/cleanup-convex-preview.mjs")],
       {
         encoding: "utf8",
         env: {

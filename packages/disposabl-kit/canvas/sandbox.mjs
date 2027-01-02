@@ -1363,9 +1363,11 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
     return capture(opts.slotId);
   };
 
-  const dispatchLiveInput = async ({ slotId, steps = [], mapped = steps.map((step) => ({ step, cmd: mapMobileSimStep(step) })) }) => {
+  const mapSteps = (steps) => steps.map((step) => ({ step, cmd: mapMobileSimStep(step) }));
+  const dispatchLiveInput = ({ slotId, steps = [] }) => dispatch(slotId, mapSteps(steps), true);
+  const dispatch = async (slotId, mapped, useBatch) => {
     const stepResults = [];
-    let usedMode = "batch";
+    let usedMode = useBatch ? "batch" : "sequential";
     let pending = [];
 
     const flushBatch = async () => {
@@ -1384,14 +1386,14 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
               capture: false,
               includeErrors: false,
             },
-            15_000,
+            30_000,
             { allowSoftFailure: true },
           );
           const results = Array.isArray(res?.results) ? res.results : null;
           if (results) {
             for (let i = 0; i < chunk.length; i++) {
               const r = results[i];
-              const ok = Boolean(r) && r.ok !== false;
+              const ok = r?.ok === true && (i < chunk.length - 1 || res?.ok !== false);
               stepResults.push({
                 action: chunk[i].step.action,
                 ok,
@@ -1406,7 +1408,7 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
             }
             return res?.ok !== false;
           }
-          const ok = res?.ok !== false;
+          const ok = res?.ok === true;
           for (const c of chunk) {
             stepResults.push({ action: c.step.action, ok });
           }
@@ -1461,9 +1463,12 @@ export function createSimulatorClient({ post, getHealth, getPort, lastSlotSessio
   };
 
   const interact = async ({ steps = [], ...opts }) => {
-    const mapped = steps.map((step) => ({ step, cmd: mapMobileSimStep(step) }));
-    await ensureSlotReady(opts);
-    const { stepResults } = await dispatchLiveInput({ slotId: opts.slotId, mapped });
+    const mapped = mapSteps(steps);
+    const { health } = await ensureSlotReady(opts);
+    // Legacy batch endpoints run later commands even after an earlier step fails.
+    const useBatch =
+      mapped.length <= 1 || (health ?? (await getHealth()))?.batchStopsOnError === true;
+    const { stepResults } = await dispatch(opts.slotId, mapped, useBatch);
     return { ...await capture(opts.slotId), stepResults };
   };
 

@@ -2450,6 +2450,24 @@ export async function runLocalPeachGroups(
   );
 }
 
+// The browser viewport includes Peach chrome. Only use CDP if the device display
+// is fully visible and has the expected aspect ratio, otherwise let Peach crop it.
+export async function capturePeachDisplay(page, vp) {
+  const clip = await page.evaluate(() => {
+    const host = document.querySelector('#peach-display-host [data-sootsim-canvas-host="true"], [data-sootsim-canvas-host="true"]');
+    if (!host) return null;
+    const { x, y, width, height, right, bottom } = host.getBoundingClientRect();
+    if (x < 0 || y < 0 || right > innerWidth || bottom > innerHeight) return null;
+    return { x: x + scrollX, y: y + scrollY, width, height };
+  });
+  if (!clip || !(clip.width > 0 && clip.height > 0)) return null;
+  const matches = (w, h) => w > 0 && Math.abs((h * vp.width) / w - vp.height) <= 2;
+  if (!matches(clip.width, clip.height)) return null;
+  const png = await page.screenshot({ type: "png", clip });
+  const { width, height } = readPngRawDimensions(png);
+  return matches(width, height) ? png : null;
+}
+
 export async function captureLocalPeachBatch(
   browser,
   peachBin,
@@ -2658,7 +2676,7 @@ export async function captureLocalPeachBatch(
       }
       await runPeach(["settings", "--theme", job.theme, ...suffix], 6000);
       await page.waitForTimeout(150);
-      let png = await page.screenshot({ type: "png" }).catch(() => null);
+      let png = await capturePeachDisplay(page, vp).catch(() => null);
       if (!png || png.byteLength < 1000) {
         const tmp = join(paths.appRoot, `.peach-${process.pid}-${randomBytes(4).toString("hex")}.png`);
         try {

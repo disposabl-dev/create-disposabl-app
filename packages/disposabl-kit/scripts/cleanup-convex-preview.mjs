@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const CONVEX_API_ORIGIN = "https://api.convex.dev";
@@ -998,7 +998,7 @@ export async function cleanupPreviewDeployment({
 }
 
 const isEntrypoint =
-  Boolean(process.argv[1]) && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+  Boolean(process.argv[1]) && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
 if (isEntrypoint) {
   const e = process.env;
   cleanupPreviewDeployment({

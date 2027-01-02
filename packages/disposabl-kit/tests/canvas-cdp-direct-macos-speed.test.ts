@@ -15,6 +15,7 @@ import {
   attachConvexWsAuthTracker,
   buildBrowserArgs,
   captureWebGroup,
+  capturePeachDisplay,
   computeWorkerCount,
   extractMacosJobRuntimeErrors,
   runCanvasInteract,
@@ -471,6 +472,14 @@ describe("Disposabl Canvas direct CDP, DirectOneMacosDriver, and parallel startu
           await stream.send("Page.stopScreencast");
           await stream.detach();
           await expect(stream.send("Page.enable")).rejects.toThrow(/detached/);
+          const device = { width: 402, height: 874 };
+          await page.setViewportSize({ width: 1280, height: 960 });
+          expect(await capturePeachDisplay(page, device)).toBeNull();
+          await page.evaluate(`document.body.insertAdjacentHTML("beforeend", '<div data-sootsim-canvas-host="true" style="position:fixed;left:300px;top:20px;width:402px;height:874px"></div>')`);
+          const display = await capturePeachDisplay(page, device);
+          expect([display?.readUInt32BE(16), display?.readUInt32BE(20)]).toEqual([402, 874]);
+          expect(await capturePeachDisplay(page, { width: 860, height: 605 })).toBeNull();
+          await page.evaluate('document.querySelector("[data-sootsim-canvas-host]").remove()');
           await page.setViewportSize({ width: 800, height: 600 });
 
           // Same-document hash navigation resolves promptly on live Chromium
