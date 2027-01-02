@@ -94,12 +94,48 @@ const SAFE_CLI_ARG_TOKENS = new Set([
   "rotate",
 ]);
 
-const PARSER_ECHO_RE =
-  /\b((?:Unexpected\s+argument|Unknown\s+(?:option|command|[a-z0-9_-]+\s+subcommand)|Invalid\s+(?:number|boolean|value|target\s+version)(?:\s+for\s+--?[A-Za-z0-9_-]+)?|Expected\s+an?\s+integer\s+for\s+--?[A-Za-z0-9_-]+)\s*:?\s*)(["'])(?:\\.|(?!\2).)*\2/gi;
+const PARSER_PREFIX_RE =
+  /\b(?:Unexpected\s+argument|Unknown\s+(?:option|command|(?:[a-z0-9_-]+\s+)?subcommand)|Invalid\s+(?:number|boolean|value|target\s+version)(?:\s+for\s+--?[A-Za-z0-9_-]+)?|Expected\s+an?\s+integer\s+for\s+--?[A-Za-z0-9_-]+)\s*:?\s*(["'])/gi;
+
+function findParserEchoClosingQuote(text, valueStart, quote) {
+  let firstUnescaped = -1;
+  for (let i = valueStart; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 1;
+      continue;
+    }
+    if (ch !== quote) continue;
+    if (firstUnescaped === -1) firstUnescaped = i;
+    const after = text.slice(i + 1);
+    if (
+      after.length === 0 ||
+      /^\.(?:\s|$)/.test(after) ||
+      /^\s+for\s+["']/.test(after) ||
+      /^\r?\n\s+at\s/.test(after)
+    ) {
+      return i;
+    }
+  }
+  return firstUnescaped;
+}
 
 function redactCliParserEchoes(text) {
   if (typeof text !== "string" || !text) return "";
-  return text.replace(PARSER_ECHO_RE, "$1$2[redacted-arg]$2");
+  PARSER_PREFIX_RE.lastIndex = 0;
+  let out = "";
+  let cursor = 0;
+  let match;
+  while ((match = PARSER_PREFIX_RE.exec(text)) !== null) {
+    const quote = match[1];
+    const valueStart = match.index + match[0].length;
+    const closeIdx = findParserEchoClosingQuote(text, valueStart, quote);
+    if (closeIdx === -1) continue;
+    out += text.slice(cursor, valueStart) + "[redacted-arg]" + quote;
+    cursor = closeIdx + 1;
+    PARSER_PREFIX_RE.lastIndex = cursor;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
 }
 
 function escapeRegExp(str) {
@@ -161,8 +197,9 @@ export function sanitizeCliError(err, argv = [], knownCommands = [], knownOption
     : null;
   const scrub = (text) => {
     if (typeof text !== "string" || !text) return "";
-    let out = redactCliParserEchoes(text);
+    let out = text;
     if (longArgRe) out = out.replace(longArgRe, "[redacted-arg]");
+    out = redactCliParserEchoes(out);
     if (shortArgRe) out = out.replace(shortArgRe, "[redacted-arg]");
     return redactCliSecrets(out);
   };

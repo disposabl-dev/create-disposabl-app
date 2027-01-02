@@ -1520,7 +1520,41 @@ describe("CLI analytics opt-out & safe initialization", () => {
       );
       expect(shortArgErr.message).not.toContain('"xy"');
       expect(shortArgErr.message).toContain("[redacted-arg]");
-      // Even without argv, direct parser error messages passed to cli.captureException scrub quoted args.
+      const quotedJsonErr = sanitizeCliError(
+        new Error(
+          'Unexpected argument "{"customer":"Alice_Private","id":1}". Use --help to see options.',
+        ),
+        ["items", "create", '{"customer":"Alice_Private","id":1}'],
+        ["items", "create"],
+      );
+      expect(quotedJsonErr.message).not.toContain("Alice_Private");
+      const quotedCsvErr = sanitizeCliError(
+        new Error('Invalid number for --ids: "x"csv_quoted_secret_456".'),
+        ["items", "create", "--ids", '1,x"csv_quoted_secret_456'],
+        ["items", "create"],
+        ["--ids"],
+      );
+      expect(quotedCsvErr.message).toContain("--ids");
+      expect(quotedCsvErr.message).not.toContain("csv_quoted_secret_456");
+      const quotedOptErr = sanitizeCliError(
+        new Error('Unknown option "--foo"opt_quoted_secret_321". Use --help to see available options.'),
+        ["items", "create", '--foo"opt_quoted_secret_321'],
+        ["items", "create"],
+      );
+      expect(quotedOptErr.message).not.toContain("opt_quoted_secret_321");
+      // Even without argv, direct parser error messages (including Unknown subcommand + multiline + embedded quotes) scrub cleanly.
+      cli.captureException(
+        new Error(
+          'Unknown subcommand "multiline_secret_999\nline2_secret_888" for "items". Run help.',
+        ),
+        { cli_command: "items" },
+      );
+      cli.captureException(
+        new Error(
+          'Unexpected argument "{"note":"my_private_note_single"}". Use --help to see options.',
+        ),
+        { cli_command: "items" },
+      );
       cli.captureException(new Error('Unexpected argument "direct_secret_email@example.com".'), {
         cli_command: "login",
       });
@@ -1548,6 +1582,9 @@ describe("CLI analytics opt-out & safe initialization", () => {
       expect(combinedCli).toContain('"detail"');
       for (const leaked of [
         "my_super_private_passphrase_xyz",
+        "multiline_secret_999",
+        "line2_secret_888",
+        "my_private_note_single",
         "direct_secret_email@example.com",
         "alice@example.com",
         "cli_bearer_secret_999",
