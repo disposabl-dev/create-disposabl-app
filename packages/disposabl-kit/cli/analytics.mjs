@@ -332,10 +332,45 @@ function mergeDeploymentBucket(statePath, depKey, updater) {
   return latest;
 }
 
-export function isCliTelemetryOptedOut(env = process.env, configState = null, scheme = null) {
+function isLoopbackUrl(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return false;
+  try {
+    const host = new URL(trimmed).hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isNonProductionCliEnv(env = process.env, { origin, cloudOrigin, host } = {}) {
+  if (isTruthyFlag(env.POSTHOG_DISABLED)) return true;
+  if (String(env.NODE_ENV ?? "").trim().toLowerCase() === "development") return true;
+  const disposablEnv = String(env.DISPOSABL_ENV ?? "").trim().toLowerCase();
+  if (disposablEnv && disposablEnv !== "production") return true;
+  if (String(env.CONVEX_PREVIEW_NAME ?? "").trim()) return true;
+  const targetIsLoopback = isLoopbackUrl(origin) || isLoopbackUrl(cloudOrigin);
+  if (targetIsLoopback && !isLoopbackUrl(host)) return true;
+  return false;
+}
+
+export function isCliTelemetryOptedOut(
+  env = process.env,
+  configState = null,
+  scheme = null,
+  context = {},
+) {
   if (isTruthyFlag(env.DO_NOT_TRACK)) return true;
   if (isTruthyFlag(env.DISPOSABL_TELEMETRY_DISABLED)) return true;
   if (isTruthyFlag(env.ONE_PUBLIC_POSTHOG_DISABLED)) return true;
+  if (isNonProductionCliEnv(env, context)) return true;
   const state =
     configState ?? (scheme ? readStateFile(getCliAnalyticsStatePath(scheme, env)) : null);
   if (state && state.telemetryDisabled === true) return true;
@@ -355,19 +390,13 @@ export function getCliTelemetryStatus({
   bin,
   projectToken,
   host,
+  origin,
   cloudOrigin,
   env = process.env,
 } = {}) {
   const resolvedScheme = scheme || bin || "disposabl";
   const statePath = getCliAnalyticsStatePath(resolvedScheme, env);
   const state = readStateFile(statePath);
-  const envOptOut =
-    isTruthyFlag(env.DO_NOT_TRACK) ||
-    isTruthyFlag(env.DISPOSABL_TELEMETRY_DISABLED) ||
-    isTruthyFlag(env.ONE_PUBLIC_POSTHOG_DISABLED);
-  const fileOptOut = state.telemetryDisabled === true;
-  const optedOut = envOptOut || fileOptOut;
-
   const depKey = deploymentKeyFor(cloudOrigin);
   const bucket = getDeploymentBucket(state, depKey);
   const cached =
@@ -395,6 +424,13 @@ export function getCliTelemetryStatus({
     )
       .trim()
       .replace(/\/+$/, "") || DEFAULT_HOST;
+  const envOptOut =
+    isTruthyFlag(env.DO_NOT_TRACK) ||
+    isTruthyFlag(env.DISPOSABL_TELEMETRY_DISABLED) ||
+    isTruthyFlag(env.ONE_PUBLIC_POSTHOG_DISABLED) ||
+    isNonProductionCliEnv(env, { origin, cloudOrigin, host: resolvedHost });
+  const fileOptOut = state.telemetryDisabled === true;
+  const optedOut = envOptOut || fileOptOut;
   return {
     enabled: Boolean(configuredToken) && !optedOut,
     optedOut,
@@ -838,6 +874,7 @@ export function createCliAnalytics({
   version,
   projectToken,
   host,
+  origin,
   cloudOrigin,
   skipRemoteDiscovery = false,
   env = process.env,
@@ -847,7 +884,6 @@ export function createCliAnalytics({
   const statePath = getCliAnalyticsStatePath(resolvedScheme, env);
   const depKey = deploymentKeyFor(cloudOrigin);
   const state = readStateFile(statePath);
-  const optedOut = isCliTelemetryOptedOut(env, state);
 
   const explicitToken = (
     projectToken ??
@@ -877,12 +913,20 @@ export function createCliAnalytics({
   const initialToken = explicitToken || cachedToken;
   const initialHost =
     (explicitHost || cachedHost || DEFAULT_HOST).replace(/\/+$/, "") || DEFAULT_HOST;
+  let activeToken = null;
+  let activeHost = null;
+  const getEnvContext = (hostOverride = null) => ({
+    origin,
+    cloudOrigin,
+    host: hostOverride || activeHost || initialHost,
+  });
+  const optedOut = isCliTelemetryOptedOut(env, state, null, getEnvContext(initialHost));
 
   const isCurrentlyOptedOut = () =>
-    optedOut || isCliTelemetryOptedOut(env, readStateFile(statePath));
+    optedOut || isCliTelemetryOptedOut(env, readStateFile(statePath), null, getEnvContext());
 
-  let activeToken = !optedOut && initialToken ? initialToken : null;
-  let activeHost = !optedOut && initialToken ? initialHost : null;
+  activeToken = !optedOut && initialToken ? initialToken : null;
+  activeHost = !optedOut && initialToken ? initialHost : null;
   let closed = false;
   let shutdownPromise = null;
   let discoveryController = null;
@@ -933,7 +977,7 @@ export function createCliAnalytics({
         }));
         if (
           closed ||
-          isCliTelemetryOptedOut(env, latest) ||
+          isCliTelemetryOptedOut(env, latest, null, getEnvContext(remote.host)) ||
           !remote.enabled ||
           !remote.projectToken
         ) {
@@ -1043,7 +1087,7 @@ export function createCliAnalytics({
         }
       }
       const latest = readStateFile(statePath);
-      if (isCliTelemetryOptedOut(env, latest)) return;
+      if (isCliTelemetryOptedOut(env, latest, null, getEnvContext())) return;
       const bucket = getDeploymentBucket(latest, depKey);
       const hasLegacyIdentified = isIdentifiedSdkState(bucket.sdkState);
       const hasScopedIdentified =
@@ -1144,6 +1188,7 @@ export async function runTelemetryCommand({
   env = process.env,
   projectToken,
   host,
+  origin,
   cloudOrigin,
 }) {
   if (showHelp) {
@@ -1166,19 +1211,19 @@ export async function runTelemetryCommand({
   const resolvedScheme = scheme || bin || "disposabl";
   if (sub === "status") {
     return output(
-      getCliTelemetryStatus({ scheme: resolvedScheme, bin, projectToken, host, cloudOrigin, env }),
+      getCliTelemetryStatus({ scheme: resolvedScheme, bin, projectToken, host, origin, cloudOrigin, env }),
     );
   }
   if (sub === "off" || sub === "disable") {
     setCliTelemetryOptOut(resolvedScheme, true, env);
     return output(
-      getCliTelemetryStatus({ scheme: resolvedScheme, bin, projectToken, host, cloudOrigin, env }),
+      getCliTelemetryStatus({ scheme: resolvedScheme, bin, projectToken, host, origin, cloudOrigin, env }),
     );
   }
   if (sub === "on" || sub === "enable") {
     setCliTelemetryOptOut(resolvedScheme, false, env);
     return output(
-      getCliTelemetryStatus({ scheme: resolvedScheme, bin, projectToken, host, cloudOrigin, env }),
+      getCliTelemetryStatus({ scheme: resolvedScheme, bin, projectToken, host, origin, cloudOrigin, env }),
     );
   }
   throw new Error(`Unknown telemetry subcommand "${sub}". Choose status, on or off.`);

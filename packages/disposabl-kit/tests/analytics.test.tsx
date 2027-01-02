@@ -1869,4 +1869,192 @@ describe("CLI analytics opt-out & safe initialization", () => {
       app_version: "2.0.0",
     });
   });
+
+  test("PostHog is strictly production-only across client, server, CLI, and one.ts preview builds", async () => {
+    const { isAnalyticsSuppressed } = await import("../client/analytics");
+    const { captureOtlpLog, isAnalyticsServerDisabled } = await import("../server/analytics");
+
+    // 1. Client suppression in dev, __DEV__, preview, loopback Convex URL, and localhost web origin
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevPreview = process.env.CONVEX_PREVIEW_NAME;
+    const prevConvexUrl = process.env.VITE_CONVEX_URL;
+    const prevDev = (globalThis as { __DEV__?: boolean }).__DEV__;
+    const prevWin = (globalThis as { window?: unknown }).window;
+    try {
+      delete process.env.CONVEX_PREVIEW_NAME;
+      delete process.env.VITE_CONVEX_URL;
+      delete (globalThis as { __DEV__?: boolean }).__DEV__;
+      process.env.NODE_ENV = "production";
+      (globalThis as { window?: unknown }).window = {
+        location: { hostname: "app.example.com", protocol: "https:", hash: "" },
+      };
+      expect(isAnalyticsSuppressed(true)).toBe(false);
+
+      process.env.NODE_ENV = "development";
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      process.env.NODE_ENV = "production";
+
+      (globalThis as { __DEV__?: boolean }).__DEV__ = true;
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      delete (globalThis as { __DEV__?: boolean }).__DEV__;
+
+      process.env.CONVEX_PREVIEW_NAME = "pr-174";
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      delete process.env.CONVEX_PREVIEW_NAME;
+
+      process.env.VITE_CONVEX_URL = "http://127.0.0.1:3210";
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      process.env.VITE_CONVEX_URL = "https://prod-app-123.convex.cloud";
+      expect(isAnalyticsSuppressed(true)).toBe(false);
+
+      (globalThis as { window?: unknown }).window = {
+        location: { hostname: "localhost", protocol: "http:", hash: "" },
+      };
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+      expect(isAnalyticsSuppressed(false)).toBe(false);
+
+      (globalThis as { window?: unknown }).window = {
+        location: { hostname: "127.0.0.1", protocol: "http:", hash: "" },
+      };
+      expect(isAnalyticsSuppressed(true)).toBe(true);
+
+      // 2. one.ts defines ONE_PUBLIC_POSTHOG_DISABLED="1" on preview & dev/local Convex builds,
+      //    and leaves it unset for production builds.
+      const prevConvexDeployment = process.env.CONVEX_DEPLOYMENT;
+      try {
+        delete process.env.CONVEX_DEPLOYMENT;
+        process.env.CONVEX_PREVIEW_NAME = "feature-pr-99";
+        const previewCfg = resolveApp({
+          name: "PreviewApp",
+          id: "com.example.preview",
+          scheme: "previewapp",
+          platforms: ["web", "ios"],
+        });
+        expect(previewCfg.options.nativeCompiler.define["process.env.ONE_PUBLIC_POSTHOG_DISABLED"]).toBe(
+          '"1"',
+        );
+        delete process.env.CONVEX_PREVIEW_NAME;
+
+        process.env.CONVEX_DEPLOYMENT = "dev:happy-otter-123";
+        const devCfg = resolveApp({
+          name: "DevApp",
+          id: "com.example.dev",
+          scheme: "devapp",
+          platforms: ["web", "ios"],
+        });
+        expect(devCfg.options.nativeCompiler.define["process.env.ONE_PUBLIC_POSTHOG_DISABLED"]).toBe(
+          '"1"',
+        );
+
+        process.env.CONVEX_DEPLOYMENT = "prod:happy-otter-123";
+        const prodCfg = resolveApp({
+          name: "ProdApp",
+          id: "com.example.prod",
+          scheme: "prodapp",
+          platforms: ["web", "ios"],
+        });
+        expect(
+          prodCfg.options.nativeCompiler.define["process.env.ONE_PUBLIC_POSTHOG_DISABLED"],
+        ).toBeUndefined();
+      } finally {
+        if (prevConvexDeployment === undefined) delete process.env.CONVEX_DEPLOYMENT;
+        else process.env.CONVEX_DEPLOYMENT = prevConvexDeployment;
+      }
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevPreview === undefined) delete process.env.CONVEX_PREVIEW_NAME;
+      else process.env.CONVEX_PREVIEW_NAME = prevPreview;
+      if (prevConvexUrl === undefined) delete process.env.VITE_CONVEX_URL;
+      else process.env.VITE_CONVEX_URL = prevConvexUrl;
+      if (prevDev === undefined) delete (globalThis as { __DEV__?: boolean }).__DEV__;
+      else (globalThis as { __DEV__?: boolean }).__DEV__ = prevDev;
+      if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWin;
+    }
+
+    // 3. Convex server guards disable analytics in development, preview, loopback Convex, and POSTHOG_DISABLED=1
+    expect(
+      resolveAnalyticsPublicConfig({
+        POSTHOG_PROJECT_TOKEN: "phc_prod_only",
+        NODE_ENV: "development",
+      }).enabled,
+    ).toBe(false);
+    expect(
+      resolveAnalyticsPublicConfig({
+        POSTHOG_PROJECT_TOKEN: "phc_prod_only",
+        CONVEX_PREVIEW_NAME: "pr-42",
+      }).enabled,
+    ).toBe(false);
+    expect(
+      resolveAnalyticsPublicConfig({
+        POSTHOG_PROJECT_TOKEN: "phc_prod_only",
+        CONVEX_SITE_URL: "http://127.0.0.1:3211",
+      }).enabled,
+    ).toBe(false);
+    expect(
+      resolveAnalyticsPublicConfig({
+        POSTHOG_PROJECT_TOKEN: "phc_prod_only",
+        POSTHOG_DISABLED: "1",
+      }).enabled,
+    ).toBe(false);
+    expect(isAnalyticsServerDisabled({ NODE_ENV: "production", CONVEX_SITE_URL: "https://app.convex.site" })).toBe(
+      false,
+    );
+    expect(
+      await captureOtlpLog(
+        { POSTHOG_PROJECT_TOKEN: "phc_prod_only", CONVEX_PREVIEW_NAME: "pr-42" },
+        { body: "should not send" },
+      ),
+    ).toBe(false);
+
+    // 4. CLI guards disable PostHog in development, preview, POSTHOG_DISABLED=1, and local dev --origin
+    const prodOnlyTmp = mkdtempSync(join(tmpdir(), "disposabl-cli-prod-only-"));
+    try {
+      const baseEnv = { XDG_CONFIG_HOME: prodOnlyTmp };
+      expect(
+        createCliAnalytics({
+          scheme: "prod-only",
+          bin: "prod-only",
+          version: "1.0.0",
+          projectToken: "phc_prod_only",
+          host: "https://us.i.posthog.com",
+          env: { ...baseEnv, NODE_ENV: "development" },
+        }).enabled,
+      ).toBe(false);
+      expect(
+        createCliAnalytics({
+          scheme: "prod-only",
+          bin: "prod-only",
+          version: "1.0.0",
+          projectToken: "phc_prod_only",
+          host: "https://us.i.posthog.com",
+          env: { ...baseEnv, CONVEX_PREVIEW_NAME: "pr-174" },
+        }).enabled,
+      ).toBe(false);
+      expect(
+        createCliAnalytics({
+          scheme: "prod-only",
+          bin: "prod-only",
+          version: "1.0.0",
+          projectToken: "phc_prod_only",
+          host: "https://us.i.posthog.com",
+          origin: "http://localhost:8081",
+          env: baseEnv,
+        }).enabled,
+      ).toBe(false);
+      expect(
+        getCliTelemetryStatus({
+          scheme: "prod-only",
+          bin: "prod-only",
+          projectToken: "phc_prod_only",
+          host: "https://us.i.posthog.com",
+          origin: "http://localhost:8081",
+          env: baseEnv,
+        }),
+      ).toMatchObject({ enabled: false, optedOut: true, optedOutBy: "environment" });
+    } finally {
+      rmSync(prodOnlyTmp, { recursive: true, force: true });
+    }
+  });
 });

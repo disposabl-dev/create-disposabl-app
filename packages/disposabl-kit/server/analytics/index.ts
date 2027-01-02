@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import {
   analyticsEnv,
   DEFAULT_POSTHOG_HOST,
+  isAnalyticsServerDisabled,
   normalizePostHogHost,
   resolveAnalyticsPublicConfig,
   type AnalyticsEnvValues,
@@ -13,6 +14,7 @@ import {
 export {
   analyticsEnv,
   DEFAULT_POSTHOG_HOST,
+  isAnalyticsServerDisabled,
   normalizePostHogHost,
   resolveAnalyticsPublicConfig,
   type AnalyticsEnvValues,
@@ -126,12 +128,12 @@ export function buildAiGenerationProperties(event: AiGenerationEvent): Record<st
 }
 
 export class DisposablAnalytics extends PostHog {
-  private readonly _env: Pick<AnalyticsEnvValues, "POSTHOG_PROJECT_TOKEN">;
+  private readonly _env: AnalyticsEnvValues;
   private readonly _explicitDisabled: boolean;
 
   constructor(
     component: PostHogComponent,
-    env: Pick<AnalyticsEnvValues, "POSTHOG_PROJECT_TOKEN">,
+    env: AnalyticsEnvValues,
     options?: Omit<PostHogOptions, "disabled"> & { disabled?: boolean },
   ) {
     super(component, {
@@ -143,7 +145,11 @@ export class DisposablAnalytics extends PostHog {
   }
 
   get enabled(): boolean {
-    return !this._explicitDisabled && Boolean((this._env.POSTHOG_PROJECT_TOKEN ?? "").trim());
+    return (
+      !this._explicitDisabled &&
+      !isAnalyticsServerDisabled(this._env) &&
+      Boolean((this._env.POSTHOG_PROJECT_TOKEN ?? "").trim())
+    );
   }
 
   override async capture(
@@ -306,7 +312,7 @@ export class DisposablAnalytics extends PostHog {
 
 export function createAnalytics(
   component: PostHogComponent,
-  env: Pick<AnalyticsEnvValues, "POSTHOG_PROJECT_TOKEN">,
+  env: AnalyticsEnvValues,
   options?: Omit<PostHogOptions, "disabled"> & { disabled?: boolean },
 ): DisposablAnalytics {
   return new DisposablAnalytics(component, env, options);
@@ -325,7 +331,7 @@ export function analyticsApi<DataModel extends Record<string, any>>({
   builders: {
     query: QueryBuilder<DataModel, "public">;
   };
-  env: Pick<AnalyticsEnvValues, "POSTHOG_PROJECT_TOKEN" | "POSTHOG_HOST">;
+  env: AnalyticsEnvValues;
 }) {
   const config = builders.query({
     args: {},
@@ -353,7 +359,7 @@ const OTLP_SEVERITY: Record<ServerOtlpLogSeverity, { number: number; text: strin
  * No-ops cleanly when `POSTHOG_PROJECT_TOKEN` is unset.
  */
 export async function captureOtlpLog(
-  env: Pick<AnalyticsEnvValues, "POSTHOG_PROJECT_TOKEN" | "POSTHOG_HOST">,
+  env: AnalyticsEnvValues,
   options: {
     body: string;
     level?: ServerOtlpLogSeverity;
@@ -361,6 +367,7 @@ export async function captureOtlpLog(
     attributes?: Record<string, string | number | boolean>;
   },
 ): Promise<boolean> {
+  if (isAnalyticsServerDisabled(env)) return false;
   const token = (env.POSTHOG_PROJECT_TOKEN ?? "").trim();
   if (!token) return false;
   const host = normalizePostHogHost(env.POSTHOG_HOST);

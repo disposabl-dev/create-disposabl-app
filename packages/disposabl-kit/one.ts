@@ -67,6 +67,14 @@ export function resolveApp(
     android = targets.includes("android");
   const desktop = process.env.DISPOSABL_MACOS_BUILD === "1" || process.env.ONE_PLATFORM === "macos";
   const canvasDev = process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV === "1";
+  const disposablEnv = process.env.DISPOSABL_ENV?.trim().toLowerCase() ?? "";
+  const convexDeployment = process.env.CONVEX_DEPLOYMENT?.trim().split(/\s+/)[0] ?? "";
+  const posthogDisabled =
+    process.env.ONE_PUBLIC_POSTHOG_DISABLED === "1" ||
+    Boolean(process.env.CONVEX_PREVIEW_NAME) ||
+    Boolean(disposablEnv && disposablEnv !== "production") ||
+    /^(dev|local):/i.test(convexDeployment) ||
+    canvasDev;
   const mobile = android || targets.includes("ios");
   const notifications = features?.includes("notifications") && mobile && !desktop;
   const googleServicesFile = process.env.DISPOSABL_GOOGLE_SERVICES_FILE,
@@ -110,6 +118,9 @@ export function resolveApp(
       nativeCompiler: {
         define: {
           "process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV": JSON.stringify(canvasDev ? "1" : "0"),
+          ...(posthogDisabled
+            ? { "process.env.ONE_PUBLIC_POSTHOG_DISABLED": JSON.stringify("1") }
+            : {}),
         } as Record<string, string>,
       },
       web: { defaultRenderMode: "ssg", linkPrefetch: "intent", skewProtection: true },

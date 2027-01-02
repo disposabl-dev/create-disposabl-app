@@ -677,10 +677,16 @@ export async function runCli({
     );
   }
   if (first === "telemetry") {
+    let origin;
     let cloudOrigin = explicitCloudOrigin;
+    try {
+      origin = getOrigin();
+    } catch {
+      origin = undefined;
+    }
     if (!cloudOrigin) {
       try {
-        cloudOrigin = resolveCloudOrigin({ origin: getOrigin(), manifest: m, pkg, pkgDir, env });
+        cloudOrigin = resolveCloudOrigin({ origin, manifest: m, pkg, pkgDir, env });
       } catch {
         cloudOrigin =
           m.defaultCloudOrigin ||
@@ -694,6 +700,7 @@ export async function runCli({
       showHelp,
       output,
       env,
+      origin,
       cloudOrigin,
     });
   }

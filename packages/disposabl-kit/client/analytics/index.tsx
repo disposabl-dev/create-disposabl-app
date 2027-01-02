@@ -73,21 +73,48 @@ const AnalyticsContext = createContext<AnalyticsContextValue>({
   setOptedOut: (optedOut) => writeAnalyticsOptOut(optedOut),
 });
 
-function isAnalyticsSuppressed(): boolean {
+function isLocalOrNonProductionHost(hostname?: string, protocol?: string): boolean {
+  if (protocol === "file:") return true;
+  if (!hostname) return false;
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local")
+  );
+}
+
+export function isAnalyticsSuppressed(checkBrowserLocation = true): boolean {
   if (process.env.ONE_PUBLIC_POSTHOG_DISABLED === "1") return true;
   if (process.env.ONE_PUBLIC_DISPOSABL_CANVAS_DEV === "1") return true;
-  if (process.env.ONE_PLATFORM === "web" && typeof window !== "undefined") {
+  if (process.env.CONVEX_PREVIEW_NAME) return true;
+  // PostHog is strictly production-only: never activate in local dev (`one dev`, Debug native builds,
+  // `__DEV__`, preview deployments, or local/loopback web & Convex origins).
+  if (process.env.NODE_ENV === "development") return true;
+  if ((globalThis as { __DEV__?: boolean }).__DEV__ === true) return true;
+  const convexUrl = process.env.VITE_CONVEX_URL;
+  if (convexUrl) {
+    try {
+      const parsed = new URL(convexUrl);
+      if (isLocalOrNonProductionHost(parsed.hostname, parsed.protocol)) return true;
+    } catch {
+      /* ignore malformed URL */
+    }
+  }
+  if (checkBrowserLocation && typeof window !== "undefined") {
     try {
       const win = window as unknown as {
-        location?: { hash?: string };
-        top?: unknown;
-        self?: unknown;
+        location?: { hash?: string; hostname?: string; protocol?: string };
       };
       const hash = win.location?.hash || "";
       if (/(?:^|[#&])__canvas_live(?:=|&|$)/.test(hash)) return true;
-      if (process.env.NODE_ENV === "development" && win.top !== win.self) return true;
+      if (isLocalOrNonProductionHost(win.location?.hostname, win.location?.protocol)) return true;
     } catch {
-      /* ignore cross-origin frame checks */
+      /* ignore cross-origin location checks */
     }
   }
   return false;
@@ -134,26 +161,30 @@ function safeAnalyticsPropsKey(props?: Record<string, unknown>): string {
 
 function ConvexConfigLayer({
   configQuery,
+  skip,
   render,
 }: {
   configQuery: AnalyticsConfigQuery;
+  skip: boolean;
   render: (remoteConfig: AnalyticsPublicConfig | undefined) => ReactNode;
 }) {
-  const remoteConfig = useQuery(configQuery, {});
+  const remoteConfig = useQuery(configQuery, skip ? "skip" : {});
   return <>{render(remoteConfig)}</>;
 }
 
 function ConvexAuthLayer({
   accountQuery,
+  skip,
   render,
 }: {
   accountQuery: Parameters<typeof useQuery>[0];
+  skip: boolean;
   render: (authState: AnalyticsAuthState) => ReactNode;
 }) {
   const { isAuthenticated, isLoading } = useConvexAuth();
   const account = useQuery(
     accountQuery as never,
-    isAuthenticated ? ({} as never) : "skip",
+    !skip && isAuthenticated ? ({} as never) : "skip",
   ) as
     | {
         userId?: string;
@@ -391,7 +422,7 @@ function AnalyticsProviderCore({
   // Remote Convex config is authoritative once loaded (so disabling analytics on a live app turns it off
   // immediately even if a build-time token was baked in, and enabling on a live app turns it on immediately).
   const resolved = useMemo<AnalyticsPublicConfig>(() => {
-    if (disabled || isAnalyticsSuppressed()) {
+    if (disabled || isAnalyticsSuppressed(isClient)) {
       return { enabled: false, projectToken: null, host: DEFAULT_POSTHOG_HOST };
     }
     if (explicitToken !== undefined) {
@@ -417,7 +448,7 @@ function AnalyticsProviderCore({
       };
     }
     return buildConfig;
-  }, [disabled, explicitToken, explicitHost, convexAvailable, configQuery, remoteConfig, buildConfig]);
+  }, [disabled, isClient, explicitToken, explicitHost, convexAvailable, configQuery, remoteConfig, buildConfig]);
 
   const [client, setClient] = useState<AnalyticsClient>(() => defaultNoop);
   const adapterKey =
@@ -549,11 +580,14 @@ export function AnalyticsProvider(props: AnalyticsProviderProps) {
     />
   );
 
+  const suppressed = Boolean(props.disabled) || isAnalyticsSuppressed(isClient);
+
   const renderWithAuth = (remoteConfig: AnalyticsPublicConfig | undefined) => {
     if (convexAvailable && props.accountQuery && props.distinctId === undefined) {
       return (
         <ConvexAuthLayer
           accountQuery={props.accountQuery}
+          skip={suppressed}
           render={(convexAuthState) => renderCore(remoteConfig, convexAuthState)}
         />
       );
@@ -565,6 +599,7 @@ export function AnalyticsProvider(props: AnalyticsProviderProps) {
     return (
       <ConvexConfigLayer
         configQuery={props.configQuery}
+        skip={suppressed}
         render={(remoteConfig) => renderWithAuth(remoteConfig)}
       />
     );

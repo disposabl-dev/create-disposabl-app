@@ -79,6 +79,7 @@ export async function runCliMain(entryUrl, options = {}) {
     version: pkg.version,
     projectToken: options.posthogProjectToken,
     host: options.posthogHost,
+    origin,
     cloudOrigin: options.cloudOrigin ?? cloudOrigin,
     skipRemoteDiscovery: skipDiscovery,
     env,
