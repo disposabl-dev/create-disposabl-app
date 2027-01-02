@@ -1147,6 +1147,13 @@ export async function captureMacosBatch(plan, jobs, paths, warnings, opts = {}) 
   return results;
 }
 
+const TRANSIENT_BUNDLE_LOAD_ERROR_RE =
+  /failed to load (?:native bundle|Expo manifest)|could not load Expo manifest|(?:\[peach\]|\bpeach\b)[^\n]*failed to load app\b(?:\s*[:(]|$)/i;
+
+export function isTransientBundleLoadError(errorText) {
+  return typeof errorText === "string" && TRANSIENT_BUNDLE_LOAD_ERROR_RE.test(errorText);
+}
+
 function normalizeRuntimeError(raw) {
   const text = String(raw || "").trim();
   if (!text) return null;
@@ -1348,7 +1355,13 @@ async function resolveOrStartDevServer(appDir, worktreeRoot, opts = {}) {
   };
 }
 
-export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts = 8 } = {}) {
+export function createWarmCaptureRuntime({
+  idleMs = 5 * 60 * 1000,
+  maxContexts = 8,
+  launchBrowserImpl = null,
+  resolveDevImpl = null,
+  readDefaultSpki = () => readPeachBridgeMeta()?.spki ?? null,
+} = {}) {
   let dev = null;
   let devStartPromise = null;
   let browser = null;
@@ -1358,12 +1371,22 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
   let closed = false;
   let pending = Promise.resolve();
   const contextPool = new Map();
+  const browserLeases = new Map();
+  const retiredBrowsers = new Set();
+  const closingBrowsers = new Set();
 
   const clearTimer = () => {
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = null;
     }
+  };
+
+  const hasInUseContextForBrowser = (targetBrowser) => {
+    for (const entry of contextPool.values()) {
+      if (entry.browser === targetBrowser && entry.inUseCount > 0) return true;
+    }
+    return false;
   };
 
   const closeAllPooledContexts = async (predicate = null) => {
@@ -1374,6 +1397,21 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
       toClose.push(entry.ctx);
     }
     await Promise.allSettled(toClose.map((ctx) => ctx.close().catch(() => {})));
+  };
+
+  const maybeCloseRetiredBrowser = (targetBrowser) => {
+    if (!targetBrowser || !retiredBrowsers.has(targetBrowser)) return Promise.resolve();
+    if ((browserLeases.get(targetBrowser) ?? 0) > 0) return Promise.resolve();
+    if (hasInUseContextForBrowser(targetBrowser)) return Promise.resolve();
+    retiredBrowsers.delete(targetBrowser);
+    browserLeases.delete(targetBrowser);
+    const closing = (async () => {
+      await closeAllPooledContexts((_k, entry) => entry.browser === targetBrowser);
+      await targetBrowser.close().catch(() => {});
+    })();
+    closingBrowsers.add(closing);
+    closing.finally(() => closingBrowsers.delete(closing));
+    return closing;
   };
 
   const evictIdleContexts = async () => {
@@ -1388,14 +1426,32 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
     }
   };
 
-  const acquireContext = async (key, createFn) => {
+  const acquireContext = async (key, createFn, targetBrowser = browser) => {
+    const owner = targetBrowser ?? browser;
+    if (owner && browser && owner !== browser) {
+      const ctx = await createFn();
+      if (closed) {
+        await ctx.close().catch(() => {});
+        throw new Error("Capture runtime closed.");
+      }
+      return { ctx, pooled: false };
+    }
     const existing = contextPool.get(key);
     if (existing) {
       const ownerBrowser = existing.browser;
-      if (!ownerBrowser || ownerBrowser.isConnected?.() !== false) {
+      const sameBrowser = !owner || !ownerBrowser || ownerBrowser === owner;
+      if (sameBrowser && (!ownerBrowser || ownerBrowser.isConnected?.() !== false)) {
         existing.inUseCount += 1;
         existing.lastUsedAt = Date.now();
         return { ctx: existing.ctx, pooled: true };
+      }
+      if (existing.inUseCount > 0) {
+        const ctx = await createFn();
+        if (closed) {
+          await ctx.close().catch(() => {});
+          throw new Error("Capture runtime closed.");
+        }
+        return { ctx, pooled: false };
       }
       contextPool.delete(key);
       await existing.ctx.close().catch(() => {});
@@ -1406,7 +1462,7 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
       await ctx.close().catch(() => {});
       throw new Error("Capture runtime closed.");
     }
-    const entry = { ctx, browser, key, inUseCount: 1, lastUsedAt: Date.now() };
+    const entry = { ctx, browser: owner, key, inUseCount: 1, lastUsedAt: Date.now() };
     contextPool.set(key, entry);
     return { ctx, pooled: true };
   };
@@ -1416,9 +1472,13 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
     if (!entry) return;
     entry.inUseCount = Math.max(0, entry.inUseCount - 1);
     entry.lastUsedAt = Date.now();
-    if (broken || closed) {
+    const ownerBrowser = entry.browser;
+    if (broken || closed || (ownerBrowser && retiredBrowsers.has(ownerBrowser) && entry.inUseCount === 0)) {
       contextPool.delete(key);
       await entry.ctx.close().catch(() => {});
+    }
+    if (ownerBrowser && retiredBrowsers.has(ownerBrowser)) {
+      await maybeCloseRetiredBrowser(ownerBrowser);
     }
   };
 
@@ -1427,12 +1487,19 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
     const finish = pending.then(async () => {
       if (!closed && activeLeases > 0) return;
       await closeAllPooledContexts();
+      const browsersToClose = [];
       if (browser) {
-        const b = browser;
+        browsersToClose.push(browser);
         browser = null;
         browserSpki = null;
-        await b.close().catch(() => {});
       }
+      for (const b of retiredBrowsers) browsersToClose.push(b);
+      retiredBrowsers.clear();
+      browserLeases.clear();
+      await Promise.allSettled([
+        ...browsersToClose.map((b) => b.close().catch(() => {})),
+        ...closingBrowsers,
+      ]);
       if (dev) {
         const d = dev;
         dev = null;
@@ -1456,19 +1523,30 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
     idleTimer.unref();
   };
 
-  const releaseLease = () => {
+  const releaseLease = (leasedBrowser = null) => {
     activeLeases = Math.max(0, activeLeases - 1);
+    if (leasedBrowser) {
+      const nextCount = Math.max(0, (browserLeases.get(leasedBrowser) ?? 0) - 1);
+      if (nextCount === 0) browserLeases.delete(leasedBrowser);
+      else browserLeases.set(leasedBrowser, nextCount);
+      if (retiredBrowsers.has(leasedBrowser) && nextCount === 0) {
+        void maybeCloseRetiredBrowser(leasedBrowser);
+      }
+    }
     armTimer();
   };
 
-  const holdLease = () => {
+  const holdLease = (leasedBrowser = null) => {
     activeLeases += 1;
+    if (leasedBrowser) {
+      browserLeases.set(leasedBrowser, (browserLeases.get(leasedBrowser) ?? 0) + 1);
+    }
     clearTimer();
     let done = false;
     return () => {
       if (done) return;
       done = true;
-      releaseLease();
+      releaseLease(leasedBrowser);
     };
   };
 
@@ -1485,7 +1563,8 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
 
         let devTask = Promise.resolve(dev);
         if (needDevStart) {
-          const p = resolveOrStartDevServer(appDir, worktreeRoot, opts).then((started) => {
+          const resolveDev = resolveDevImpl ?? resolveOrStartDevServer;
+          const p = resolveDev(appDir, worktreeRoot, opts).then((started) => {
             if (closed || opts.signal?.aborted) {
               started.stop();
               throw new Error("Capture runtime closed.");
@@ -1501,19 +1580,30 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
           devTask = p;
         }
 
-        let browserTask = Promise.resolve(browser);
+        let browserTask = Promise.resolve(opts.needBrowser !== false ? browser : null);
         if (needBrowserLaunch) {
+          const launchSpki =
+            wantSpki ??
+            (() => {
+              try {
+                return typeof readDefaultSpki === "function" ? readDefaultSpki() : null;
+              } catch {
+                return null;
+              }
+            })();
           browserTask = (async () => {
-            await closeAllPooledContexts();
             if (browser) {
               const old = browser;
               browser = null;
               browserSpki = null;
-              await old.close().catch(() => {});
+              retiredBrowsers.add(old);
+              await closeAllPooledContexts((_k, entry) => entry.browser === old && entry.inUseCount === 0);
+              await maybeCloseRetiredBrowser(old);
             }
-            const launched = await launchChromium(
+            const launcher = launchBrowserImpl ?? launchChromium;
+            const launched = await launcher(
               [appDir, worktreeRoot, process.cwd()],
-              wantSpki,
+              launchSpki,
               { signal: opts.signal ?? null },
             );
             if (closed || opts.signal?.aborted) {
@@ -1521,7 +1611,7 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
               throw new Error("Capture runtime closed.");
             }
             browser = launched;
-            browserSpki = wantSpki;
+            browserSpki = launchSpki;
             return launched;
           })();
         }
@@ -1533,7 +1623,8 @@ export function createWarmCaptureRuntime({ idleMs = 5 * 60 * 1000, maxContexts =
             devOutcome.status === "rejected" ? devOutcome.reason : browserOutcome.reason;
           throw firstErr;
         }
-        return { dev, browser, release: holdLease() };
+        const leasedBrowser = opts.needBrowser !== false ? browserOutcome.value : null;
+        return { dev, browser: leasedBrowser, release: holdLease(leasedBrowser) };
       } catch (err) {
         armTimer();
         throw err;
@@ -2040,7 +2131,7 @@ export async function captureWebGroup(
   let ctx;
   let pooled = false;
   if (typeof warmRuntime?.acquireContext === "function") {
-    ({ ctx, pooled } = await warmRuntime.acquireContext(ctxKey, createCtx));
+    ({ ctx, pooled } = await warmRuntime.acquireContext(ctxKey, createCtx, browser));
   } else {
     ctx = await createCtx();
   }
@@ -2374,6 +2465,14 @@ export async function captureSandboxBatch(
           loadedMap.set(slotId, { targetUrl: currentTargetUrl, at: Date.now() });
           const png = captured.png;
           if (signal?.aborted) break;
+          const runtimeError = normalizeRuntimeError(captured.errors);
+          if (runtimeError && isTransientBundleLoadError(runtimeError)) {
+            loadedMap.delete(slotId);
+            warnings.push(
+              `Mobile bundle load failed for ${job.route} (${job.variantKey}): ${runtimeError.split("\n")[0]}`,
+            );
+            continue;
+          }
           const vp = job.viewport;
           const dims = computeMobileCardDimensions(png, vp);
           const frameBlob = writeObjectBlob(paths, png, "png");
@@ -2384,7 +2483,7 @@ export async function captureSandboxBatch(
             ...dims,
             scrollable: false,
             hasDeviceFrame: false,
-            runtimeError: normalizeRuntimeError(captured.errors),
+            runtimeError,
           };
           writeCacheEntry(paths, job.inputHash, entry);
           onFrameCaptured?.({ job, entry });
@@ -2693,6 +2792,13 @@ export async function captureLocalPeachBatch(
       }
       if (png.byteLength < 1000) continue;
       const errOut = await runPeach(["get", "errors", "5", ...suffix], 6000);
+      const runtimeError = normalizeRuntimeError(errOut?.stdout || "");
+      if (runtimeError && isTransientBundleLoadError(runtimeError)) {
+        warnings.push(
+          `Mobile bundle load failed for ${job.route} (${job.variantKey}): ${runtimeError.split("\n")[0]}`,
+        );
+        continue;
+      }
       const dims = computeMobileCardDimensions(png, vp);
       const frameBlob = writeObjectBlob(paths, png, "png");
       const entry = {
@@ -2702,7 +2808,7 @@ export async function captureLocalPeachBatch(
         ...dims,
         scrollable: false,
         hasDeviceFrame: false,
-        runtimeError: normalizeRuntimeError(errOut?.stdout || ""),
+        runtimeError,
       };
       writeCacheEntry(paths, job.inputHash, entry);
       onFrameCaptured?.({ job, entry });

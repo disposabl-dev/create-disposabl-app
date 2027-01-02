@@ -4,6 +4,15 @@
 
 ## 2027-01-02
 
+### Cleaner all-platform Canvas overview and reliable multi-device capture
+Platforms: Web, iOS, Android, Mac
+
+Opening Disposabl Canvas now shows Web, Mac, iPhone, Android, iPhone Duo, and Mobile Web screens together in one calm overview without cluttering every tab and card with loading spinners.
+
+- Fits all enabled platforms into the default overview with readable section headers and side-by-side native mobile rows, while clicking any platform focuses in at full reading zoom.
+- Replaces dozens of per-platform and per-card spinners with a single quiet refresh indicator in the toolbar and calm placeholders while screens capture.
+- Prevents parallel local mobile and web captures from interrupting each other and stops temporary dev-server startup errors from getting stuck in the Canvas frame cache.
+
 ### Faster Canvas interactions and more room for mobile forms
 Platforms: Web, Android
 

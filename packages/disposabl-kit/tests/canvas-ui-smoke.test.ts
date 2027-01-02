@@ -218,6 +218,34 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
       expect(pageErrors).toEqual([]);
       expect(consoleErrors).toEqual([]);
 
+      // Verify initial "All" view exposes all enabled platforms in viewport with zero per-platform/per-card spinners
+      await page.getByText("All", { exact: true }).first().click({ timeout: 5000 });
+      await page.waitForTimeout(150);
+      const overview = await page.evaluate(() => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const sections = [...document.querySelectorAll("[data-platform-section]")].map((el) => {
+          const r = el.getBoundingClientRect();
+          return {
+            id: el.getAttribute("data-platform-section"),
+            visible: r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw,
+          };
+        });
+        const sectionSpinners = document.querySelectorAll(
+          "[data-platform-section] [role='status'], [data-platform-section] .animate-spin",
+        ).length;
+        return {
+          sections,
+          sectionSpinners,
+          initialTheme: (window as unknown as { __CANVAS_INITIAL_THEME__?: string })
+            .__CANVAS_INITIAL_THEME__,
+        };
+      });
+      expect(overview.sections.map((s) => s.id)).toEqual(["web-desktop", "web-mobile"]);
+      expect(overview.sections.every((s) => s.visible)).toBe(true);
+      expect(overview.sectionSpinners).toBe(0);
+      expect(["light", "dark"]).toContain(overview.initialTheme ?? "");
+
       await ctx.close();
     } finally {
       if (browser) {
@@ -229,6 +257,195 @@ describe("@disposabl/kit canvas UI smoke (headless Chromium)", () => {
       if (fixtureSrv?.listening) {
         fixtureSrv.closeAllConnections?.();
         await new Promise<void>((resolveClose) => fixtureSrv!.close(() => resolveClose()));
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("keeps all 6 platforms visible on desktop with many routes and stacks compact mobile cleanly without over-zooming focusScreen", async () => {
+    const discovered = findChromiumBinary({ headless: true });
+    if (!discovered) return;
+
+    const dir = mkdtempSync(join(tmpdir(), "canvas-ui-layout-"));
+    let srv: Awaited<ReturnType<typeof startCanvasBoardServer>> | null = null;
+    let browser: Awaited<ReturnType<typeof launchCdpBrowser>> | null = null;
+
+    try {
+      mkdirSync(join(dir, "routes"), { recursive: true });
+      writeFileSync(
+        join(dir, "disposabl.json"),
+        JSON.stringify({
+          name: "Large Multi-Platform App",
+          platforms: ["web", "macos", "ios", "android"],
+        }),
+      );
+      writeFileSync(join(dir, "routes", "index.tsx"), "export default function Home() {}");
+      for (let i = 1; i <= 11; i += 1) {
+        writeFileSync(
+          join(dir, "routes", `screen-${i}.tsx`),
+          `export default function Screen${i}() {}`,
+        );
+      }
+
+      const paths = resolveCanvasPaths(inferDefaultAppId(dir, dir), dir);
+      srv = await startCanvasBoardServer(paths, {
+        port: 0,
+        noSync: true,
+        watch: false,
+        platform: "darwin",
+        arch: "arm64",
+        initialTheme: "dark",
+        sandboxManager: createSandboxManager({ localSandbox: true }),
+      });
+
+      browser = await launchCdpBrowser({
+        headless: true,
+        extraArgs: buildBrowserArgs(process.platform),
+      });
+
+      // 1. Desktop 1280x800 with 12 routes across all 6 platforms: every platform's header/first card must sit inside the viewport.
+      const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const desktopPage = await desktopCtx.newPage();
+      await desktopPage.goto(srv.url, { waitUntil: "load", timeout: 15_000 });
+      await desktopPage.getByText("Comments").first().waitFor({ state: "visible", timeout: 10_000 });
+      await desktopPage.waitForTimeout(250);
+
+      const desktopLayout = await desktopPage.evaluate(() => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        return [...document.querySelectorAll("[data-platform-section]")].map((el) => {
+          const r = el.getBoundingClientRect();
+          const firstCard = el.querySelector("[data-screen-route]")?.getBoundingClientRect();
+          return {
+            id: el.getAttribute("data-platform-section"),
+            headerInView: r.left >= 0 && r.left < vw && r.top >= 0 && r.top < vh,
+            firstCardVisible: firstCard
+              ? firstCard.left >= 0 &&
+                firstCard.right <= vw + 2 &&
+                firstCard.bottom > 0 &&
+                firstCard.top < vh
+              : r.left >= 0 && r.right <= vw + 2 && r.bottom > 0 && r.top < vh,
+          };
+        });
+      });
+      expect(desktopLayout.map((s) => s.id)).toEqual([
+        "web-desktop",
+        "macos",
+        "ios",
+        "android",
+        "ios-duo",
+        "web-mobile",
+      ]);
+      expect(desktopLayout.every((s) => s.headerInView && s.firstCardVisible)).toBe(true);
+
+      // 1b. Resizing across desktop wrap thresholds and compact breakpoint must:
+      //  - keep every section DOM node mounted (no remounting live previews)
+      //  - automatically re-fit the overview so all 6 platforms stay visible on narrower/shorter desktops
+      await desktopPage.evaluate(() => {
+        for (const el of document.querySelectorAll("[data-platform-section]")) {
+          (el as unknown as { __stableSection?: string }).__stableSection =
+            el.getAttribute("data-platform-section") || "yes";
+        }
+      });
+
+      await desktopPage.setViewportSize({ width: 1024, height: 700 });
+      await desktopPage.waitForTimeout(200);
+      const resizedDesktop = await desktopPage.evaluate(() => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        return [...document.querySelectorAll("[data-platform-section]")].map((el) => {
+          const r = el.getBoundingClientRect();
+          const firstCard = el.querySelector("[data-screen-route]")?.getBoundingClientRect();
+          return {
+            id: el.getAttribute("data-platform-section"),
+            preservedDom:
+              (el as unknown as { __stableSection?: string }).__stableSection ===
+              el.getAttribute("data-platform-section"),
+            headerInView: r.left >= 0 && r.left < vw && r.top >= 0 && r.top < vh,
+            firstCardVisible: firstCard
+              ? firstCard.left >= 0 &&
+                firstCard.right <= vw + 2 &&
+                firstCard.bottom > 0 &&
+                firstCard.top < vh
+              : r.left >= 0 && r.right <= vw + 2 && r.bottom > 0 && r.top < vh,
+          };
+        });
+      });
+      expect(resizedDesktop.every((s) => s.preservedDom)).toBe(true);
+      expect(resizedDesktop.every((s) => s.headerInView && s.firstCardVisible)).toBe(true);
+
+      await desktopPage.setViewportSize({ width: 390, height: 844 });
+      await desktopPage.waitForTimeout(200);
+      const resizedCompact = await desktopPage.evaluate(() => {
+        return [...document.querySelectorAll("[data-platform-section]")].map((el) => {
+          const r = el.getBoundingClientRect();
+          return {
+            id: el.getAttribute("data-platform-section"),
+            preservedDom:
+              (el as unknown as { __stableSection?: string }).__stableSection ===
+              el.getAttribute("data-platform-section"),
+            left: Math.round(r.left),
+          };
+        });
+      });
+      expect(resizedCompact.every((s) => s.preservedDom)).toBe(true);
+      expect(resizedCompact.every((s) => s.left >= 0 && s.left < 80)).toBe(true);
+      await desktopCtx.close();
+
+      // 2. Compact 390x844 mobile viewport: all platforms stack vertically (none pushed offscreen right)
+      // and focusing a 1440px Web screen stays within the 390px viewport width.
+      const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const mobilePage = await mobileCtx.newPage();
+      await mobilePage.goto(srv.url, { waitUntil: "load", timeout: 15_000 });
+      await mobilePage.locator('[data-platform-section="web-desktop"]').waitFor({
+        state: "visible",
+        timeout: 10_000,
+      });
+      await mobilePage.waitForTimeout(250);
+
+      const compactSections = await mobilePage.evaluate(() => {
+        return [...document.querySelectorAll("[data-platform-section]")].map((el) => {
+          const r = el.getBoundingClientRect();
+          return {
+            id: el.getAttribute("data-platform-section"),
+            left: Math.round(r.left),
+            top: Math.round(r.top),
+          };
+        });
+      });
+      // Every platform starts aligned on the left column (stacked vertically, not offscreen right)
+      expect(compactSections.every((s) => s.left >= 0 && s.left < 80)).toBe(true);
+      for (let i = 1; i < compactSections.length; i += 1) {
+        expect(compactSections[i]!.top).toBeGreaterThan(compactSections[i - 1]!.top);
+      }
+
+      // Open Jump palette on compact viewport and select screen-1 (1440px Web card) -> must not clip past 390px
+      await mobilePage.locator('button[aria-label="Jump to screen"]').first().click({
+        timeout: 5000,
+      });
+      const mobileJumpInput = mobilePage
+        .locator('input[aria-label="Filter screens by route or name"]')
+        .first();
+      await mobileJumpInput.waitFor({ state: "visible", timeout: 5000 });
+      await mobileJumpInput.fill("screen-1");
+      await mobilePage.locator('[role="option"]').first().click({ timeout: 5000 });
+      await mobilePage.waitForTimeout(150);
+
+      const focusedCardWidth = await mobilePage.evaluate(() => {
+        const card = document.querySelector(
+          '[data-screen-target="web-desktop"][data-screen-route="/screen-1"]',
+        );
+        return card ? Math.round(card.getBoundingClientRect().width) : 0;
+      });
+      expect(focusedCardWidth).toBeGreaterThan(0);
+      expect(focusedCardWidth).toBeLessThanOrEqual(390);
+      await mobileCtx.close();
+    } finally {
+      if (browser) {
+        await browser.close().catch(() => {});
+      }
+      if (srv) {
+        await srv.close().catch(() => {});
       }
       rmSync(dir, { recursive: true, force: true });
     }
